@@ -146,8 +146,9 @@ impl<'a> Src<'a> {
         }
     }
 
-    /// comrak's end points at the last character, inclusive, in bytes. Turn
-    /// it into an exclusive end, stepping over a multi-byte final character.
+    /// End of a comrak position (1-based, in bytes). comrak points at (a byte
+    /// of) the last character; the exclusive end is the character boundary
+    /// after that byte, so a multi-byte final character is included whole.
     pub fn end(&self, lc: LineColumn) -> Pos {
         let Some(abs) = self.abs_of_cm(lc) else {
             return Pos::new(lc.line as i32 - 1, 0);

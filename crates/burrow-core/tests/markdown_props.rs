@@ -13,7 +13,7 @@ fn gtk_lines(text: &str) -> Vec<String> {
 fn in_bounds(text: &str, p: Pos) -> bool {
     let lines = gtk_lines(text);
     let Some(line) = lines.get(p.line as usize) else { return false };
-    p.col >= 0 && (p.col as usize) <= line.len() + 1 && (p.col as usize > line.len() || line.is_char_boundary(p.col as usize))
+    p.col >= 0 && (p.col as usize) <= line.len() && line.is_char_boundary(p.col as usize)
 }
 
 fn line_ok(text: &str, line: i32) -> bool {
@@ -92,10 +92,10 @@ const TRICKY: &[&str] = &[
     "![alt](pic.png)", "![alt|300](pic.png)", "![alt|300x200](pic.png)\n", "![[img.png|300]]", "![[img.png|300x200]]\n", "![[img.png]]",
     "para\n\n---\n\npara", "para\n---\npara", "a\n\n---",
     "|a|b|\r\n|-|-|\r\n|1|2|", "```rust\r\nfn x() {}\r\n```", "```rust\r\nfn x() {}",
-    "> [!warning] T\r\n> body", "---\r\ntitle: x\r\n---\r\ntext", "- [ ] a\r\n- [x] b\r\n  - n", "![alt|300](p.png)\r\n![[i.png|300]]\r\n", "p\r\n\r\n---\r\n\r\np",
+    "> [!warning] T\r\n> body", "---\r\ntitle: x\r\n---\r\ntext", "- [ ] a\r\n- [x] b\r\n  - n", "![alt|300](p.png)\r\n\r\n![[i.png|300]]\r\n", "p\r\n\r\n---\r\n\r\np",
     "\u{feff}|a|b|\n|-|-|\n|1|2|", "\u{feff}```rust\ncode\n```", "\u{feff}> [!warning] T\n> body", "\u{feff}---\ntitle: x\n---\ntext",
     "\u{feff}- [ ] a\n  - b", "\u{feff}![[img.png|300]]", "\u{feff}p\n\n---\n\np", "\u{feff}\r\n---\r\na: b\r\n---\r\ntext",
-    "é |a|\n|-|\n|é|", "- é [ ] x\n- [x] é日本", "`code` and #tag and `é` #é\n",
+    "|é|\n|-|\n|日|", "- é [ ] x\n- [x] é日本", "`code` and #tag and `é` #é\n",
 ];
 
 #[test]
@@ -108,7 +108,7 @@ fn tricky_inputs_stay_in_bounds() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
     #[test]
-    fn random_markdownish_text_stays_in_bounds(s in r"([-*_`#>|!\[\]()~=: \n\r\taéx0-9\u{2029}]|\[\[|\]\]|\r\n|[!][\[]){0,80}") {
+    fn random_markdownish_text_stays_in_bounds(s in r"([-*_`#>|!\[\]()~=: \n\r\taéx0-9\u{2029}.+\\<^]|😀|https://|www\.|\[\[|\]\]|\r\n|[!][\[]){0,80}") {
         check(&s);
     }
 }
