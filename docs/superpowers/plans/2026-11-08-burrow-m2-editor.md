@@ -5302,7 +5302,7 @@ git commit -m "feat(editor): reveal on release, front-matter cursor and deletion
     - `Inner::room()` now returns `(tag, range, wanted)`.
 - **Behaviour:**
   - A checkbox shows while its marker is hidden, and in raw mode
-    (pending Ben: Q2).
+    (Ben confirmed Q2, 2026-11-08).
   - Ctrl+Enter toggles the task on the cursor line (ED-23's keyboard
     equivalent; ED-17 in milestone 7 reuses it).
   - Overlays are positioned for the visible lines plus 40 lines either
@@ -6854,10 +6854,16 @@ row instead.) The fix:
   - Its width is the column's, and its height is measured and reserved on
     the last line's newline (G7).
   - Clicking the grid puts the cursor on the first row.
-  - In raw mode the grid hides and the raw table shows (pending Ben: Q2).
-- **Known difference from R1:** the revealed raw table is in the dim
-  syntax colour, because its lines are markers. R1 draws it in the body
-  colour. Listed on Ben's checklist (Task 21).
+  - In raw mode the grid hides and the raw table shows (Ben, 2026-11-08: checkboxes and images still show in raw mode; tables show raw text only).
+  - **Revealed table colour (Ben, 2026-11-08: match R1):** the revealed raw
+    table is drawn in the **body** colour, in monospace, not the dim syntax
+    colour. Its lines are still the table element's markers for hiding
+    purposes, but when the table is active the marker tag applied to them
+    must not carry the syntax foreground: apply only the monospace tag (and
+    keep pipes and the delimiter row in the body colour too, as R1 does).
+    Add a step before this task's commit: change the table-reveal styling
+    accordingly, then capture `r1` with the cursor in the table under Xvfb
+    and compare it with R1; record the screenshot path in the report.
 
 - [ ] **Step 1: Write the failing fidelity checks and the upward walk**
 
@@ -8727,7 +8733,7 @@ impl Inner {
             // Images always show; revealing shows their source above them.
             Some((Kind::Image, k)) => pools.images[*k].frame.set_visible(true),
             // ED-12: the grid hides while the raw table shows (raw mode:
-            // pending Ben, Q2).
+            // Ben confirmed Q2, 2026-11-08).
             Some((Kind::Table, k)) => pools.tables[*k].grid.set_visible(!(st.raw || active)),
             None => {}
         }
@@ -10242,10 +10248,8 @@ cargo run --release -p burrow -- --dev-open target/fixtures/r1.md --header-spike
 4. **R1 side by side:** open `design/mockups/R1-Reference-light.png` next to
    `r1.md`, then R2 in dark. Move the cursor into each element and compare
    both columns. Known differences:
-   - a revealed table is drawn in the dim syntax colour, where R1 uses the
-     body colour
    - the paragraph gap is approximate
-   - the text column is 760 px of text (pending Ben: Q1).
+   - the text column is 760 px of text (Ben confirmed, 2026-11-08).
 5. **Note header:** with `--header-spike`, scroll a long note quickly. The
    title and the "Due" row must move exactly with the text. Click the title,
    type, and press Tab into the body. Open the "Due" popover.
@@ -10264,7 +10268,7 @@ cargo run --release -p burrow -- --dev-open target/fixtures/r1.md --header-spike
 9. **Large note:** `big-1mb.md` opens quickly, scrolls smoothly, and its
    overlays appear as they come into view. Typing in it takes about 50 ms
    per keystroke (it re-parses 1 MB), and §6.2 only sets PERF-01 on the
-   5,000-line note; say if that's acceptable (pending Ben: Q3).
+   5,000-line note; Ben accepted this for v1 (2026-11-08), per-block re-parsing is logged for v1.x.
 
 Log anything Ben reports as a task in "As built", or fix it before the
 milestone is merged.
@@ -10290,7 +10294,7 @@ git commit -m "chore(editor): close out milestone 2: dead code, final checks, as
 | ED-06 Show Markdown Syntax | 11, 14, 16 | `--raw` and Ctrl+M screenshots. Remembered setting and menu: milestone 3 (§12 storage, WIN-03) |
 | ED-07 element rendering | 4, 5, 10, 11, 14, 15, 16 | Screenshots against R1/R2; Ben's checklist item 4 |
 | ED-08 spacing, padding, radii | 10, 11 | Screenshots; checklist item 4 |
-| ED-09 text column | 10 | `column_margin` unit tests; checklist item 8 (pending Ben: Q1) |
+| ED-09 text column | 10 | `column_margin` unit tests; checklist item 8 (760 px of text, Ben confirmed) |
 | ED-10 clicking rendered elements | — | Milestone 4 (roadmap). Table and image clicks place the cursor (Tasks 15, 16) |
 | ED-11 images (local, hints, placeholders, remote, off-thread) | 3, 15, 18 | `images.rs` tests; fidelity image checks; screenshots. Vault-root and `![[ ]]` resolution: milestone 4 |
 | ED-12 tables | 4, 16 | Fidelity table checks; `--nav`; screenshots |

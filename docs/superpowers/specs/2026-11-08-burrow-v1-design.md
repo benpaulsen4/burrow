@@ -1202,6 +1202,19 @@ with rabbit ears, in `design/icon/`).
 - **A NUL byte makes a file read-only,** with the same banner as invalid
   UTF-8.
 
+**Decided while planning milestone 2 (2026-11-08):**
+- **Line Width means the width of the text itself:** Medium is 760 px of
+  text (Narrow 640, Wide 960), slightly wider than A1 shows.
+- **Show Markdown Syntax keeps checkboxes and images,** shown beside or
+  under their raw source; tables show only their raw text (the grid hides,
+  so the content isn't shown twice).
+- **A revealed table uses the body colour,** in monospace, as R1 draws it,
+  not the dim syntax colour.
+- **Typing in very large notes may exceed 16 ms:** PERF-01 is measured on
+  the 5,000-line note. A 1 MB note re-parses in about 50 ms per keystroke;
+  that's accepted for v1, and per-block re-parsing is logged for v1.x.
+- **GtkSourceView's Alt+Up/Down (move line) is kept.**
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
@@ -1221,3 +1234,5 @@ with rabbit ears, in `design/icon/`).
   - §14: the shortcut scopes and the binding audit.
 - **Rev 3** (2026-11-08): decisions after milestone 1 (§20), ED-11 consecutive
   images, LINK-04 table-cell tags.
+- **Rev 4** (2026-11-08): decisions while planning milestone 2 (§20): line
+  width, raw-mode widgets, revealed table colour, large-note typing.
