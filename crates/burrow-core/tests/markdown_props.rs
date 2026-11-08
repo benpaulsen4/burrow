@@ -16,25 +16,66 @@ fn in_bounds(text: &str, p: Pos) -> bool {
     p.col >= 0 && (p.col as usize) <= line.len() + 1 && (p.col as usize > line.len() || line.is_char_boundary(p.col as usize))
 }
 
+fn line_ok(text: &str, line: i32) -> bool {
+    line >= 0 && (line as usize) < gtk_lines(text).len()
+}
+
+fn check_pos(text: &str, p: Pos, what: &str) {
+    assert!(in_bounds(text, p), "{what} {p:?} out of bounds in {text:?}");
+}
+
+fn check_range(text: &str, r: Range, what: &str) {
+    assert!(r.start <= r.end, "{what} {r:?} reversed in {text:?}");
+    check_pos(text, r.start, what);
+    // An end at (line, 0) is how whole lines are expressed; at most one past the last line.
+    let one_past = r.end.col == 0 && r.end.line >= 0 && (r.end.line as usize) <= gtk_lines(text).len();
+    assert!(in_bounds(text, r.end) || one_past, "{what} {r:?} end out of bounds in {text:?}");
+}
+
+fn check_lines(text: &str, first: i32, last: i32, what: &str) {
+    assert!(line_ok(text, first) && line_ok(text, last) && first <= last, "{what} lines {first}..={last} invalid in {text:?}");
+}
+
 fn check(text: &str) {
     let m = parse(text);
-    let mut ranges: Vec<Range> = m.styles.iter().map(|(_, r)| *r).collect();
-    for e in &m.elements {
-        ranges.push(e.range);
-        ranges.extend(e.markers.iter().copied());
-    }
-    ranges.extend(m.tags.iter().map(|t| t.range));
-    ranges.extend(m.links.iter().map(|l| l.range));
-    for r in ranges {
-        assert!(r.start <= r.end, "{r:?} reversed in {text:?}");
-        assert!(in_bounds(text, r.start), "{r:?} start out of bounds in {text:?}");
-        // An end at (next line, 0) is how whole lines are expressed.
-        assert!(in_bounds(text, r.end) || r.end.col == 0, "{r:?} end out of bounds in {text:?}");
+    for (_, r) in &m.styles {
+        check_range(text, *r, "style");
     }
     for e in &m.elements {
+        check_range(text, e.range, "element");
         for mk in &e.markers {
+            check_range(text, *mk, "marker");
             assert!(mk.start >= Pos::new(e.range.start.line, 0) && mk.end <= Pos::new(e.range.end.line + 1, 0),
                 "marker {mk:?} outside element {:?} in {text:?}", e.range);
+        }
+    }
+    for t in &m.tags {
+        check_range(text, t.range, "tag");
+    }
+    for l in &m.links {
+        check_range(text, l.range, "link");
+    }
+    if let Some(r) = m.front_matter {
+        check_range(text, r, "front matter");
+    }
+    for w in &m.widgets {
+        assert!(w.element() < m.elements.len(), "widget element index out of range in {text:?}");
+        match w {
+            Widget::Task { line, text_start, symbol, .. } => {
+                check_lines(text, *line, *line, "task");
+                check_pos(text, *text_start, "task text_start");
+                check_pos(text, *symbol, "task symbol");
+            }
+            Widget::Image { line, .. } => check_lines(text, *line, *line, "image"),
+            Widget::Table { first_line, last_line, .. } => check_lines(text, *first_line, *last_line, "table"),
+        }
+    }
+    for d in &m.decos {
+        match d {
+            Deco::Block { first, last, .. } => check_lines(text, *first, *last, "block"),
+            Deco::Pill { range, .. } => check_range(text, *range, "pill"),
+            Deco::Bullet { at, .. } => check_pos(text, *at, "bullet"),
+            Deco::Rule { line } | Deco::CodeLang { line, .. } => check_lines(text, *line, *line, "deco line"),
         }
     }
 }
@@ -43,6 +84,18 @@ const TRICKY: &[&str] = &[
     "", "\n", "#", "# ", "**", "****", "`", "``", "[[", "[[]]", "[[|]]", "![[", "![[x.png|]]", "> [!", "> [!x]",
     "- [", "- [ ]", "|", "|a|\n|-|", "---", "---\n", "---\na: b", "```", "~~~\n", "* * *", "\r\n", "a\r\n**b**\r\n",
     "é**ü**", "日本語 #タグ", "a\u{2029}**b**", "\u{feff}", "\u{feff}---\n---", "a\r\rb", "[[a\u{2029}b]]", "  - [x] deep", "1) one", "\t- tab", "[a](", "![a](b", "<https://x.y>", "==a==b==",
+    "|a|b|\n|-|-|\n|1|2|", "|a|b|\n|-|-|\n|1|2|\n", "text\n\n|a|b|\n|-|-|\n|1|2|\n\nafter",
+    "```rust\nfn x() {}\n```", "```rust\nfn x() {}", "```rust\nfn x() {}\n```\n", "```\ncode\n",
+    "> [!warning] T\n> body", "> [!warning] T\n> body\n", "> [!tip]\n>", "> quote\n> more",
+    "---\ntitle: x\n---\ntext", "---\ntitle: x\n---", "---\ntitle: x\n---\n",
+    "- [ ] a\n- [x] b\n  - nested\n    - deeper\n* star\n+ plus", "- [ ] a", "1. one\n2. two\n   - sub\n3. three",
+    "![alt](pic.png)", "![alt|300](pic.png)", "![alt|300x200](pic.png)\n", "![[img.png|300]]", "![[img.png|300x200]]\n", "![[img.png]]",
+    "para\n\n---\n\npara", "para\n---\npara", "a\n\n---",
+    "|a|b|\r\n|-|-|\r\n|1|2|", "```rust\r\nfn x() {}\r\n```", "```rust\r\nfn x() {}",
+    "> [!warning] T\r\n> body", "---\r\ntitle: x\r\n---\r\ntext", "- [ ] a\r\n- [x] b\r\n  - n", "![alt|300](p.png)\r\n![[i.png|300]]\r\n", "p\r\n\r\n---\r\n\r\np",
+    "\u{feff}|a|b|\n|-|-|\n|1|2|", "\u{feff}```rust\ncode\n```", "\u{feff}> [!warning] T\n> body", "\u{feff}---\ntitle: x\n---\ntext",
+    "\u{feff}- [ ] a\n  - b", "\u{feff}![[img.png|300]]", "\u{feff}p\n\n---\n\np", "\u{feff}\r\n---\r\na: b\r\n---\r\ntext",
+    "é |a|\n|-|\n|é|", "- é [ ] x\n- [x] é日本", "`code` and #tag and `é` #é\n",
 ];
 
 #[test]
