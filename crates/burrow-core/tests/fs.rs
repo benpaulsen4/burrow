@@ -12,26 +12,47 @@ fn detects_line_endings() {
 #[test]
 fn detects_line_endings_on_empty_text() {
     assert_eq!(detect_line_ending(""), LineEnding::Lf);
-    assert!(matches!(normalize_line_endings("", LineEnding::Lf), Cow::Borrowed(_)));
-    assert!(matches!(normalize_line_endings("", LineEnding::CrLf), Cow::Borrowed(_)));
+    assert!(matches!(
+        normalize_line_endings("", LineEnding::Lf),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        normalize_line_endings("", LineEnding::CrLf),
+        Cow::Borrowed(_)
+    ));
 }
 
 #[test]
 fn lone_cr_is_left_alone_in_both_modes() {
-    assert!(matches!(normalize_line_endings("a\rb", LineEnding::Lf), Cow::Borrowed("a\rb")));
-    assert!(matches!(normalize_line_endings("a\rb", LineEnding::CrLf), Cow::Borrowed("a\rb")));
+    assert!(matches!(
+        normalize_line_endings("a\rb", LineEnding::Lf),
+        Cow::Borrowed("a\rb")
+    ));
+    assert!(matches!(
+        normalize_line_endings("a\rb", LineEnding::CrLf),
+        Cow::Borrowed("a\rb")
+    ));
 }
 
 #[test]
 fn crlf_file_gets_crlf_for_new_lines_only() {
     let typed = "one\r\ntwo\nthree\r\n";
-    assert_eq!(normalize_line_endings(typed, LineEnding::CrLf), "one\r\ntwo\r\nthree\r\n");
+    assert_eq!(
+        normalize_line_endings(typed, LineEnding::CrLf),
+        "one\r\ntwo\r\nthree\r\n"
+    );
 }
 
 #[test]
 fn unchanged_text_is_borrowed_not_copied() {
-    assert!(matches!(normalize_line_endings("a\nb\n", LineEnding::Lf), Cow::Borrowed(_)));
-    assert!(matches!(normalize_line_endings("a\r\nb\r\n", LineEnding::CrLf), Cow::Borrowed(_)));
+    assert!(matches!(
+        normalize_line_endings("a\nb\n", LineEnding::Lf),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        normalize_line_endings("a\r\nb\r\n", LineEnding::CrLf),
+        Cow::Borrowed(_)
+    ));
 }
 
 #[test]
@@ -44,8 +65,15 @@ fn atomic_write_replaces_contents_and_keeps_permissions() {
     write_atomic(&path, "new ✓").unwrap();
 
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "new ✓");
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
-    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
     assert!(leftovers.is_empty(), "temporary file left behind");
 }
 
@@ -87,7 +115,11 @@ fn failed_write_leaves_original_alone() {
 
     assert!(result.is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
-    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
     assert!(leftovers.is_empty(), "temporary file left behind");
 }
 
@@ -130,7 +162,11 @@ fn atomic_write_survives_a_maximum_length_title() {
     write_atomic(&path, "one").unwrap();
     write_atomic(&path, "two").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left behind");
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "no temp file left behind"
+    );
 }
 
 #[test]
@@ -140,5 +176,8 @@ fn atomic_write_keeps_a_private_note_private() {
     std::fs::write(&path, "old").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     write_atomic(&path, "new").unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }

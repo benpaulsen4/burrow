@@ -12,7 +12,9 @@ pub const MAX_DERIVED_TITLE_BYTES: usize = 240;
 pub const UNTITLED: &str = "Untitled";
 /// Characters a title can't contain: filesystem-unsafe, or meaningful
 /// inside a wikilink (`[[a#b^c|d]]`).
-const FORBIDDEN: [char; 13] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '^', '[', ']'];
+const FORBIDDEN: [char; 13] = [
+    '/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '^', '[', ']',
+];
 
 static BLOCK_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[ \t]*>[ \t]?)*[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+(?:\[[ xX]\][ \t]+)?)?(?:\[![A-Za-z-]+\][+-]?[ \t]*)?").unwrap()
@@ -23,7 +25,8 @@ static THEMATIC_BREAK: LazyLock<Regex> = LazyLock::new(|| {
 });
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\([^)]*\)").unwrap());
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\([^)]*\)").unwrap());
-static WIKI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]").unwrap());
+static WIKI: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]").unwrap());
 /// Delimiters that are always markup: `*`, backticks, and `~~` / `==` pairs.
 static EMPHASIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[*`]|~~|==").unwrap());
 
@@ -38,7 +41,11 @@ pub fn derive_title(text: &str) -> String {
     (first..src.line_count())
         .map(|l| {
             let line = src.line(l);
-            line_title(if l == 0 { line.strip_prefix(BOM).unwrap_or(line) } else { line })
+            line_title(if l == 0 {
+                line.strip_prefix(BOM).unwrap_or(line)
+            } else {
+                line
+            })
         })
         .find(|t| !t.is_empty())
         .unwrap_or_else(|| UNTITLED.to_string())
@@ -52,11 +59,21 @@ fn line_title(line: &str) -> String {
     let s = BLOCK_PREFIX.replace(line, "");
     let s = IMAGE.replace_all(&s, "$1");
     let s = WIKI.replace_all(&s, |c: &regex::Captures| {
-        c.get(2).map_or(c[1].to_string(), |a| a.as_str().to_string())
+        c.get(2)
+            .map_or(c[1].to_string(), |a| a.as_str().to_string())
     });
     let s = LINK.replace_all(&s, "$1");
     let s = strip_underscore_emphasis(&EMPHASIS.replace_all(&s, ""));
-    let s: String = s.chars().map(|c| if FORBIDDEN.contains(&c) || c.is_control() { ' ' } else { c }).collect();
+    let s: String = s
+        .chars()
+        .map(|c| {
+            if FORBIDDEN.contains(&c) || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let s = truncate_words(trim_title(&s), MAX_TITLE_CHARS, MAX_DERIVED_TITLE_BYTES);
     trim_title(s).to_string()
@@ -67,9 +84,15 @@ fn strip_underscore_emphasis(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let keep = |i: usize| {
         chars[i] != '_'
-            || (i > 0 && i + 1 < chars.len() && chars[i - 1].is_alphanumeric() && chars[i + 1].is_alphanumeric())
+            || (i > 0
+                && i + 1 < chars.len()
+                && chars[i - 1].is_alphanumeric()
+                && chars[i + 1].is_alphanumeric())
     };
-    (0..chars.len()).filter(|&i| keep(i)).map(|i| chars[i]).collect()
+    (0..chars.len())
+        .filter(|&i| keep(i))
+        .map(|i| chars[i])
+        .collect()
 }
 
 /// Leading and trailing dots and spaces are never part of a title. Trimming
@@ -130,7 +153,10 @@ pub fn validate_title(title: &str) -> Result<(), TitleError> {
     if title.trim().is_empty() {
         return Err(TitleError::Empty);
     }
-    if let Some(c) = title.chars().find(|c| FORBIDDEN.contains(c) || c.is_control()) {
+    if let Some(c) = title
+        .chars()
+        .find(|c| FORBIDDEN.contains(c) || c.is_control())
+    {
         return Err(TitleError::InvalidChar(c));
     }
     if title.starts_with('.') {

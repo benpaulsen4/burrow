@@ -118,7 +118,9 @@ pub enum Widget {
 impl Widget {
     pub fn element(&self) -> usize {
         match self {
-            Widget::Task { element, .. } | Widget::Image { element, .. } | Widget::Table { element, .. } => *element,
+            Widget::Task { element, .. }
+            | Widget::Image { element, .. }
+            | Widget::Table { element, .. } => *element,
         }
     }
 }
@@ -139,7 +141,11 @@ pub enum PillKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Deco {
     /// Rounded box behind lines `first..=last`.
-    Block { kind: BlockKind, first: i32, last: i32 },
+    Block {
+        kind: BlockKind,
+        first: i32,
+        last: i32,
+    },
     /// Rounded pill behind a single-line range.
     Pill { kind: PillKind, range: Range },
     /// Bullet glyph drawn where a hidden `-`/`*`/`+` list marker sits.

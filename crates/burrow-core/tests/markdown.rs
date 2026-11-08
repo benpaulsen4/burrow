@@ -11,8 +11,16 @@ fn text_of(src: &str, r: Range) -> String {
         let mut out = String::new();
         for l in r.start.line..=r.end.line {
             let line = lines.get(l as usize).copied().unwrap_or("");
-            let a = if l == r.start.line { r.start.col as usize } else { 0 };
-            let b = if l == r.end.line { (r.end.col as usize).min(line.len()) } else { line.len() };
+            let a = if l == r.start.line {
+                r.start.col as usize
+            } else {
+                0
+            };
+            let b = if l == r.end.line {
+                (r.end.col as usize).min(line.len())
+            } else {
+                line.len()
+            };
             out.push_str(&line[a..b]);
             if l != r.end.line {
                 out.push('\n');
@@ -27,7 +35,10 @@ fn markers(src: &str, el: &Element) -> Vec<String> {
 }
 
 fn find(m: &Model, kind: ElementKind) -> &Element {
-    m.elements.iter().find(|e| e.kind == kind).unwrap_or_else(|| panic!("no {kind:?} in {:#?}", m.elements))
+    m.elements
+        .iter()
+        .find(|e| e.kind == kind)
+        .unwrap_or_else(|| panic!("no {kind:?} in {:#?}", m.elements))
 }
 
 #[test]
@@ -36,7 +47,10 @@ fn heading_marker_is_hashes_and_space() {
     let m = parse(s);
     let e = find(&m, ElementKind::Heading);
     assert_eq!(markers(s, e), ["## "]);
-    assert!(m.styles.contains(&(Style::Heading(2), Range::new(Pos::new(0, 0), Pos::new(0, 12)))));
+    assert!(m.styles.contains(&(
+        Style::Heading(2),
+        Range::new(Pos::new(0, 0), Pos::new(0, 12))
+    )));
 }
 
 #[test]
@@ -50,13 +64,24 @@ fn closed_heading_hides_trailing_hashes() {
 fn inline_styles_hide_their_delimiters() {
     let s = "Some **bold**, *italic*, ~~struck~~, ==highlighted== and `code`.";
     let m = parse(s);
-    let got: Vec<Vec<String>> = m.elements.iter().filter(|e| e.kind == ElementKind::Inline).map(|e| markers(s, e)).collect();
+    let got: Vec<Vec<String>> = m
+        .elements
+        .iter()
+        .filter(|e| e.kind == ElementKind::Inline)
+        .map(|e| markers(s, e))
+        .collect();
     assert!(got.contains(&vec!["**".to_string(), "**".to_string()]));
     assert!(got.contains(&vec!["*".to_string(), "*".to_string()]));
     assert!(got.contains(&vec!["~~".to_string(), "~~".to_string()]));
     assert!(got.contains(&vec!["==".to_string(), "==".to_string()]));
     assert!(got.contains(&vec!["`".to_string(), "`".to_string()]));
-    assert!(m.decos.iter().any(|d| matches!(d, Deco::Pill { kind: PillKind::Code, .. })));
+    assert!(m.decos.iter().any(|d| matches!(
+        d,
+        Deco::Pill {
+            kind: PillKind::Code,
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -66,7 +91,10 @@ fn wikilink_with_alias_hides_target() {
     let e = find(&m, ElementKind::WikiLink);
     assert_eq!(markers(s, e), ["[[Network notes|", "]]"]);
     let l = &m.links[0];
-    assert_eq!((l.kind, l.target.as_str(), l.alias.as_deref()), (LinkKind::Wiki, "Network notes", Some("the network notes")));
+    assert_eq!(
+        (l.kind, l.target.as_str(), l.alias.as_deref()),
+        (LinkKind::Wiki, "Network notes", Some("the network notes"))
+    );
 }
 
 #[test]
@@ -106,11 +134,22 @@ fn tags_are_found_but_not_in_code_links_or_numbers() {
 fn bullet_marker_hides_and_draws_a_bullet_with_depth() {
     let s = "- Router\n- Server\n  - Jellyfin";
     let m = parse(s);
-    let items: Vec<&Element> = m.elements.iter().filter(|e| e.kind == ElementKind::ListItem).collect();
+    let items: Vec<&Element> = m
+        .elements
+        .iter()
+        .filter(|e| e.kind == ElementKind::ListItem)
+        .collect();
     assert_eq!(items.len(), 3);
     assert_eq!(markers(s, items[0]), ["-"]);
     assert_eq!(markers(s, items[2]), ["-"]);
-    let depths: Vec<u8> = m.decos.iter().filter_map(|d| match d { Deco::Bullet { depth, .. } => Some(*depth), _ => None }).collect();
+    let depths: Vec<u8> = m
+        .decos
+        .iter()
+        .filter_map(|d| match d {
+            Deco::Bullet { depth, .. } => Some(*depth),
+            _ => None,
+        })
+        .collect();
     assert_eq!(depths, [0, 0, 1]);
 }
 
@@ -118,17 +157,33 @@ fn bullet_marker_hides_and_draws_a_bullet_with_depth() {
 fn ordered_list_marker_stays_visible() {
     let m = parse("1. Back up\n2. Update");
     assert!(m.elements.iter().all(|e| e.kind != ElementKind::ListItem));
-    assert_eq!(m.styles.iter().filter(|(s, _)| *s == Style::ListMarker).count(), 2);
+    assert_eq!(
+        m.styles
+            .iter()
+            .filter(|(s, _)| *s == Style::ListMarker)
+            .count(),
+        2
+    );
 }
 
 #[test]
 fn task_marker_symbol_and_state() {
     let s = "- [x] Set up Tailscale\n- [ ] Move Jellyfin";
     let m = parse(s);
-    let tasks: Vec<&Widget> = m.widgets.iter().filter(|w| matches!(w, Widget::Task { .. })).collect();
+    let tasks: Vec<&Widget> = m
+        .widgets
+        .iter()
+        .filter(|w| matches!(w, Widget::Task { .. }))
+        .collect();
     assert_eq!(tasks.len(), 2);
     match tasks[0] {
-        Widget::Task { element, symbol, checked, text_start, .. } => {
+        Widget::Task {
+            element,
+            symbol,
+            checked,
+            text_start,
+            ..
+        } => {
             assert!(*checked);
             assert_eq!(markers(s, &m.elements[*element]), ["- [x] "]);
             assert_eq!(*symbol, Pos::new(0, 3));
@@ -137,14 +192,22 @@ fn task_marker_symbol_and_state() {
         _ => unreachable!(),
     }
     assert!(matches!(tasks[1], Widget::Task { checked: false, .. }));
-    assert!(m.styles.iter().any(|(st, r)| *st == Style::TaskDone && r.start.line == 0));
+    assert!(
+        m.styles
+            .iter()
+            .any(|(st, r)| *st == Style::TaskDone && r.start.line == 0)
+    );
 }
 
 #[test]
 fn nested_task_marker_starts_at_the_bullet() {
     let s = "- Parent\n  - [ ] Child";
     let m = parse(s);
-    let w = m.widgets.iter().find(|w| matches!(w, Widget::Task { .. })).unwrap();
+    let w = m
+        .widgets
+        .iter()
+        .find(|w| matches!(w, Widget::Task { .. }))
+        .unwrap();
     assert_eq!(markers(s, &m.elements[w.element()]), ["- [ ] "]);
 }
 
@@ -153,7 +216,11 @@ fn plain_quote_is_a_quote_block() {
     let s = "> The best time\n> was yesterday.";
     let m = parse(s);
     assert_eq!(markers(s, find(&m, ElementKind::Quote)), ["> ", "> "]);
-    assert!(m.decos.contains(&Deco::Block { kind: BlockKind::Quote, first: 0, last: 1 }));
+    assert!(m.decos.contains(&Deco::Block {
+        kind: BlockKind::Quote,
+        first: 0,
+        last: 1
+    }));
 }
 
 #[test]
@@ -162,13 +229,28 @@ fn callout_kind_title_and_markers() {
     let m = parse(s);
     let e = find(&m, ElementKind::Callout);
     assert_eq!(markers(s, e), ["> [!tip] ", "> "]);
-    assert!(m.decos.contains(&Deco::Block { kind: BlockKind::Callout(CalloutKind::Tip), first: 0, last: 1 }));
-    assert!(m.styles.iter().any(|(st, r)| *st == Style::CalloutTitle(CalloutKind::Tip) && text_of(s, *r) == "Use a long passphrase"));
+    assert!(m.decos.contains(&Deco::Block {
+        kind: BlockKind::Callout(CalloutKind::Tip),
+        first: 0,
+        last: 1
+    }));
+    assert!(
+        m.styles
+            .iter()
+            .any(|(st, r)| *st == Style::CalloutTitle(CalloutKind::Tip)
+                && text_of(s, *r) == "Use a long passphrase")
+    );
 }
 
 #[test]
 fn callout_aliases_map_to_four_kinds() {
-    for (name, kind) in [("info", CalloutKind::Note), ("success", CalloutKind::Tip), ("caution", CalloutKind::Warning), ("error", CalloutKind::Danger), ("abstract", CalloutKind::Note)] {
+    for (name, kind) in [
+        ("info", CalloutKind::Note),
+        ("success", CalloutKind::Tip),
+        ("caution", CalloutKind::Warning),
+        ("error", CalloutKind::Danger),
+        ("abstract", CalloutKind::Note),
+    ] {
         assert_eq!(CalloutKind::from_type(name), kind, "{name}");
     }
 }
@@ -178,8 +260,17 @@ fn fenced_code_hides_whole_fence_lines_and_records_language() {
     let s = "```bash\nrestic snapshots\n```\nafter";
     let m = parse(s);
     let e = find(&m, ElementKind::CodeBlock);
-    assert_eq!(e.markers, vec![Range::new(Pos::new(0, 0), Pos::new(1, 0)), Range::new(Pos::new(2, 0), Pos::new(3, 0))]);
-    assert!(m.decos.contains(&Deco::CodeLang { line: 1, lang: "bash".into() }));
+    assert_eq!(
+        e.markers,
+        vec![
+            Range::new(Pos::new(0, 0), Pos::new(1, 0)),
+            Range::new(Pos::new(2, 0), Pos::new(3, 0))
+        ]
+    );
+    assert!(m.decos.contains(&Deco::CodeLang {
+        line: 1,
+        lang: "bash".into()
+    }));
     assert!(m.tags.is_empty());
 }
 
@@ -194,14 +285,32 @@ fn unclosed_fence_hides_only_the_opening_line() {
 fn table_rows_and_markers_keep_last_newline() {
     let s = "| Service | Port |\n|---|---|\n| Jellyfin | 8096 |\n\nafter";
     let m = parse(s);
-    let w = m.widgets.iter().find(|w| matches!(w, Widget::Table { .. })).unwrap();
+    let w = m
+        .widgets
+        .iter()
+        .find(|w| matches!(w, Widget::Table { .. }))
+        .unwrap();
     match w {
-        Widget::Table { rows, first_line, last_line, element } => {
-            assert_eq!(rows, &vec![vec!["Service".to_string(), "Port".to_string()], vec!["Jellyfin".to_string(), "8096".to_string()]]);
+        Widget::Table {
+            rows,
+            first_line,
+            last_line,
+            element,
+        } => {
+            assert_eq!(
+                rows,
+                &vec![
+                    vec!["Service".to_string(), "Port".to_string()],
+                    vec!["Jellyfin".to_string(), "8096".to_string()]
+                ]
+            );
             assert_eq!((*first_line, *last_line), (0, 2));
             let mk = &m.elements[*element].markers;
             assert_eq!(mk[0], Range::new(Pos::new(0, 0), Pos::new(1, 0)));
-            assert_eq!(*mk.last().unwrap(), Range::new(Pos::new(2, 0), Pos::new(2, 19)));
+            assert_eq!(
+                *mk.last().unwrap(),
+                Range::new(Pos::new(2, 0), Pos::new(2, 19))
+            );
         }
         _ => unreachable!(),
     }
@@ -211,7 +320,9 @@ fn table_rows_and_markers_keep_last_newline() {
 fn escaped_pipe_stays_in_cell() {
     let m = parse("| a \\| b | c |\n|---|---|\n| 1 | 2 |");
     match &m.widgets[0] {
-        Widget::Table { rows, .. } => assert_eq!(rows[0], vec!["a \\| b".to_string(), "c".to_string()]),
+        Widget::Table { rows, .. } => {
+            assert_eq!(rows[0], vec!["a \\| b".to_string(), "c".to_string()])
+        }
         _ => unreachable!(),
     }
 }
@@ -221,9 +332,17 @@ fn image_on_its_own_line_with_size_hint() {
     let s = "![Network diagram|380](attachments/network.png)";
     let m = parse(s);
     match &m.widgets[0] {
-        Widget::Image { source, size, line, .. } => {
+        Widget::Image {
+            source, size, line, ..
+        } => {
             assert_eq!(source, &ImageSource::Path("attachments/network.png".into()));
-            assert_eq!(*size, Some(SizeHint { width: 380, height: None }));
+            assert_eq!(
+                *size,
+                Some(SizeHint {
+                    width: 380,
+                    height: None
+                })
+            );
             assert_eq!(*line, 0);
         }
         w => panic!("{w:?}"),
@@ -236,7 +355,13 @@ fn image_embed_with_width_and_height() {
     match &m.widgets[0] {
         Widget::Image { source, size, .. } => {
             assert_eq!(source, &ImageSource::Embed("network.png".into()));
-            assert_eq!(*size, Some(SizeHint { width: 300, height: Some(200) }));
+            assert_eq!(
+                *size,
+                Some(SizeHint {
+                    width: 300,
+                    height: Some(200)
+                })
+            );
         }
         w => panic!("{w:?}"),
     }
@@ -268,10 +393,20 @@ fn front_matter_is_never_revealed_and_positions_after_it_hold() {
     let m = parse(s);
     let fm = find(&m, ElementKind::FrontMatter);
     assert!(fm.never_reveal);
-    assert_eq!(m.front_matter, Some(Range::new(Pos::new(0, 0), Pos::new(3, 0))));
-    let strong = m.elements.iter().find(|e| e.kind == ElementKind::Inline).unwrap();
+    assert_eq!(
+        m.front_matter,
+        Some(Range::new(Pos::new(0, 0), Pos::new(3, 0)))
+    );
+    let strong = m
+        .elements
+        .iter()
+        .find(|e| e.kind == ElementKind::Inline)
+        .unwrap();
     assert_eq!(text_of(s, strong.range), "**naïve**");
-    assert!(m.tags.is_empty(), "front matter is not scanned for inline tags");
+    assert!(
+        m.tags.is_empty(),
+        "front matter is not scanned for inline tags"
+    );
 }
 
 #[test]
@@ -329,7 +464,10 @@ fn list_item_reveals_only_around_its_marker() {
     let s = "- Router";
     let e = find(&parse(s), ElementKind::ListItem).clone();
     assert_eq!(e.range, Range::new(Pos::new(0, 0), Pos::new(0, 1)));
-    assert!(e.range.touches(Pos::new(0, 2)), "cursor at the start of the text reveals the marker");
+    assert!(
+        e.range.touches(Pos::new(0, 2)),
+        "cursor at the start of the text reveals the marker"
+    );
     assert!(!e.range.touches(Pos::new(0, 5)));
 }
 
@@ -358,7 +496,10 @@ fn indented_bullet_marker_is_the_dash() {
     let m = parse(s);
     let e = find(&m, ElementKind::ListItem);
     assert_eq!(markers(s, e), ["-"]);
-    assert!(m.decos.contains(&Deco::Bullet { at: Pos::new(0, 1), depth: 0 }));
+    assert!(m.decos.contains(&Deco::Bullet {
+        at: Pos::new(0, 1),
+        depth: 0
+    }));
 }
 
 #[test]
@@ -367,14 +508,22 @@ fn indented_bullet_with_multibyte_text() {
     let m = parse(s);
     let e = find(&m, ElementKind::ListItem);
     assert_eq!(markers(s, e), ["-"]);
-    assert!(m.decos.contains(&Deco::Bullet { at: Pos::new(0, 3), depth: 0 }));
+    assert!(m.decos.contains(&Deco::Bullet {
+        at: Pos::new(0, 3),
+        depth: 0
+    }));
 }
 
 #[test]
 fn indented_ordered_item_marks_the_number() {
     let s = " 1. x";
     let m = parse(s);
-    let r = m.styles.iter().find(|(st, _)| *st == Style::ListMarker).unwrap().1;
+    let r = m
+        .styles
+        .iter()
+        .find(|(st, _)| *st == Style::ListMarker)
+        .unwrap()
+        .1;
     assert_eq!(text_of(s, r), "1. ");
 }
 
@@ -382,10 +531,16 @@ fn indented_ordered_item_marks_the_number() {
 fn indented_task_marker_starts_at_the_bullet() {
     let s = "  - [x] done";
     let m = parse(s);
-    let w = m.widgets.iter().find(|w| matches!(w, Widget::Task { .. })).unwrap();
+    let w = m
+        .widgets
+        .iter()
+        .find(|w| matches!(w, Widget::Task { .. }))
+        .unwrap();
     assert_eq!(markers(s, &m.elements[w.element()]), ["- [x] "]);
     match w {
-        Widget::Task { symbol, text_start, .. } => {
+        Widget::Task {
+            symbol, text_start, ..
+        } => {
             assert_eq!(*symbol, Pos::new(0, 5));
             assert_eq!(*text_start, Pos::new(0, 8));
         }
@@ -398,7 +553,13 @@ fn dash_data_row_stays_in_the_table() {
     let m = parse("| a | b |\n|---|---|\n| - | - |");
     match &m.widgets[0] {
         Widget::Table { rows, .. } => {
-            assert_eq!(rows, &vec![vec!["a".to_string(), "b".to_string()], vec!["-".to_string(), "-".to_string()]]);
+            assert_eq!(
+                rows,
+                &vec![
+                    vec!["a".to_string(), "b".to_string()],
+                    vec!["-".to_string(), "-".to_string()]
+                ]
+            );
         }
         _ => unreachable!(),
     }
@@ -410,7 +571,12 @@ fn inline_images_are_styled_as_links_without_markers() {
         let m = parse(s);
         assert!(m.widgets.is_empty(), "{s}");
         assert!(m.elements.is_empty(), "{s}");
-        let r = m.styles.iter().find(|(st, _)| *st == Style::Link).unwrap_or_else(|| panic!("no link style for {s}")).1;
+        let r = m
+            .styles
+            .iter()
+            .find(|(st, _)| *st == Style::Link)
+            .unwrap_or_else(|| panic!("no link style for {s}"))
+            .1;
         assert_eq!(text_of(s, r), &s[5..s.len() - 5], "{s}");
     }
 }

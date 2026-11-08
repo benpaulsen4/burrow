@@ -2,27 +2,51 @@ use burrow_core::title::*;
 
 #[test]
 fn first_line_becomes_the_title() {
-    assert_eq!(derive_title("Groceries for Saturday\n- Oat milk"), "Groceries for Saturday");
+    assert_eq!(
+        derive_title("Groceries for Saturday\n- Oat milk"),
+        "Groceries for Saturday"
+    );
 }
 
 #[test]
 fn skips_blank_lines_and_front_matter() {
-    assert_eq!(derive_title("---\ntags: [x]\n---\n\n\nReal title\nbody"), "Real title");
+    assert_eq!(
+        derive_title("---\ntags: [x]\n---\n\n\nReal title\nbody"),
+        "Real title"
+    );
     assert_eq!(derive_title("\n\n  \nHello"), "Hello");
 }
 
 #[test]
 fn strips_markdown_syntax() {
-    assert_eq!(derive_title("## **Home** _server_ `setup`"), "Home server setup");
-    assert_eq!(derive_title("- [ ] Buy [oat milk](https://x.y)"), "Buy oat milk");
-    assert_eq!(derive_title("> [!tip] Use [[Passwords|a passphrase]]"), "Use a passphrase");
-    assert_eq!(derive_title("1. ![photo](a.png) of the rack"), "photo of the rack");
-    assert_eq!(derive_title("[[Network notes]] review"), "Network notes review");
+    assert_eq!(
+        derive_title("## **Home** _server_ `setup`"),
+        "Home server setup"
+    );
+    assert_eq!(
+        derive_title("- [ ] Buy [oat milk](https://x.y)"),
+        "Buy oat milk"
+    );
+    assert_eq!(
+        derive_title("> [!tip] Use [[Passwords|a passphrase]]"),
+        "Use a passphrase"
+    );
+    assert_eq!(
+        derive_title("1. ![photo](a.png) of the rack"),
+        "photo of the rack"
+    );
+    assert_eq!(
+        derive_title("[[Network notes]] review"),
+        "Network notes review"
+    );
 }
 
 #[test]
 fn replaces_forbidden_characters_and_collapses_space() {
-    assert_eq!(derive_title("Q3: plan / budget?  \"draft\""), "Q3 plan budget draft");
+    assert_eq!(
+        derive_title("Q3: plan / budget?  \"draft\""),
+        "Q3 plan budget draft"
+    );
 }
 
 #[test]
@@ -48,7 +72,10 @@ fn empty_body_is_untitled() {
 #[test]
 fn unique_name_appends_numbers() {
     let taken = ["Untitled", "Untitled 2"];
-    assert_eq!(unique_name("Untitled", |n| taken.contains(&n)), "Untitled 3");
+    assert_eq!(
+        unique_name("Untitled", |n| taken.contains(&n)),
+        "Untitled 3"
+    );
     assert_eq!(unique_name("Fresh", |n| taken.contains(&n)), "Fresh");
 }
 
@@ -63,9 +90,15 @@ fn validate_rejects_bad_titles() {
 #[test]
 fn wikilink_characters_are_not_allowed_in_titles() {
     for c in ['#', '^', '[', ']', '|'] {
-        assert_eq!(validate_title(&format!("a{c}b")), Err(TitleError::InvalidChar(c)));
+        assert_eq!(
+            validate_title(&format!("a{c}b")),
+            Err(TitleError::InvalidChar(c))
+        );
     }
-    assert_eq!(validate_title("Trailing."), Err(TitleError::TrailingDotOrSpace));
+    assert_eq!(
+        validate_title("Trailing."),
+        Err(TitleError::TrailingDotOrSpace)
+    );
     assert_eq!(derive_title("Issue #12 [draft]."), "Issue 12 draft");
 }
 
@@ -149,7 +182,10 @@ fn validate_checks_byte_length_and_trailing_space() {
     let too_long = "é".repeat(126); // 252 bytes
     assert_eq!(validate_title(&too_long), Err(TitleError::TooLong));
     assert_eq!(validate_title(&"é".repeat(125)), Ok(())); // 250 bytes
-    assert_eq!(validate_title("Title "), Err(TitleError::TrailingDotOrSpace));
+    assert_eq!(
+        validate_title("Title "),
+        Err(TitleError::TrailingDotOrSpace)
+    );
 }
 
 #[test]

@@ -15,7 +15,8 @@ static QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ \t]*>[ \t]?"
 static TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\s(])(#[\p{L}\p{N}_][\p{L}\p{N}_/-]*)").unwrap());
 static SIZE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\|(\d+)(?:x(\d+))?$").unwrap());
-static CLOSING_HASHES_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+#+[ \t]*$").unwrap());
+static CLOSING_HASHES_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[ \t]+#+[ \t]*$").unwrap());
 
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"];
 
@@ -52,7 +53,12 @@ pub fn parse(text: &str) -> Model {
 /// The line index of the closing fence, when line 0 opens front matter. This
 /// is the one rule for front matter; the title module uses it too.
 pub(crate) fn front_matter_close(src: &Src) -> Option<i32> {
-    if src.line(0).strip_prefix(super::pos::BOM).unwrap_or(src.line(0)) != "---" {
+    if src
+        .line(0)
+        .strip_prefix(super::pos::BOM)
+        .unwrap_or(src.line(0))
+        != "---"
+    {
         return None;
     }
     // Like comrak, an immediately adjacent `---` is a thematic break, not an
@@ -66,18 +72,34 @@ fn front_matter(src: &Src, m: &mut Model, no_tags: &mut Vec<Range>) {
     };
     let r = Range::new(Pos::new(0, 0), src.whole_line(close).end);
     m.styles.push((Style::FrontMatter, r));
-    m.elements.push(Element { kind: ElementKind::FrontMatter, range: r, markers: vec![r], never_reveal: true });
+    m.elements.push(Element {
+        kind: ElementKind::FrontMatter,
+        range: r,
+        markers: vec![r],
+        never_reveal: true,
+    });
     m.front_matter = Some(r);
     no_tags.push(r);
 }
 
 /// Add an element, unless its range or a marker doesn't fit the text (comrak
 /// and GTK can disagree about lines; such elements stay plain text).
-fn element(src: &Src, m: &mut Model, kind: ElementKind, range: Range, markers: Vec<Range>) -> Option<usize> {
+fn element(
+    src: &Src,
+    m: &mut Model,
+    kind: ElementKind,
+    range: Range,
+    markers: Vec<Range>,
+) -> Option<usize> {
     if !src.valid(range) || !markers.iter().all(|r| src.valid(*r)) {
         return None;
     }
-    m.elements.push(Element { kind, range, markers, never_reveal: false });
+    m.elements.push(Element {
+        kind,
+        range,
+        markers,
+        never_reveal: false,
+    });
     Some(m.elements.len() - 1)
 }
 
@@ -129,13 +151,22 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             let line = src.line(l);
             let lead = line.len() - line.trim_start().len();
             let hashes = line[lead..].bytes().take_while(|&b| b == b'#').count();
-            let spaces = line[lead + hashes..].bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+            let spaces = line[lead + hashes..]
+                .bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count();
             let whole = src.text_range(l);
-            let mut markers = vec![Range::new(Pos::new(l, 0), Pos::new(l, (lead + hashes + spaces) as i32))];
+            let mut markers = vec![Range::new(
+                Pos::new(l, 0),
+                Pos::new(l, (lead + hashes + spaces) as i32),
+            )];
             if let Some(c) = CLOSING_HASHES_RE.find(line)
                 && c.start() > lead + hashes
             {
-                markers.push(Range::new(Pos::new(l, c.start() as i32), Pos::new(l, line.len() as i32)));
+                markers.push(Range::new(
+                    Pos::new(l, c.start() as i32),
+                    Pos::new(l, line.len() as i32),
+                ));
             }
             m.styles.push((Style::Heading(h.level), whole));
             let _ = element(src, m, ElementKind::Heading, whole, markers);
@@ -158,23 +189,51 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
         }
         NodeValue::Code(c) => {
             m.styles.push((Style::InlineCode, r));
-            m.decos.push(Deco::Pill { kind: PillKind::Code, range: r });
-            let _ = element(src, m, ElementKind::Inline, r, delimited(r, c.num_backticks as i32));
+            m.decos.push(Deco::Pill {
+                kind: PillKind::Code,
+                range: r,
+            });
+            let _ = element(
+                src,
+                m,
+                ElementKind::Inline,
+                r,
+                delimited(r, c.num_backticks as i32),
+            );
             no_tags.push(r);
         }
         NodeValue::Link(link) => {
-            let first = src.line(r.start.line).as_bytes().get(r.start.col as usize).copied();
+            let first = src
+                .line(r.start.line)
+                .as_bytes()
+                .get(r.start.col as usize)
+                .copied();
             m.styles.push((Style::Link, r));
             if first == Some(b'[') {
                 let text_end = node
                     .last_child()
                     .map(|c| src.end(c.data.borrow().sourcepos.end))
                     .unwrap_or(Pos::new(r.start.line, r.start.col + 1));
-                let markers = vec![Range::new(r.start, Pos::new(r.start.line, r.start.col + 1)), Range::new(text_end, r.end)];
+                let markers = vec![
+                    Range::new(r.start, Pos::new(r.start.line, r.start.col + 1)),
+                    Range::new(text_end, r.end),
+                ];
                 let _ = element(src, m, ElementKind::Link, r, markers);
-                m.links.push(LinkRef { kind: LinkKind::Markdown, range: r, target: link.url.clone(), heading: None, alias: None });
+                m.links.push(LinkRef {
+                    kind: LinkKind::Markdown,
+                    range: r,
+                    target: link.url.clone(),
+                    heading: None,
+                    alias: None,
+                });
             } else {
-                m.links.push(LinkRef { kind: LinkKind::Auto, range: r, target: link.url.clone(), heading: None, alias: None });
+                m.links.push(LinkRef {
+                    kind: LinkKind::Auto,
+                    range: r,
+                    target: link.url.clone(),
+                    heading: None,
+                    alias: None,
+                });
             }
             no_tags.push(r);
         }
@@ -182,14 +241,19 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             let raw = src.slice(r);
             // Obsidian wikilinks never span lines; comrak's positions for
             // those are unreliable, so leave them as plain text.
-            if r.start.line != r.end.line || !(raw.starts_with("[[") || raw.starts_with("![[")) || !raw.ends_with("]]") {
+            if r.start.line != r.end.line
+                || !(raw.starts_with("[[") || raw.starts_with("![["))
+                || !raw.ends_with("]]")
+            {
                 return;
             }
             no_tags.push(r);
             let (target_part, alias) = match w.url.split_once('|') {
                 Some((t, a)) => (t.to_string(), Some(a.to_string())),
                 None => {
-                    let alias = raw.split_once('|').map(|(_, a)| a.trim_end_matches("]]").to_string());
+                    let alias = raw
+                        .split_once('|')
+                        .map(|(_, a)| a.trim_end_matches("]]").to_string());
                     (w.url.clone(), alias)
                 }
             };
@@ -207,7 +271,12 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                     if alone_in_paragraph(node)
                         && let Some(el) = element(src, m, ElementKind::Image, r, vec![r])
                     {
-                        m.widgets.push(Widget::Image { element: el, line: r.start.line, source: ImageSource::Embed(target), size });
+                        m.widgets.push(Widget::Image {
+                            element: el,
+                            line: r.start.line,
+                            source: ImageSource::Embed(target),
+                            size,
+                        });
                     } else if !alone_in_paragraph(node) {
                         // ED-07: inline images show their source, styled as a link.
                         m.styles.push((Style::Link, r));
@@ -226,14 +295,26 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 Range::new(Pos::new(r.end.line, r.end.col - 2), r.end),
             ];
             let _ = element(src, m, ElementKind::WikiLink, r, markers);
-            m.links.push(LinkRef { kind: LinkKind::Wiki, range: r, target, heading, alias });
+            m.links.push(LinkRef {
+                kind: LinkKind::Wiki,
+                range: r,
+                target,
+                heading,
+                alias,
+            });
         }
         NodeValue::Image(link) => {
             no_tags.push(r);
             if alone_in_paragraph(node) {
                 let raw = src.slice(r);
-                let alt = raw.strip_prefix("![").and_then(|s| s.split_once("](")).map(|(a, _)| a).unwrap_or("");
-                let Some(el) = element(src, m, ElementKind::Image, r, vec![r]) else { return };
+                let alt = raw
+                    .strip_prefix("![")
+                    .and_then(|s| s.split_once("]("))
+                    .map(|(a, _)| a)
+                    .unwrap_or("");
+                let Some(el) = element(src, m, ElementKind::Image, r, vec![r]) else {
+                    return;
+                };
                 m.widgets.push(Widget::Image {
                     element: el,
                     line: r.start.line,
@@ -258,7 +339,10 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                     callout = Some(kind);
                     let end = c.get(0).unwrap().end() as i32;
                     markers.push(Range::new(Pos::new(l, 0), Pos::new(l, end)));
-                    m.styles.push((Style::CalloutTitle(kind), Range::new(Pos::new(l, end), Pos::new(l, src.len(l)))));
+                    m.styles.push((
+                        Style::CalloutTitle(kind),
+                        Range::new(Pos::new(l, end), Pos::new(l, src.len(l))),
+                    ));
                     continue;
                 }
                 if let Some(q) = QUOTE_RE.find(line) {
@@ -267,13 +351,21 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             }
             let whole = Range::new(Pos::new(first, 0), Pos::new(last, src.len(last)));
             let (style, block, kind) = match callout {
-                Some(k) => (Style::Callout(k), BlockKind::Callout(k), ElementKind::Callout),
+                Some(k) => (
+                    Style::Callout(k),
+                    BlockKind::Callout(k),
+                    ElementKind::Callout,
+                ),
                 None => (Style::Quote, BlockKind::Quote, ElementKind::Quote),
             };
             m.styles.push((style, whole));
             m.styles.push((Style::BlockFirst, src.text_range(first)));
             m.styles.push((Style::BlockLast, src.text_range(last)));
-            m.decos.push(Deco::Block { kind: block, first, last });
+            m.decos.push(Deco::Block {
+                kind: block,
+                first,
+                last,
+            });
             let _ = element(src, m, kind, whole, markers);
         }
         NodeValue::CodeBlock(cb) => {
@@ -282,7 +374,11 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             no_tags.push(whole);
             if !cb.fenced {
                 m.styles.push((Style::CodeBlock, whole));
-                m.decos.push(Deco::Block { kind: BlockKind::Code, first, last });
+                m.decos.push(Deco::Block {
+                    kind: BlockKind::Code,
+                    first,
+                    last,
+                });
                 return;
             }
             let fence = src.line(last).trim_start();
@@ -294,14 +390,29 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             let inner_first = first + 1;
             let inner_last = if closed { last - 1 } else { last };
             if inner_last >= inner_first {
-                m.styles.push((Style::CodeBlock, Range::new(Pos::new(inner_first, 0), Pos::new(inner_last, src.len(inner_last)))));
-                m.styles.push((Style::BlockFirst, src.text_range(inner_first)));
-                m.styles.push((Style::BlockLast, src.text_range(inner_last)));
+                m.styles.push((
+                    Style::CodeBlock,
+                    Range::new(
+                        Pos::new(inner_first, 0),
+                        Pos::new(inner_last, src.len(inner_last)),
+                    ),
+                ));
+                m.styles
+                    .push((Style::BlockFirst, src.text_range(inner_first)));
+                m.styles
+                    .push((Style::BlockLast, src.text_range(inner_last)));
             }
-            m.decos.push(Deco::Block { kind: BlockKind::Code, first, last });
+            m.decos.push(Deco::Block {
+                kind: BlockKind::Code,
+                first,
+                last,
+            });
             let lang = cb.info.split_whitespace().next().unwrap_or("");
             if !lang.is_empty() {
-                m.decos.push(Deco::CodeLang { line: inner_first.min(last), lang: lang.to_string() });
+                m.decos.push(Deco::CodeLang {
+                    line: inner_first.min(last),
+                    lang: lang.to_string(),
+                });
             }
             let _ = element(src, m, ElementKind::CodeBlock, whole, markers);
         }
@@ -316,7 +427,10 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 ListType::Bullet => {
                     let bullet = Range::new(marker.start, Pos::new(l, marker.start.col + 1));
                     m.styles.push((Style::ListMarker, bullet));
-                    m.decos.push(Deco::Bullet { at: marker.start, depth: list_depth(node) });
+                    m.decos.push(Deco::Bullet {
+                        at: marker.start,
+                        depth: list_depth(node),
+                    });
                     let _ = element(src, m, ElementKind::ListItem, bullet, vec![bullet]);
                 }
                 ListType::Ordered => {
@@ -329,12 +443,20 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             let line = src.line(l);
             let from = r.start.col as usize;
             if let Some(c) = TASK_RE.captures(&line[from.min(line.len())..]) {
-                let marker = Range::new(Pos::new(l, from as i32), Pos::new(l, from as i32 + c.get(0).unwrap().end() as i32));
+                let marker = Range::new(
+                    Pos::new(l, from as i32),
+                    Pos::new(l, from as i32 + c.get(0).unwrap().end() as i32),
+                );
                 let sym = c.get(1).unwrap();
                 let checked = sym.as_str() != " ";
-                let Some(el) = element(src, m, ElementKind::Task, marker, vec![marker]) else { return };
+                let Some(el) = element(src, m, ElementKind::Task, marker, vec![marker]) else {
+                    return;
+                };
                 if checked {
-                    m.styles.push((Style::TaskDone, Range::new(marker.end, Pos::new(l, src.len(l)))));
+                    m.styles.push((
+                        Style::TaskDone,
+                        Range::new(marker.end, Pos::new(l, src.len(l))),
+                    ));
                 }
                 m.widgets.push(Widget::Task {
                     element: el,
@@ -348,7 +470,13 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
         NodeValue::ThematicBreak => {
             let l = r.start.line;
             m.decos.push(Deco::Rule { line: l });
-            let _ = element(src, m, ElementKind::Rule, src.text_range(l), vec![src.text_range(l)]);
+            let _ = element(
+                src,
+                m,
+                ElementKind::Rule,
+                src.text_range(l),
+                vec![src.text_range(l)],
+            );
         }
         NodeValue::Table(_) => {
             let (first, last) = (r.start.line, r.end.line);
@@ -362,8 +490,15 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             // grid's space (spec §6.1 G7).
             let mut markers: Vec<Range> = (first..last).map(|l| src.whole_line(l)).collect();
             markers.push(src.text_range(last));
-            let Some(el) = element(src, m, ElementKind::Table, whole, markers) else { return };
-            m.widgets.push(Widget::Table { element: el, first_line: first, last_line: last, rows });
+            let Some(el) = element(src, m, ElementKind::Table, whole, markers) else {
+                return;
+            };
+            m.widgets.push(Widget::Table {
+                element: el,
+                first_line: first,
+                last_line: last,
+                rows,
+            });
             no_tags.push(whole);
         }
         _ => {}
@@ -373,8 +508,14 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
 /// Width of a list marker plus the spaces after it, starting at `col`.
 fn marker_width(src: &Src, line: i32, col: i32) -> i32 {
     let rest = &src.line(line)[(col as usize).min(src.len(line) as usize)..];
-    let marker = rest.bytes().take_while(|b| !b.is_ascii_whitespace()).count();
-    let spaces = rest[marker..].bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+    let marker = rest
+        .bytes()
+        .take_while(|b| !b.is_ascii_whitespace())
+        .count();
+    let spaces = rest[marker..]
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
     (marker + spaces) as i32
 }
 
@@ -382,7 +523,10 @@ fn marker_width(src: &Src, line: i32, col: i32) -> i32 {
 fn split_row(line: &str) -> Vec<String> {
     let t = line.trim();
     let t = t.strip_prefix('|').unwrap_or(t);
-    let t = t.strip_suffix('|').filter(|s| !s.ends_with('\\')).unwrap_or(t);
+    let t = t
+        .strip_suffix('|')
+        .filter(|s| !s.ends_with('\\'))
+        .unwrap_or(t);
     let mut cells = Vec::new();
     let mut cur = String::new();
     let mut escaped = false;
@@ -415,13 +559,22 @@ fn tags(src: &Src, m: &mut Model, no_tags: &[Range]) {
             if name.chars().all(|ch| ch.is_ascii_digit()) {
                 continue; // Obsidian: purely numeric tags aren't tags
             }
-            let r = Range::new(Pos::new(l as i32, g.start() as i32), Pos::new(l as i32, g.end() as i32));
+            let r = Range::new(
+                Pos::new(l as i32, g.start() as i32),
+                Pos::new(l as i32, g.end() as i32),
+            );
             if no_tags.iter().any(|n| r.start < n.end && n.start < r.end) {
                 continue;
             }
             m.styles.push((Style::Tag, r));
-            m.decos.push(Deco::Pill { kind: PillKind::Tag, range: r });
-            m.tags.push(TagRef { range: r, name: name.to_string() });
+            m.decos.push(Deco::Pill {
+                kind: PillKind::Tag,
+                range: r,
+            });
+            m.tags.push(TagRef {
+                range: r,
+                name: name.to_string(),
+            });
         }
     }
 }

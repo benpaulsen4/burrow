@@ -100,7 +100,13 @@ impl<'a> Src<'a> {
         let bom = if text.starts_with(BOM) { BOM.len() } else { 0 };
         let (starts, ends) = line_table(text, true);
         let (cm_starts, _) = line_table(&text[bom..], false);
-        Self { text, starts, ends, cm_starts, bom }
+        Self {
+            text,
+            starts,
+            ends,
+            cm_starts,
+            bom,
+        }
     }
 
     /// What comrak should parse: the text without a leading BOM.
@@ -129,7 +135,9 @@ impl<'a> Src<'a> {
 
     fn pos_of(&self, abs: usize) -> Pos {
         let l = self.starts.partition_point(|&s| s <= abs).saturating_sub(1);
-        let col = abs.saturating_sub(self.starts[l]).min(self.ends[l] - self.starts[l]);
+        let col = abs
+            .saturating_sub(self.starts[l])
+            .min(self.ends[l] - self.starts[l]);
         Pos::new(l as i32, col as i32)
     }
 

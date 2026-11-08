@@ -3,9 +3,9 @@
 //! Milestone 1 only proves the GTK stack builds; the real window arrives in
 //! milestone 2 (editor) and 3 (vault and sidebar).
 
+use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
-use relm4::adw;
 
 pub const APP_ID: &str = "tech.benpaulsen.Burrow";
 
