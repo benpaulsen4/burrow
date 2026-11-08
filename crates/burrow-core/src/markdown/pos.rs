@@ -55,8 +55,6 @@ impl Range {
     }
 }
 
-// Used by the parser from Task 3; remove this allow then.
-#[allow(dead_code)]
 pub(crate) const BOM: &str = "\u{feff}";
 const PARAGRAPH_SEPARATOR: &str = "\u{2029}";
 
@@ -88,8 +86,6 @@ fn line_table(text: &str, paragraph_separator_breaks: bool) -> (Vec<usize>, Vec<
 }
 
 /// The note's text, with conversions from comrak's positions to GTK's.
-// Used by the parser from Task 3; remove this allow then.
-#[allow(dead_code)]
 pub(crate) struct Src<'a> {
     text: &'a str,
     starts: Vec<usize>,
@@ -99,8 +95,6 @@ pub(crate) struct Src<'a> {
     bom: usize,
 }
 
-// Used by the parser from Task 3; remove this allow then.
-#[allow(dead_code)]
 impl<'a> Src<'a> {
     pub fn new(text: &'a str) -> Self {
         let bom = if text.starts_with(BOM) { BOM.len() } else { 0 };

@@ -1,0 +1,334 @@
+//! Marker and widget positions for every element on mockup board R1.
+
+use burrow_core::markdown::*;
+
+fn text_of(src: &str, r: Range) -> String {
+    let lines: Vec<&str> = src.split('\n').collect();
+    if r.start.line == r.end.line {
+        lines[r.start.line as usize][r.start.col as usize..r.end.col as usize].to_string()
+    } else {
+        // Multi-line: join the covered text with \n.
+        let mut out = String::new();
+        for l in r.start.line..=r.end.line {
+            let line = lines.get(l as usize).copied().unwrap_or("");
+            let a = if l == r.start.line { r.start.col as usize } else { 0 };
+            let b = if l == r.end.line { (r.end.col as usize).min(line.len()) } else { line.len() };
+            out.push_str(&line[a..b]);
+            if l != r.end.line {
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+fn markers(src: &str, el: &Element) -> Vec<String> {
+    el.markers.iter().map(|m| text_of(src, *m)).collect()
+}
+
+fn find(m: &Model, kind: ElementKind) -> &Element {
+    m.elements.iter().find(|e| e.kind == kind).unwrap_or_else(|| panic!("no {kind:?} in {:#?}", m.elements))
+}
+
+#[test]
+fn heading_marker_is_hashes_and_space() {
+    let s = "## Heading 2";
+    let m = parse(s);
+    let e = find(&m, ElementKind::Heading);
+    assert_eq!(markers(s, e), ["## "]);
+    assert!(m.styles.contains(&(Style::Heading(2), Range::new(Pos::new(0, 0), Pos::new(0, 12)))));
+}
+
+#[test]
+fn closed_heading_hides_trailing_hashes() {
+    let s = "# Title ##";
+    let e = find(&parse(s), ElementKind::Heading).clone();
+    assert_eq!(markers(s, &e), ["# ", " ##"]);
+}
+
+#[test]
+fn inline_styles_hide_their_delimiters() {
+    let s = "Some **bold**, *italic*, ~~struck~~, ==highlighted== and `code`.";
+    let m = parse(s);
+    let got: Vec<Vec<String>> = m.elements.iter().filter(|e| e.kind == ElementKind::Inline).map(|e| markers(s, e)).collect();
+    assert!(got.contains(&vec!["**".to_string(), "**".to_string()]));
+    assert!(got.contains(&vec!["*".to_string(), "*".to_string()]));
+    assert!(got.contains(&vec!["~~".to_string(), "~~".to_string()]));
+    assert!(got.contains(&vec!["==".to_string(), "==".to_string()]));
+    assert!(got.contains(&vec!["`".to_string(), "`".to_string()]));
+    assert!(m.decos.iter().any(|d| matches!(d, Deco::Pill { kind: PillKind::Code, .. })));
+}
+
+#[test]
+fn wikilink_with_alias_hides_target() {
+    let s = "See [[Network notes|the network notes]] ok";
+    let m = parse(s);
+    let e = find(&m, ElementKind::WikiLink);
+    assert_eq!(markers(s, e), ["[[Network notes|", "]]"]);
+    let l = &m.links[0];
+    assert_eq!((l.kind, l.target.as_str(), l.alias.as_deref()), (LinkKind::Wiki, "Network notes", Some("the network notes")));
+}
+
+#[test]
+fn wikilink_heading_is_split_off() {
+    let m = parse("[[NAS#Disks]]");
+    assert_eq!(m.links[0].target, "NAS");
+    assert_eq!(m.links[0].heading.as_deref(), Some("Disks"));
+}
+
+#[test]
+fn markdown_link_markers_wrap_the_text() {
+    let s = "the [Podman docs](https://docs.podman.io) here";
+    let m = parse(s);
+    let e = find(&m, ElementKind::Link);
+    assert_eq!(markers(s, e), ["[", "](https://docs.podman.io)"]);
+    assert_eq!(m.links[0].kind, LinkKind::Markdown);
+    assert_eq!(m.links[0].target, "https://docs.podman.io");
+}
+
+#[test]
+fn bare_url_is_an_autolink_without_markers() {
+    let m = parse("go to https://example.com now");
+    assert_eq!(m.links[0].kind, LinkKind::Auto);
+    assert!(m.elements.iter().all(|e| e.kind != ElementKind::Link));
+}
+
+#[test]
+fn tags_are_found_but_not_in_code_links_or_numbers() {
+    let s = "#homelab and #todo/later, not `#code`, [[a#b]], #123 or x#y";
+    let m = parse(s);
+    let names: Vec<&str> = m.tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["homelab", "todo/later"]);
+    assert_eq!(text_of(s, m.tags[0].range), "#homelab");
+}
+
+#[test]
+fn bullet_marker_hides_and_draws_a_bullet_with_depth() {
+    let s = "- Router\n- Server\n  - Jellyfin";
+    let m = parse(s);
+    let items: Vec<&Element> = m.elements.iter().filter(|e| e.kind == ElementKind::ListItem).collect();
+    assert_eq!(items.len(), 3);
+    assert_eq!(markers(s, items[0]), ["-"]);
+    assert_eq!(markers(s, items[2]), ["-"]);
+    let depths: Vec<u8> = m.decos.iter().filter_map(|d| match d { Deco::Bullet { depth, .. } => Some(*depth), _ => None }).collect();
+    assert_eq!(depths, [0, 0, 1]);
+}
+
+#[test]
+fn ordered_list_marker_stays_visible() {
+    let m = parse("1. Back up\n2. Update");
+    assert!(m.elements.iter().all(|e| e.kind != ElementKind::ListItem));
+    assert_eq!(m.styles.iter().filter(|(s, _)| *s == Style::ListMarker).count(), 2);
+}
+
+#[test]
+fn task_marker_symbol_and_state() {
+    let s = "- [x] Set up Tailscale\n- [ ] Move Jellyfin";
+    let m = parse(s);
+    let tasks: Vec<&Widget> = m.widgets.iter().filter(|w| matches!(w, Widget::Task { .. })).collect();
+    assert_eq!(tasks.len(), 2);
+    match tasks[0] {
+        Widget::Task { element, symbol, checked, text_start, .. } => {
+            assert!(*checked);
+            assert_eq!(markers(s, &m.elements[*element]), ["- [x] "]);
+            assert_eq!(*symbol, Pos::new(0, 3));
+            assert_eq!(*text_start, Pos::new(0, 6));
+        }
+        _ => unreachable!(),
+    }
+    assert!(matches!(tasks[1], Widget::Task { checked: false, .. }));
+    assert!(m.styles.iter().any(|(st, r)| *st == Style::TaskDone && r.start.line == 0));
+}
+
+#[test]
+fn nested_task_marker_starts_at_the_bullet() {
+    let s = "- Parent\n  - [ ] Child";
+    let m = parse(s);
+    let w = m.widgets.iter().find(|w| matches!(w, Widget::Task { .. })).unwrap();
+    assert_eq!(markers(s, &m.elements[w.element()]), ["- [ ] "]);
+}
+
+#[test]
+fn plain_quote_is_a_quote_block() {
+    let s = "> The best time\n> was yesterday.";
+    let m = parse(s);
+    assert_eq!(markers(s, find(&m, ElementKind::Quote)), ["> ", "> "]);
+    assert!(m.decos.contains(&Deco::Block { kind: BlockKind::Quote, first: 0, last: 1 }));
+}
+
+#[test]
+fn callout_kind_title_and_markers() {
+    let s = "> [!tip] Use a long passphrase\n> Store it safely.";
+    let m = parse(s);
+    let e = find(&m, ElementKind::Callout);
+    assert_eq!(markers(s, e), ["> [!tip] ", "> "]);
+    assert!(m.decos.contains(&Deco::Block { kind: BlockKind::Callout(CalloutKind::Tip), first: 0, last: 1 }));
+    assert!(m.styles.iter().any(|(st, r)| *st == Style::CalloutTitle(CalloutKind::Tip) && text_of(s, *r) == "Use a long passphrase"));
+}
+
+#[test]
+fn callout_aliases_map_to_four_kinds() {
+    for (name, kind) in [("info", CalloutKind::Note), ("success", CalloutKind::Tip), ("caution", CalloutKind::Warning), ("error", CalloutKind::Danger), ("abstract", CalloutKind::Note)] {
+        assert_eq!(CalloutKind::from_type(name), kind, "{name}");
+    }
+}
+
+#[test]
+fn fenced_code_hides_whole_fence_lines_and_records_language() {
+    let s = "```bash\nrestic snapshots\n```\nafter";
+    let m = parse(s);
+    let e = find(&m, ElementKind::CodeBlock);
+    assert_eq!(e.markers, vec![Range::new(Pos::new(0, 0), Pos::new(1, 0)), Range::new(Pos::new(2, 0), Pos::new(3, 0))]);
+    assert!(m.decos.contains(&Deco::CodeLang { line: 1, lang: "bash".into() }));
+    assert!(m.tags.is_empty());
+}
+
+#[test]
+fn unclosed_fence_hides_only_the_opening_line() {
+    let s = "```\ncode";
+    let m = parse(s);
+    assert_eq!(find(&m, ElementKind::CodeBlock).markers.len(), 1);
+}
+
+#[test]
+fn table_rows_and_markers_keep_last_newline() {
+    let s = "| Service | Port |\n|---|---|\n| Jellyfin | 8096 |\n\nafter";
+    let m = parse(s);
+    let w = m.widgets.iter().find(|w| matches!(w, Widget::Table { .. })).unwrap();
+    match w {
+        Widget::Table { rows, first_line, last_line, element } => {
+            assert_eq!(rows, &vec![vec!["Service".to_string(), "Port".to_string()], vec!["Jellyfin".to_string(), "8096".to_string()]]);
+            assert_eq!((*first_line, *last_line), (0, 2));
+            let mk = &m.elements[*element].markers;
+            assert_eq!(mk[0], Range::new(Pos::new(0, 0), Pos::new(1, 0)));
+            assert_eq!(*mk.last().unwrap(), Range::new(Pos::new(2, 0), Pos::new(2, 19)));
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn escaped_pipe_stays_in_cell() {
+    let m = parse("| a \\| b | c |\n|---|---|\n| 1 | 2 |");
+    match &m.widgets[0] {
+        Widget::Table { rows, .. } => assert_eq!(rows[0], vec!["a \\| b".to_string(), "c".to_string()]),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn image_on_its_own_line_with_size_hint() {
+    let s = "![Network diagram|380](attachments/network.png)";
+    let m = parse(s);
+    match &m.widgets[0] {
+        Widget::Image { source, size, line, .. } => {
+            assert_eq!(source, &ImageSource::Path("attachments/network.png".into()));
+            assert_eq!(*size, Some(SizeHint { width: 380, height: None }));
+            assert_eq!(*line, 0);
+        }
+        w => panic!("{w:?}"),
+    }
+}
+
+#[test]
+fn image_embed_with_width_and_height() {
+    let m = parse("![[network.png|300x200]]");
+    match &m.widgets[0] {
+        Widget::Image { source, size, .. } => {
+            assert_eq!(source, &ImageSource::Embed("network.png".into()));
+            assert_eq!(*size, Some(SizeHint { width: 300, height: Some(200) }));
+        }
+        w => panic!("{w:?}"),
+    }
+}
+
+#[test]
+fn note_embed_is_left_as_plain_text() {
+    let m = parse("![[Some note]]");
+    assert!(m.widgets.is_empty());
+    assert!(m.elements.is_empty());
+}
+
+#[test]
+fn inline_image_is_not_a_widget() {
+    assert!(parse("text ![x](a.png) text").widgets.is_empty());
+}
+
+#[test]
+fn horizontal_rule() {
+    let s = "above\n\n---\n\nbelow";
+    let m = parse(s);
+    assert_eq!(markers(s, find(&m, ElementKind::Rule)), ["---"]);
+    assert!(m.decos.contains(&Deco::Rule { line: 2 }));
+}
+
+#[test]
+fn front_matter_is_never_revealed_and_positions_after_it_hold() {
+    let s = "---\ntags: [a]\n---\n# Café **naïve** x";
+    let m = parse(s);
+    let fm = find(&m, ElementKind::FrontMatter);
+    assert!(fm.never_reveal);
+    assert_eq!(m.front_matter, Some(Range::new(Pos::new(0, 0), Pos::new(3, 0))));
+    let strong = m.elements.iter().find(|e| e.kind == ElementKind::Inline).unwrap();
+    assert_eq!(text_of(s, strong.range), "**naïve**");
+    assert!(m.tags.is_empty(), "front matter is not scanned for inline tags");
+}
+
+#[test]
+fn crlf_text_parses_with_the_same_positions() {
+    let s = "**bold**\r\nnext";
+    let m = parse(s);
+    let e = find(&m, ElementKind::Inline);
+    assert_eq!(e.range, Range::new(Pos::new(0, 0), Pos::new(0, 8)));
+}
+
+#[test]
+fn touches_has_one_position_of_slack() {
+    let r = Range::new(Pos::new(0, 5), Pos::new(0, 10));
+    assert!(r.touches(Pos::new(0, 4)));
+    assert!(r.touches(Pos::new(0, 11)));
+    assert!(!r.touches(Pos::new(0, 3)));
+    assert!(!r.touches(Pos::new(0, 12)));
+}
+
+// ---- Positions follow GTK's line breaking (spec ED-02) ----
+
+#[test]
+fn paragraph_separator_starts_a_new_gtk_line() {
+    let s = "a\u{2029}**b**";
+    let m = parse(s);
+    let e = find(&m, ElementKind::Inline);
+    assert_eq!(e.range, Range::new(Pos::new(1, 0), Pos::new(1, 5)));
+}
+
+#[test]
+fn lone_carriage_return_is_a_line_break() {
+    let s = "a\r\r**b**";
+    let e = find(&parse(s), ElementKind::Inline).clone();
+    assert_eq!(e.range.start.line, 2);
+}
+
+#[test]
+fn byte_order_mark_is_kept_and_front_matter_still_found() {
+    let s = "\u{feff}---\na: b\n---\n**x**";
+    let m = parse(s);
+    assert!(m.front_matter.is_some());
+    let e = find(&m, ElementKind::Inline);
+    assert_eq!(e.range, Range::new(Pos::new(3, 0), Pos::new(3, 5)));
+}
+
+#[test]
+fn block_reference_stays_plain_text() {
+    let m = parse("see [[Note#^abc123]]");
+    assert!(m.links.is_empty());
+    assert!(m.elements.is_empty());
+}
+
+#[test]
+fn list_item_reveals_only_around_its_marker() {
+    let s = "- Router";
+    let e = find(&parse(s), ElementKind::ListItem).clone();
+    assert_eq!(e.range, Range::new(Pos::new(0, 0), Pos::new(0, 1)));
+    assert!(e.range.touches(Pos::new(0, 2)), "cursor at the start of the text reveals the marker");
+    assert!(!e.range.touches(Pos::new(0, 5)));
+}
