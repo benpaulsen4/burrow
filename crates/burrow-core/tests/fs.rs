@@ -1,4 +1,5 @@
 use burrow_core::fs::*;
+use std::borrow::Cow;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
@@ -9,6 +10,19 @@ fn detects_line_endings() {
 }
 
 #[test]
+fn detects_line_endings_on_empty_text() {
+    assert_eq!(detect_line_ending(""), LineEnding::Lf);
+    assert!(matches!(normalize_line_endings("", LineEnding::Lf), Cow::Borrowed(_)));
+    assert!(matches!(normalize_line_endings("", LineEnding::CrLf), Cow::Borrowed(_)));
+}
+
+#[test]
+fn lone_cr_is_left_alone_in_both_modes() {
+    assert!(matches!(normalize_line_endings("a\rb", LineEnding::Lf), Cow::Borrowed("a\rb")));
+    assert!(matches!(normalize_line_endings("a\rb", LineEnding::CrLf), Cow::Borrowed("a\rb")));
+}
+
+#[test]
 fn crlf_file_gets_crlf_for_new_lines_only() {
     let typed = "one\r\ntwo\nthree\r\n";
     assert_eq!(normalize_line_endings(typed, LineEnding::CrLf), "one\r\ntwo\r\nthree\r\n");
@@ -16,8 +30,8 @@ fn crlf_file_gets_crlf_for_new_lines_only() {
 
 #[test]
 fn unchanged_text_is_borrowed_not_copied() {
-    assert!(matches!(normalize_line_endings("a\nb\n", LineEnding::Lf), std::borrow::Cow::Borrowed(_)));
-    assert!(matches!(normalize_line_endings("a\r\nb\r\n", LineEnding::CrLf), std::borrow::Cow::Borrowed(_)));
+    assert!(matches!(normalize_line_endings("a\nb\n", LineEnding::Lf), Cow::Borrowed(_)));
+    assert!(matches!(normalize_line_endings("a\r\nb\r\n", LineEnding::CrLf), Cow::Borrowed(_)));
 }
 
 #[test]
@@ -44,10 +58,37 @@ fn atomic_write_creates_new_files() {
 }
 
 #[test]
-fn failed_write_leaves_original_alone() {
+fn failed_write_to_missing_folder_errors() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("no-such-dir").join("Note.md");
     assert!(write_atomic(&missing, "x").is_err());
+}
+
+#[test]
+fn failed_write_leaves_original_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Note.md");
+    std::fs::write(&path, "original").unwrap();
+
+    // Make the folder read-only so the temporary file cannot be created.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = dir.path().join("probe");
+    let privileged = std::fs::File::create(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    if privileged {
+        // Running as root ignores the mode bits, so the failure cannot be forced.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("skipping: directory permissions are not enforced for this user");
+        return;
+    }
+
+    let result = write_atomic(&path, "replacement");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+    assert!(leftovers.is_empty(), "temporary file left behind");
 }
 
 #[test]
@@ -56,4 +97,26 @@ fn read_rejects_non_utf8() {
     let path = dir.path().join("bad.md");
     std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
     assert!(matches!(read_note(&path), Err(ReadError::NotUtf8)));
+}
+
+#[test]
+fn read_rejects_nul_in_valid_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nul.md");
+    std::fs::write(&path, "text\0more").unwrap();
+    assert!(matches!(read_note(&path), Err(ReadError::NotUtf8)));
+}
+
+#[test]
+fn bom_round_trips_byte_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bom.md");
+    let original = "\u{feff}# Title\r\nbody\r\n";
+    std::fs::write(&path, original.as_bytes()).unwrap();
+
+    let text = read_note(&path).unwrap();
+    assert!(text.starts_with('\u{feff}'));
+    write_atomic(&path, &text).unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
 }

@@ -1,7 +1,7 @@
 //! Reading and writing notes safely (spec FILE-01, FILE-02).
 
 use std::borrow::Cow;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +14,9 @@ pub enum LineEnding {
 
 /// The file's line ending, judged by its first line break. Files with no
 /// line breaks count as LF (spec FILE-01: new files use LF).
+///
+/// Only `\n` and `\r\n` are recognised. A lone `\r` and U+2029 are ignored,
+/// so a file whose first break is one of those is treated as LF.
 pub fn detect_line_ending(text: &str) -> LineEnding {
     match text.find('\n') {
         Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => LineEnding::CrLf,
@@ -67,9 +70,15 @@ impl From<io::Error> for ReadError {
     }
 }
 
+/// Read a note as text. Anything that is not valid UTF-8, or contains a NUL
+/// byte, is `NotUtf8` (spec FILE-01: such notes open read-only).
 pub fn read_note(path: &Path) -> Result<String, ReadError> {
     let bytes = fs::read(path)?;
-    String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8)
+    let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8)?;
+    if text.contains('\0') {
+        return Err(ReadError::NotUtf8);
+    }
+    Ok(text)
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -89,19 +98,23 @@ fn temp_path_for(path: &Path) -> PathBuf {
 pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
     let tmp = temp_path_for(path);
     let result = (|| {
-        let mut f = File::create(&tmp)?;
+        // create_new: never truncate or follow a pre-existing path.
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(contents.as_bytes())?;
         f.sync_all()?;
         if let Ok(meta) = fs::metadata(path) {
             fs::set_permissions(&tmp, meta.permissions())?;
         }
         fs::rename(&tmp, path)?;
-        if let Some(dir) = path.parent() {
-            // Make the rename durable. Directory fsync can fail on some
-            // filesystems; that is not worth failing the save over.
-            if let Ok(d) = File::open(dir) {
-                let _ = d.sync_all();
-            }
+        // A bare relative path has an empty parent; the current folder is ".".
+        let dir = match path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        // Make the rename durable. Directory fsync can fail on some
+        // filesystems; that is not worth failing the save over.
+        if let Ok(d) = File::open(dir) {
+            let _ = d.sync_all();
         }
         Ok(())
     })();
