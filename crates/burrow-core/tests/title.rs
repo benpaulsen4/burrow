@@ -151,3 +151,36 @@ fn validate_checks_byte_length_and_trailing_space() {
     assert_eq!(validate_title(&"é".repeat(125)), Ok(())); // 250 bytes
     assert_eq!(validate_title("Title "), Err(TitleError::TrailingDotOrSpace));
 }
+
+#[test]
+fn derived_titles_are_capped_in_bytes_too() {
+    let emoji = "😀".repeat(80);
+    let t = derive_title(&emoji);
+    assert!(t.len() <= MAX_DERIVED_TITLE_BYTES, "{} bytes", t.len());
+    assert_eq!(t.chars().count(), 60);
+    assert_eq!(validate_title(&t), Ok(()));
+
+    let cjk = "日本語のとても長いタイトルです".repeat(10);
+    let t = derive_title(&cjk);
+    assert!(t.len() <= MAX_DERIVED_TITLE_BYTES);
+    assert!(t.chars().count() <= MAX_TITLE_CHARS);
+    assert_eq!(validate_title(&t), Ok(()));
+
+    // Word boundary preferred when cutting for bytes.
+    let words = "ééééé ".repeat(40);
+    let t = derive_title(&words);
+    assert!(t.len() <= MAX_DERIVED_TITLE_BYTES);
+    assert!(t.ends_with("ééééé"));
+}
+
+proptest::proptest! {
+    #[test]
+    fn derived_titles_always_validate(s in "(\\PC|[ -~\\n]|😀|日本|\\[\\[|\\]\\]|\\.|#| ){0,200}") {
+        proptest::prop_assert_eq!(validate_title(&derive_title(&s)), Ok(()));
+    }
+
+    #[test]
+    fn derived_titles_from_any_string_validate(s in proptest::prelude::any::<String>()) {
+        proptest::prop_assert_eq!(validate_title(&derive_title(&s)), Ok(()));
+    }
+}
