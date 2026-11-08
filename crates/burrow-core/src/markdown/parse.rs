@@ -131,11 +131,26 @@ fn list_depth<'a>(node: &'a AstNode<'a>) -> u8 {
         .saturating_sub(1) as u8
 }
 
-fn alone_in_paragraph<'a>(node: &'a AstNode<'a>) -> bool {
-    node.parent().is_some_and(|p| {
-        matches!(p.data.borrow().value, NodeValue::Paragraph)
-            && p.first_child().is_some_and(|c| std::ptr::eq(c, node))
-            && p.last_child().is_some_and(|c| std::ptr::eq(c, node))
+/// True when the image's source line holds nothing but this image (ED-11),
+/// whatever else the paragraph contains on other lines.
+fn standalone_image<'a>(node: &'a AstNode<'a>, src: &Src, r: Range) -> bool {
+    let Some(p) = node.parent() else {
+        return false;
+    };
+    if !matches!(p.data.borrow().value, NodeValue::Paragraph) || r.start.line != r.end.line {
+        return false;
+    }
+    let l = r.start.line;
+    p.children().filter(|s| !std::ptr::eq(*s, node)).all(|s| {
+        let d = s.data.borrow();
+        match &d.value {
+            NodeValue::SoftBreak | NodeValue::LineBreak => true,
+            NodeValue::Text(t) if t.trim().is_empty() => true,
+            _ => {
+                let sr = src.range(d.sourcepos);
+                !(sr.start.line <= l && l <= sr.end.line)
+            }
+        }
     })
 }
 
@@ -268,8 +283,8 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             if w.embed {
                 if is_image_name(&target) {
                     let size = alias.as_deref().and_then(|a| size_hint(&format!("|{a}")));
-                    if alone_in_paragraph(node)
-                        && let Some(el) = element(src, m, ElementKind::Image, r, vec![r])
+                    let standalone = standalone_image(node, src, r);
+                    if standalone && let Some(el) = element(src, m, ElementKind::Image, r, vec![r])
                     {
                         m.widgets.push(Widget::Image {
                             element: el,
@@ -277,7 +292,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                             source: ImageSource::Embed(target),
                             size,
                         });
-                    } else if !alone_in_paragraph(node) {
+                    } else if !standalone {
                         // ED-07: inline images show their source, styled as a link.
                         m.styles.push((Style::Link, r));
                     }
@@ -305,7 +320,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
         }
         NodeValue::Image(link) => {
             no_tags.push(r);
-            if alone_in_paragraph(node) {
+            if standalone_image(node, src, r) {
                 let raw = src.slice(r);
                 let alt = raw
                     .strip_prefix("![")
@@ -499,7 +514,6 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 last_line: last,
                 rows,
             });
-            no_tags.push(whole);
         }
         _ => {}
     }
@@ -551,7 +565,22 @@ fn split_row(line: &str) -> Vec<String> {
 }
 
 fn tags(src: &Src, m: &mut Model, no_tags: &[Range]) {
+    let tables: Vec<(i32, i32)> = m
+        .widgets
+        .iter()
+        .filter_map(|w| match w {
+            Widget::Table {
+                first_line,
+                last_line,
+                ..
+            } => Some((*first_line, *last_line)),
+            _ => None,
+        })
+        .collect();
     for l in 0..src.line_count() as usize {
+        // Tags in table cells feed the index, but the grid shows raw cell
+        // text, so they get no style or pill (LINK-04).
+        let in_table = tables.iter().any(|&(a, b)| a <= l as i32 && l as i32 <= b);
         let line = src.line(l as i32);
         for c in TAG_RE.captures_iter(line) {
             let g = c.get(1).unwrap();
@@ -566,11 +595,13 @@ fn tags(src: &Src, m: &mut Model, no_tags: &[Range]) {
             if no_tags.iter().any(|n| r.start < n.end && n.start < r.end) {
                 continue;
             }
-            m.styles.push((Style::Tag, r));
-            m.decos.push(Deco::Pill {
-                kind: PillKind::Tag,
-                range: r,
-            });
+            if !in_table {
+                m.styles.push((Style::Tag, r));
+                m.decos.push(Deco::Pill {
+                    kind: PillKind::Tag,
+                    range: r,
+                });
+            }
             m.tags.push(TagRef {
                 range: r,
                 name: name.to_string(),

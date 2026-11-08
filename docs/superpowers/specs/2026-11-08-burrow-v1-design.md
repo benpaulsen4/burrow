@@ -472,7 +472,8 @@ Margins are at least 18 px at narrow sizes and 56 px on desktop.
   (**B7**).
 
 **ED-11 Images.**
-- **Which:** `![alt](path)` and `![[image.png]]` on a line of their own.
+- **Which:** `![alt](path)` and `![[image.png]]` on a line of their own,
+  including consecutive image lines with no blank line between them.
 - **Size:** natural size, capped at the text column width, never upscaled.
   Obsidian size hints are honoured: `![alt|300](…)`, `![alt|300x200](…)` and
   `![[img.png|300]]`.
@@ -815,8 +816,10 @@ URL-decoding). Other Markdown links are web links or file links (ED-10).
   - purely numeric names (`#123`) aren't tags
   - the tag ends at the first other character, so trailing punctuation is
     excluded.
-- **Where tags aren't found:** inside code, links, wikilinks (`[[a#b]]`),
-  URLs, and front matter as text.
+- **Where tags aren't found:** inside code, links (including link text),
+  wikilinks (`[[a#b]]`), URLs, and front matter as text.
+- Tags in table cells are found (they feed the index and tag filter) but
+  aren't drawn as pills inside the grid.
 - **Matching:** case-insensitive, keeping the first-seen case for display.
 - **Nesting:** `#a/b` counts as `a/b`, and also under `a` for filtering.
 
@@ -1177,6 +1180,25 @@ fonts.
 **Identity:** the name is Burrow, and the icon is interim (a green notebook
 with rabbit ears, in `design/icon/`).
 
+**Decided after milestone 1 (2026-11-08):**
+- **Line endings are made consistent on save:** an LF file's stray CRLF lines
+  become LF, and a CRLF file's stray LFs become CRLF, as most editors do.
+- **Auto-title derivation:** syntax-only lines (`---`, `**`) are skipped and
+  the next line with text gives the title; only real emphasis delimiters are
+  stripped (`snake_case` keeps its underscores); derived titles are capped at
+  80 characters and 240 bytes so they always validate.
+- **Front matter matches comrak:** it opens with `---` on the first line
+  (after one BOM) and closes only on a later `---` line (not `...`, never the
+  immediately following line).
+- **Tags in table cells count;** tags in link text don't.
+- **Consecutive image lines each render as an image.**
+- **List and task items reveal only at their marker;** the ED-03 ancestor rule
+  doesn't extend to them (bold inside an item doesn't reveal its `-`).
+- **Read-only notes are still autosaved:** the atomic rename replaces the file
+  whatever its mode.
+- **A NUL byte makes a file read-only,** with the same banner as invalid
+  UTF-8.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
@@ -1194,3 +1216,5 @@ with rabbit ears, in `design/icon/`).
   - §6.2: measurable performance targets
   - G2: the audit list
   - §14: the shortcut scopes and the binding audit.
+- **Rev 3** (2026-11-08): decisions after milestone 1 (§20), ED-11 consecutive
+  images, LINK-04 table-cell tags.

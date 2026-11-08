@@ -580,3 +580,100 @@ fn inline_images_are_styled_as_links_without_markers() {
         assert_eq!(text_of(s, r), &s[5..s.len() - 5], "{s}");
     }
 }
+
+fn image_lines(m: &Model) -> Vec<i32> {
+    m.widgets
+        .iter()
+        .filter_map(|w| match w {
+            Widget::Image { line, .. } => Some(*line),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn consecutive_markdown_images_are_each_standalone() {
+    let m = parse("![a](x.png)\n![b](y.png)");
+    assert_eq!(image_lines(&m), [0, 1]);
+    assert_eq!(
+        m.elements
+            .iter()
+            .filter(|e| e.kind == ElementKind::Image)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn consecutive_mixed_image_forms_are_each_standalone() {
+    let m = parse("![[a.png]]\n![b|300](b.png)");
+    assert_eq!(image_lines(&m), [0, 1]);
+    match &m.widgets[0] {
+        Widget::Image { source, .. } => assert_eq!(source, &ImageSource::Embed("a.png".into())),
+        w => panic!("{w:?}"),
+    }
+    match &m.widgets[1] {
+        Widget::Image { source, size, .. } => {
+            assert_eq!(source, &ImageSource::Path("b.png".into()));
+            assert_eq!(size.map(|s| s.width), Some(300));
+        }
+        w => panic!("{w:?}"),
+    }
+}
+
+#[test]
+fn image_line_after_text_line_is_standalone() {
+    let m = parse("text\n![a](x.png)");
+    assert_eq!(image_lines(&m), [1]);
+    assert!(m.styles.iter().all(|(s, _)| *s != Style::Link));
+}
+
+#[test]
+fn image_with_text_on_its_line_stays_inline() {
+    let m = parse("text ![a](x.png)\n![b](y.png)");
+    assert_eq!(image_lines(&m), [1]);
+    assert!(
+        m.styles
+            .iter()
+            .any(|(s, r)| *s == Style::Link && r.start.line == 0)
+    );
+}
+
+#[test]
+fn consecutive_images_with_crlf_and_in_quotes() {
+    let m = parse("![a](x.png)\r\n![b](y.png)\r\n");
+    assert_eq!(image_lines(&m), [0, 1]);
+    let m = parse("> ![a](x.png)\n> ![b](y.png)");
+    assert_eq!(image_lines(&m), [0, 1]);
+}
+
+#[test]
+fn tags_in_table_cells_are_found_without_pills() {
+    let s = "| a |\n|---|\n| #x |";
+    let m = parse(s);
+    assert_eq!(m.tags.len(), 1);
+    assert_eq!(m.tags[0].name, "x");
+    assert_eq!(m.tags[0].range.start.line, 2);
+    assert!(
+        !m.decos
+            .iter()
+            .any(|d| matches!(d, Deco::Pill { range, .. } if range.start.line == 2))
+    );
+    assert!(!m.styles.iter().any(|(st, _)| *st == Style::Tag));
+}
+
+#[test]
+fn excluded_content_in_table_cells_has_no_tags() {
+    for s in [
+        "| a |\n|---|\n| `#c` |",
+        "| a |\n|---|\n| [[#h]] |",
+        "| a |\n|---|\n| [t #x](u) |",
+    ] {
+        assert!(parse(s).tags.is_empty(), "{s}");
+    }
+}
+
+#[test]
+fn tags_in_link_text_are_not_tags() {
+    assert!(parse("[see #tag](u)").tags.is_empty());
+}
