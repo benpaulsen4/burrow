@@ -1,6 +1,7 @@
 //! Note titles: deriving one from a note's first line (spec NOTE-03), making
 //! it unique, and validating titles typed by the user (spec NOTE-04).
 
+use crate::markdown::{BOM, Src, front_matter_close};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -13,55 +14,80 @@ const FORBIDDEN: [char; 13] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|', '#'
 static BLOCK_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[ \t]*>[ \t]?)*[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+(?:\[[ xX]\][ \t]+)?)?(?:\[![A-Za-z-]+\][+-]?[ \t]*)?").unwrap()
 });
+/// A thematic break (`---`, `* * *`, `___`): no text, so it never titles a note.
+static THEMATIC_BREAK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$").unwrap()
+});
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\([^)]*\)").unwrap());
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\([^)]*\)").unwrap());
 static WIKI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[\[([^\]|]*)(?:\|([^\]]*))?\]\]").unwrap());
-static EMPHASIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[*_~=`]+").unwrap());
+/// Delimiters that are always markup: `*`, backticks, and `~~` / `==` pairs.
+static EMPHASIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[*`]|~~|==").unwrap());
 
 /// The title a note gets from its body while it is auto-titled.
 ///
-/// Uses the first non-empty line after any front matter. Returns
-/// [`UNTITLED`] when there is nothing usable.
+/// Front matter is found by the same rule as the Markdown parser. The title
+/// comes from the first line, after it, that yields text (lines that derive
+/// to nothing are skipped). Returns [`UNTITLED`] when no line does.
 pub fn derive_title(text: &str) -> String {
-    let line = first_content_line(text).unwrap_or("");
+    let src = Src::new(text);
+    let first = front_matter_close(&src).map_or(0, |close| close + 1);
+    (first..src.line_count())
+        .map(|l| {
+            let line = src.line(l);
+            line_title(if l == 0 { line.trim_start_matches(BOM) } else { line })
+        })
+        .find(|t| !t.is_empty())
+        .unwrap_or_else(|| UNTITLED.to_string())
+}
+
+/// The title text one line yields, or "" when it yields none.
+fn line_title(line: &str) -> String {
+    if THEMATIC_BREAK.is_match(line) {
+        return String::new();
+    }
     let s = BLOCK_PREFIX.replace(line, "");
     let s = IMAGE.replace_all(&s, "$1");
     let s = WIKI.replace_all(&s, |c: &regex::Captures| {
         c.get(2).map_or(c[1].to_string(), |a| a.as_str().to_string())
     });
     let s = LINK.replace_all(&s, "$1");
-    let s = EMPHASIS.replace_all(&s, "");
+    let s = strip_underscore_emphasis(&EMPHASIS.replace_all(&s, ""));
     let s: String = s.chars().map(|c| if FORBIDDEN.contains(&c) || c.is_control() { ' ' } else { c }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let s = s.trim_start_matches('.').trim().trim_end_matches(['.', ' ']);
-    let s = truncate_words(s, MAX_TITLE_CHARS);
-    if s.is_empty() { UNTITLED.to_string() } else { s }
+    let s = truncate_words(trim_title(&s), MAX_TITLE_CHARS);
+    trim_title(s).to_string()
 }
 
-fn first_content_line(text: &str) -> Option<&str> {
-    let mut lines = text.lines();
-    let mut first = lines.next()?;
-    if first.trim_end() == "---" {
-        // Skip front matter.
-        for l in lines.by_ref() {
-            if matches!(l.trim_end(), "---" | "...") {
-                break;
-            }
-        }
-        first = lines.find(|l| !l.trim().is_empty())?;
-        return Some(first);
-    }
-    std::iter::once(first).chain(lines).find(|l| !l.trim().is_empty())
+/// Drop `_` unless it sits between two alphanumerics (`snake_case` stays).
+fn strip_underscore_emphasis(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let keep = |i: usize| {
+        chars[i] != '_'
+            || (i > 0 && i + 1 < chars.len() && chars[i - 1].is_alphanumeric() && chars[i + 1].is_alphanumeric())
+    };
+    (0..chars.len()).filter(|&i| keep(i)).map(|i| chars[i]).collect()
 }
 
-fn truncate_words(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
+/// Leading and trailing dots and spaces are never part of a title. Trimming
+/// both ends at once is stable, so no re-trim pass is needed.
+fn trim_title(s: &str) -> &str {
+    s.trim_matches(|c: char| c == '.' || c.is_whitespace())
+}
+
+/// Cut to at most `max` characters, at a word boundary when there is one.
+fn truncate_words(s: &str, max: usize) -> &str {
+    // The byte offset where character `max` (the first excess one) starts.
+    let Some((cut, _)) = s.char_indices().nth(max) else {
+        return s;
+    };
+    let head = &s[..cut];
+    if s[cut..].starts_with(' ') {
+        return head;
     }
-    let cut: String = s.chars().take(max).collect();
-    match cut.rfind(' ') {
-        Some(i) if i > 0 => cut[..i].trim_end().to_string(),
-        _ => cut,
+    match head.rfind(' ') {
+        Some(i) => &head[..i],
+        None => head,
     }
 }
 

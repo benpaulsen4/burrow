@@ -49,11 +49,17 @@ pub fn parse(text: &str) -> Model {
     m
 }
 
-fn front_matter(src: &Src, m: &mut Model, no_tags: &mut Vec<Range>) {
+/// The line index of the closing fence, when line 0 opens front matter. This
+/// is the one rule for front matter; the title module uses it too.
+pub(crate) fn front_matter_close(src: &Src) -> Option<i32> {
     if src.line(0).trim_start_matches(super::pos::BOM) != "---" {
-        return;
+        return None;
     }
-    let Some(close) = (1..src.line_count()).find(|&l| matches!(src.line(l), "---" | "...")) else {
+    (1..src.line_count()).find(|&l| matches!(src.line(l), "---" | "..."))
+}
+
+fn front_matter(src: &Src, m: &mut Model, no_tags: &mut Vec<Range>) {
+    let Some(close) = front_matter_close(src) else {
         return;
     };
     let r = Range::new(Pos::new(0, 0), src.whole_line(close).end);

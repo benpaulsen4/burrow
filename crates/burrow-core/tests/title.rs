@@ -68,3 +68,86 @@ fn wikilink_characters_are_not_allowed_in_titles() {
     assert_eq!(validate_title("Trailing."), Err(TitleError::TrailingDotOrSpace));
     assert_eq!(derive_title("Issue #12 [draft]."), "Issue 12 draft");
 }
+
+// --- Fix round 1 -----------------------------------------------------------
+
+#[test]
+fn unclosed_front_matter_fence_is_a_plain_line() {
+    // No closing fence: the parser treats the first `---` as an ordinary line
+    // (a thematic break), which yields no text, so the next line is the title.
+    assert_eq!(derive_title("---\nHello"), "Hello");
+    assert_eq!(derive_title("- - -\nHello"), "Hello");
+}
+
+#[test]
+fn bom_before_front_matter_is_still_front_matter() {
+    assert_eq!(derive_title("\u{feff}---\na: b\n---\nTitle"), "Title");
+}
+
+#[test]
+fn bom_is_not_part_of_the_title() {
+    assert_eq!(derive_title("\u{feff}Title"), "Title");
+}
+
+#[test]
+fn lone_cr_and_paragraph_separator_end_the_first_line() {
+    assert_eq!(derive_title("Title\rbody"), "Title");
+    assert_eq!(derive_title("Title\u{2029}body"), "Title");
+}
+
+#[test]
+fn crlf_front_matter_and_lines() {
+    assert_eq!(derive_title("---\r\na: b\r\n---\r\nTitle\r\n"), "Title");
+}
+
+#[test]
+fn fence_with_trailing_space_is_not_front_matter() {
+    // Matches the parser: "--- " is not a fence, so "a: b" is the first text
+    // line (its colon is a forbidden title character, so it becomes a space).
+    assert_eq!(derive_title("--- \na: b\n--- \nX"), "a b");
+}
+
+#[test]
+fn trailing_dot_after_truncation_is_trimmed() {
+    // The 80-character cut ends in a period; the title must not.
+    let long = format!("{}. tail words here", "a".repeat(79));
+    let t = derive_title(&long);
+    assert!(t.chars().count() <= MAX_TITLE_CHARS);
+    assert!(!t.ends_with('.'));
+    assert_eq!(t, "a".repeat(79));
+}
+
+#[test]
+fn truncation_keeps_exactly_eighty_and_breaks_at_a_space_before_81() {
+    let eighty = "a".repeat(80);
+    assert_eq!(derive_title(&eighty), eighty);
+    // 81st character is a space: the 80-char cut is already a word boundary.
+    assert_eq!(derive_title(&format!("{eighty} b")), eighty);
+    // A space inside the cut but the 81st char is also a space: keep all 80.
+    let spaced = format!("{} {}", "x".repeat(40), "y".repeat(39));
+    assert_eq!(derive_title(&format!("{spaced} z")), spaced);
+    // 81 characters with no space: hard cut at 80.
+    assert_eq!(derive_title(&"a".repeat(81)), eighty);
+}
+
+#[test]
+fn leading_dots_are_trimmed_until_stable() {
+    assert_eq!(derive_title(". .x"), "x");
+}
+
+#[test]
+fn emphasis_strips_only_real_delimiters() {
+    assert_eq!(derive_title("snake_case_name"), "snake_case_name");
+    assert_eq!(derive_title("a=b"), "a=b");
+    assert_eq!(derive_title("==hi=="), "hi");
+    assert_eq!(derive_title("~~x~~"), "x");
+    assert_eq!(derive_title("_em_"), "em");
+}
+
+#[test]
+fn validate_checks_byte_length_and_trailing_space() {
+    let too_long = "é".repeat(126); // 252 bytes
+    assert_eq!(validate_title(&too_long), Err(TitleError::TooLong));
+    assert_eq!(validate_title(&"é".repeat(125)), Ok(())); // 250 bytes
+    assert_eq!(validate_title("Title "), Err(TitleError::TrailingDotOrSpace));
+}
