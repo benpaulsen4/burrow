@@ -1,0 +1,112 @@
+//! Reading and writing notes safely (spec FILE-01, FILE-02).
+
+use std::borrow::Cow;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineEnding {
+    Lf,
+    CrLf,
+}
+
+/// The file's line ending, judged by its first line break. Files with no
+/// line breaks count as LF (spec FILE-01: new files use LF).
+pub fn detect_line_ending(text: &str) -> LineEnding {
+    match text.find('\n') {
+        Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => LineEnding::CrLf,
+        _ => LineEnding::Lf,
+    }
+}
+
+/// Make every line break match `ending`. GTK inserts bare `\n` when the user
+/// presses Enter, so a CRLF file needs this before saving; an LF file is
+/// returned untouched (borrowed) unless it contains CRLF.
+pub fn normalize_line_endings(text: &str, ending: LineEnding) -> Cow<'_, str> {
+    match ending {
+        LineEnding::Lf => {
+            if text.contains("\r\n") {
+                Cow::Owned(text.replace("\r\n", "\n"))
+            } else {
+                Cow::Borrowed(text)
+            }
+        }
+        LineEnding::CrLf => {
+            let mut out = String::with_capacity(text.len() + text.len() / 32);
+            let mut prev = '\0';
+            let mut changed = false;
+            for c in text.chars() {
+                if c == '\n' && prev != '\r' {
+                    out.push('\r');
+                    changed = true;
+                }
+                out.push(c);
+                prev = c;
+            }
+            if changed {
+                Cow::Owned(out)
+            } else {
+                Cow::Borrowed(text)
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ReadError {
+    Io(io::Error),
+    /// Not valid UTF-8; Burrow never opens (and so never rewrites) such files.
+    NotUtf8,
+}
+
+impl From<io::Error> for ReadError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+pub fn read_note(path: &Path) -> Result<String, ReadError> {
+    let bytes = fs::read(path)?;
+    String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8)
+}
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_path_for(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.burrow-{}-{n}.tmp", std::process::id()))
+}
+
+/// Write `contents` to `path` atomically: a temporary file in the same folder,
+/// fsync, then rename over the original. Keeps the original's permissions.
+/// On error the original is untouched and the temporary file is removed.
+pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    let tmp = temp_path_for(path);
+    let result = (|| {
+        let mut f = File::create(&tmp)?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+        if let Ok(meta) = fs::metadata(path) {
+            fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        fs::rename(&tmp, path)?;
+        if let Some(dir) = path.parent() {
+            // Make the rename durable. Directory fsync can fail on some
+            // filesystems; that is not worth failing the save over.
+            if let Ok(d) = File::open(dir) {
+                let _ = d.sync_all();
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
