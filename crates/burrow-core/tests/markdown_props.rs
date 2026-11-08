@@ -112,3 +112,31 @@ proptest! {
         check(&s);
     }
 }
+
+/// What comrak itself makes of front matter: the line (0-based) its block
+/// ends on, or None when it finds none.
+fn comrak_front_matter_end(text: &str) -> Option<usize> {
+    use comrak::nodes::NodeValue;
+    let mut o = comrak::Options::default();
+    o.extension.front_matter_delimiter = Some("---".into());
+    let input = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let arena = comrak::Arena::new();
+    let root = comrak::parse_document(&arena, input, &o);
+    root.descendants().find_map(|n| {
+        let d = n.data.borrow();
+        matches!(d.value, NodeValue::FrontMatter(_)).then(|| d.sourcepos.end.line - 1)
+    })
+}
+
+const FRONT_MATTER_EXTRA: &[&str] = &["---\na: 1\n...\n# H", "---\na: 1\n...\nbody **b**\n---\nafter", "---\n...\n---\nx"];
+
+#[test]
+fn front_matter_agrees_with_comrak() {
+    for t in TRICKY.iter().chain(FRONT_MATTER_EXTRA) {
+        let ours = parse(t).front_matter.map(|r| {
+            // The range ends at (line + 1, 0), or at the end of the last line at EOF.
+            if r.end.col == 0 { r.end.line as usize - 1 } else { r.end.line as usize }
+        });
+        assert_eq!(ours, comrak_front_matter_end(t), "front matter disagrees with comrak for {t:?}");
+    }
+}

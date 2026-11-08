@@ -52,10 +52,12 @@ pub fn parse(text: &str) -> Model {
 /// The line index of the closing fence, when line 0 opens front matter. This
 /// is the one rule for front matter; the title module uses it too.
 pub(crate) fn front_matter_close(src: &Src) -> Option<i32> {
-    if src.line(0).trim_start_matches(super::pos::BOM) != "---" {
+    if src.line(0).strip_prefix(super::pos::BOM).unwrap_or(src.line(0)) != "---" {
         return None;
     }
-    (1..src.line_count()).find(|&l| matches!(src.line(l), "---" | "..."))
+    // Like comrak, an immediately adjacent `---` is a thematic break, not an
+    // empty front matter block.
+    (2..src.line_count()).find(|&l| src.line(l) == "---")
 }
 
 fn front_matter(src: &Src, m: &mut Model, no_tags: &mut Vec<Range>) {

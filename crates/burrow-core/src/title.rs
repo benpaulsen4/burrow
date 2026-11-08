@@ -35,7 +35,7 @@ pub fn derive_title(text: &str) -> String {
     (first..src.line_count())
         .map(|l| {
             let line = src.line(l);
-            line_title(if l == 0 { line.trim_start_matches(BOM) } else { line })
+            line_title(if l == 0 { line.strip_prefix(BOM).unwrap_or(line) } else { line })
         })
         .find(|t| !t.is_empty())
         .unwrap_or_else(|| UNTITLED.to_string())
