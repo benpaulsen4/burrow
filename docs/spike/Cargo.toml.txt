@@ -1,0 +1,12 @@
+[package]
+name = "burrow-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "THROWAWAY spike: can GtkSourceView do Burrow's live markdown preview?"
+
+[dependencies]
+relm4 = { version = "0.11.0", features = ["libadwaita", "gnome_49"] }
+sourceview5 = { version = "0.11.2", features = ["v5_22"] }
+comrak = { version = "0.59.0", default-features = false }
+regex = "1"

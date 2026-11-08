@@ -1,0 +1,1196 @@
+# Burrow v1: requirements and design
+
+Date: 2026-11-08 · Status: approved for implementation · Owner: Ben Paulsen
+Revision 2: incorporates the independent review of revision 1 (see §21).
+
+Burrow is a native GNOME notes app for plain Markdown vaults: Obsidian-style
+linking and organisation, rendered live in a single pane, built with Rust,
+GTK 4, libadwaita and Relm4. Linking and structure are always available and
+never required, so a vault can be a tidy knowledge base or a pile of loose
+notes.
+
+This document is the source of truth for v1. Requirement IDs (`VLT-03`,
+`ED-12`, …) are referenced by the implementation plan and by commit messages.
+**MUST** means required for v1; **SHOULD** means expected but may slip to v1.x
+with Ben's agreement; **v2** and **Later** items are out of scope and listed
+only so v1 doesn't paint itself into a corner. Where this document is silent
+on behaviour the user would notice, ask Ben (see `AGENTS.md`).
+
+Companion material in this repository:
+
+| Path | What it is |
+|---|---|
+| `design/mockups/*.png` | Every v1 screen, rendered at 1:1 (board IDs in §19) |
+| `design/generator/` | Source of the mockups, including the reference colour palette |
+| `docs/spike/FINDINGS.md` | Results of the editor feasibility spike. **Read before touching the editor.** |
+| `docs/spike/src/` | The spike's code: a working reference for the live-preview technique (see its README for what *not* to copy) |
+| `design/icon/burrow-interim.svg` | Interim app icon |
+
+Board IDs in this document (A1, B1, …) always mean the mockup boards in §19.
+The spike's findings use "B1" for the layout option that was chosen. That is
+unrelated to board B1, Add Property.
+
+---
+
+## 1. Goals and non-goals
+
+**Goals**
+
+1. Plain files are the truth. A vault is an ordinary folder of `.md` files.
+   Burrow never rewrites a file the user didn't edit, and the bytes on disk
+   are exactly what was typed.
+2. Live rendering in one pane, Typora-style: syntax hides except for the
+   element being edited. No split preview.
+3. Looks and behaves like a first-class GNOME app (libadwaita patterns, HIG
+   wording, light and dark, adaptive down to phone width).
+4. Opens an existing Obsidian vault and just works: same link syntax and
+   resolution, callouts, front matter, property types, image embeds.
+5. Organisation is optional: folders, links, tags and properties are all
+   there, but a note can be a loose file at the vault root.
+
+**Non-goals for v1**: sync, accounts, plugins, graph view, mobile-specific
+touch editing, collaborative editing, rendering raw HTML, multiple vaults
+open at once, opening individual files from Files or the command line
+(Later).
+
+## 2. Scope by version
+
+| Area | v1 | v2 | Later |
+|---|---|---|---|
+| Vault | Folder vault, sidebar tree, file watching, trash | Tabs | Multiple vaults at once, sync, open file from Files |
+| Linking | Wikilinks, aliases, heading links, backlinks, rename/move updates links, unresolved links | Note/PDF embeds, block references | Graph view |
+| Organising | Folders, `#tags`, typed properties editor | Views over note properties | Daily notes, templates |
+| Editor | Live rendering (§6), insert menu, image embeds and size hints | Inline typed tables (Loop-style), editing inside the table grid, Mermaid, footnotes, drag-resize images, file attachments, HTML paste | Math, plugins |
+| Finding | Quick switcher, full-text search, tag filter, find in note | Find and replace | Saved searches |
+
+Footnotes, Mermaid, math, note embeds (`![[Note]]`) and block references
+(`[[Note#^id]]`) are **displayed as plain text** in v1, never mangled and
+never hidden.
+
+## 3. Platform and stack
+
+- **Language/toolkit**: Rust (edition 2024), Relm4 0.11 (`libadwaita`,
+  `gnome_49` features), gtk4-rs 0.11, libadwaita-rs 0.9, sourceview5 0.11
+  (`v5_22`), comrak 0.59 for Markdown parsing.
+- **Minimum platform**: GNOME 51 runtime (GTK 4.24, libadwaita 1.10,
+  GtkSourceView 5.22). This is what the spike was proven on.
+- **App ID** `tech.benpaulsen.Burrow`; licence GPL-3.0-or-later.
+- **Other crates (suggested, not mandated)**: `notify` + `notify-debouncer-full`
+  for recursive file watching; `nucleo-matcher` for fuzzy matching;
+  `saphyr` or `yaml-rust2` for *reading* YAML; `libspelling` for spell check;
+  `gettext-rs` for translations; `tempfile` and `proptest` for tests.
+- **Structure** (MUST): a Cargo workspace with
+  - `crates/burrow-core`: pure Rust, no GTK. Markdown model, link resolution
+    and rewriting, title derivation, front-matter editing, vault index,
+    search, file I/O. Fully unit-testable.
+  - `crates/burrow`: the GTK/Relm4 application, including the live editor.
+- **No web views.** WebKitGTK and web editors are ruled out. If the
+  GtkSourceView approach ever proves unworkable, the fallback is a custom
+  text widget, not a web view.
+
+---
+
+## 4. Vault
+
+**VLT-01** A vault is a folder. Burrow lists `.md` files (exactly that
+extension, any case) and folders inside it, recursively.
+- **Ignored:** dot-files and dot-folders (`.obsidian/`, `.git/`, `.trash/`,
+  `.burrow/`).
+- **Symlinks:** symlinked folders are not followed (loop risk). Symlinked
+  `.md` files are listed.
+- **Sidebar contents:** notes and folders only, so images and other files
+  don't appear there. The index still knows about image files, so it can
+  resolve embeds and rename them.
+- **Large files:** a note larger than 10 MB opens as plain, unrendered,
+  read-only text with an info banner: "This note is too large to edit in
+  Burrow."
+
+**VLT-02** Burrow's own per-vault data lives in `.burrow/` at the vault root:
+- `settings.json`: vault preferences (§12)
+- `state.json`: the auto-titled notes set, windows and their open notes,
+  expanded folders, window sizes and sidebar visibility
+- `types.json`, when Obsidian's isn't used (PROP-03)
+- an optional index cache.
+
+App-wide state lives in GSettings: last vault, recent vaults, and editor
+preferences. Deleting `.burrow/` must never lose user content.
+
+**VLT-03** First run (board **F3**): a welcome window offering **Create a
+Vault** (folder chooser defaulting to a new `~/Documents/Notes`) and **Open
+Existing Folder…**. Copy: "Welcome to Burrow" / "Plain Markdown notes in a
+folder you own. Start a new vault, or open an existing one, even from
+Obsidian."
+
+**VLT-04** Burrow reopens the last vault on launch and restores its windows
+from `state.json`. If the vault folder is gone, it shows the welcome window
+(F3) with an error banner: "The vault at <path> couldn't be found."
+
+**VLT-05** Vault switcher (board **D3**): the vault name in the sidebar header
+opens a popover listing recent vaults (name and path, a check on the current
+one), then **Open Folder as Vault…**, **New Vault…**, and **Show in Files**.
+Switching saves everything (FILE-04 applies), closes the vault's other
+windows, and opens the chosen vault in the current window. One vault is open
+per app instance.
+
+**VLT-06** The term in the UI is **vault**.
+
+**VLT-07** Files on disk are the source of truth. The in-memory index (titles,
+headings, links, tags, properties, text for search) is rebuilt from the files
+at startup on a worker thread. The UI is usable before indexing finishes.
+Until it has, search and backlinks show a spinner, and link styling treats
+everything as resolved. Target: see PERF-05.
+
+**VLT-08 File watching.** Burrow watches the vault recursively. Outside
+additions, removals and renames reach the sidebar and index within 1 s.
+- **Burrow's own writes:** recognised by comparing the file's content hash
+  with the last one Burrow wrote, not by timing, and ignored.
+- **Open note changed on disk:**
+  - **No unsaved edits:** reload silently, keeping the cursor and scroll
+    position as close as possible.
+  - **Unsaved edits:** show the conflict banner (**E1**), styled as an error.
+    "This note was changed by another app while you were editing it."
+    Buttons: **Keep Mine** (flat) and **Reload** (destructive).
+    - **Keep Mine** writes the buffer to disk immediately.
+    - **Reload** replaces the buffer with the disk version (undoable).
+- **Open note renamed or moved outside Burrow** (the watcher reports a
+  rename): the window follows the file to its new path, with no banner.
+- **Open note deleted outside Burrow:** the same banner reads "This note was
+  deleted by another app.", with **Keep Mine** (re-creates the file
+  immediately) and **Close Note**.
+
+**VLT-09** Flatpak (packaging is the last milestone): the vault can live
+anywhere in home, and the document portal breaks inotify watching. The
+manifest therefore uses `--filesystem=home`, with a justification in the
+metainfo.
+
+## 5. Notes, titles and files
+
+**NOTE-01** A note's title **is** its filename without `.md`.
+- **Display:** the title is a large editable field above the body (boards
+  **A1**, **A3**), part of the note header (ED-24).
+- **Committing an edit:** Enter or focus leaving the field. Esc reverts.
+  Typing in the field alone renames nothing.
+
+**NOTE-02 New notes.** Notes are created by Ctrl+N, the New Note button, and
+the New Note items in **D2** and **D5**.
+- **Where:**
+  - in the folder of the sidebar's selected item (a selected folder, or a
+    selected note's parent folder)
+  - at the vault root if nothing is selected, or if the vault preference
+    "Create New Notes In" is "Vault Root".
+- **On disk:** the file is created immediately as `Untitled.md` (made unique
+  by NOTE-03's rule).
+- **Display:** it opens in the current window with the cursor in the body.
+
+**NOTE-03 Title follows the first line.**
+- **Which notes:** only notes created through NOTE-02 start *auto-titled*.
+  Notes created with a name ("Create note “…”" in the quick switcher or in
+  autocomplete, or clicking an unresolved link) are *fixed* from the start.
+- **What fixes it:** an auto-titled note becomes fixed for good when:
+  - the user commits a title (the title field, F2, or a menu's Rename), or
+  - any other note links to it (detected by the index).
+
+  Moving a note does not fix its title.
+- **While auto-titled:**
+  - **When it renames:** the filename is derived from the first non-empty
+    line of the body (after any front matter). This is debounced with
+    autosave (FILE-02) and also runs when the note closes.
+  - **What it renames:** auto-title renames never rewrite links (nothing links
+    to an auto-titled note, by definition) and show no toast.
+  - **How it looks:** the title field shows the derived name in the faint
+    text colour (board **A3**). There is no other hint.
+- **Derivation** (`burrow_core::title::derive_title`):
+  1. Strip Markdown syntax: block prefixes, and emphasis and link punctuation,
+     keeping link and alias text.
+  2. Replace `/ \ : * ? " < > | # ^ [ ]` with spaces, and collapse
+     whitespace.
+  3. Trim. Drop leading dots, and trailing dots and spaces.
+  4. Truncate to 80 characters at a word boundary.
+  5. An empty result gives "Untitled".
+- **Collisions:** compared case-insensitively within the same folder; " 2",
+  " 3" and so on is appended. The same name in a different folder is
+  allowed.
+- **Empty notes:** an auto-titled note whose body is empty (whitespace only,
+  no front matter) is deleted outright, not trashed, when the window
+  navigates away from it or closes.
+- **Storage:** the auto-titled set is in `.burrow/state.json`. A note that
+  isn't in it is fixed.
+
+**NOTE-04 Rename** via the title field, F2, the note menu (**D1**), or the main
+menu (**D4**).
+- **Invalid titles:** validation (`validate_title`) rejects an empty title,
+  the characters in NOTE-03 step 2, a leading dot, trailing dots or spaces,
+  and more than 250 bytes. Invalid characters are refused as you type, with a
+  tooltip.
+- **Taken names:** a name already used in the same folder (compared
+  case-insensitively) puts the field in its error state with the tooltip "A
+  note with this name already exists", and doesn't rename.
+
+**NOTE-05 Rename and move update links.** Renaming or moving a note, a folder
+or an image rewrites every reference whose **resolved target** (LINK-01) is
+the renamed item. Matching is never by text, because another note may share
+the name.
+- **What is rewritten:**
+  - wikilinks in every form: `[[Old]]`, `[[Old|alias]]`, `[[Old#Heading]]`,
+    `[[Old#^id]]`, `[[folder/Old]]`, `[[Old.md]]`
+  - embeds: `![[Old]]` and `![[img.png|300]]`
+  - Markdown links, `[x](Old.md)`, `[x](../folder/Old.md)` and
+    `[x](<Old note.md>)`, keeping each link's original style of URL-encoding
+    or angle brackets
+  - Markdown images
+  - for a folder, every reference to any note or image beneath it.
+- **What is left alone:** links inside inline code and code blocks.
+- **Link text:** every rewritten link uses the *link writing rule* (LINK-06).
+  Only the link target text changes; the rest of each file is untouched
+  byte-for-byte.
+- **Notes open in a window:** the change is applied to their buffer as one
+  undo step and saved by the normal autosave.
+- **Atomicity:**
+  1. Write every changed file to a temporary file first.
+  2. Then rename them all into place.
+  3. If any step fails, rename back the ones already done.
+  4. Show an error toast: "Couldn't update links in “Name”". The rename
+     itself is then also reverted.
+- **Toast** (**E2**): "Updated links in N notes" with **Undo** (nothing is
+  shown when N = 0).
+  - **Undo** applies the inverse rename and the inverse rewrite to the files'
+    *current* contents, so later edits survive.
+  - Files whose link text no longer matches are skipped, and a toast says so.
+
+**NOTE-06 Move.** Drag a note or folder onto a folder in the sidebar, onto
+the empty area to move it to the root, or use **Move To…** (a dialog listing
+the vault's folders).
+- **Links that point at the moved items** are rewritten if their resolution
+  changes, per NOTE-05.
+- **Links inside the moved items** are rewritten if their resolution would
+  change because of the new location: for example a relative path, or a
+  shortest-path name that resolved through the same-folder preference.
+
+**NOTE-07 Delete** (board **E3**).
+- **Trashing a note** (**Move to Trash**: Delete in the sidebar tree, or the
+  menus):
+  - The item disappears straight away from the sidebar, the index, search,
+    backlinks, the quick switcher and link resolution.
+  - A toast "“Gift ideas” moved to trash" offers **Undo**.
+  - The actual trashing (`gio::File::trash`) happens 6 s later, or on quit,
+    whichever comes first. Undo cancels it.
+  - Toasts use high priority, so a new deletion replaces the previous toast,
+    and the previous deletion commits at that moment.
+  - Creating an item with the same name as one waiting to be trashed commits
+    the pending trash first.
+- **Folders:** deleting a folder that contains files first asks (board
+  **E4**): "Move “Recipes” to Trash?" / "The folder and the N files in it
+  will be moved to the trash. You can restore them from Files." [Cancel] [Move
+  to Trash (destructive)]. N counts every file, not just notes. Once
+  confirmed, the folder follows the same pending-trash flow and toast.
+- **If trashing fails** (some filesystems have no trash), Burrow asks: "Delete
+  “Name” Permanently?" / "This location has no trash. It can't be undone."
+  [Cancel] [Delete (destructive)].
+- **Deleting the open note:** the window opens the most recently viewed
+  other note, or the empty state (**E5**).
+
+**FILE-01 Encoding and line endings.**
+- **Encoding:** files must be valid UTF-8 with no NUL bytes. Any other file
+  opens **read-only** with an error banner, "This note isn't valid UTF-8 text,
+  so Burrow won't edit it.", and is never autosaved.
+- **Byte-order mark:** a leading BOM is preserved byte-exactly (it stays in
+  the buffer). Front-matter detection skips it.
+- **Line endings:** kept as found, detected per file from the first line
+  break. New files use LF.
+  - In a CRLF file, newlines that are typed or pasted are inserted as `\r\n`.
+    Saving normalises any stray LF as a backstop
+    (`burrow_core::fs::normalize_line_endings`).
+  - Files without a trailing newline are not given one.
+- **Positions:** core positions follow GTK's line breaking (`\n`, `\r\n`, a
+  lone `\r`, U+2029). This is already implemented and tested in
+  `burrow_core::markdown`.
+
+**FILE-02 Autosave**, with no Save button.
+- **When:** 1 s after the last edit, when switching notes, when closing the
+  window, and on quit.
+- **How:** writes are atomic: a temporary file in the same folder, fsync,
+  rename over the original, keeping its permissions
+  (`burrow_core::fs::write_atomic`). If the note's path is a symlink, Burrow
+  writes to the resolved target path, so the link survives.
+- **Conflict check:** immediately before writing, Burrow checks the file's
+  current content hash against the last version it read or wrote. If they
+  differ, it doesn't write, and treats the situation as an outside change
+  (VLT-08).
+
+**FILE-03** Burrow never writes a file it hasn't changed. That covers
+opening, indexing, revealing or hiding syntax, resolving links, and moving
+through a table (ED-14). This is enforced by tests (§17).
+
+**FILE-04 Failed saves.**
+- **Display:** a failed write shows a persistent toast, "Couldn't save
+  “Name”", with **Retry**. The note stays dirty and retries on the next
+  edit.
+- **Leaving:** closing the window, switching vault, or quitting while any
+  note has a failed save asks first: "Unsaved Changes" / "“Name” couldn't be
+  saved." [Cancel] [Discard (destructive)] [Try Again (suggested)].
+
+## 6. Editor: live rendering
+
+The spike (`docs/spike/FINDINGS.md`) proved the approach and found the GTK
+problems that must be worked around. The technique is mandatory:
+
+**ED-01 The view.** The editor is a GtkSourceView 5 `View` subclass whose
+buffer holds **exactly** the file's text.
+- **Styling:** `GtkTextTag`s. Syntax is hidden with an `invisible` tag.
+- **Language:** the buffer has **no** `GtkSourceLanguage`, and its syntax
+  highlighting is off, so it doesn't fight Burrow's tags.
+- **Overlays:** checkboxes, images and table grids are widgets placed over
+  the text with `gtk_text_view_add_overlay`. They are *display* widgets with
+  routed clicks (G5).
+- **Interactive content stays out of the overlays:** the title field and
+  properties block are a header widget, not overlays (ED-24).
+- **Backgrounds:** rounded backgrounds (callouts, code blocks, tag and code
+  pills) are drawn in `snapshot_layer`.
+- **No child anchors:** they insert placeholder characters.
+
+**ED-02 Parsing.** `burrow_core::markdown::parse` is milestone 1, already
+specified with code and tests in the plan. It uses comrak plus Burrow's own
+handling of callouts, tags, image size hints and embeds.
+- **Positions:** (line, byte-in-line), mapped onto `iter_at_line_index`.
+- **Clamping:** every conversion to a `TextIter` is clamped, because GTK
+  aborts the process on a byte index past the end of a line.
+- **Bad positions:** elements whose positions comrak gets wrong are dropped
+  (left as plain text), never passed on.
+
+**ED-03 Reveal rules.** Each element has a range and syntax markers; the
+markers are hidden unless the element is *active*.
+- **Active:** an element is active when the cursor is inside its *reveal
+  range*, or one position either side of it (`Range::touches`), or the
+  selection overlaps it.
+- **Ancestors:** every active element's ancestors are active too, so bold
+  inside a link inside a callout reveals all three.
+- **Several at once:** several elements can be active at once.
+
+| Element | Reveal range (what the cursor must touch) | What shows |
+|---|---|---|
+| Bold, italic, strikethrough, highlight, inline code | The span, delimiters included | Its delimiters |
+| Wikilink, Markdown link | The link, brackets included | `[[`, `target|`, `]]`, or `[`, `](url)` |
+| Heading | The heading line | The `#`s |
+| Bulleted list item | The bullet character | `-` (the drawn bullet hides) |
+| Task item | The `- [ ] ` marker | The raw marker (the checkbox hides) |
+| Quote, callout | Any line of the block | Every `>`, and `[!type]` |
+| Fenced code block | Any line of the block | Both fence lines |
+| Table | Any line of the table | The raw table, in monospace (the grid hides) |
+| Image on its own line | The image line | The source line, above the image |
+| Horizontal rule | Its line | `---` |
+| Front matter | Never (ED-05) | — |
+| Tags, ordered-list numbers, bare URLs | Not applicable | They have no hidden syntax |
+
+**ED-04 Reveal on release** (an early requirement). While a mouse button is
+held, reveal and hide changes are deferred, and applied when it's released.
+Otherwise the text shifts under the pointer between press and release, and a
+click becomes a selection (seen in the spike). The same applies during a drag
+selection.
+
+**ED-05 Front matter**:
+- **Display:** front matter is never revealed by the cursor. It's replaced by
+  the properties block (§7), and shows as raw YAML only when Show Markdown
+  Syntax is on.
+- **Keeping the cursor out:**
+  - Any cursor position that would land inside the hidden front matter (for
+    example Ctrl+Home, or Up from the first body line) is moved to the first
+    body position.
+  - A deletion that would cross into it (Backspace at the first body
+    character) is refused, unless the selection covers all of the front
+    matter.
+- **Opening a note:** the cursor goes to the first body position.
+
+**ED-06 Show Markdown Syntax** (Ctrl+M, the main menu **D4**, and Preferences
+**F1**; global, remembered) disables hiding entirely.
+- **What still renders:** formatting is still styled, and widgets are still
+  shown.
+- **What changes:** all markers stay visible, front matter is raw YAML, and
+  the properties block hides.
+- **Clicking:** in this mode, a plain click on a link or tag places the
+  cursor; Ctrl+click follows it.
+
+**ED-07 Element rendering.** Boards **R1**/**R2** are the visual reference for
+every element, at rest and with the cursor inside.
+- **Headings:** H1 to H6, by size and weight.
+- **Inline:** bold, italic, strikethrough, `==highlight==`, and inline code as
+  a rounded pill.
+- **Links:**
+  - wikilinks in the accent colour, with the alias form showing only the alias
+  - unresolved wikilinks dimmed with a dashed underline
+  - Markdown links underlined
+  - bare URLs autolinked.
+- **Tags:** `#tags` as pills.
+- **Lists:** bulleted lists with drawn bullets ("•", then "◦" when nested),
+  and numbered lists with their numbers styled dim.
+- **Tasks:** task items with real checkboxes. Done items are dimmed.
+- **Quotes:** blockquotes in a rounded grey box.
+- **Callouts:** `> [!type] Title` in a rounded box coloured by type.
+  - The types are **note**/info (blue), **tip**/success (green), **warning**
+    (yellow) and **danger**/error (red). Other Obsidian types map as in
+    `CalloutKind::from_type`.
+  - The title row shows the type's icon.
+- **Code blocks:** fenced, with the fence lines collapsed, the language label
+  at the top right, and monospace text in a rounded box. Highlighting is in
+  ED-20.
+- **Tables:** shown as a grid (ED-12).
+- **Images:** see ED-11.
+- **Horizontal rules:** a 1 px line.
+- **Inline images:** an image in the middle of a paragraph shows as its
+  source text, styled as a link.
+
+**ED-08** Rendering, spacing and proportions must match the mockups:
+- the text column
+- heading sizes
+- callout padding (12 px × 16 px)
+- 10 px corner radii.
+
+**ED-09 Text column.** The text column is centred, with a maximum width set by
+the Line Width preference:
+- Narrow 640 px
+- Medium 760 px (the default)
+- Wide 960 px
+- Full width.
+
+Margins are at least 18 px at narrow sizes and 56 px on desktop.
+
+**ED-10 Clicking rendered elements.**
+- **Links:** a click on a link or tag that isn't active follows it.
+  - A wikilink opens its note in this window.
+  - An unresolved wikilink creates the note (fixed title, in the new-note
+    location) and opens it.
+  - A web link opens with `gtk::UriLauncher`.
+  - A relative link to a non-Markdown file opens with the default app.
+- **Tags:** a click on a tag opens the tag filter (**C3**).
+- **New windows:** Ctrl+click or middle-click opens a note in a new window
+  (WIN-01).
+- **Active elements:** a click on an active link or tag (cursor already in it,
+  or next to it) just places the cursor. To edit a link, arrow into it or
+  click beside it.
+- **Keyboard:** **Alt+Enter** follows the link or tag under the cursor, and
+  Ctrl+Alt+Enter opens it in a new window. Enter always inserts a newline.
+- **Callouts:** a click on a callout's icon opens the callout type picker
+  (**B7**).
+
+**ED-11 Images.**
+- **Which:** `![alt](path)` and `![[image.png]]` on a line of their own.
+- **Size:** natural size, capped at the text column width, never upscaled.
+  Obsidian size hints are honoured: `![alt|300](…)`, `![alt|300x200](…)` and
+  `![[img.png|300]]`.
+- **Path resolution:**
+  - `![](path)` resolves relative to the note first, then relative to the
+    vault root (as Obsidian does).
+  - `![[name]]` resolves by filename across the vault, with the same
+    tie-break as LINK-01.
+- **Loading:** images are decoded off the main thread. Until they're ready,
+  the space is reserved at the hinted size, or at 240 × 60.
+- **Missing or failed images:** a 240 × 60 placeholder with a broken-image
+  icon and the file name.
+- **Remote images** (`http(s)://`) are **not fetched**, for privacy. They show
+  as a placeholder: a globe icon, the URL, and "Remote images aren't loaded".
+- **With the cursor on the image line,** the source line shows above the
+  image.
+- **Raw HTML `<img>`** isn't rendered.
+
+**ED-12 Tables.**
+- **At rest:** a `GtkGrid` overlay with a header row, rounded corners and a
+  1 px border. The source lines collapse.
+- **Cells:** a cell's inline Markdown shows as raw text inside the grid.
+  Rendered cell formatting is v2.
+- **Revealing:** clicking the grid, or arrowing into it, reveals the raw
+  table in **monospace**, so the columns line up.
+- **Arrowing down** into a collapsed table lands on its first row.
+
+**ED-13 Insert menu** (board **B5**).
+- **Opening it:**
+  - type `/` at the start of an empty line
+  - press **Ctrl+/** (override GtkTextView's built-in Ctrl+/ select-all in
+    the capture phase; Ctrl+A still selects all)
+  - use **Insert…** in the main menu.
+  Ctrl+/ or Insert… on a line that has text opens the menu, and the block is
+  inserted on a new line after it.
+- **Items, in groups:**
+  - Text: Heading (inserts `## `), Bulleted List, Numbered List, Task List,
+    Quote
+  - Blocks: Table, Callout, Code Block, Divider, Image… (a file chooser; the
+    file is then handled as in ED-18)
+- **Display:** each item shows its Markdown shortcut on the right.
+- **Filtering:** typing after `/` filters the list (fuzzy). Callout type names
+  match too: `/warn` offers Warning Callout.
+- **Keys:** Enter replaces the `/query` with the block. Esc closes the menu
+  and leaves the typed text as it is.
+- **Blank lines:** inserted blocks get a blank line before and after them,
+  where needed. This matters because `---` under a paragraph would become a
+  heading underline, and at the very top of a file it would become front
+  matter.
+- **Where it doesn't trigger:** a `/` anywhere else (inside a sentence or a
+  path) never opens the menu.
+
+**ED-14 Tables: insertion and editing helpers** (board **B6**).
+- **Inserting:** a header row plus one empty row, with three columns.
+  "Column 1" is selected.
+- **Keys:** these apply only while the cursor is inside a table, and are
+  handled in the capture phase.
+  - **Tab** moves to the next cell, selecting its contents. Tab on the last
+    cell adds a row.
+  - **Shift+Tab** moves to the previous cell.
+  - **Enter** moves to the same cell in the next row, or adds a row if it's
+    the last row.
+  - **Ctrl+Shift+Enter** adds a column after the current one.
+  - **Esc** moves the cursor to the line after the table, adding an empty line
+    if the table ends the document. The table then renders.
+- **Alignment:** columns are re-aligned (padded with spaces) when the cursor
+  leaves the table, but **only if the table's text changed during that
+  visit**. Re-alignment is one undo step.
+- **Hint bar:** a popover lists these keys while a table that was just
+  inserted is being edited.
+
+**ED-15 Callout insertion** (board **B7**).
+- **Inserting:** Callout inserts `> [!note] Note` and a second line `> `,
+  with "Note" selected.
+- **Type picker:** the **Callout Type** picker opens straight away, listing
+  Note, Tip, Warning and Danger with each type's icon and aliases. Enter
+  applies the choice, and Esc keeps Note.
+- **Changing it later:** the same picker reopens from the callout's icon, and
+  picking a type rewrites only the `[!type]` text.
+
+**ED-16 Wikilink autocomplete** (board **B3**).
+- **Opening it:** typing `[[` auto-inserts `]]`, unless the cursor is inside
+  inline code or a code block. A popover opens at the cursor.
+- **Focus:** stays in the editor. Up, Down, Enter, Tab and Esc are routed to
+  the popover while it's open.
+- **Results:**
+  - fuzzy matches on note titles and aliases, each with its folder
+  - the top result selected
+  - below a separator, **Create note “…”** (it creates the note now, with a
+    fixed title, in the new-note location, then inserts the link).
+- **Choosing a result:**
+  - Enter or Tab inserts the target using the link writing rule (LINK-06), and
+    puts the cursor after the `]]`.
+  - Choosing an alias result writes `[[Target|alias]]`.
+  - Typing `|` completes the target and moves on to the alias.
+  - Typing `#` after a complete target lists that note's headings.
+- **Brackets:** typing `]]` over the auto-inserted `]]` steps over it.
+  Backspace straight after `[[` removes both pairs.
+- **Esc:** closes the popover and leaves the text as it is.
+
+**ED-17 Editing conveniences.**
+- **Lists:** Enter continues a list (bullet, number+1, or `- [ ] `). Enter on
+  an empty item ends the list. Tab and Shift+Tab indent and outdent list items
+  (outside tables).
+- **Tasks:** Ctrl+Enter toggles the task on the cursor line.
+- **Formatting:** Ctrl+B bold, Ctrl+I italic, Ctrl+Shift+X strikethrough,
+  Ctrl+Shift+H highlight, Ctrl+E inline code, Ctrl+K link. Each wraps the
+  selection, or inserts the markers with the cursor between them.
+- **Pasting:** a URL pasted over selected text makes `[text](url)`. Other text
+  is pasted verbatim, with line endings converted (FILE-01).
+- **Undo/redo:** Ctrl+Z and Ctrl+Shift+Z, grouped by word. Undo history
+  belongs to a note's visit in the window, and is lost when the window
+  navigates to another note (it's saved first).
+
+**ED-18 Pasted and dropped images.**
+- **Pasted image data** is saved as `Pasted image YYYYMMDDHHMMSS.png` in the
+  attachments folder.
+- **Image files dropped** from outside the vault are copied there. Files
+  already inside the vault are linked in place.
+- **Attachments folder:**
+  - The vault preference sets it (default `attachments/`, vault-relative).
+  - If `.obsidian/app.json` sets `attachmentFolderPath`, that's used instead.
+  - `./` means the note's own folder, and `./sub` means a subfolder of the
+    note's folder.
+- **The inserted link** is `![](<path>)`, with the path **relative to the
+  note** (for example `../attachments/Pasted image ….png`) and URL-encoded.
+  Burrow never writes the `![[…]]` form.
+- **Drop position:** the insertion point for a drop comes from Burrow's own
+  hit-testing (G2), not `get_iter_at_location`.
+
+**ED-19 Checkboxes.** Clicking a task's checkbox toggles `[ ]`/`[x]` in the
+source: exactly one character, as one undo step.
+
+**ED-20 (SHOULD) Code block syntax highlighting.** Highlight fenced blocks in
+their info-string language.
+- **Approach:** either highlight the block's text in a hidden per-block
+  `GtkSourceBuffer` that has the language set, call `ensure_highlight` (it
+  highlights asynchronously otherwise), and copy its context classes across
+  as Burrow tags; or use a Rust highlighter (tree-sitter or syntect).
+- **If it's costly:** ship v1 with monospace-only blocks and log it for v1.x.
+- **Look:** the mockups show it.
+
+**ED-21 Find in note** (Ctrl+F): a search bar above the editor (the GNOME Text
+Editor pattern), using `GtkSourceSearchContext`.
+- **Audit first:** check it doesn't use the aborting API (G2).
+- **Behaviour:** matches are highlighted, Enter and Shift+Enter move between
+  them, and Esc closes the bar.
+- **Hidden matches:** a match inside hidden syntax reveals its element.
+- Replace is v2. There's no mockup.
+
+**ED-22 Spell check** (SHOULD; on by default; a preference), via libspelling.
+- **Ignored text:** code, URLs, wikilink targets and syntax markers, through a
+  Burrow-applied no-spell-check tag.
+- **Audit first:** libspelling's suggestion menu and word-at-pointer code
+  (G2).
+
+**ED-23 Accessibility.**
+- **Keyboard:** every control is reachable from the keyboard.
+- **Overlay widgets** have keyboard equivalents: Ctrl+Enter for tasks,
+  arrowing into tables, and Alt+Enter for links.
+- **Screen readers** must read the *rendered* text, without the hidden
+  markers. This is unverified, and must be checked with Orca in the editor
+  milestone (§18).
+
+**ED-24 The note header** (the title field and properties block).
+- **Placement:** the header is an ordinary widget, not a text-view overlay,
+  so its entries get focus, keyboard input and clicks normally. It's layered
+  above the text view (for example a `GtkOverlay` over the editor's
+  `ScrolledWindow`), and moves in step with the vertical scroll position, so
+  it scrolls away with the text.
+- **Space:** the text view reserves room for it through its top margin, which
+  is updated whenever the header's height changes.
+- **Virtualisation:** the text view must stay the `ScrolledWindow`'s direct
+  scrollable child, so large notes stay virtualised (PERF-03).
+- **Spike first:** milestone 2 starts with a short spike proving this:
+  typing, Tab order from the title to the properties to the body, a popover
+  opening from a property, and smooth scrolling.
+
+### 6.1 GTK constraints the editor must respect (from the spike)
+
+These are known GTK 4.24 behaviours. Code around them as described, and keep a
+comment at each workaround that points at this section.
+
+| # | Behaviour | Required handling |
+|---|---|---|
+| G1 | `gtk_text_view_get_iter_location` ignores invisible text, so x positions are shifted by the number of hidden bytes earlier on the line | Use `get_cursor_locations` for all positioning |
+| G2 | `gtk_text_view_get_iter_at_location` **aborts the process** on lines with invisible text. GtkSourceView's own `snapshot_layer` calls it | Don't chain up to GtkSourceView's `snapshot_layer`. Before using these, audit them for calls to this API: GtkSourceCompletion, hover providers, gutters, space drawing, `GtkSourceSearchContext`, libspelling's menu and word-at-pointer code, the text view's context menu, and drag-and-drop drop positions. Burrow's own popovers (autocomplete, insert menu) are its own `GtkPopover`s. Where a point-to-position lookup is needed, use `get_iter_at_position` (the click path the spike showed is safe), or hit-test using G1's API |
+| G3 | A byte index past the end of a line aborts the process | Clamp every position conversion |
+| G4 | Overlay children can't be removed (`gtk_text_view_remove` warns "not a child") | Pool overlay widgets and reuse them; hide the ones that aren't in use. Reuse each widget's space-reserving tag as well; the spike created a new `TextTag` per widget on every rebuild, which grows the tag table without limit, so don't copy that |
+| G5 | Overlay children don't receive clicks (the text view takes them) | A capture-phase `GestureClick` on the view hit-tests overlays and routes the click. Keep interactive UI out of overlays (ED-24) |
+| G6 | The cursor skips invisible text | Reveal on adjacency (ED-03); redirect entry into collapsed tables (ED-12) and front matter (ED-05) |
+| G7 | A line collapses to zero height only if all its characters, including its own newline, are invisible | Hide whole lines including the newline for fences and front matter. For tables and images, keep the last line's newline visible, set a tiny font size on it, and reserve the widget's height with `pixels-below-lines` on that line |
+
+### 6.2 Performance (MUST)
+
+All targets are measured **in-process, in a release build, on Ben's
+machine**:
+- **Fixture:** a generated vault (`burrow-core` test fixture generator, 5,000
+  notes: 80% 1–3 KB, 19% 10–50 KB, 1% 200 KB–1 MB, with links and tags
+  between them).
+- **Note fixture:** a 5,000-line note made of repeated R1 content.
+- **Tolerance:** the median meets the target, and p95 stays within 1.5×.
+
+**PERF-01 Typing.** For a non-structural edit in the 5,000-line note, the time
+from `buffer.insert` to the end of the high-priority idle restyle is ≤ 16 ms.
+A non-structural edit is one that doesn't change the block structure after
+the edited block.
+- **Strategy:** re-parse the whole note (about 4 ms at 5,000 lines in the
+  spike). Diff the new model against the old one. Restyle the changed blocks
+  plus the visible region synchronously, at `glib::Priority::HIGH_IDLE`
+  (before paint).
+- **Structural edits** (for example typing ```` ``` ````): the visible region
+  is restyled within 16 ms, and the rest of the note in idle chunks of at
+  most 8 ms each, finishing within 250 ms.
+- **If parsing ever exceeds 8 ms** on the fixture, re-parse per top-level
+  block instead.
+
+**PERF-02 Overlays.** Overlay widgets are positioned for the visible region
+only, and only when the layout changed (the spike's full repositioning cost
+8 ms per frame).
+
+**PERF-03 Opening.** Opening a 1 MB note shows its first screen, styled,
+within 200 ms. The rest is styled in idle chunks.
+
+**PERF-04 Cursor moves.** A cursor move (reveal or hide) completes in under
+1 ms.
+
+**PERF-05 Indexing and search.** The fixture vault indexes in under 3 s, and
+search returns in under 150 ms.
+
+## 7. Properties
+
+**PROP-01 The block.** Front matter (a YAML map between `---` lines at the
+very top) is shown as the properties block in the note header (ED-24; boards
+**A1**, **B1**, **B2**).
+- **Rows:** each row has the type icon, the key, then the value.
+- **Key display:** keys are shown with only their first character uppercased.
+  The stored key is unchanged, so `ordered parts` shows as "Ordered parts".
+- **Adding:** **Add property** sits under the rows. With no front matter, the
+  block is replaced by a faint **Add property** row that appears when the
+  title field or the header is hovered or focused.
+- **Row menu:** right-clicking a row (or using its context menu) offers
+  **Rename Property…** and **Remove Property**.
+- **Narrow windows:** the block collapses to a summary row (**G1**) that
+  expands when tapped. The summary shows up to the first three non-empty
+  values, in order, joined by " · ":
+  - text as written
+  - lists as "N tags" or "N items"
+  - dates in the short format
+  - checkboxes as their key when true.
+
+**PROP-02 Types** (Obsidian's):
+
+| Type | Icon | Editor | Display |
+|---|---|---|---|
+| Text | lines | inline entry | as written |
+| List | bullets | chips with an entry for adding | chips |
+| Number | 12 | entry that accepts numbers | as written |
+| Checkbox | check-square | checkbox | checkbox |
+| Date | calendar | the date picker popover (**B2**), plus Clear and Today | locale medium date ("14 Nov 2026") |
+| Date & Time | clock | date picker plus a time entry | locale medium date and short time |
+
+- **Special keys:** `tags` and `aliases` are always lists. Tags render as
+  chips and feed the tag index.
+- **Inferring a type** when none is stored:
+  - `true`/`false` → Checkbox
+  - a YAML number → Number
+  - `YYYY-MM-DD` → Date
+  - `YYYY-MM-DDTHH:MM[:SS]` → Date & Time
+  - a sequence → List
+  - anything else → Text.
+
+  An inferred type is never written.
+- **Mismatched values:** a value that doesn't fit its stored type shows as
+  raw text with a warning icon, and the tooltip "Doesn't match the type
+  Date" (or whichever type it is).
+
+**PROP-03 Where types are stored.** Obsidian's format is
+`{"types": {"due": "date", …}}`, with the values `text`, `multitext`,
+`number`, `checkbox`, `date`, `datetime`, `tags` and `aliases`.
+- When "Use Obsidian Property Types" is on (the default) and
+  `.obsidian/types.json` exists, Burrow reads and writes it.
+- Otherwise it uses `.burrow/types.json`.
+
+**PROP-04 Adding a property** (**B1**). A popover with:
+- a name entry, autocompleted from property names used elsewhere in the vault
+- a type list, defaulting to the type that name already has in the vault, or
+  Text
+- an **Add** button. Enter is the same as Add.
+
+The new property is added as the last key, with an empty value, and its
+editor gets focus. A property's type can be changed later by clicking its
+icon.
+
+**PROP-05 Editing is surgical.** Changing a value rewrites only that key's
+line(s) in the front matter. Comments, key order, quoting style and other
+keys are preserved byte-for-byte.
+- **Scalars:** written plain when that's safe YAML, otherwise double-quoted.
+- **Lists:** an existing list keeps its style (flow `[a, b]` or block
+  `- a`). New lists are written in block style.
+- **Dates:** written as `YYYY-MM-DD`, and date-times as `YYYY-MM-DDTHH:MM`.
+- **The first property** on a note without front matter inserts
+  `---\n<key>: <value>\n---\n` at the very start (after a BOM), using the
+  note's line ending.
+- **Values Burrow can't edit safely** (nested maps, multi-line strings,
+  anchors and aliases) are shown read-only, with a tooltip pointing to Show
+  Markdown Syntax.
+
+**PROP-06** Front matter that isn't valid YAML shows as raw text, with a
+warning icon in the header, and is never rewritten.
+
+## 8. Links, backlinks and tags
+
+**LINK-01 Resolution** follows Obsidian.
+- **Matching:** a wikilink target matches note and image filenames
+  case-insensitively. A target without an extension means `.md`.
+- **Ambiguity:** if several files match, prefer one in the linking note's
+  folder, then the shortest path, then the alphabetically first.
+- **Explicit paths:** `[[folder/Note]]` matches by vault-relative path.
+- **Headings:** `#Heading` is matched against the note's headings, and
+  following the link scrolls to that heading.
+- **Aliases:** a note's `aliases` property also resolves.
+- **Block references** (`#^id`) are plain text in v1.
+
+**LINK-02** Markdown links to `.md` files resolve relative to the note (with
+URL-decoding). Other Markdown links are web links or file links (ED-10).
+
+**LINK-03 Backlinks** (boards **B4**, **G5**).
+- **Header button:** a link icon plus the count, shown when the count is above
+  0. It opens a popover listing each linking note, with the linking line as a
+  snippet (the link highlighted) and the linking note's folder.
+- **Navigating:** clicking an entry opens that note scrolled to the link.
+- **Narrow windows:** the popover becomes an `AdwBottomSheet` (**G5**).
+- **Shortcut:** Ctrl+Shift+B.
+
+**LINK-04 Tags.** Tags come from inline `#tags` and the `tags` property.
+- **Grammar** (`burrow_core::markdown`, already implemented):
+  - `#` preceded by the start of a line, whitespace or `(`
+  - followed by Unicode letters, digits, `_`, `-` and `/`
+  - purely numeric names (`#123`) aren't tags
+  - the tag ends at the first other character, so trailing punctuation is
+    excluded.
+- **Where tags aren't found:** inside code, links, wikilinks (`[[a#b]]`),
+  URLs, and front matter as text.
+- **Matching:** case-insensitive, keeping the first-seen case for display.
+- **Nesting:** `#a/b` counts as `a/b`, and also under `a` for filtering.
+
+**LINK-05** Unresolved links are tracked in the index. They resolve live when
+a matching note is created.
+
+**LINK-06 Link writing rule.** This applies whenever Burrow writes a link:
+autocomplete, Copy Link, rewriting on rename or move, and
+"Create note “…”".
+- **Wikilinks:** `[[Name]]` when the name resolves uniquely to the target from
+  the linking note; otherwise `[[folder/Name]]`, using the shortest
+  vault-relative path that does. The heading and alias are kept.
+- **Markdown links:** relative paths from the linking note, URL-encoded.
+
+## 9. Sidebar and navigation
+
+**NAV-01 Sidebar** (board **A1**), 272 px wide.
+- **Header:** the sidebar toggle (F9), the vault switcher, the search toggle,
+  and New Note.
+- **Tree:**
+  - folders first, then notes, each sorted with natural sort,
+    case-insensitively
+  - folders expand and collapse, and their state is remembered
+  - the open note is selected
+  - loose notes sit at the root.
+- **Tags:** a "Tags" section below the tree lists tags with their note
+  counts, alphabetically.
+
+**NAV-02 Context menus.**
+- **Note** (**D1**): Open in New Window (Shift+Enter), Copy Link (copies the
+  link per LINK-06, relative to the vault root), Rename… (F2), Move To…, Show
+  in Files, Move to Trash (Delete).
+- **Folder** (**D2**): New Note, New Folder, Rename…, Move To…, Show in Files,
+  Move to Trash.
+- **Empty sidebar space** (**D5**, vault root): New Note (Ctrl+N), New Folder,
+  Show in Files.
+
+**NAV-03 Keyboard.** The tree is fully navigable with the arrow keys. Enter
+opens, Shift+Enter opens in a new window, F2 renames, and **Delete trashes.
+Delete works only while the tree has focus**; it's never a window-wide
+shortcut.
+
+**NAV-04 Quick switcher** (Ctrl+O, board **C1**).
+- **Layout:** a dialog with an entry and fuzzy-matched notes (match
+  highlighted, folder shown). Below is **Create note “…”** (Ctrl+Enter), and
+  a footer lists the key hints.
+- **Ordering:** with an empty query, recently opened notes.
+- **Keys:** Enter opens, Shift+Enter opens in a new window, Esc closes.
+
+**NAV-05 Search** (Ctrl+Shift+F, board **C2**).
+- **Entry:** the sidebar's search toggle swaps the tree for a search entry and
+  results. Searching runs as you type, debounced by 150 ms.
+- **What's searched:** note titles, body text, and front-matter values.
+- **Matching:** case-insensitive. Every word must appear in the note, and
+  "quoted phrases" match exactly.
+- **Results:** "N results in M notes", grouped by note (title, folder).
+  - Each snippet is the matching line, trimmed and shown as plain text with
+    the match highlighted. Title matches come first.
+  - The first result is selected.
+- **Opening a result:** the note opens scrolled to the match. Every match in
+  it stays highlighted until the search closes or the note is edited.
+- **No results** (**C4**): a status page, "No Results" / "No notes contain
+  “…”".
+- **Closing:** Esc clears the search and returns to the tree.
+
+**NAV-06 Tag filter** (**C3**).
+- **Opening it:** clicking a tag in the sidebar, or an inactive tag in a note.
+- **Contents:** the sidebar shows a back button, the tag pill, and "N notes",
+  then the notes using the tag, each with a snippet of the line containing it.
+- **Closing:** Back or Esc returns to the tree.
+
+**NAV-07 History.** Within a window, Alt+Left and Alt+Right move back and
+forward through the notes opened in it. There are no buttons in v1.
+
+## 10. Windows and layout
+
+**WIN-01 One window per note.**
+- **Opening a note:** this replaces the window's current note (after
+  saving).
+- **A note can be open in only one window.** Opening it anywhere else focuses
+  the window that already has it, and moves that window to the front.
+  (A GTK buffer has a single cursor, so two windows can't safely share one.)
+- **New Window** (Ctrl+Shift+N) opens a window on the most recently viewed
+  note that isn't open, or on the empty state.
+- **Open in New Window** (and Ctrl+click) opens the chosen note in a new
+  window, unless it's already open.
+
+**WIN-02 Header bar.**
+- **Left:** the folder breadcrumb (the note's folder name, dim; the vault name
+  for root notes).
+- **Right:** the backlinks button, the main menu, and the window controls.
+- **Hidden sidebar:** a sidebar toggle appears at the start.
+
+**WIN-03 Main menu** (**D4**):
+- New Window (Ctrl+Shift+N) and Show Markdown Syntax (Ctrl+M, a toggle that
+  shows a checkmark)
+- Insert… (Ctrl+/), Rename Note… (F2) and Move Note to Trash (no shortcut)
+- Preferences (Ctrl+,), Keyboard Shortcuts (Ctrl+?) and About Burrow.
+
+**WIN-04 Adaptive layout.** It uses `AdwNavigationSplitView` with an
+`AdwBreakpoint` at 600 sp:
+- **Below 600 sp,** the sidebar and the note are separate pages (**G3**,
+  **G1**), with a back button in the note header.
+- **Below 500 sp,** backlinks use a bottom sheet and properties collapse to a
+  summary row.
+- **Minimum size:** 360 × 360.
+
+Narrow side windows ("a little notebook") are a primary use case and must
+feel complete, not cramped.
+
+**WIN-05 Empty vault** (**E5**): the sidebar says "No notes yet". The editor
+area is a status page: "No Notes Yet" / "Notes are plain Markdown files in
+<path>." with a **New Note** button and the hint "or press Ctrl + N".
+
+## 11. Toasts, banners and dialogs (summary)
+
+| Event | UI | Board |
+|---|---|---|
+| Rename/move updated links | Toast "Updated links in N notes" [Undo] | E2 |
+| Note or folder trashed | Toast "“Name” moved to trash" [Undo] (high priority) | E3 |
+| Folder with files trashed | Alert dialog, destructive confirm | E4 |
+| No trash on this filesystem | Alert "Delete “Name” Permanently?" | — |
+| Conflict with an outside change | Error banner [Keep Mine] [Reload (destructive)] | E1 |
+| Note deleted outside Burrow | Error banner [Keep Mine] [Close Note] | — |
+| Not valid UTF-8 | Error banner, read-only | — |
+| Too large (> 10 MB) | Info banner, read-only | — |
+| Save failed | Persistent toast "Couldn't save “Name”" [Retry]; dialog on leaving (FILE-04) | — |
+| Link rewrite failed | Toast "Couldn't update links in “Name”" | — |
+| Vault folder missing at launch | Welcome window (F3) with an error banner | — |
+
+## 12. Preferences (boards F1, F2)
+
+An `AdwPreferencesDialog` with two pages:
+
+- **Editor** (app-wide, in GSettings):
+  - Use System Font (on)
+  - Editor Font (insensitive while Use System Font is on, as drawn)
+  - Line Width (Narrow, Medium, Wide, Full)
+  - Spell Check (on)
+  - Show Markdown Syntax (off)
+- **Vault** (per vault, in `.burrow/settings.json`):
+  - Location (a path, with a Show in Files button)
+  - Create New Notes In (Current Folder or Vault Root)
+  - Attachment Folder (folder chooser, default `attachments`)
+  - Use Obsidian Property Types (on)
+
+Light and dark follow the system style (there's no theme setting).
+
+## 13. Theming
+
+**THEME-01** No colour in the UI or the editor is a literal in widget code.
+- **UI:** uses libadwaita's styles and named colours.
+- **Editor colours** (text tags and `snapshot_layer` drawing) come from one
+  Rust palette module that has a light and a dark table, selected by
+  `AdwStyleManager::is_dark()`. GTK has no API for reading CSS custom
+  properties, so this can't be done through CSS.
+- **Accent:** these follow `AdwStyleManager::accent_color_rgba()` (the
+  system accent colour):
+  - links and wikilinks
+  - the tag-pill tint and text
+  - checkboxes
+  - the cursor
+  - the text selection.
+- **Live updates:** the editor re-applies its tag colours and redraws its
+  decorations when `dark` or `accent-color` change.
+
+**THEME-02** The palette's values come from the mockup generator
+(`design/generator/components.py`: the `.t-light` and `.t-dark` blocks in
+`CSS`), for callout tints, code backgrounds, highlight and quote boxes.
+
+**THEME-03** Fonts: the system UI font (Adwaita Sans) for text, and the
+system monospace font (Adwaita Mono) for code and raw syntax. The base editor
+size is 12 pt.
+
+## 14. Keyboard shortcuts
+
+| Shortcut | Action | Scope |
+|---|---|---|
+| Ctrl+N | New note | Window |
+| Ctrl+Shift+N | New window | Window |
+| Ctrl+O | Quick switcher | Window |
+| Ctrl+Shift+F | Search vault | Window |
+| Ctrl+F | Find in note | Editor |
+| Ctrl+/ | Insert menu | Editor (overrides GtkTextView's select-all binding) |
+| Ctrl+M | Show Markdown Syntax | Window |
+| Ctrl+Shift+B | Backlinks | Window |
+| F9 | Toggle sidebar | Window |
+| F2 | Rename note | Window |
+| Ctrl+B / Ctrl+I / Ctrl+E / Ctrl+K | Bold / italic / inline code / link | Editor |
+| Ctrl+Shift+X / Ctrl+Shift+H | Strikethrough / highlight | Editor |
+| Ctrl+Enter | Toggle task | Editor |
+| Alt+Enter / Ctrl+Alt+Enter | Follow the link or tag at the cursor / in a new window | Editor |
+| Tab / Shift+Tab / Enter / Ctrl+Shift+Enter / Esc | Table navigation (ED-14) | Editor, inside tables only |
+| Tab / Shift+Tab | Indent / outdent a list item | Editor, outside tables |
+| Enter / Shift+Enter / F2 / Delete | Open / open in new window / rename / trash | Sidebar tree only |
+| Alt+Left / Alt+Right | Back / forward | Window |
+| Ctrl+, | Preferences | Window |
+| Ctrl+? | Keyboard shortcuts | Window |
+| Ctrl+W / Ctrl+Q | Close window / quit | Window |
+
+- **Shortcuts window:** use `AdwShortcutsDialog`.
+- **Binding audit** (part of milestone 2): list GtkTextView's and
+  GtkSourceView's built-in key bindings (for example Ctrl+/, Ctrl+. for
+  emoji, Alt+arrows, and Ctrl+Shift+arrows for selection) and confirm each
+  Burrow shortcut either doesn't clash or overrides deliberately in the
+  capture phase.
+
+## 15. Copy and language
+
+- **Capitalisation:** GNOME HIG style. Header capitalisation for buttons and
+  menu items ("Move to Trash", "Open Folder as Vault…"), sentence case for
+  body text.
+- **Punctuation:** real ellipses (…) and typographic quotes (“ ”).
+- **Translation:** all strings go through gettext. The source language is US
+  English; prose in this document is British.
+
+## 16. Architecture (guidance)
+
+- **`burrow-core`:**
+  - `markdown`: parse text into Burrow's render model. It's milestone 1, and
+    done in the plan.
+  - `links`: parsing, resolution, the writing rule (LINK-06) and rewriting.
+  - `title`: auto-title derivation and validation. Milestone 1.
+  - `frontmatter`: surgical YAML edits and types.
+  - `vault`: the file tree, an index of links, tags, headings, properties and
+    titles, and search.
+  - `fs`: atomic writes and line endings (milestone 1), plus trash with a
+    delayed commit, and content hashing.
+- **`burrow`:**
+  - Relm4 `AppModel`: the vault service, windows and GSettings.
+  - A `Window` component per window: sidebar, header, note header (ED-24) and
+    editor.
+  - The editor is a plain GTK widget (`LiveView`, plus a `LiveEditor`
+    controller, as in the spike) wrapped by a Relm4 component.
+  - Dialogs are Relm4 components.
+  - Indexing and file watching run on worker threads, sending messages back.
+- **The editor controller owns:**
+  - the previous and current models, for diffing (PERF-01)
+  - the active element set
+  - the overlay pools and their space-reserving tags (G4)
+  - the deferred-reveal state for mouse presses (ED-04).
+
+## 17. Testing
+
+**TEST-01** `burrow-core` has unit tests and property tests.
+- **Already in milestone 1:** parser positions, including multi-byte text,
+  front matter, a BOM, CRLF, a lone CR and U+2029, with marker ranges for
+  every element in **R1**; title derivation and validation; atomic writes
+  and line endings.
+- **Later milestones add:**
+  - link resolution, including ambiguity
+  - the link writing rule
+  - rename and move rewriting, including folders and code exclusion
+  - front-matter surgical edits, with byte-identical round-trips
+  - search
+  - the delayed trash.
+
+**TEST-02 Fidelity tests**, run headless:
+- open, reveal/hide sweep, and save; the result is byte-identical
+- typing then undoing gives the original text
+- a checkbox toggle changes exactly one character
+- copying a rendered line gives its raw Markdown
+- moving through a table without editing it changes nothing.
+
+**TEST-03** Performance checks for PERF-01 to PERF-05, as in §6.2 (the
+spike's `--bench` pattern).
+
+**TEST-04 GUI checks** run in a throwaway container with Xvfb. See
+`docs/spike/scripts/` and `AGENTS.md`. **Never launch a GUI build on Ben's
+desktop session and then kill it.** Ben runs the app himself for feel
+testing.
+
+**TEST-05** Each milestone ends with a manual checklist that Ben runs: feel,
+dark mode, narrow windows, and, from milestone 2, Orca and IME input.
+
+## 18. Risks and open questions
+
+| Risk | Plan |
+|---|---|
+| G2: another GtkSourceView or libspelling feature calls the aborting API | The audit list in G2; prefer Burrow's own popovers; disable or replace anything that does |
+| The note header (ED-24) can't be kept in step with scrolling smoothly | Milestone 2 starts with a spike. The fallback is a header that's always visible above the editor, rather than scrolling with it |
+| Screen readers and invisible text (AT-SPI exposure unknown) | Test with Orca in milestone 2; if markers are read out, raise it with Ben before going further |
+| IME input with hidden text | Test with ibus (Japanese or emoji input) in milestone 2 |
+| Restyle cost for structural edits on long notes | PERF-01's visible-first, then time-sliced strategy; measure it |
+| v2 typed tables need interactive grids (G5) | A separate spike before v2 |
+
+## 19. Mockup index
+
+| Board | Shows | Requirements |
+|---|---|---|
+| A1 / A2 | Main window, light / dark (cursor inside bold) | NAV-01, WIN-02, ED-03, ED-07, PROP-01, ED-24 |
+| A3 | New note with an auto title | NOTE-02, NOTE-03 |
+| B1 | Add a property | PROP-04 |
+| B2 | Date picker | PROP-02 |
+| B3 | Wikilink autocomplete | ED-16 |
+| B4 | Backlinks popover | LINK-03 |
+| B5 | Insert menu | ED-13 |
+| B6 | New table with key hints | ED-14 |
+| B7 | New callout with the type picker | ED-15 |
+| C1 | Quick switcher | NAV-04 |
+| C2 | Search | NAV-05 |
+| C3 | Tag filter | NAV-06 |
+| C4 | No search results | NAV-05 |
+| D1 / D2 / D5 | Note / folder / root context menus | NAV-02 |
+| D3 | Vault switcher | VLT-05 |
+| D4 | Main menu | WIN-03 |
+| E1 | Conflict banner | VLT-08 |
+| E2 | Rename toast | NOTE-05 |
+| E3 | Trash toast | NOTE-07 |
+| E4 | Delete folder dialog | NOTE-07 |
+| E5 | Empty vault | WIN-05 |
+| F1 / F2 | Preferences | §12 |
+| F3 | First run | VLT-03 |
+| G1–G5 | Narrow: note (light, dark), sidebar, search, backlinks sheet | WIN-04 |
+| R1 / R2 | Editor element reference, light / dark | ED-03, ED-07, ED-11, ED-12, PROP-05 |
+
+Mockup sample data uses Inter and JetBrains Mono as stand-ins for the system
+fonts.
+
+## 20. Decision log
+
+**Editor:**
+- **Live preview reveals per element.** It's the Typora model, chosen over
+  per-line reveal (Obsidian), true WYSIWYG, and styled source.
+- **GtkSourceView with tags and overlays.** This was proven by the spike; web
+  views were ruled out.
+- **Lists and tasks reveal at their marker,** not for the whole line. This
+  matches A1 and the spike; R1 was updated to match.
+- **The note header lives outside the text view** (ED-24), because overlays
+  can't take focus (G5).
+- **Keyboard link activation is Alt+Enter,** so Enter always inserts a
+  newline.
+- **Table re-alignment happens only after an edit;** editing inside the grid
+  waits for v2. Tables and callouts are created through the insert menu,
+  with keyboard helpers.
+
+**Compatibility:**
+- **Obsidian-compatible by design:** syntax, link resolution, `types.json`,
+  and the attachment folder.
+- **Image embeds and size hints are in v1;** note and PDF embeds are v2.
+- **Pasted images use note-relative links;** remote images aren't fetched.
+
+**Layout and windows:**
+- **Layout B1:** the sidebar tree and editor, properties inline under the
+  title, and backlinks behind a header button.
+- **One window per note.** Tabs are v2.
+- **Desktop-first and adaptive.** Narrow side windows are a primary use case.
+
+**Notes and vaults:**
+- **Titles follow the first line** only for notes created with New Note,
+  until renamed or linked.
+- **"Vault" is the UI term.**
+- **Conflict banner:** red, shown only on a real conflict. Keep Mine saves
+  immediately.
+- **Deleting is a delayed trash with Undo;** folders with files ask first.
+- **Delete is a sidebar-only shortcut.**
+
+**Identity:** the name is Burrow, and the icon is interim (a green notebook
+with rabbit ears, in `design/icon/`).
+
+## 21. Revision history
+
+- **Rev 1** (2026-11-08): first complete draft.
+- **Rev 2** (2026-11-08): an independent review found seven critical issues
+  (shared buffers across windows; interactive overlays; non-UTF-8 files;
+  table re-alignment against FILE-03; pasted image paths; Enter on links;
+  auto-titling named notes) and about twenty gaps. All are resolved above.
+  The main changes:
+  - WIN-01: one window per note
+  - ED-24: the note header outside the text view
+  - FILE-01, FILE-04 and VLT-08: encoding, saves and conflicts
+  - ED-03: the reveal-scope table
+  - ED-05: front-matter protection
+  - NOTE-03 to NOTE-07 and LINK-06: titles, rename, move and delete details
+  - §6.2: measurable performance targets
+  - G2: the audit list
+  - §14: the shortcut scopes and the binding audit.

@@ -1,0 +1,3 @@
+# Throwaway image for running the spike under Xvfb, isolated from the desktop.
+FROM localhost/punchcard-build
+RUN pacman -Sy --noconfirm --needed gtksourceview5 xdotool imagemagick && pacman -Scc --noconfirm
