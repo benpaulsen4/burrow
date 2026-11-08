@@ -332,3 +332,85 @@ fn list_item_reveals_only_around_its_marker() {
     assert!(e.range.touches(Pos::new(0, 2)), "cursor at the start of the text reveals the marker");
     assert!(!e.range.touches(Pos::new(0, 5)));
 }
+
+// ---- Fix round 1 ----
+
+#[test]
+fn tag_on_the_line_after_front_matter_is_found() {
+    let m = parse("---\na: b\n---\n#tag");
+    let names: Vec<&str> = m.tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["tag"]);
+}
+
+#[test]
+fn tag_directly_before_excluded_ranges_is_found() {
+    for s in ["#tag`c`", "#tag[[x]]", "#tag[l](u)"] {
+        let m = parse(s);
+        let names: Vec<&str> = m.tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["tag"], "{s}");
+        assert_eq!(text_of(s, m.tags[0].range), "#tag", "{s}");
+    }
+}
+
+#[test]
+fn indented_bullet_marker_is_the_dash() {
+    let s = " - x";
+    let m = parse(s);
+    let e = find(&m, ElementKind::ListItem);
+    assert_eq!(markers(s, e), ["-"]);
+    assert!(m.decos.contains(&Deco::Bullet { at: Pos::new(0, 1), depth: 0 }));
+}
+
+#[test]
+fn indented_bullet_with_multibyte_text() {
+    let s = "   - éé";
+    let m = parse(s);
+    let e = find(&m, ElementKind::ListItem);
+    assert_eq!(markers(s, e), ["-"]);
+    assert!(m.decos.contains(&Deco::Bullet { at: Pos::new(0, 3), depth: 0 }));
+}
+
+#[test]
+fn indented_ordered_item_marks_the_number() {
+    let s = " 1. x";
+    let m = parse(s);
+    let r = m.styles.iter().find(|(st, _)| *st == Style::ListMarker).unwrap().1;
+    assert_eq!(text_of(s, r), "1. ");
+}
+
+#[test]
+fn indented_task_marker_starts_at_the_bullet() {
+    let s = "  - [x] done";
+    let m = parse(s);
+    let w = m.widgets.iter().find(|w| matches!(w, Widget::Task { .. })).unwrap();
+    assert_eq!(markers(s, &m.elements[w.element()]), ["- [x] "]);
+    match w {
+        Widget::Task { symbol, text_start, .. } => {
+            assert_eq!(*symbol, Pos::new(0, 5));
+            assert_eq!(*text_start, Pos::new(0, 8));
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn dash_data_row_stays_in_the_table() {
+    let m = parse("| a | b |\n|---|---|\n| - | - |");
+    match &m.widgets[0] {
+        Widget::Table { rows, .. } => {
+            assert_eq!(rows, &vec![vec!["a".to_string(), "b".to_string()], vec!["-".to_string(), "-".to_string()]]);
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn inline_images_are_styled_as_links_without_markers() {
+    for s in ["text ![x](a.png) text", "text ![[a.png]] text"] {
+        let m = parse(s);
+        assert!(m.widgets.is_empty(), "{s}");
+        assert!(m.elements.is_empty(), "{s}");
+        let r = m.styles.iter().find(|(st, _)| *st == Style::Link).unwrap_or_else(|| panic!("no link style for {s}")).1;
+        assert_eq!(text_of(s, r), &s[5..s.len() - 5], "{s}");
+    }
+}

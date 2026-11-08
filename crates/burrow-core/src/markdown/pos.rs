@@ -153,8 +153,13 @@ impl<'a> Src<'a> {
             return Pos::new(lc.line as i32 - 1, 0);
         };
         let abs = abs.min(self.text.len());
-        let width = self.text.get(abs..).and_then(|t| t.chars().next()).map(char::len_utf8).unwrap_or(0);
-        self.pos_of(abs + width)
+        // comrak points at the last *byte* of the final character (or at its
+        // first byte): either way, step to the next character boundary.
+        let mut end = (abs + 1).min(self.text.len());
+        while !self.text.is_char_boundary(end) {
+            end += 1;
+        }
+        self.pos_of(end)
     }
 
     pub fn range(&self, sp: Sourcepos) -> Range {

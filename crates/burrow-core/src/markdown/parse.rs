@@ -200,6 +200,9 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                         && let Some(el) = element(src, m, ElementKind::Image, r, vec![r])
                     {
                         m.widgets.push(Widget::Image { element: el, line: r.start.line, source: ImageSource::Embed(target), size });
+                    } else if !alone_in_paragraph(node) {
+                        // ED-07: inline images show their source, styled as a link.
+                        m.styles.push((Style::Link, r));
                     }
                 }
                 // Note and PDF embeds are v2: left as plain text.
@@ -229,6 +232,9 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                     source: ImageSource::Path(link.url.clone()),
                     size: size_hint(alt),
                 });
+            } else {
+                // ED-07: inline images show their source, styled as a link.
+                m.styles.push((Style::Link, r));
             }
         }
         NodeValue::BlockQuote => {
@@ -293,8 +299,11 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
         }
         NodeValue::Item(list) => {
             let l = r.start.line;
-            let marker_end = r.start.col + list.marker_offset as i32 + marker_width(src, l, r.start.col + list.marker_offset as i32);
-            let marker = Range::new(Pos::new(l, r.start.col + list.marker_offset as i32), Pos::new(l, marker_end));
+            // comrak's item position already starts at the marker, so
+            // `marker_offset` (the indentation) must not be added again.
+            let marker_start = r.start.col;
+            let marker_end = marker_start + marker_width(src, l, marker_start);
+            let marker = Range::new(Pos::new(l, marker_start), Pos::new(l, marker_end));
             match list.list_type {
                 ListType::Bullet => {
                     let bullet = Range::new(marker.start, Pos::new(l, marker.start.col + 1));
@@ -336,8 +345,8 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
         NodeValue::Table(_) => {
             let (first, last) = (r.start.line, r.end.line);
             let rows = (first..=last)
+                .filter(|&l| l != first + 1) // the delimiter row
                 .map(|l| src.line(l))
-                .filter(|t| !is_delimiter_row(t))
                 .map(split_row)
                 .collect();
             let whole = Range::new(Pos::new(first, 0), Pos::new(last, src.len(last)));
@@ -359,11 +368,6 @@ fn marker_width(src: &Src, line: i32, col: i32) -> i32 {
     let marker = rest.bytes().take_while(|b| !b.is_ascii_whitespace()).count();
     let spaces = rest[marker..].bytes().take_while(|&b| b == b' ' || b == b'\t').count();
     (marker + spaces) as i32
-}
-
-fn is_delimiter_row(line: &str) -> bool {
-    let t = line.trim();
-    !t.is_empty() && t.contains('-') && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
 }
 
 /// Split a table row on unescaped pipes, trimming cells.
@@ -404,7 +408,7 @@ fn tags(src: &Src, m: &mut Model, no_tags: &[Range]) {
                 continue; // Obsidian: purely numeric tags aren't tags
             }
             let r = Range::new(Pos::new(l as i32, g.start() as i32), Pos::new(l as i32, g.end() as i32));
-            if no_tags.iter().any(|n| n.overlaps(r.start, r.end)) {
+            if no_tags.iter().any(|n| r.start < n.end && n.start < r.end) {
                 continue;
             }
             m.styles.push((Style::Tag, r));
