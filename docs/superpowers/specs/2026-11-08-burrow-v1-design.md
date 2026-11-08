@@ -295,11 +295,11 @@ the vault's folders).
   so Burrow won't edit it.", and is never autosaved.
 - **Byte-order mark:** a leading BOM is preserved byte-exactly (it stays in
   the buffer). Front-matter detection skips it.
-- **Line endings:** kept as found, detected per file from the first line
-  break. New files use LF.
+- **Line endings:** detected per file from the first line break. Saving makes
+  every line ending consistent with the detected one: stray LFs in a CRLF
+  file become CRLF, and stray CRLFs in an LF file become LF
+  (`burrow_core::fs::normalize_line_endings`). New files use LF.
   - In a CRLF file, newlines that are typed or pasted are inserted as `\r\n`.
-    Saving normalises any stray LF as a backstop
-    (`burrow_core::fs::normalize_line_endings`).
   - Files without a trailing newline are not given one.
 - **Positions:** core positions follow GTK's line breaking (`\n`, `\r\n`, a
   lone `\r`, U+2029). This is already implemented and tested in
@@ -311,7 +311,9 @@ the vault's folders).
 - **How:** writes are atomic: a temporary file in the same folder, fsync,
   rename over the original, keeping its permissions
   (`burrow_core::fs::write_atomic`). If the note's path is a symlink, Burrow
-  writes to the resolved target path, so the link survives.
+  writes to the resolved target path, so the link survives. Notes whose file
+  permissions are read-only (for example 0444) are still saved: the rename
+  replaces the file whatever its mode.
 - **Conflict check:** immediately before writing, Burrow checks the file's
   current content hash against the last version it read or wrote. If they
   differ, it doesn't write, and treats the situation as an outside change
@@ -363,7 +365,8 @@ markers are hidden unless the element is *active*.
   range*, or one position either side of it (`Range::touches`), or the
   selection overlaps it.
 - **Ancestors:** every active element's ancestors are active too, so bold
-  inside a link inside a callout reveals all three.
+  inside a link inside a callout reveals all three (except list and task
+  items, which reveal only at their marker; see §20).
 - **Several at once:** several elements can be active at once.
 
 | Element | Reveal range (what the cursor must touch) | What shows |
@@ -1194,8 +1197,8 @@ with rabbit ears, in `design/icon/`).
 - **Consecutive image lines each render as an image.**
 - **List and task items reveal only at their marker;** the ED-03 ancestor rule
   doesn't extend to them (bold inside an item doesn't reveal its `-`).
-- **Read-only notes are still autosaved:** the atomic rename replaces the file
-  whatever its mode.
+- **Notes whose file permissions are read-only (e.g. 0444) are still
+  autosaved:** the atomic rename replaces the file whatever its mode.
 - **A NUL byte makes a file read-only,** with the same banner as invalid
   UTF-8.
 

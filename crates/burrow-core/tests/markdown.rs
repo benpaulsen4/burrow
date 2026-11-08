@@ -677,3 +677,23 @@ fn excluded_content_in_table_cells_has_no_tags() {
 fn tags_in_link_text_are_not_tags() {
     assert!(parse("[see #tag](u)").tags.is_empty());
 }
+
+#[test]
+fn table_cell_tags_next_to_code_and_links() {
+    let m = parse("| a | b |\n|---|---|\n| `#c` #d | [l #e](u) #f |");
+    let names: Vec<&str> = m.tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["d", "f"]);
+}
+
+#[test]
+fn table_inside_a_callout_still_yields_tags() {
+    let m = parse("> | a |\n> |---|\n> | #x |");
+    assert_eq!(m.tags.len(), 1);
+    assert_eq!(m.tags[0].name, "x");
+}
+
+#[test]
+fn two_images_on_one_line_stay_inline() {
+    let m = parse("![a](x.png) ![b](y.png)");
+    assert!(m.widgets.is_empty());
+}

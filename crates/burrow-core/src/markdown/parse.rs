@@ -514,6 +514,8 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 last_line: last,
                 rows,
             });
+            // No whole-table tag exclusion: code spans and links in cells
+            // push their own exclusion ranges.
         }
         _ => {}
     }
@@ -577,10 +579,18 @@ fn tags(src: &Src, m: &mut Model, no_tags: &[Range]) {
             _ => None,
         })
         .collect();
+    let mut in_table = vec![false; src.line_count() as usize];
+    for (a, b) in tables {
+        for l in a..=b {
+            if let Some(v) = in_table.get_mut(l as usize) {
+                *v = true;
+            }
+        }
+    }
     for l in 0..src.line_count() as usize {
         // Tags in table cells feed the index, but the grid shows raw cell
         // text, so they get no style or pill (LINK-04).
-        let in_table = tables.iter().any(|&(a, b)| a <= l as i32 && l as i32 <= b);
+        let in_table = in_table[l];
         let line = src.line(l as i32);
         for c in TAG_RE.captures_iter(line) {
             let g = c.get(1).unwrap();
