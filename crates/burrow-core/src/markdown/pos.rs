@@ -1,0 +1,213 @@
+//! Positions in a note's text.
+//!
+//! A [`Pos`] is (line, byte-in-line), both 0-based, using **GTK's** idea of
+//! lines: a line ends at `\n`, `\r\n`, a lone `\r`, or U+2029 PARAGRAPH
+//! SEPARATOR. That maps directly onto `gtk::TextBuffer::iter_at_line_index`.
+//! comrak counts lines differently (it ignores U+2029) and never sees a
+//! leading byte-order mark, so its positions are converted through absolute
+//! byte offsets (spec ED-02).
+
+use comrak::nodes::{LineColumn, Sourcepos};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pos {
+    pub line: i32,
+    pub col: i32,
+}
+
+impl Pos {
+    pub const fn new(line: i32, col: i32) -> Self {
+        Self { line, col }
+    }
+}
+
+/// Half-open range: `start` included, `end` excluded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Range {
+    pub start: Pos,
+    pub end: Pos,
+}
+
+impl Range {
+    pub const fn new(start: Pos, end: Pos) -> Self {
+        Self { start, end }
+    }
+
+    /// True when a collapsed cursor at `p` should activate this element:
+    /// anywhere inside it, or one position either side (spec ED-03; GTK skips
+    /// invisible text, so the element must reveal *before* the cursor would
+    /// jump over its markers).
+    pub fn touches(&self, p: Pos) -> bool {
+        let before = Pos::new(self.start.line, self.start.col - 1);
+        let after = Pos::new(self.end.line, self.end.col + 1);
+        before <= p && p <= after
+    }
+
+    /// True when the selection between `a` and `b` (either order) overlaps
+    /// this range, ends included.
+    pub fn overlaps(&self, a: Pos, b: Pos) -> bool {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        a <= self.end && self.start <= b
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.start >= self.end
+    }
+}
+
+// Used by the parser from Task 3; remove this allow then.
+#[allow(dead_code)]
+pub(crate) const BOM: &str = "\u{feff}";
+const PARAGRAPH_SEPARATOR: &str = "\u{2029}";
+
+/// Byte offsets where each line starts, and where each line's text ends
+/// (before its delimiter).
+fn line_table(text: &str, paragraph_separator_breaks: bool) -> (Vec<usize>, Vec<usize>) {
+    let bytes = text.as_bytes();
+    let mut starts = vec![0];
+    let mut ends = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let delim = match bytes[i] {
+            b'\n' => 1,
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => 2,
+            b'\r' => 1,
+            0xE2 if paragraph_separator_breaks && text[i..].starts_with(PARAGRAPH_SEPARATOR) => 3,
+            _ => 0,
+        };
+        if delim > 0 {
+            ends.push(i);
+            starts.push(i + delim);
+            i += delim;
+        } else {
+            i += 1;
+        }
+    }
+    ends.push(bytes.len());
+    (starts, ends)
+}
+
+/// The note's text, with conversions from comrak's positions to GTK's.
+// Used by the parser from Task 3; remove this allow then.
+#[allow(dead_code)]
+pub(crate) struct Src<'a> {
+    text: &'a str,
+    starts: Vec<usize>,
+    ends: Vec<usize>,
+    /// Line starts as comrak counts them, in the BOM-less text it parsed.
+    cm_starts: Vec<usize>,
+    bom: usize,
+}
+
+// Used by the parser from Task 3; remove this allow then.
+#[allow(dead_code)]
+impl<'a> Src<'a> {
+    pub fn new(text: &'a str) -> Self {
+        let bom = if text.starts_with(BOM) { BOM.len() } else { 0 };
+        let (starts, ends) = line_table(text, true);
+        let (cm_starts, _) = line_table(&text[bom..], false);
+        Self { text, starts, ends, cm_starts, bom }
+    }
+
+    /// What comrak should parse: the text without a leading BOM.
+    pub fn comrak_input(&self) -> &'a str {
+        &self.text[self.bom..]
+    }
+
+    pub fn line_count(&self) -> i32 {
+        self.starts.len() as i32
+    }
+
+    /// A line's text without its delimiter ("" past the end).
+    pub fn line(&self, l: i32) -> &'a str {
+        if l < 0 {
+            return "";
+        }
+        match (self.starts.get(l as usize), self.ends.get(l as usize)) {
+            (Some(&a), Some(&b)) => &self.text[a..b],
+            _ => "",
+        }
+    }
+
+    pub fn len(&self, l: i32) -> i32 {
+        self.line(l).len() as i32
+    }
+
+    fn pos_of(&self, abs: usize) -> Pos {
+        let l = self.starts.partition_point(|&s| s <= abs).saturating_sub(1);
+        let col = abs.saturating_sub(self.starts[l]).min(self.ends[l] - self.starts[l]);
+        Pos::new(l as i32, col as i32)
+    }
+
+    fn abs_of_cm(&self, lc: LineColumn) -> Option<usize> {
+        let line_start = *self.cm_starts.get(lc.line.checked_sub(1)?)?;
+        Some(self.bom + line_start + lc.column.checked_sub(1)?)
+    }
+
+    /// Start of a comrak position (1-based, inclusive, bytes).
+    pub fn start(&self, lc: LineColumn) -> Pos {
+        match self.abs_of_cm(lc) {
+            Some(abs) => self.pos_of(abs.min(self.text.len())),
+            None => Pos::new(lc.line as i32 - 1, 0),
+        }
+    }
+
+    /// comrak's end points at the last character, inclusive, in bytes. Turn
+    /// it into an exclusive end, stepping over a multi-byte final character.
+    pub fn end(&self, lc: LineColumn) -> Pos {
+        let Some(abs) = self.abs_of_cm(lc) else {
+            return Pos::new(lc.line as i32 - 1, 0);
+        };
+        let abs = abs.min(self.text.len());
+        let width = self.text.get(abs..).and_then(|t| t.chars().next()).map(char::len_utf8).unwrap_or(0);
+        self.pos_of(abs + width)
+    }
+
+    pub fn range(&self, sp: Sourcepos) -> Range {
+        Range::new(self.start(sp.start), self.end(sp.end))
+    }
+
+    /// The whole line *including its own delimiter*, so the editor can
+    /// collapse it to zero height (spec §6.1 G7). The last line has none.
+    pub fn whole_line(&self, l: i32) -> Range {
+        if l + 1 < self.line_count() {
+            Range::new(Pos::new(l, 0), Pos::new(l + 1, 0))
+        } else {
+            self.text_range(l)
+        }
+    }
+
+    /// The line's text, without its delimiter.
+    pub fn text_range(&self, l: i32) -> Range {
+        Range::new(Pos::new(l, 0), Pos::new(l, self.len(l)))
+    }
+
+    /// Text of a single-line range ("" for multi-line ranges).
+    pub fn slice(&self, r: Range) -> &'a str {
+        if r.start.line != r.end.line {
+            return "";
+        }
+        let t = self.line(r.start.line);
+        let a = (r.start.col.max(0) as usize).min(t.len());
+        let b = (r.end.col.max(0) as usize).min(t.len());
+        t.get(a..b.max(a)).unwrap_or("")
+    }
+
+    fn pos_ok(&self, p: Pos) -> bool {
+        p.line >= 0
+            && p.line < self.line_count()
+            && p.col >= 0
+            && p.col <= self.len(p.line)
+            && self.line(p.line).is_char_boundary(p.col as usize)
+    }
+
+    /// comrak occasionally reports nonsense positions (for example for a
+    /// wikilink broken across lines). Anything that fails this is skipped.
+    pub fn valid(&self, r: Range) -> bool {
+        r.start <= r.end && self.pos_ok(r.start) && self.pos_ok(r.end)
+    }
+}
+
+#[cfg(test)]
+#[path = "pos_tests.rs"]
+mod tests;
