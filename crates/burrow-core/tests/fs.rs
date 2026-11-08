@@ -120,3 +120,25 @@ fn bom_round_trips_byte_exactly() {
 
     assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
 }
+
+#[test]
+fn atomic_write_survives_a_maximum_length_title() {
+    // NOTE-04 allows 250-byte titles; with ".md" that is 253 bytes, and the
+    // temporary file name must not grow with it (NAME_MAX is 255).
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{}.md", "a".repeat(250)));
+    write_atomic(&path, "one").unwrap();
+    write_atomic(&path, "two").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left behind");
+}
+
+#[test]
+fn atomic_write_keeps_a_private_note_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secret.md");
+    std::fs::write(&path, "old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    write_atomic(&path, "new").unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+}

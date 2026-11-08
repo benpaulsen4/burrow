@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -83,28 +84,43 @@ pub fn read_note(path: &Path) -> Result<String, ReadError> {
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A temporary name in `path`'s folder. It deliberately does not contain the
+/// original file name: a valid 250-byte title would push it past NAME_MAX.
 fn temp_path_for(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".{name}.burrow-{}-{n}.tmp", std::process::id()))
+    path.with_file_name(format!(".burrow-{}-{n}.tmp", std::process::id()))
 }
 
 /// Write `contents` to `path` atomically: a temporary file in the same folder,
-/// fsync, then rename over the original. Keeps the original's permissions.
-/// On error the original is untouched and the temporary file is removed.
+/// fsync, then rename over the original. Keeps the original's permissions
+/// (the temporary file is created with them, so a 0600 note is never briefly
+/// readable by others). On error the original is untouched and the temporary
+/// file is removed.
+///
+/// Caveats:
+/// - If `path` is a symlink, the link itself is replaced by a regular file.
+///   Milestone 3 must resolve symlinks first (FILE-02): write to the resolved
+///   target, with the temporary file in the target's folder.
+/// - Rename-based writes drop the original's owner/group and extended
+///   attributes and break hard links. That is the accepted trade-off of
+///   atomic writes.
 pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
     let tmp = temp_path_for(path);
     let result = (|| {
+        let original = fs::metadata(path).ok();
         // create_new: never truncate or follow a pre-existing path.
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        if let Some(meta) = &original {
+            options.mode(meta.permissions().mode() & 0o7777);
+        }
+        let mut f = options.open(&tmp)?;
+        if let Some(meta) = &original {
+            // The creation mode is subject to the umask; restore it exactly.
+            f.set_permissions(meta.permissions())?;
+        }
         f.write_all(contents.as_bytes())?;
         f.sync_all()?;
-        if let Ok(meta) = fs::metadata(path) {
-            fs::set_permissions(&tmp, meta.permissions())?;
-        }
         fs::rename(&tmp, path)?;
         // A bare relative path has an empty parent; the current folder is ".".
         let dir = match path.parent() {
