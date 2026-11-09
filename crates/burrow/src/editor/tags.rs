@@ -1,0 +1,250 @@
+//! One `GtkTextTag` per render style (spec ED-07, THEME-01, THEME-03).
+//!
+//! Tags are created once per buffer and never removed. Colours come from the
+//! palette and are re-applied when the style or accent changes; margins
+//! follow the text column.
+
+use super::palette::Palette;
+use super::view::BLOCK_INSET;
+use burrow_core::markdown::{CalloutKind, Style};
+use relm4::gtk::{self, gdk, pango, prelude::*};
+
+/// Extra left margin on task lines, where the checkbox sits (ED-07).
+pub const TASK_INDENT: i32 = 28;
+/// Extra left margin on a callout's title line, where its icon sits.
+pub const ICON_INDENT: i32 = 24;
+
+/// Heading sizes relative to the 12 pt body, from the mockups' 16 px body:
+/// H1 27 px, H2 21 px, H3 18 px.
+const HEADING_SCALE: [f64; 6] = [1.69, 1.31, 1.125, 1.0, 1.0, 0.9];
+const HEADING_WEIGHT: [i32; 6] = [800, 700, 700, 700, 700, 700];
+/// Space above headings, on top of the blank line before them.
+const HEADING_ABOVE: [i32; 6] = [8, 10, 6, 4, 4, 4];
+const HEADING_BELOW: [i32; 6] = [8, 8, 6, 4, 4, 4];
+
+fn callout_index(k: CalloutKind) -> usize {
+    match k {
+        CalloutKind::Note => 0,
+        CalloutKind::Tip => 1,
+        CalloutKind::Warning => 2,
+        CalloutKind::Danger => 3,
+    }
+}
+
+pub struct Tags {
+    pub body: gtk::TextTag,
+    headings: Vec<gtk::TextTag>,
+    strong: gtk::TextTag,
+    emph: gtk::TextTag,
+    strike: gtk::TextTag,
+    highlight: gtk::TextTag,
+    code: gtk::TextTag,
+    link: gtk::TextTag,
+    wikilink: gtk::TextTag,
+    tag: gtk::TextTag,
+    quote: gtk::TextTag,
+    callouts: Vec<gtk::TextTag>,
+    callout_titles: Vec<gtk::TextTag>,
+    codeblock: gtk::TextTag,
+    block_first: gtk::TextTag,
+    block_last: gtk::TextTag,
+    task_done: gtk::TextTag,
+    list_marker: gtk::TextTag,
+    front_matter: gtk::TextTag,
+    /// A revealed table, in monospace so its columns line up (ED-12).
+    pub table_raw: gtk::TextTag,
+    /// Room for a task's checkbox (ED-19).
+    pub task_line: gtk::TextTag,
+    /// Room for a callout's icon on its title line (ED-07).
+    pub callout_room: gtk::TextTag,
+    /// Revealed syntax: the dim monospace style (board R1).
+    pub marker: gtk::TextTag,
+    /// A list bullet's `-` while the drawn bullet covers it.
+    pub ghost: gtk::TextTag,
+    /// An empty line between blocks: shorter than a text line, like the
+    /// mockups' 14 px paragraph gap.
+    pub blank: gtk::TextTag,
+    /// A newline that only carries a widget's reserved space (§6.1 G7).
+    pub collapse: gtk::TextTag,
+    /// Hidden syntax (ED-01).
+    pub hidden: gtk::TextTag,
+    all: Vec<gtk::TextTag>,
+}
+
+impl Tags {
+    pub fn new(table: &gtk::TextTagTable) -> Self {
+        let mut all = Vec::new();
+        // Creation order is priority order: later tags win.
+        let mut add = |b: gtk::TextTag| {
+            table.add(&b);
+            all.push(b.clone());
+            b
+        };
+        let t = gtk::TextTag::builder;
+        let body = add(t().line_height(1.5).build());
+        let blank = add(t().scale(0.55).build());
+        let headings = (0..6)
+            .map(|i| {
+                add(t()
+                    .weight(HEADING_WEIGHT[i])
+                    .scale(HEADING_SCALE[i])
+                    .line_height(1.3)
+                    .pixels_above_lines(HEADING_ABOVE[i])
+                    .pixels_below_lines(HEADING_BELOW[i])
+                    .build())
+            })
+            .collect();
+        let strong = add(t().weight(700).build());
+        let emph = add(t().style(pango::Style::Italic).build());
+        let strike = add(t().strikethrough(true).build());
+        let highlight = add(t().build());
+        let code = add(t().scale(0.875).build());
+        let link = add(t().underline(pango::Underline::Single).build());
+        let wikilink = add(t().weight(500).build());
+        let tag = add(t().weight(500).scale(0.875).build());
+        let quote = add(t().build());
+        let callouts = (0..4).map(|_| add(t().build())).collect();
+        let callout_titles = (0..4).map(|_| add(t().weight(700).build())).collect();
+        let codeblock = add(t().scale(0.84).line_height(1.6).build());
+        let block_first = add(t().pixels_above_lines(12).build());
+        let block_last = add(t().pixels_below_lines(12).build());
+        let task_done = add(t().build());
+        let list_marker = add(t().build());
+        let front_matter = add(t().scale(0.875).build());
+        let table_raw = add(t().line_height(1.75).build());
+        let task_line = add(t().build());
+        let callout_room = add(t().build());
+        let marker = add(t()
+            .scale(0.875)
+            .weight(400)
+            .style(pango::Style::Normal)
+            .strikethrough(false)
+            .underline(pango::Underline::None)
+            .build());
+        // Pango treats a foreground alpha of 0 as "unset", so use the
+        // smallest alpha it accepts (1/65535).
+        let ghost = add(t()
+            .foreground_rgba(&gdk::RGBA::new(0.0, 0.0, 0.0, 1.0 / 65535.0))
+            .build());
+        let collapse = add(t().size_points(1.0).line_height(0.1).build());
+        let hidden = add(t().invisible(true).build());
+        Self {
+            body,
+            blank,
+            headings,
+            strong,
+            emph,
+            strike,
+            highlight,
+            code,
+            link,
+            wikilink,
+            tag,
+            quote,
+            callouts,
+            callout_titles,
+            codeblock,
+            block_first,
+            block_last,
+            task_done,
+            list_marker,
+            front_matter,
+            table_raw,
+            task_line,
+            callout_room,
+            marker,
+            ghost,
+            collapse,
+            hidden,
+            all,
+        }
+    }
+
+    /// Every tag, for clearing a span.
+    pub fn all(&self) -> &[gtk::TextTag] {
+        &self.all
+    }
+
+    pub fn for_style(&self, s: Style) -> &gtk::TextTag {
+        match s {
+            Style::Heading(l) => &self.headings[(l.clamp(1, 6) - 1) as usize],
+            Style::Strong => &self.strong,
+            Style::Emph => &self.emph,
+            Style::Strike => &self.strike,
+            Style::Highlight => &self.highlight,
+            Style::InlineCode => &self.code,
+            Style::Link => &self.link,
+            Style::WikiLink => &self.wikilink,
+            Style::Tag => &self.tag,
+            Style::Quote => &self.quote,
+            Style::Callout(k) => &self.callouts[callout_index(k)],
+            Style::CalloutTitle(k) => &self.callout_titles[callout_index(k)],
+            Style::CodeBlock => &self.codeblock,
+            Style::BlockFirst => &self.block_first,
+            Style::BlockLast => &self.block_last,
+            Style::TaskDone => &self.task_done,
+            Style::ListMarker => &self.list_marker,
+            Style::FrontMatter => &self.front_matter,
+        }
+    }
+
+    /// Colours from the palette (THEME-01). Called at start-up and whenever
+    /// the style or the accent colour changes.
+    pub fn apply_palette(&self, p: &Palette) {
+        let fg = |t: &gtk::TextTag, c: &gdk::RGBA| t.set_foreground_rgba(Some(c));
+        fg(&self.strike, &p.dim);
+        self.highlight.set_background_rgba(Some(&p.highlight_bg));
+        fg(&self.link, &p.accent_text);
+        fg(&self.wikilink, &p.accent_text);
+        fg(&self.tag, &p.accent_text);
+        fg(&self.quote, &p.dim);
+        for k in [
+            CalloutKind::Note,
+            CalloutKind::Tip,
+            CalloutKind::Warning,
+            CalloutKind::Danger,
+        ] {
+            fg(&self.callout_titles[callout_index(k)], &p.callout(k).fg);
+        }
+        fg(&self.task_done, &p.dim);
+        fg(&self.list_marker, &p.dim);
+        fg(&self.front_matter, &p.syntax);
+        fg(&self.marker, &p.syntax);
+    }
+
+    /// The system monospace family, for code and raw syntax (THEME-03).
+    pub fn set_monospace(&self, family: &str) {
+        for t in [
+            &self.code,
+            &self.codeblock,
+            &self.front_matter,
+            &self.marker,
+            &self.table_raw,
+        ] {
+            t.set_family(Some(family));
+        }
+    }
+
+    /// Follow the text column: boxes are inset by `BLOCK_INSET` inside it,
+    /// and task lines leave room for the checkbox. Tag margins replace the
+    /// view's, so they must be absolute.
+    pub fn set_margin(&self, m: i32) {
+        let inset = m + BLOCK_INSET;
+        for t in self.callouts.iter().chain([&self.quote, &self.codeblock]) {
+            t.set_left_margin(inset);
+            t.set_right_margin(inset);
+        }
+        self.task_line.set_left_margin(m + TASK_INDENT);
+        self.callout_room.set_left_margin(inset + ICON_INDENT);
+        self.callout_room.set_right_margin(inset);
+    }
+}
+
+/// The family of the system monospace font, from libadwaita (THEME-03).
+pub fn monospace_family() -> String {
+    let name = relm4::adw::StyleManager::default().monospace_font_name();
+    pango::FontDescription::from_string(&name)
+        .family()
+        .map(|f| f.to_string())
+        .unwrap_or_else(|| "Monospace".into())
+}

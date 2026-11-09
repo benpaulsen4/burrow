@@ -1,7 +1,475 @@
-//! The live Markdown editor (spec §6).
+//! The live Markdown editor (spec §6): `LiveView` plus its controller.
+//!
+//! The buffer always holds exactly the file's text (ED-01). Styling is tags;
+//! syntax hides with an invisible tag unless its element is active (ED-03).
 
-// Task 11 wires the editor into the window; until then nothing calls it.
+// `burrow` is a binary, so editor API that only later tasks and milestones
+// call (developer modes, the window in milestone 3) counts as dead code.
+// Task 21 removes this once everything is wired.
 #![allow(dead_code)]
 
 pub mod palette;
+pub mod tags;
 pub mod view;
+
+use burrow_core::markdown::{
+    BlockKind, Caret, Cursor, Deco, ElementKind, Model, Pos, Range, active_elements, parse,
+};
+use relm4::adw;
+use relm4::gtk::{self, glib, prelude::*};
+use sourceview5::prelude::*;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::time::Instant;
+use tags::Tags;
+use view::LiveView;
+
+/// How long the last re-parse and restyle took, in microseconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timing {
+    pub parse_us: u128,
+    pub style_us: u128,
+}
+
+#[derive(Default)]
+struct State {
+    model: Model,
+    /// One flag per model element: are its markers showing? (ED-03)
+    active: Vec<bool>,
+    /// Show Markdown Syntax (ED-06).
+    raw: bool,
+    /// A re-parse is queued at `HIGH_IDLE`.
+    scheduled: bool,
+    timing: Timing,
+}
+
+struct Inner {
+    view: LiveView,
+    buffer: sourceview5::Buffer,
+    tags: Tags,
+    /// The note's folder, for resolving images (Task 15).
+    base_dir: PathBuf,
+    state: RefCell<State>,
+}
+
+/// The editor controller. Cheap to clone; clones share one editor.
+#[derive(Clone)]
+pub struct LiveEditor {
+    inner: Rc<Inner>,
+}
+
+impl LiveEditor {
+    pub fn new(base_dir: PathBuf) -> Self {
+        let buffer = sourceview5::Buffer::new(None::<&gtk::TextTagTable>);
+        // No language, no highlighting: Burrow's tags do the styling (ED-01).
+        buffer.set_language(None);
+        buffer.set_highlight_syntax(false);
+        buffer.set_highlight_matching_brackets(false);
+        // No style scheme: GtkSourceView's default one paints a fixed light
+        // background, so dark mode would break (THEME-01). Without it the
+        // view takes libadwaita's colours.
+        buffer.set_style_scheme(None::<&sourceview5::StyleScheme>);
+        let tags = Tags::new(&buffer.tag_table());
+        tags.set_monospace(&tags::monospace_family());
+        let view = LiveView::new(&buffer);
+        let inner = Rc::new(Inner {
+            view,
+            buffer,
+            tags,
+            base_dir,
+            state: RefCell::default(),
+        });
+        inner.apply_palette();
+
+        let w = Rc::downgrade(&inner);
+        inner.buffer.connect_changed(move |_| {
+            if let Some(i) = w.upgrade() {
+                Inner::schedule(&i);
+            }
+        });
+        let w = Rc::downgrade(&inner);
+        inner
+            .buffer
+            .connect_notify_local(Some("cursor-position"), move |_, _| {
+                if let Some(i) = w.upgrade() {
+                    i.update_active();
+                }
+            });
+        let w = Rc::downgrade(&inner);
+        inner.buffer.connect_mark_set(move |b, _, mark| {
+            if mark == &b.selection_bound()
+                && let Some(i) = w.upgrade()
+            {
+                i.update_active();
+            }
+        });
+        let w = Rc::downgrade(&inner);
+        inner.view.connect_margin_changed(move |m| {
+            if let Some(i) = w.upgrade() {
+                i.tags.set_margin(m);
+            }
+        });
+        // THEME-01: re-colour when the style or the accent changes.
+        let sm = adw::StyleManager::default();
+        for prop in ["dark", "accent-color"] {
+            let w = Rc::downgrade(&inner);
+            sm.connect_notify_local(Some(prop), move |_, _| {
+                if let Some(i) = w.upgrade() {
+                    i.apply_palette();
+                }
+            });
+        }
+        Self { inner }
+    }
+
+    pub fn view(&self) -> &LiveView {
+        &self.inner.view
+    }
+
+    pub fn buffer(&self) -> &sourceview5::Buffer {
+        &self.inner.buffer
+    }
+
+    pub fn base_dir(&self) -> &std::path::Path {
+        &self.inner.base_dir
+    }
+
+    /// Replace the text (not undoable), style it, and put the cursor at the
+    /// first body position (ED-05).
+    pub fn load(&self, text: &str) {
+        let b = &self.inner.buffer;
+        b.begin_irreversible_action();
+        b.set_text(text);
+        b.end_irreversible_action();
+        self.inner.reparse_now();
+        let first = self.first_body_pos();
+        self.place_cursor(first);
+    }
+
+    /// The buffer's exact text, hidden syntax included.
+    pub fn text(&self) -> String {
+        let b = &self.inner.buffer;
+        b.text(&b.start_iter(), &b.end_iter(), true).to_string()
+    }
+
+    /// The first position after the front matter, or the start.
+    pub fn first_body_pos(&self) -> Pos {
+        let st = self.inner.state.borrow();
+        st.model.front_matter.map_or(Pos::new(0, 0), |r| r.end)
+    }
+
+    pub fn place_cursor(&self, p: Pos) {
+        let it = self.inner.view.iter_at(p);
+        self.inner.buffer.place_cursor(&it);
+    }
+
+    pub fn cursor_pos(&self) -> Pos {
+        let b = &self.inner.buffer;
+        to_pos(&b.iter_at_mark(&b.get_insert()))
+    }
+
+    /// Show Markdown Syntax (ED-06): every marker visible.
+    pub fn set_raw(&self, raw: bool) {
+        self.inner.state.borrow_mut().raw = raw;
+        self.inner.reparse_now();
+    }
+
+    pub fn raw(&self) -> bool {
+        self.inner.state.borrow().raw
+    }
+
+    /// Re-parse and restyle now, as the idle handler would.
+    pub fn reparse_now(&self) -> Timing {
+        self.inner.reparse_now()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.inner
+            .state
+            .borrow()
+            .active
+            .iter()
+            .filter(|a| **a)
+            .count()
+    }
+
+    /// Read the current model.
+    pub fn with_model<R>(&self, f: impl FnOnce(&Model) -> R) -> R {
+        f(&self.inner.state.borrow().model)
+    }
+}
+
+fn to_pos(it: &gtk::TextIter) -> Pos {
+    Pos::new(it.line(), it.line_index())
+}
+
+impl Inner {
+    fn iter(&self, p: Pos) -> gtk::TextIter {
+        self.view.iter_at(p)
+    }
+
+    fn apply(&self, tag: &gtk::TextTag, r: Range) {
+        self.buffer
+            .apply_tag(tag, &self.iter(r.start), &self.iter(r.end));
+    }
+
+    fn unapply(&self, tag: &gtk::TextTag, r: Range) {
+        self.buffer
+            .remove_tag(tag, &self.iter(r.start), &self.iter(r.end));
+    }
+
+    fn apply_palette(&self) {
+        let p = palette::current();
+        self.tags.apply_palette(&p);
+        self.view.set_palette(p);
+    }
+
+    fn schedule(this: &Rc<Self>) {
+        let mut st = this.state.borrow_mut();
+        if st.scheduled {
+            return;
+        }
+        st.scheduled = true;
+        // HIGH_IDLE runs before GTK paints the next frame, so typed
+        // characters never show unstyled (PERF-01).
+        let w: Weak<Self> = Rc::downgrade(this);
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(i) = w.upgrade() {
+                i.reparse_now();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn text(&self) -> String {
+        let b = &self.buffer;
+        b.text(&b.start_iter(), &b.end_iter(), true).to_string()
+    }
+
+    fn reparse_now(&self) -> Timing {
+        let t0 = Instant::now();
+        let model = parse(&self.text());
+        let t1 = Instant::now();
+        let active = active_elements(&model, self.cursor());
+        {
+            let mut st = self.state.borrow_mut();
+            st.scheduled = false;
+            st.model = model;
+            st.active = active;
+        }
+        self.restyle_lines(0, self.buffer.line_count() - 1);
+        self.refresh_decos();
+        let timing = Timing {
+            parse_us: (t1 - t0).as_micros(),
+            style_us: t1.elapsed().as_micros(),
+        };
+        self.state.borrow_mut().timing = timing;
+        timing
+    }
+
+    /// The cursor or selection, as the reveal rules see it.
+    fn cursor(&self) -> Cursor {
+        let b = &self.buffer;
+        let c = b.iter_at_mark(&b.get_insert());
+        let s = b.iter_at_mark(&b.selection_bound());
+        if c == s {
+            let mut start = c;
+            start.set_line_offset(0);
+            let mut end = c;
+            if !end.ends_line() {
+                end.forward_to_line_end();
+            }
+            let line = b.slice(&start, &end, true);
+            Cursor::Caret(Caret::new(to_pos(&c), &line))
+        } else {
+            Cursor::Selection(to_pos(&c), to_pos(&s))
+        }
+    }
+
+    /// Whether element `i`'s markers show (ED-03, ED-06).
+    fn shown(st: &State, i: usize) -> bool {
+        st.raw || st.active.get(i).copied().unwrap_or(false)
+    }
+
+    /// The tag that hides element `i`'s markers. A bullet's `-` turns
+    /// transparent instead, so the drawn bullet takes its place (ED-07).
+    fn hiding_tag(&self, st: &State, i: usize) -> &gtk::TextTag {
+        if st.model.elements[i].kind == ElementKind::ListItem {
+            &self.tags.ghost
+        } else {
+            &self.tags.hidden
+        }
+    }
+
+    /// Extra room some elements need while their markers are hidden: a
+    /// task's checkbox, a callout's icon. Returns the tag and the line.
+    fn room(&self, st: &State, i: usize) -> Option<(&gtk::TextTag, Range)> {
+        let el = &st.model.elements[i];
+        let tag = match el.kind {
+            ElementKind::Task => &self.tags.task_line,
+            ElementKind::Callout => &self.tags.callout_room,
+            _ => return None,
+        };
+        let l = el.range.start.line;
+        Some((tag, Range::new(Pos::new(l, 0), Pos::new(l + 1, 0))))
+    }
+
+    /// Restyle lines `first..=last` from scratch: clear every tag there,
+    /// then apply the model's styles and markers, clipped to those lines.
+    fn restyle_lines(&self, first: i32, last: i32) {
+        let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));
+        let (s, e) = (self.iter(span.start), self.iter(span.end));
+        for t in self.tags.all() {
+            self.buffer.remove_tag(t, &s, &e);
+        }
+        self.buffer.apply_tag(&self.tags.body, &s, &e);
+        let mut it = s;
+        while it < e {
+            if it.ends_line() && !it.is_end() {
+                let mut next = it;
+                next.forward_line();
+                self.buffer.apply_tag(&self.tags.blank, &it, &next);
+            }
+            if !it.forward_line() {
+                break;
+            }
+        }
+        let st = self.state.borrow();
+        let clip = |r: &Range| -> Option<Range> {
+            let a = r.start.max(span.start);
+            let b = r.end.min(span.end);
+            (a < b).then(|| Range::new(a, b))
+        };
+        for (style, r) in &st.model.styles {
+            if let Some(r) = clip(r) {
+                self.apply(self.tags.for_style(*style), r);
+            }
+        }
+        for (i, el) in st.model.elements.iter().enumerate() {
+            if el.range.end < span.start || el.range.start > span.end {
+                continue;
+            }
+            let hide = !Self::shown(&st, i);
+            for m in el.markers.iter().filter_map(clip) {
+                self.apply(&self.tags.marker, m);
+                if hide {
+                    self.apply(self.hiding_tag(&st, i), m);
+                }
+            }
+            if hide
+                && let Some((tag, r)) = self.room(&st, i)
+                && let Some(r) = clip(&r)
+            {
+                self.apply(tag, r);
+            }
+        }
+    }
+
+    /// Recompute the active set after a cursor or selection change, and
+    /// show or hide only the markers that changed (PERF-04).
+    fn update_active(&self) {
+        let new = {
+            let st = self.state.borrow();
+            if st.scheduled {
+                return; // a re-parse is coming and recomputes everything
+            }
+            active_elements(&st.model, self.cursor())
+        };
+        let changed: Vec<usize> = {
+            let st = self.state.borrow();
+            new.iter()
+                .zip(&st.active)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        if changed.is_empty() {
+            return;
+        }
+        self.state.borrow_mut().active = new;
+        let st = self.state.borrow();
+        let mut decos_changed = false;
+        for &i in &changed {
+            let el = &st.model.elements[i];
+            let tag = self.hiding_tag(&st, i);
+            let shown = Self::shown(&st, i);
+            for m in &el.markers {
+                if shown {
+                    self.unapply(tag, *m);
+                } else {
+                    self.apply(tag, *m);
+                }
+            }
+            if let Some((room, r)) = self.room(&st, i) {
+                if shown {
+                    self.unapply(room, r);
+                } else {
+                    self.apply(room, r);
+                }
+            }
+            decos_changed |= matches!(
+                el.kind,
+                ElementKind::ListItem
+                    | ElementKind::Rule
+                    | ElementKind::CodeBlock
+                    | ElementKind::Callout
+            );
+        }
+        drop(st);
+        if decos_changed {
+            self.refresh_decos();
+        }
+    }
+
+    /// Decorations for the view, minus those whose syntax is showing: a
+    /// revealed bullet shows its `-`, a revealed rule its `---`, and a
+    /// revealed code block its fence instead of the language label.
+    fn refresh_decos(&self) {
+        let st = self.state.borrow();
+        let shown_at = |kind: ElementKind, line: i32, col: Option<i32>| {
+            st.model.elements.iter().enumerate().any(|(i, e)| {
+                e.kind == kind
+                    && e.range.start.line == line
+                    && col.is_none_or(|c| e.range.start.col == c)
+                    && Self::shown(&st, i)
+            })
+        };
+        let decos: Vec<Deco> = st
+            .model
+            .decos
+            .iter()
+            .filter(|d| match d {
+                Deco::Bullet { at, .. } => !shown_at(ElementKind::ListItem, at.line, Some(at.col)),
+                Deco::Rule { line } => !shown_at(ElementKind::Rule, *line, None),
+                Deco::CodeLang { line, .. } => !shown_at(ElementKind::CodeBlock, line - 1, None),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        // A hidden callout's icon goes where its title text starts.
+        let icons = st
+            .model
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| e.kind == ElementKind::Callout && !Self::shown(&st, *i))
+            .filter_map(|(_, e)| {
+                let line = e.range.start.line;
+                let kind = st.model.decos.iter().find_map(|d| match d {
+                    Deco::Block {
+                        kind: BlockKind::Callout(k),
+                        first,
+                        ..
+                    } if *first == line => Some(*k),
+                    _ => None,
+                })?;
+                Some((e.markers.first()?.end, kind))
+            })
+            .collect();
+        drop(st);
+        self.view.set_decos(decos);
+        self.view.set_callout_icons(icons);
+    }
+}

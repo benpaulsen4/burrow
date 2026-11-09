@@ -9,7 +9,7 @@
 //! - The text column is centred, with a maximum width (ED-09).
 
 use super::palette::Palette;
-use burrow_core::markdown::{BlockKind, Deco, PillKind, Pos};
+use burrow_core::markdown::{BlockKind, CalloutKind, Deco, PillKind, Pos};
 use relm4::gtk::{self, gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 use sourceview5::subclass::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -72,6 +72,7 @@ mod imp {
     #[derive(Default)]
     pub struct LiveView {
         pub decos: RefCell<Vec<Deco>>,
+        pub icons: RefCell<Vec<(Pos, CalloutKind)>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
@@ -136,6 +137,12 @@ impl LiveView {
 
     pub fn set_decos(&self, decos: Vec<Deco>) {
         *self.imp().decos.borrow_mut() = decos;
+        self.queue_draw();
+    }
+
+    /// Callout icons, each drawn before the title text at its position.
+    pub fn set_callout_icons(&self, icons: Vec<(Pos, CalloutKind)>) {
+        *self.imp().icons.borrow_mut() = icons;
         self.queue_draw();
     }
 
@@ -302,6 +309,41 @@ impl LiveView {
                 }
             }
         }
+        let theme = gtk::IconTheme::for_display(&self.display());
+        for (at, kind) in self.imp().icons.borrow().iter() {
+            if at.line < first || at.line > last {
+                continue;
+            }
+            let r = self.pos_rect(&self.iter_at(*at));
+            let size = 16;
+            let icon = theme.lookup_icon(
+                callout_icon(*kind),
+                &[],
+                size,
+                self.scale_factor(),
+                gtk::TextDirection::None,
+                gtk::IconLookupFlags::empty(),
+            );
+            let x = margin + BLOCK_INSET;
+            let y = r.y() + (r.height() - size) / 2;
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+            icon.snapshot_symbolic(snapshot, size as f64, size as f64, &[pal.callout(*kind).fg]);
+            snapshot.restore();
+        }
+    }
+}
+
+/// The symbolic icon for a callout kind (ED-07).
+pub fn callout_icon(kind: CalloutKind) -> &'static str {
+    match kind {
+        // Adwaita's dialog-information is a bulb; help-about is the circled
+        // "i" the mockups show for notes.
+        CalloutKind::Note => "help-about-symbolic",
+        // The "objects" emoji icon is a bulb, as in the mockups.
+        CalloutKind::Tip => "emoji-objects-symbolic",
+        CalloutKind::Warning => "dialog-warning-symbolic",
+        CalloutKind::Danger => "dialog-error-symbolic",
     }
 }
 

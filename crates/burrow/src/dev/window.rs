@@ -1,13 +1,14 @@
 //! The developer window: one note in the editor, under a header bar.
 
 use super::args::{DevArgs, Mode};
-use crate::editor::palette;
+use crate::editor::LiveEditor;
 use crate::editor::view::LiveView;
 use crate::note_header::NoteHeader;
+use burrow_core::markdown::Pos;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
 use relm4::{adw, gtk};
-use sourceview5::prelude::*;
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub struct DevWindow;
@@ -48,14 +49,13 @@ impl SimpleComponent for DevWindow {
             std::process::exit(2)
         });
 
-        let buffer = sourceview5::Buffer::new(None::<&gtk::TextTagTable>);
-        buffer.set_highlight_syntax(false);
-        buffer.set_text(&text);
-        // Task 11 replaces this with the live editor; for now, the raw text
-        // with the model's decorations drawn under it.
-        let view = LiveView::new(&buffer);
-        view.set_palette(palette::current());
-        view.set_decos(burrow_core::markdown::parse(&text).decos);
+        let base_dir = args.file.parent().map(PathBuf::from).unwrap_or_default();
+        let editor = LiveEditor::new(base_dir);
+        editor.load(&text);
+        if args.raw {
+            editor.set_raw(true);
+        }
+        let view = editor.view().clone();
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&view)
@@ -67,8 +67,11 @@ impl SimpleComponent for DevWindow {
             header.append_row(&spike_properties_row());
         }
         widgets.toolbar.set_content(Some(header.widget()));
-        buffer.place_cursor(&buffer.start_iter());
+        if let Some((line, col)) = args.cursor {
+            editor.place_cursor(Pos::new(line, col));
+        }
         view.grab_focus();
+        add_shortcuts(&root, &editor);
 
         if let Some(line) = args.scroll {
             let v = view.clone();
@@ -89,6 +92,23 @@ impl SimpleComponent for DevWindow {
             widgets,
         }
     }
+}
+
+/// Window shortcuts the developer window needs (spec §14): Ctrl+M toggles
+/// Show Markdown Syntax (ED-06). Milestone 3's window takes these over.
+fn add_shortcuts(window: &adw::ApplicationWindow, editor: &LiveEditor) {
+    let ed = editor.clone();
+    let toggle = gtk::CallbackAction::new(move |_, _| {
+        ed.set_raw(!ed.raw());
+        gtk::glib::Propagation::Stop
+    });
+    let shortcuts = gtk::ShortcutController::new();
+    shortcuts.set_scope(gtk::ShortcutScope::Global);
+    shortcuts.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control>m"),
+        Some(toggle),
+    ));
+    window.add_controller(shortcuts);
 }
 
 /// A stand-in for one properties row (ED-24 spike): a key, and a value

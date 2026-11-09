@@ -1,4 +1,14 @@
 /* Burrow's widget CSS. Colours are libadwaita named colours only (THEME-01). */
+/* The editor: the system UI font at 12 pt (THEME-03), the cursor and the
+   selection in the accent colour (THEME-01). */
+textview.burrow-editor {
+  font-size: 12pt;
+  caret-color: @accent_color;
+}
+textview.burrow-editor > text > selection {
+  background-color: alpha(@accent_bg_color, 0.25);
+}
+
 .note-title {
   font-size: 30px;
   font-weight: 800;
