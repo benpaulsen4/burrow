@@ -1,0 +1,483 @@
+//! Incremental restyling (spec PERF-01 to PERF-03).
+//!
+//! Every edit re-parses the whole note (about 3 ms for 5,000 lines), then
+//! compares per-line model signatures with the previous ones to find the
+//! lines whose styling changed. Those lines are restyled:
+//! - all at once when there are few of them (an ordinary keystroke)
+//! - otherwise the visible ones at once, and the rest in idle chunks of at
+//!   most `CHUNK_BUDGET` (a structural edit such as typing a fence, or
+//!   opening a note).
+//!
+//! Tags move with the text, so lines outside the dirty spans keep their
+//! styling even when an edit shifts them. Which lines an edit touched comes
+//! from the buffer's own change signals (`note_edit`).
+
+use super::{Inner, Timing};
+use burrow_core::markdown::{
+    Edit, LineSpan, Model, active_elements, dirty_spans, line_signatures, merge_spans, parse,
+    shift_spans,
+};
+use relm4::gtk::{glib, prelude::*};
+use std::time::{Duration, Instant};
+
+/// Up to this many dirty lines are restyled synchronously.
+const SYNC_LINES: i32 = 400;
+/// Lines either side of the visible ones that count as visible.
+const VISIBLE_SLACK: i32 = 60;
+/// Time an idle restyle chunk may take (PERF-01: at most 8 ms).
+const CHUNK_BUDGET: Duration = Duration::from_millis(6);
+/// Lines restyled between budget checks.
+const CHUNK_LINES: i32 = 40;
+
+/// GTK line breaks in `s`: `\n`, `\r\n`, a lone `\r`, U+2029 (FILE-01).
+pub(super) fn line_breaks(s: &str) -> i32 {
+    let mut n = 0;
+    let mut prev_cr = false;
+    for c in s.chars() {
+        match c {
+            '\n' if prev_cr => {}
+            '\n' | '\r' | '\u{2029}' => n += 1,
+            _ => {}
+        }
+        prev_cr = c == '\r';
+    }
+    n
+}
+
+/// A hash of each GTK line's text (debug builds: checks that lines outside
+/// an edit really are unchanged).
+#[cfg(debug_assertions)]
+fn line_hashes(s: &str) -> Vec<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut out = Vec::new();
+    let mut start = 0;
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let push = |a: usize, b: usize, out: &mut Vec<u64>| {
+        let mut h = DefaultHasher::new();
+        s[a..b].hash(&mut h);
+        out.push(h.finish());
+    };
+    while i < bytes.len() {
+        let (brk, len) = match bytes[i] {
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => (true, 2),
+            b'\n' | b'\r' => (true, 1),
+            0xE2 if bytes[i..].starts_with("\u{2029}".as_bytes()) => (true, 3),
+            _ => (false, 1),
+        };
+        if brk {
+            push(start, i, &mut out);
+            start = i + len;
+        }
+        i += len;
+    }
+    push(start, s.len(), &mut out);
+    out
+}
+
+/// `spans` minus the lines `top..=bottom`.
+fn outside(spans: &[LineSpan], top: i32, bottom: i32) -> Vec<LineSpan> {
+    let mut out = Vec::new();
+    for s in spans {
+        if s.first < top {
+            out.push(LineSpan {
+                first: s.first,
+                last: s.last.min(top - 1),
+            });
+        }
+        if s.last > bottom {
+            out.push(LineSpan {
+                first: s.first.max(bottom + 1),
+                last: s.last,
+            });
+        }
+    }
+    out
+}
+
+/// The model's styles and elements by line, so restyling a few lines
+/// doesn't walk the whole model (PERF-01). Each entry is listed on every
+/// line its range touches (compressed rows: `items[off[l]..off[l + 1]]`).
+#[derive(Default)]
+pub(super) struct LineIndex {
+    style_off: Vec<u32>,
+    styles: Vec<u32>,
+    element_off: Vec<u32>,
+    elements: Vec<u32>,
+    /// Per element: the index of its widget, or `u32::MAX`.
+    widget_of: Vec<u32>,
+    /// Widget indices and the lines their overlays hang from, by line.
+    by_anchor: Vec<(i32, u32)>,
+}
+
+/// Compressed rows from (first line, last line) per item.
+fn rows(spans: impl Iterator<Item = (i32, i32)> + Clone, lines: i32) -> (Vec<u32>, Vec<u32>) {
+    let n = lines.max(1) as usize;
+    let clamp = |a: i32, b: i32| (a.clamp(0, n as i32 - 1), b.clamp(0, n as i32 - 1));
+    let mut off = vec![0u32; n + 1];
+    for (a, b) in spans.clone() {
+        let (a, b) = clamp(a, b);
+        for l in a..=b {
+            off[l as usize + 1] += 1;
+        }
+    }
+    for l in 0..n {
+        off[l + 1] += off[l];
+    }
+    let mut fill = off.clone();
+    let mut items = vec![0u32; off[n] as usize];
+    for (i, (a, b)) in spans.enumerate() {
+        let (a, b) = clamp(a, b);
+        for l in a..=b {
+            items[fill[l as usize] as usize] = i as u32;
+            fill[l as usize] += 1;
+        }
+    }
+    (off, items)
+}
+
+impl LineIndex {
+    pub(super) fn build(m: &Model, lines: i32) -> Self {
+        let (style_off, styles) = rows(
+            m.styles.iter().map(|(_, r)| (r.start.line, r.end.line)),
+            lines,
+        );
+        let (element_off, elements) = rows(
+            m.elements
+                .iter()
+                .map(|e| (e.range.start.line, e.range.end.line)),
+            lines,
+        );
+        let mut widget_of = vec![u32::MAX; m.elements.len()];
+        for (wi, w) in m.widgets.iter().enumerate() {
+            if let Some(slot) = widget_of.get_mut(w.element()) {
+                *slot = wi as u32;
+            }
+        }
+        let mut by_anchor: Vec<(i32, u32)> = m
+            .widgets
+            .iter()
+            .enumerate()
+            .map(|(wi, w)| (super::overlays::anchor_line(w), wi as u32))
+            .collect();
+        by_anchor.sort_unstable();
+        Self {
+            style_off,
+            styles,
+            element_off,
+            elements,
+            widget_of,
+            by_anchor,
+        }
+    }
+
+    /// The widgets whose overlays hang from lines `top..=bottom`.
+    pub(super) fn widgets_on(&self, top: i32, bottom: i32) -> impl Iterator<Item = usize> + '_ {
+        let start = self.by_anchor.partition_point(|(l, _)| *l < top);
+        self.by_anchor[start..]
+            .iter()
+            .take_while(move |(l, _)| *l <= bottom)
+            .map(|(_, wi)| *wi as usize)
+    }
+
+    /// Each item touching lines `first..=last`, once.
+    fn query<'a>(
+        off: &'a [u32],
+        items: &'a [u32],
+        first: i32,
+        last: i32,
+        start_line: impl Fn(usize) -> i32 + Copy + 'a,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let n = off.len() as i32 - 1;
+        let (a, b) = (first.max(0), last.min(n - 1));
+        (a..=b).flat_map(move |l| {
+            items[off[l as usize] as usize..off[l as usize + 1] as usize]
+                .iter()
+                .map(|i| *i as usize)
+                .filter(move |i| start_line(*i).max(a).min(n - 1) == l)
+        })
+    }
+
+    pub(super) fn styles<'a>(
+        &'a self,
+        m: &'a Model,
+        first: i32,
+        last: i32,
+    ) -> impl Iterator<Item = usize> + 'a {
+        Self::query(&self.style_off, &self.styles, first, last, move |i| {
+            m.styles[i].1.start.line
+        })
+    }
+
+    pub(super) fn elements<'a>(
+        &'a self,
+        m: &'a Model,
+        first: i32,
+        last: i32,
+    ) -> impl Iterator<Item = usize> + 'a {
+        Self::query(&self.element_off, &self.elements, first, last, move |i| {
+            m.elements[i].range.start.line
+        })
+    }
+
+    /// The widget belonging to element `i`.
+    pub(super) fn widget_of(&self, i: usize) -> Option<usize> {
+        self.widget_of
+            .get(i)
+            .filter(|w| **w != u32::MAX)
+            .map(|w| *w as usize)
+    }
+}
+
+impl Inner {
+    /// Record an edit, before GTK applies it, for the next re-parse.
+    pub(super) fn note_edit(&self, edit: Edit) {
+        let mut st = self.state.borrow_mut();
+        st.pending_edit = Some(match st.pending_edit {
+            Some(prev) => prev.then(edit),
+            None => edit,
+        });
+    }
+
+    /// Re-parse, then restyle what changed (PERF-01).
+    pub(super) fn reparse_now(&self) -> Timing {
+        let t0 = Instant::now();
+        let text = self.text();
+        let model = parse(&text);
+        let t1 = Instant::now();
+        let lines = self.buffer.line_count();
+        let sigs = line_signatures(&model, lines);
+        let index = LineIndex::build(&model, lines);
+        let active = active_elements(&model, self.cursor());
+        let dirty = {
+            let mut st = self.state.borrow_mut();
+            let edit = st.pending_edit.take().unwrap_or(Edit {
+                first: lines,
+                last: lines - 1,
+                delta: 0,
+            });
+            // A full restyle when asked, on the first parse, or when the
+            // edit's line count doesn't add up (an inserted `\n` that joined
+            // a `\r` before it into one `\r\n`, say).
+            let full = std::mem::take(&mut st.full_restyle)
+                || st.sigs.is_empty()
+                || st.sigs.len() as i32 + edit.delta != lines;
+            #[cfg(debug_assertions)]
+            {
+                let hashes = line_hashes(&text);
+                debug_assert_eq!(hashes.len() as i32, lines, "GTK line split");
+                if !full {
+                    for (l, h) in hashes.iter().enumerate() {
+                        let l = l as i32;
+                        if l >= edit.first && l <= edit.last {
+                            continue;
+                        }
+                        let o = if l < edit.first { l } else { l - edit.delta };
+                        debug_assert_eq!(
+                            st.line_hashes.get(o as usize),
+                            Some(h),
+                            "line {l} (old {o}) changed outside the recorded edit {edit:?}"
+                        );
+                    }
+                }
+                st.line_hashes = hashes;
+            }
+            let mut spans = if full {
+                vec![LineSpan {
+                    first: 0,
+                    last: lines - 1,
+                }]
+            } else {
+                let mut s = dirty_spans(&st.sigs, &sigs, edit);
+                s.extend(shift_spans(&st.queue, edit));
+                // Elements that were active may need hiding again.
+                for (i, on) in st.active.iter().enumerate() {
+                    if *on && let Some(e) = st.model.elements.get(i) {
+                        s.push(LineSpan {
+                            first: edit.map_line(e.range.start.line),
+                            last: edit.map_line(e.range.end.line),
+                        });
+                    }
+                }
+                s
+            };
+            for (i, on) in active.iter().enumerate() {
+                if *on {
+                    let r = model.elements[i].range;
+                    spans.push(LineSpan {
+                        first: r.start.line,
+                        last: r.end.line,
+                    });
+                }
+            }
+            st.queue.clear();
+            st.scheduled = false;
+            st.model = model;
+            st.index = index;
+            st.active = active;
+            st.sigs = sigs;
+            merge_spans(spans)
+                .into_iter()
+                .map(|s| LineSpan {
+                    first: s.first.max(0),
+                    last: s.last.min(lines - 1),
+                })
+                .filter(|s| s.first <= s.last)
+                .collect::<Vec<_>>()
+        };
+        self.restyle_spans(&dirty);
+        self.refresh_decos();
+        self.unbind_overlays();
+        self.position_overlays();
+        let timing = Timing {
+            parse_us: (t1 - t0).as_micros(),
+            style_us: t1.elapsed().as_micros(),
+        };
+        self.state.borrow_mut().timing = timing;
+        timing
+    }
+
+    /// Restyle `spans` now if they're few, else the visible part now and
+    /// the rest in idle chunks.
+    fn restyle_spans(&self, spans: &[LineSpan]) {
+        let total: i32 = spans.iter().map(|s| s.last - s.first + 1).sum();
+        if total <= SYNC_LINES {
+            for s in spans {
+                self.restyle_lines(s.first, s.last);
+            }
+            return;
+        }
+        let (top, bottom) = self.view.shown_lines();
+        let (top, bottom) = (top - VISIBLE_SLACK, bottom + VISIBLE_SLACK);
+        for s in spans {
+            let (a, b) = (s.first.max(top), s.last.min(bottom));
+            if a <= b {
+                self.restyle_lines(a, b);
+            }
+        }
+        // The lines below the screen first: they're the next to be seen.
+        let mut queue = outside(spans, top, bottom);
+        queue.sort_by_key(|s| (s.first < top, s.first));
+        self.state.borrow_mut().queue = queue;
+        self.schedule_chunks();
+    }
+
+    /// Restyle lines `first..=last` now, or, while a re-parse is pending
+    /// (the model is stale), queue them for it: the queue moves with the
+    /// pending edit.
+    pub(super) fn refresh_lines(&self, first: i32, last: i32) {
+        let stale = {
+            let mut st = self.state.borrow_mut();
+            if st.scheduled {
+                st.queue.push(LineSpan { first, last });
+            }
+            st.scheduled
+        };
+        if !stale {
+            self.restyle_lines(first, last);
+        }
+    }
+
+    fn schedule_chunks(&self) {
+        if self.chunks_pending.replace(true) {
+            return;
+        }
+        let w = self.me.borrow().clone();
+        glib::idle_add_local(move || {
+            let Some(i) = w.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if i.restyle_chunk().is_some() && !i.state.borrow().queue.is_empty() {
+                glib::ControlFlow::Continue
+            } else {
+                i.chunks_pending.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    /// Restyle queued lines for up to `CHUNK_BUDGET`. Returns how long it
+    /// took (µs), or None if nothing was done. Waits while a re-parse is
+    /// pending: the queue is in the last model's lines.
+    pub(super) fn restyle_chunk(&self) -> Option<u128> {
+        let t = Instant::now();
+        let mut did = false;
+        let mut slowest = Duration::ZERO;
+        // Stop before a piece as slow as the slowest so far would overrun.
+        while t.elapsed() + slowest < CHUNK_BUDGET {
+            let next = {
+                let mut st = self.state.borrow_mut();
+                if st.scheduled {
+                    break;
+                }
+                let Some(s) = st.queue.first_mut() else { break };
+                let piece = LineSpan {
+                    first: s.first,
+                    last: (s.first + CHUNK_LINES - 1).min(s.last),
+                };
+                if piece.last == s.last {
+                    st.queue.remove(0);
+                } else {
+                    s.first = piece.last + 1;
+                }
+                piece
+            };
+            let p = Instant::now();
+            self.restyle_lines(next.first, next.last);
+            slowest = slowest.max(p.elapsed());
+            did = true;
+        }
+        if did {
+            self.schedule_position();
+        }
+        did.then(|| t.elapsed().as_micros())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_gtk_line_breaks() {
+        assert_eq!(line_breaks("a\nb\r\nc\rd\u{2029}e"), 4);
+        assert_eq!(line_breaks("plain"), 0);
+        assert_eq!(line_breaks("\r\n\r\n"), 2);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn hashes_one_per_gtk_line() {
+        assert_eq!(line_hashes("a\nb\r\nc\rd\u{2029}e").len(), 5);
+        assert_eq!(line_hashes("").len(), 1);
+        assert_eq!(line_hashes("x\n").len(), 2);
+        let h = line_hashes("a\r\na\na");
+        assert!(h[0] == h[1] && h[1] == h[2]);
+    }
+
+    #[test]
+    fn outside_cuts_out_the_visible_lines() {
+        let s = |a, b| LineSpan { first: a, last: b };
+        assert_eq!(outside(&[s(0, 100)], 10, 20), [s(0, 9), s(21, 100)]);
+        assert_eq!(outside(&[s(12, 15)], 10, 20), []);
+        assert_eq!(outside(&[s(0, 5), s(30, 40)], 10, 20), [s(0, 5), s(30, 40)]);
+    }
+
+    #[test]
+    fn index_lists_each_item_once_per_query() {
+        let m = parse("# A\n\n```\ncode\nmore\n```\n\n**b** and *c*\n");
+        let idx = LineIndex::build(&m, 9);
+        let mut got: Vec<usize> = idx.elements(&m, 3, 7).collect();
+        got.sort_unstable();
+        let mut want: Vec<usize> = (0..m.elements.len())
+            .filter(|i| {
+                let r = m.elements[*i].range;
+                r.end.line >= 3 && r.start.line <= 7
+            })
+            .collect();
+        want.sort_unstable();
+        assert_eq!(got, want);
+        let styles: Vec<usize> = idx.styles(&m, 0, 8).collect();
+        assert_eq!(styles.len(), m.styles.len());
+    }
+}

@@ -61,7 +61,52 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     table_cells_raw(ed, &mut r);
     ed.load(original);
+    structural_edit(ed, original, &mut r);
+    ed.load(original);
     r
+}
+
+/// PERF-01: after a structural edit (opening a fence nothing closes), the
+/// visible-first, then idle-chunked restyle ends up exactly like a full
+/// restyle; and so does undoing it.
+fn structural_edit(ed: &LiveEditor, original: &str, r: &mut Report) {
+    let b = ed.buffer().clone();
+    let line = ed.first_body_pos().line + 1;
+    let mut it = ed.view().iter_at(Pos::new(line, 0));
+    b.begin_user_action();
+    b.insert(&mut it, "````\n");
+    b.end_user_action();
+    ed.reparse_now();
+    let chunks = ed.drain_restyle();
+    let incremental = ed.style_snapshot();
+    ed.restyle_all();
+    let full = ed.style_snapshot();
+    let first_diff = incremental.iter().zip(&full).position(|(a, b)| a != b);
+    r.check(
+        "a structural edit's chunked restyle matches a full restyle",
+        first_diff.is_none() && incremental.len() == full.len(),
+        || format!("first differing character offset {first_diff:?}"),
+    );
+    println!("info structural edit: {} idle chunks", chunks.len());
+    b.undo();
+    ed.reparse_now();
+    ed.drain_restyle();
+    let undone = ed.style_snapshot();
+    ed.restyle_all();
+    let first_diff = undone
+        .iter()
+        .zip(&ed.style_snapshot())
+        .position(|(a, b)| a != b);
+    r.check(
+        "undoing it restores the text and the styling",
+        ed.text() == original && first_diff.is_none(),
+        || {
+            format!(
+                "text restored {}, first differing character offset {first_diff:?}",
+                ed.text() == original
+            )
+        },
+    );
 }
 
 /// ED-12: in a revealed table, inline Markdown in cells stays plain
@@ -396,6 +441,17 @@ fn type_then_undo(ed: &LiveEditor, original: &str, r: &mut Report) {
         b.end_user_action();
         ed.reparse_now();
     }
+    // PERF-01: the incremental restyle must match a full one exactly.
+    ed.drain_restyle();
+    let incremental = ed.style_snapshot();
+    ed.restyle_all();
+    let full = ed.style_snapshot();
+    let first_diff = incremental.iter().zip(&full).position(|(a, b)| a != b);
+    r.check(
+        "incremental restyle matches a full restyle",
+        first_diff.is_none() && incremental.len() == full.len(),
+        || format!("first differing character offset {first_diff:?}"),
+    );
     let mut undos = 0;
     while b.can_undo() && undos < 1000 {
         b.undo();

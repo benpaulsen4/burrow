@@ -6,7 +6,7 @@ mod parse;
 mod pos;
 mod reveal;
 
-pub use diff::{Edit, LineSpan, dirty_spans, line_signatures};
+pub use diff::{Edit, LineSpan, dirty_spans, line_signatures, merge_spans, shift_spans};
 pub use model::*;
 pub use parse::parse;
 pub use pos::{Caret, Pos, Range};

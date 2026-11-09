@@ -11,11 +11,13 @@
 pub mod images;
 mod overlays;
 pub mod palette;
+mod restyle;
 pub mod tags;
 pub mod view;
 
 use burrow_core::markdown::{
-    BlockKind, Caret, Cursor, Deco, ElementKind, Model, Pos, Range, Widget, active_elements, parse,
+    BlockKind, Caret, Cursor, Deco, Edit, ElementKind, LineSpan, Model, Pos, Range, Widget,
+    active_elements,
 };
 use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
@@ -57,6 +59,23 @@ struct State {
     last_cursor: Option<Pos>,
     /// A keyboard move by lines is under way: +1 down, -1 up.
     line_move: Option<i32>,
+    /// Lines changed since the last re-parse, from the buffer's change
+    /// signals (PERF-01).
+    pending_edit: Option<Edit>,
+    /// Per-line model signatures from the last re-parse.
+    sigs: Vec<u64>,
+    /// The last model's styles, elements and widgets by line.
+    index: restyle::LineIndex,
+    /// Lines still to restyle in idle chunks, in the last model's lines.
+    queue: Vec<LineSpan>,
+    /// Restyle everything at the next re-parse (load, raw mode switched).
+    full_restyle: bool,
+    /// How long the last `load` took, in µs (PERF-03).
+    load_us: u128,
+    /// Each line's text hash at the last re-parse (debug builds check that
+    /// lines outside a recorded edit didn't change).
+    #[cfg(debug_assertions)]
+    line_hashes: Vec<u64>,
 }
 
 struct Inner {
@@ -69,8 +88,14 @@ struct Inner {
     overlays: RefCell<overlays::Pools>,
     /// Decoded images by path (ED-11).
     textures: RefCell<std::collections::HashMap<PathBuf, overlays::Texture>>,
+    /// Space-reserving tags, one per height (§6.1 G4, G7).
+    space_tags: RefCell<std::collections::HashMap<i32, gtk::TextTag>>,
+    /// Measured table grid heights, by (rows hash, column width).
+    table_heights: RefCell<std::collections::HashMap<(u64, i32), i32>>,
     /// An idle overlay-positioning pass is queued.
     position_pending: Cell<bool>,
+    /// An idle restyle-chunk handler is queued.
+    chunks_pending: Cell<bool>,
     /// Overlays moved or newly placed so far (bench: PERF-02).
     moved: Cell<usize>,
     me: RefCell<Weak<Inner>>,
@@ -104,7 +129,10 @@ impl LiveEditor {
             state: RefCell::default(),
             overlays: RefCell::default(),
             textures: RefCell::default(),
+            space_tags: RefCell::default(),
+            table_heights: RefCell::default(),
             position_pending: Cell::new(false),
+            chunks_pending: Cell::new(false),
             moved: Cell::new(0),
             me: RefCell::default(),
         });
@@ -143,6 +171,7 @@ impl LiveEditor {
         let w = Rc::downgrade(&inner);
         inner.view.connect_width_changed(move |_| {
             if let Some(i) = w.upgrade() {
+                i.column_changed();
                 i.schedule_position();
             }
         });
@@ -281,6 +310,22 @@ impl LiveEditor {
                 b.stop_signal_emission_by_name("delete-range");
             }
         });
+        // PERF-01: note which lines each edit touches, before GTK applies
+        // it. Connected after the guard, so a refused deletion is never
+        // recorded.
+        let w = Rc::downgrade(&inner);
+        inner.buffer.connect_delete_range(move |_, s, e| {
+            if let Some(i) = w.upgrade() {
+                let (a, b) = (s.line().min(e.line()), s.line().max(e.line()));
+                i.note_edit(Edit::delete(a, b));
+            }
+        });
+        let w = Rc::downgrade(&inner);
+        inner.buffer.connect_insert_text(move |_, at, text| {
+            if let Some(i) = w.upgrade() {
+                i.note_edit(Edit::insert(at.line(), restyle::line_breaks(text)));
+            }
+        });
         let w = Rc::downgrade(&inner);
         inner.view.connect_margin_changed(move |m| {
             if let Some(i) = w.upgrade() {
@@ -315,13 +360,25 @@ impl LiveEditor {
     /// Replace the text (not undoable), style it, and put the cursor at the
     /// first body position (ED-05).
     pub fn load(&self, text: &str) {
+        let t = Instant::now();
         let b = &self.inner.buffer;
+        self.inner.state.borrow_mut().full_restyle = true;
+        // Replacing tagged text is pathologically slow in GTK (17 s for a
+        // fully styled 1 MB note, measured for the plan); clearing the tags
+        // first takes a fraction of that.
+        b.remove_all_tags(&b.start_iter(), &b.end_iter());
         b.begin_irreversible_action();
         b.set_text(text);
         b.end_irreversible_action();
         self.inner.reparse_now();
         let first = self.first_body_pos();
         self.place_cursor(first);
+        self.inner.state.borrow_mut().load_us = t.elapsed().as_micros();
+    }
+
+    /// How long the last `load` took, in µs (PERF-03).
+    pub fn load_us(&self) -> u128 {
+        self.inner.state.borrow().load_us
     }
 
     /// The buffer's exact text, hidden syntax included.
@@ -348,7 +405,11 @@ impl LiveEditor {
 
     /// Show Markdown Syntax (ED-06): every marker visible.
     pub fn set_raw(&self, raw: bool) {
-        self.inner.state.borrow_mut().raw = raw;
+        {
+            let mut st = self.inner.state.borrow_mut();
+            st.raw = raw;
+            st.full_restyle = true;
+        }
         self.inner.reparse_now();
     }
 
@@ -380,10 +441,25 @@ impl LiveEditor {
     /// its overlay's centre, then act on what was hit (§6.1 G5). Returns
     /// false if no overlay was found there.
     pub fn click_nth_task(&self, n: usize) -> bool {
-        self.inner.position_overlays();
         let Some(wi) = self.inner.nth_task(n) else {
             return false;
         };
+        // Overlays exist only near the screen: bring the task there first.
+        // scroll_to_mark waits for line heights to be known (scroll_to_iter
+        // doesn't, and lands short on a long note).
+        let line = self.with_model(|m| overlays::anchor_line(&m.widgets[wi]));
+        let b = &self.inner.buffer;
+        let mark = b.create_mark(None, &self.inner.view.iter_at(Pos::new(line, 0)), true);
+        self.inner.view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.5);
+        let ctx = glib::MainContext::default();
+        for _ in 0..10 {
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        b.delete_mark(&mark);
+        self.inner.position_overlays();
         let Some((x, y)) = self.inner.overlay_centre(wi) else {
             return false;
         };
@@ -416,28 +492,64 @@ impl LiveEditor {
     }
 
     /// Run any restyling still queued for idle time to completion, and
-    /// return how long each idle chunk took, in µs (PERF-01). Restyling is
-    /// all synchronous for now, so there is nothing to drain.
+    /// return how long each idle chunk took, in µs (PERF-01).
     pub fn drain_restyle(&self) -> Vec<u128> {
-        Vec::new()
+        std::iter::from_fn(|| self.inner.restyle_chunk()).collect()
     }
 
-    /// Restyling or overlay positioning is still queued. Task 18 extends
-    /// this to cover queued restyle chunks.
+    /// Restyle the whole note from scratch, synchronously.
+    pub fn restyle_all(&self) {
+        self.inner.state.borrow_mut().full_restyle = true;
+        self.inner.reparse_now();
+        self.drain_restyle();
+    }
+
+    /// One value per character: which editor tags cover it, and the height
+    /// any space tag on it reserves. For checking that incremental
+    /// restyling matches a full one.
+    pub fn style_snapshot(&self) -> Vec<u64> {
+        let tags = self.inner.tags.all();
+        debug_assert!(tags.len() <= 40);
+        let b = &self.inner.buffer;
+        let mut out = Vec::with_capacity(b.char_count() as usize);
+        let mut it = b.start_iter();
+        while !it.is_end() {
+            let on = it.tags();
+            let mut bits = tags
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| on.contains(t))
+                .fold(0u64, |acc, (i, _)| acc | 1 << i);
+            for t in &on {
+                if !tags.contains(t) {
+                    bits |= (t.pixels_below_lines() as u64 & 0xFF_FFFF) << 40;
+                }
+            }
+            out.push(bits);
+            it.forward_char();
+        }
+        out
+    }
+
+    /// Restyling (a re-parse or idle chunks) or overlay positioning is
+    /// still queued.
     pub fn work_pending(&self) -> bool {
-        self.restyle_pending() || self.inner.position_pending.get()
+        self.restyle_pending()
+            || self.inner.position_pending.get()
+            || self.inner.chunks_pending.get()
     }
 
     /// A re-parse or restyle is still queued (PERF-01).
     pub fn restyle_pending(&self) -> bool {
-        self.inner.state.borrow().scheduled
+        let st = self.inner.state.borrow();
+        st.scheduled || !st.queue.is_empty()
     }
 
     /// How many visible lines have tags that disagree with the model:
     /// body tag missing, a style missing, or a marker not hidden when it
     /// should be. 0 means the first screen is styled (PERF-03).
     pub fn visible_style_mismatches(&self) -> usize {
-        let (first, last) = self.inner.view.visible_lines();
+        let (first, last) = self.inner.view.shown_lines();
         self.inner.style_mismatches(first, last)
     }
 
@@ -591,29 +703,6 @@ impl Inner {
         b.text(&b.start_iter(), &b.end_iter(), true).to_string()
     }
 
-    fn reparse_now(&self) -> Timing {
-        let t0 = Instant::now();
-        let model = parse(&self.text());
-        let t1 = Instant::now();
-        let active = active_elements(&model, self.cursor());
-        {
-            let mut st = self.state.borrow_mut();
-            st.scheduled = false;
-            st.model = model;
-            st.active = active;
-        }
-        self.restyle_lines(0, self.buffer.line_count() - 1);
-        self.refresh_decos();
-        self.rebind_overlays();
-        self.schedule_position();
-        let timing = Timing {
-            parse_us: (t1 - t0).as_micros(),
-            style_us: t1.elapsed().as_micros(),
-        };
-        self.state.borrow_mut().timing = timing;
-        timing
-    }
-
     /// The cursor or selection, as the reveal rules see it.
     fn cursor(&self) -> Cursor {
         let b = &self.buffer;
@@ -655,7 +744,9 @@ impl Inner {
     /// - a hidden image's or table's last newline, collapsed to carry the
     ///   widget's reserved space (§6.1 G7)
     /// - a revealed table, in monospace so its columns line up (ED-12).
-    fn rooms(&self, st: &State, i: usize) -> Vec<(&gtk::TextTag, Range, bool)> {
+    /// - an image's or (hidden) table's reserved space, a shared space tag
+    ///   on its anchor line (`overlays`).
+    fn rooms(&self, st: &State, i: usize) -> Vec<(gtk::TextTag, Range, bool)> {
         let el = &st.model.elements[i];
         let active = st.active.get(i).copied().unwrap_or(false);
         let shown = Self::shown(st, i);
@@ -663,16 +754,40 @@ impl Inner {
         let line = Range::new(Pos::new(first, 0), Pos::new(first + 1, 0));
         let last = el.range.end.line;
         let newline = Range::new(Pos::new(last, i32::MAX), Pos::new(last + 1, 0));
+        let t = |tag: &gtk::TextTag| tag.clone();
+        // The widget's reserved height and the line that carries it.
+        let space = || {
+            let w = &st.model.widgets[st.index.widget_of(i)?];
+            let h = self.reserved_height(&st.model, w)?;
+            let l = overlays::anchor_line(w);
+            Some((
+                self.space_tag(h),
+                Range::new(Pos::new(l, 0), Pos::new(l + 1, 0)),
+            ))
+        };
         match el.kind {
-            ElementKind::Task => vec![(&self.tags.task_line, line, st.raw || !active)],
-            ElementKind::Callout => vec![(&self.tags.callout_room, line, !shown)],
-            ElementKind::Image => vec![(&self.tags.collapse, newline, !shown)],
-            ElementKind::Table => vec![
-                (&self.tags.collapse, newline, !shown),
-                (&self.tags.table_raw, el.range, shown),
-            ],
+            ElementKind::Task => vec![(t(&self.tags.task_line), line, st.raw || !active)],
+            ElementKind::Callout => vec![(t(&self.tags.callout_room), line, !shown)],
+            ElementKind::Image => {
+                let mut v = vec![(t(&self.tags.collapse), newline, !shown)];
+                v.extend(space().map(|(s, r)| (s, r, true)));
+                v
+            }
+            ElementKind::Table => {
+                let mut v = vec![
+                    (t(&self.tags.collapse), newline, !shown),
+                    (t(&self.tags.table_raw), el.range, shown),
+                ];
+                v.extend(space().map(|(s, r)| (s, r, !shown)));
+                v
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether `t` is one of the shared space tags.
+    fn is_space_tag(&self, t: &gtk::TextTag) -> bool {
+        self.space_tags.borrow().values().any(|s| s == t)
     }
 
     /// Lines `first..=last` whose tags disagree with the model (bench).
@@ -717,7 +832,7 @@ impl Inner {
     fn restyle_lines(&self, first: i32, last: i32) {
         let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));
         let (s, e) = (self.iter(span.start), self.iter(span.end));
-        for t in self.tags.all() {
+        for t in self.tags.all().iter().chain(&self.space_tags()) {
             self.buffer.remove_tag(t, &s, &e);
         }
         self.buffer.apply_tag(&self.tags.body, &s, &e);
@@ -738,12 +853,14 @@ impl Inner {
             let b = r.end.min(span.end);
             (a < b).then(|| Range::new(a, b))
         };
-        for (style, r) in &st.model.styles {
+        for si in st.index.styles(&st.model, first, last + 1) {
+            let (style, r) = &st.model.styles[si];
             if let Some(r) = clip(r) {
                 self.apply(self.tags.for_style(*style), r);
             }
         }
-        for (i, el) in st.model.elements.iter().enumerate() {
+        for i in st.index.elements(&st.model, first, last + 1) {
+            let el = &st.model.elements[i];
             if el.range.end < span.start || el.range.start > span.end {
                 continue;
             }
@@ -760,7 +877,7 @@ impl Inner {
             }
             for (tag, r, wanted) in self.rooms(&st, i) {
                 if wanted && let Some(r) = clip(&r) {
-                    self.apply(tag, r);
+                    self.apply(&tag, r);
                 }
             }
         }
@@ -940,9 +1057,14 @@ impl Inner {
             }
             for (room, r, wanted) in self.rooms(&st, i) {
                 if wanted {
-                    self.apply(room, r);
+                    self.apply(&room, r);
+                } else if self.is_space_tag(&room) {
+                    // Whatever height it was reserved at.
+                    for t in self.space_tags() {
+                        self.unapply(&t, r);
+                    }
                 } else {
-                    self.unapply(room, r);
+                    self.unapply(&room, r);
                 }
             }
             decos_changed |= matches!(
@@ -966,26 +1088,55 @@ impl Inner {
     /// revealed bullet shows its `-`, a revealed rule its `---`, and a
     /// revealed code block its fence instead of the language label.
     fn refresh_decos(&self) {
+        use std::collections::{HashMap, HashSet};
         let st = self.state.borrow();
-        let shown_at = |kind: ElementKind, line: i32, col: Option<i32>| {
-            st.model.elements.iter().enumerate().any(|(i, e)| {
-                e.kind == kind
-                    && e.range.start.line == line
-                    && col.is_none_or(|c| e.range.start.col == c)
-                    && Self::shown(&st, i)
-            })
-        };
+        // Where shown bullets, rules and code blocks start, and which line
+        // starts each callout: one pass each, so this stays linear in the
+        // model (it was decos x elements).
+        let mut shown: HashSet<(ElementKind, i32, i32)> = HashSet::new();
+        for (i, e) in st.model.elements.iter().enumerate() {
+            if Self::shown(&st, i)
+                && matches!(
+                    e.kind,
+                    ElementKind::ListItem | ElementKind::Rule | ElementKind::CodeBlock
+                )
+            {
+                let col = if e.kind == ElementKind::ListItem {
+                    e.range.start.col
+                } else {
+                    0
+                };
+                shown.insert((e.kind, e.range.start.line, col));
+            }
+        }
         let decos: Vec<Deco> = st
             .model
             .decos
             .iter()
             .filter(|d| match d {
-                Deco::Bullet { at, .. } => !shown_at(ElementKind::ListItem, at.line, Some(at.col)),
-                Deco::Rule { line } => !shown_at(ElementKind::Rule, *line, None),
-                Deco::CodeLang { line, .. } => !shown_at(ElementKind::CodeBlock, line - 1, None),
+                Deco::Bullet { at, .. } => {
+                    !shown.contains(&(ElementKind::ListItem, at.line, at.col))
+                }
+                Deco::Rule { line } => !shown.contains(&(ElementKind::Rule, *line, 0)),
+                Deco::CodeLang { line, .. } => {
+                    !shown.contains(&(ElementKind::CodeBlock, line - 1, 0))
+                }
                 _ => true,
             })
             .cloned()
+            .collect();
+        let callout_kinds: HashMap<i32, burrow_core::markdown::CalloutKind> = st
+            .model
+            .decos
+            .iter()
+            .filter_map(|d| match d {
+                Deco::Block {
+                    kind: BlockKind::Callout(k),
+                    first,
+                    ..
+                } => Some((*first, *k)),
+                _ => None,
+            })
             .collect();
         // A hidden callout's icon goes where its title text starts.
         let icons = st
@@ -995,16 +1146,8 @@ impl Inner {
             .enumerate()
             .filter(|(i, e)| e.kind == ElementKind::Callout && !Self::shown(&st, *i))
             .filter_map(|(_, e)| {
-                let line = e.range.start.line;
-                let kind = st.model.decos.iter().find_map(|d| match d {
-                    Deco::Block {
-                        kind: BlockKind::Callout(k),
-                        first,
-                        ..
-                    } if *first == line => Some(*k),
-                    _ => None,
-                })?;
-                Some((e.markers.first()?.end, kind))
+                let kind = callout_kinds.get(&e.range.start.line)?;
+                Some((e.markers.first()?.end, *kind))
             })
             .collect();
         drop(st);

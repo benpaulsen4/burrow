@@ -17,10 +17,9 @@ use std::time::Instant;
 /// on them (§6.2 defines the other targets on the 5,000-line note).
 const LARGE_NOTE: usize = 512 * 1024;
 
-/// Task 18 turns this on. Once restyling runs in idle chunks, a structural
-/// edit that produces no chunks means the chunking isn't happening, which
-/// is a FAIL. Until then the chunk metric prints N/A.
-const REQUIRE_IDLE_CHUNKS: bool = false;
+/// Restyling runs in idle chunks (Task 18), so a structural edit that
+/// produces no chunks means the chunking isn't happening: a FAIL.
+const REQUIRE_IDLE_CHUNKS: bool = true;
 
 /// Milliseconds, from a list of microsecond samples.
 fn stats(mut v: Vec<u128>) -> (f64, f64) {
@@ -150,6 +149,11 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     let large = original.len() > LARGE_NOTE;
     let lines = ed.buffer().line_count();
     println!("== {} lines, {} bytes", lines, original.len());
+    // The window opened the note at start-up, in a fresh editor.
+    println!(
+        "info open at start-up, fresh editor: {:.2} ms",
+        ed.load_us() as f64 / 1000.0
+    );
 
     let samples = (0..10)
         .map(|_| {
@@ -184,6 +188,21 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     );
     ok &= styled;
     if large {
+        // Ben (Task 18): typing in a 1 MB note may stay around 50 ms in v1
+        // (the whole note is re-parsed per keystroke). Measured, not judged.
+        let plain = plain_lines(ed, original);
+        let picks: Vec<i32> = plain
+            .iter()
+            .copied()
+            .filter(|l| *l > 5)
+            .step_by(997)
+            .take(8)
+            .collect();
+        let samples: Vec<u128> = picks.iter().map(|l| keystroke(ed, *l).0).collect();
+        let (median, p95) = stats(warm(samples));
+        println!(
+            "info keystroke in the 1 MB note: median {median:.2} ms, p95 {p95:.2} ms (not judged: Ben, Task 18)"
+        );
         println!("info the other targets are measured on the 5,000-line note");
         return ok;
     }
@@ -225,7 +244,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     ed.load(original);
     settle(ed);
 
-    // PERF-01, structural: open a fence near the top. The visible region is
+    // PERF-01, structural: open a four-backtick fence near the top. Nothing
+    // closes it, so every line after it changes. The visible region is
     // styled synchronously; the rest in idle chunks.
     let b = ed.buffer().clone();
     let line = plain.iter().copied().find(|l| *l > 5).unwrap_or(0);
@@ -239,7 +259,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         settle(ed);
         let mut it = ed.view().iter_at(Pos::new(line, 0));
         let t = Instant::now();
-        b.insert(&mut it, "```\n");
+        b.insert(&mut it, "````\n");
         ed.reparse_now();
         sync.push(t.elapsed().as_micros());
         let chunks = ed.drain_restyle();

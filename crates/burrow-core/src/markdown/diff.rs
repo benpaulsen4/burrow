@@ -32,6 +32,7 @@ impl Edit {
 
     /// Text deleted from old line `first` to old line `last`.
     pub fn delete(first: i32, last: i32) -> Self {
+        debug_assert!(last >= first, "Edit::delete({first}, {last})");
         Self {
             first,
             last: first,
@@ -161,4 +162,44 @@ pub fn dirty_spans(old: &[u64], new: &[u64], edit: Edit) -> Vec<LineSpan> {
         }
     }
     spans
+}
+
+impl Edit {
+    /// Where old line `l` is in the new text. Lines inside the edited
+    /// region map into the new region (which is dirty anyway).
+    pub fn map_line(self, l: i32) -> i32 {
+        let old_last = self.last - self.delta;
+        if l < self.first {
+            l
+        } else if l > old_last {
+            l + self.delta
+        } else {
+            l.min(self.last)
+        }
+    }
+}
+
+/// Spans recorded before an edit (still waiting for idle restyle, say),
+/// moved to the new text's lines.
+pub fn shift_spans(spans: &[LineSpan], edit: Edit) -> Vec<LineSpan> {
+    spans
+        .iter()
+        .map(|s| LineSpan {
+            first: edit.map_line(s.first),
+            last: edit.map_line(s.last).max(edit.map_line(s.first)),
+        })
+        .collect()
+}
+
+/// Sort and merge spans that overlap or touch.
+pub fn merge_spans(mut spans: Vec<LineSpan>) -> Vec<LineSpan> {
+    spans.sort_by_key(|s| s.first);
+    let mut out: Vec<LineSpan> = Vec::with_capacity(spans.len());
+    for s in spans {
+        match out.last_mut() {
+            Some(prev) if s.first <= prev.last + 1 => prev.last = prev.last.max(s.last),
+            _ => out.push(s),
+        }
+    }
+    out
 }

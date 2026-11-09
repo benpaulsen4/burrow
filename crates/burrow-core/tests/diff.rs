@@ -82,3 +82,37 @@ fn edits_merge_in_order() {
         }
     );
 }
+
+fn span(first: i32, last: i32) -> LineSpan {
+    LineSpan { first, last }
+}
+
+#[test]
+fn pending_spans_follow_an_edit() {
+    // Two lines inserted at line 5.
+    let e = Edit::insert(5, 2);
+    assert_eq!(e.map_line(3), 3);
+    assert_eq!(e.map_line(9), 11);
+    assert_eq!(
+        shift_spans(&[span(0, 2), span(10, 20)], e),
+        [span(0, 2), span(12, 22)]
+    );
+    // Lines 4..=8 deleted down to one: the span inside collapses onto it.
+    let d = Edit::delete(4, 8);
+    assert_eq!(
+        shift_spans(&[span(5, 7), span(9, 9)], d),
+        [span(4, 4), span(5, 5)]
+    );
+}
+
+#[test]
+fn spans_merge_when_they_touch_or_overlap() {
+    let merged = merge_spans(vec![
+        span(10, 12),
+        span(0, 3),
+        span(4, 5),
+        span(11, 20),
+        span(30, 30),
+    ]);
+    assert_eq!(merged, [span(0, 5), span(10, 20), span(30, 30)]);
+}

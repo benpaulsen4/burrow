@@ -18,6 +18,9 @@ use std::cell::{Cell, RefCell};
 pub const BLOCK_INSET: i32 = 16;
 /// Corner radius of boxes (ED-08: 10 px).
 pub const RADIUS: f32 = 10.0;
+/// No text line is shorter than this (`shown_lines`); collapsed widget
+/// lines are, but they're few.
+const MIN_LINE_PX: i32 = 8;
 /// Below this width the minimum margin is the narrow one (ED-09).
 pub const NARROW_WIDTH: i32 = 600;
 
@@ -79,6 +82,8 @@ mod imp {
         pub on_margin: RefCell<Option<MarginCallback>>,
         pub width: Cell<i32>,
         pub on_width: RefCell<Option<MarginCallback>>,
+        /// Callout icons by kind and scale: looked up once, not per draw.
+        pub icon_cache: RefCell<Vec<(CalloutKind, i32, gtk::IconPaintable)>>,
     }
 
     #[glib::object_subclass]
@@ -221,6 +226,35 @@ impl LiveView {
         (top.line(), bottom.line())
     }
 
+    /// The icon for a callout kind, from the cache or the icon theme.
+    fn callout_paintable(&self, kind: CalloutKind, size: i32) -> gtk::IconPaintable {
+        let scale = self.scale_factor();
+        let mut cache = self.imp().icon_cache.borrow_mut();
+        if let Some((_, _, p)) = cache.iter().find(|(k, s, _)| *k == kind && *s == scale) {
+            return p.clone();
+        }
+        let p = gtk::IconTheme::for_display(&self.display()).lookup_icon(
+            callout_icon(kind),
+            &[],
+            size,
+            scale,
+            gtk::TextDirection::None,
+            gtk::IconLookupFlags::empty(),
+        );
+        cache.push((kind, scale, p.clone()));
+        p
+    }
+
+    /// The visible lines, for deciding what to restyle or bind first. GTK
+    /// counts lines it hasn't measured yet (right after a load, say) as 0 px
+    /// tall, so `visible_lines` can then reach the end of the note: cap the
+    /// range at what the view's height can show.
+    pub fn shown_lines(&self) -> (i32, i32) {
+        let (top, bottom) = self.visible_lines();
+        let rows = self.visible_rect().height() / MIN_LINE_PX + 1;
+        (top, bottom.min(top + rows))
+    }
+
     fn line_top(&self, line: i32) -> (i32, i32) {
         self.line_yrange(&self.iter_at(Pos::new(line, 0)))
     }
@@ -322,21 +356,13 @@ impl LiveView {
                 }
             }
         }
-        let theme = gtk::IconTheme::for_display(&self.display());
         for (at, kind) in self.imp().icons.borrow().iter() {
             if at.line < first || at.line > last {
                 continue;
             }
             let r = self.pos_rect(&self.iter_at(*at));
             let size = 16;
-            let icon = theme.lookup_icon(
-                callout_icon(*kind),
-                &[],
-                size,
-                self.scale_factor(),
-                gtk::TextDirection::None,
-                gtk::IconLookupFlags::empty(),
-            );
+            let icon = self.callout_paintable(*kind, size);
             let x = margin + BLOCK_INSET;
             let y = r.y() + (r.height() - size) / 2;
             snapshot.save();
