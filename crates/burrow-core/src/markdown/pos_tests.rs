@@ -115,3 +115,42 @@ fn touches_never_crosses_a_line_break() {
     let heading = Range::new(Pos::new(2, 0), Pos::new(2, 4));
     assert!(!heading.touches(Caret::new(Pos::new(1, 3), "abc")));
 }
+
+#[test]
+fn caret_neighbours_skip_combining_marks() {
+    // NFD `e` + U+0301 is one grapheme (3 bytes); the bold starts at byte 3.
+    let line = "e\u{301}**b**";
+    let r = Range::new(Pos::new(0, 3), Pos::new(0, 8));
+    let c = Caret::new(Pos::new(0, 0), line);
+    assert_eq!(c.after, Pos::new(0, 3));
+    assert!(
+        r.touches(c),
+        "caret before a decomposed letter reveals the bold"
+    );
+}
+
+#[test]
+fn caret_neighbours_keep_zwj_emoji_whole() {
+    // 👩 ZWJ 💻 is one grapheme of 11 bytes; the bold starts at byte 11.
+    let line = "👩\u{200d}💻**b**";
+    let r = Range::new(Pos::new(0, 11), Pos::new(0, 16));
+    assert!(r.touches(Caret::new(Pos::new(0, 0), line)));
+}
+
+#[test]
+fn caret_neighbours_keep_flags_whole() {
+    // 🇦🇺 is one grapheme of 8 bytes (two regional indicators).
+    let line = "🇦🇺**b**";
+    let r = Range::new(Pos::new(0, 8), Pos::new(0, 13));
+    assert!(r.touches(Caret::new(Pos::new(0, 0), line)));
+}
+
+#[test]
+fn caret_neighbours_on_the_left_keep_multi_codepoint_graphemes_whole() {
+    // The bold ends at byte 5, right before `e` + U+0301 (one grapheme).
+    let line = "**b**e\u{301}";
+    let r = Range::new(Pos::new(0, 0), Pos::new(0, 5));
+    let c = Caret::new(Pos::new(0, 8), line);
+    assert_eq!(c.before, Pos::new(0, 5));
+    assert!(r.touches(c));
+}

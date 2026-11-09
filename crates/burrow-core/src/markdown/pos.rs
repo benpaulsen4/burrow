@@ -8,6 +8,7 @@
 //! byte offsets (spec ED-02).
 
 use comrak::nodes::{LineColumn, Sourcepos};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pos {
@@ -42,8 +43,8 @@ impl Range {
     /// or the character position either side of it on its line, is inside the
     /// range or on its edge (spec ED-03; GTK skips invisible text, so the
     /// element must reveal *before* the cursor would jump over its markers,
-    /// §6.1 G6). Neighbours are whole characters, never bytes, and never on
-    /// another line.
+    /// §6.1 G6). Neighbours are whole grapheme clusters, never bytes, and
+    /// never on another line.
     pub fn touches(&self, c: Caret) -> bool {
         self.contains_inclusive(c.before)
             || self.contains_inclusive(c.at)
@@ -64,8 +65,8 @@ impl Range {
     }
 }
 
-/// A collapsed cursor, with the character positions either side of it on
-/// its own line (equal to `at` at the start or end of the line).
+/// A collapsed cursor, with the grapheme cluster boundaries either side of it
+/// on its own line (equal to `at` at the start or end of the line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caret {
     pub at: Pos,
@@ -76,20 +77,26 @@ pub struct Caret {
 impl Caret {
     /// The caret at `at`, given the text of its line (without the line
     /// break). A column past the end or inside a character is clamped back
-    /// to the nearest character boundary.
+    /// to the nearest character boundary. `before` and `after` are the
+    /// neighbouring grapheme cluster boundaries.
     pub fn new(at: Pos, line: &str) -> Self {
         let mut col = (at.col.max(0) as usize).min(line.len());
         while !line.is_char_boundary(col) {
             col -= 1;
         }
-        let before = line[..col]
-            .chars()
-            .next_back()
-            .map_or(col, |c| col - c.len_utf8());
-        let after = line[col..]
-            .chars()
-            .next()
-            .map_or(col, |c| col + c.len_utf8());
+        // Neighbours are the adjacent grapheme cluster boundaries, so a
+        // combining mark or ZWJ sequence is never split (ED-03).
+        let mut before = 0;
+        let mut after = line.len();
+        let ends = line.grapheme_indices(true).map(|(i, g)| i + g.len());
+        for b in std::iter::once(0).chain(ends) {
+            if b < col {
+                before = b;
+            } else if b > col {
+                after = b;
+                break;
+            }
+        }
         let p = |c: usize| Pos::new(at.line, c as i32);
         Self {
             at: p(col),
