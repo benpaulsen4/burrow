@@ -1,0 +1,242 @@
+# Editor notes
+
+Findings from building the live editor (milestone 2). The spec's §6.1 lists
+the GTK constraints found so far (G1–G10). This file records what came out
+of milestone 2: the §14 key-binding audit, the G2 audit, and GTK behaviours
+measured under Xvfb.
+
+## Key-binding audit (spec §14)
+
+`burrow --bindings FILE` prints every shortcut GtkTextView and GtkSourceView
+install on the editor view (run it with `tools/xvfb/run.sh --bindings
+target/fixtures/r1.md`). The full list, 132 bindings from GTK 4.24.1 and
+GtkSourceView 5.22.0, is at the end of this file. Against Burrow's shortcuts:
+
+| Burrow shortcut (§14) | Built-in binding on the view | Resolution | Milestone |
+|---|---|---|---|
+| Ctrl+/ (insert menu) | `select-all` (also Ctrl+KP_Divide) | Override in the capture phase, as ED-13 says; Ctrl+A still selects all | 7 |
+| Ctrl+Shift+X (strikethrough) | GtkSourceView `change-number` (−1) | Override in the capture phase | 7 |
+| Alt+Left / Alt+Right (back / forward, NAV-07) | GtkSourceView `move-words` (−1 / +1) | The view handles the key before a window shortcut sees it. Claim Alt+Left/Right in a capture-phase controller on the window | 3 |
+| Ctrl+Enter (toggle task) | none | Handled by the editor in the capture phase (Task 14) | 2 |
+| Tab / Shift+Tab (tables, list indent) | Tab inserts a tab; Ctrl+Tab and Ctrl+Shift+Tab move focus | Capture-phase handling in tables and list items (ED-14, ED-17) | 7 |
+| Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K, Ctrl+M, Ctrl+F, Ctrl+N, Ctrl+O, Ctrl+Shift+B, Ctrl+Shift+F, Ctrl+Shift+H, Alt+Enter, F2, F9 | none | No clash | — |
+| Ctrl+Z, Ctrl+Shift+Z | `text.undo`, `text.redo` (also Ctrl+Y) | The same meaning; keep them | — |
+
+Built-in bindings to keep, but know about:
+- **Alt+Up / Alt+Down** (`move-lines`) moves the current line, editing the
+  text. **Kept, deliberate** (Ben's decision): it's an ordinary undoable
+  edit, and it's a useful notes-editing shortcut.
+- **Ctrl+Shift+A** (`change-number` +1, and `select-all` false) and
+  **Ctrl+%** (matching bracket) are GtkSourceView extras; no clash.
+- **Ctrl+Space** (`show-completion`) does nothing, because no completion
+  providers are registered. Burrow's own autocomplete is a `GtkPopover`
+  (ED-16).
+- **Ctrl+. and Ctrl+;** open the emoji chooser. **Shift+F10** and **Menu**
+  open the context menu.
+- **F7** toggles caret browsing (only matters if the view is made
+  read-only).
+
+## G2 audit
+
+`gtk_text_view_get_iter_at_location` aborts on lines with invisible text
+(spec §6.1 G2). Status of each feature on the spec's list:
+
+| Feature | Status | How it was checked |
+|---|---|---|
+| GtkSourceView `snapshot_layer` | Not chained up to (`LiveView`) | Code review; the spike's crash |
+| Context menu (right-click, Shift+F10) | **Safe:** opens on a line with hidden markers, no abort, no GTK warning | `drive.sh` with `rclick` on the `==highlighted==` line (r1.md), root screenshot `g2-menu` (milestone 2) |
+| Emoji chooser (Ctrl+.) | **Safe:** opens beside the cursor | `drive.sh`, same line, root screenshot `g2-emoji` |
+| Completion (Ctrl+Space) | Inert (no providers); process survived | Binding list; `drive.sh`; Burrow uses its own popovers |
+| Clicks in text, drag selection | Safe (the spike), and with ED-04's deferral | Spike, `drive.sh` |
+| Hover providers, gutters, space drawing | Not used | Never enabled |
+| `GtkSourceSearchContext` | **To audit** before ED-21 | Milestone 6 |
+| libspelling menu and word-at-pointer | **To audit** before ED-22 | Milestone 7 |
+| Drop positions (drag and drop) | **To audit**; use Burrow's own hit-testing (ED-18) | Milestone 7 |
+
+Probe run, in the container (`tools/xvfb/drive.sh g2 "rclick 300,366; wait 1;
+shot g2-menu; key Escape; click 300,366; key shift+F10; wait 1; key Escape;
+key ctrl+period; wait 1; shot g2-emoji; key Escape; key ctrl+space; wait 1"
+--dev-open target/fixtures/r1.md`): the process survived every probe
+(`drive.sh` printed `shots/g2.png`, not `CRASHED`). Filtering the log with
+`grep -iE 'gtk-(warning|critical)|off the end' shots/g2.log` matched one
+line, which is not from the editor: `xdg-desktop-portal-gtk-WARNING: error:
+Could not connect: No such file or directory`, the container's missing
+portal backend. The screenshots show the context menu (Cut, Copy, Paste,
+Delete, Undo, Redo, Select All, Insert Emoji, Change Case) and the emoji
+chooser with the cursor inside `==highlighted==`.
+
+## GTK behaviours found in milestone 2
+
+These extend spec §6.1: G8 (replacing heavily tagged text), G9 (unmeasured
+lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
+
+- **Keyboard input works under Xvfb** once the window has X input focus
+  (`xdotool windowfocus --sync`), even with no window manager. The spike
+  thought keys never arrive. `tools/xvfb/drive.sh` relies on this.
+- **Overlay children don't follow a top-margin change.**
+  `gtk_text_view_set_top_margin` leaves the overlay children's scroll offset
+  stale, so they sit off by the change until the next scroll. Workaround:
+  emit `value-changed` on the vertical adjustment on `notify::top-margin`
+  (`LiveEditor::new`).
+- **Line heights are validated lazily** (G9). Overlays positioned early
+  drift as lines above are measured. The adjustment's `changed` signal (its
+  upper bound moves) is the cue to re-position.
+- **`scroll_to_iter` lands short on long notes** (G10) before the heights
+  are known; use `scroll_to_mark`.
+- **Collapsed tables are jumped over.** With every table line hidden or
+  collapsed (G7), Down from the line above lands *after* the table. The
+  editor watches `move-cursor` and redirects into the first row (down) or
+  the last row (up) (ED-12).
+- **Replacing styled text is very slow** (G8). `set_text` over a fully
+  styled 1 MB buffer took 17 s. `remove_all_tags` first brings it to about
+  0.3 s. Loading into an editor that already shows a long note is still
+  about 2 s for 1 MB, against 69 ms for a fresh editor, so milestone 3
+  should open each note in a fresh buffer.
+- **Overlays scale badly.** GTK allocates every overlay child on every
+  layout. A 1 MB note's thousands of checkboxes, images and grids cost
+  0.3 to 0.8 s per re-parse, so overlays are bound only near the screen
+  (`overlays.rs`).
+- **Pango treats a foreground alpha of 0 as unset.** The `ghost` tag (for a
+  bullet's `-`) uses alpha 1/65535.
+- **Adwaita's `dialog-information-symbolic` is a light bulb.** Notes use
+  `help-about-symbolic`, and tips use `emoji-objects-symbolic`.
+- **GtkSourceView's default style scheme paints a fixed light
+  background.** The buffer has no style scheme, so the view follows
+  libadwaita's light and dark.
+
+## Full binding list
+
+```
+<Alt>Down	signal(move-lines) (true,)
+<Alt>KP_Down	signal(move-lines) (true,)
+<Alt>KP_Left	signal(move-words) (-1,)
+<Alt>KP_Right	signal(move-words) (1,)
+<Alt>KP_Up	signal(move-lines) (false,)
+<Alt>Left	signal(move-words) (-1,)
+<Alt>Right	signal(move-words) (1,)
+<Alt>Up	signal(move-lines) (false,)
+<Control>BackSpace	signal(delete-from-cursor) (1, -1)
+<Control>Delete	signal(delete-from-cursor) (1, 1)
+<Control>Down	signal(move-cursor) (5, 1, false)
+<Control>End	signal(move-cursor) (8, 1, false)
+<Control>Home	signal(move-cursor) (8, -1, false)
+<Control>Insert	signal(copy-clipboard) 
+<Control>KP_Delete	signal(delete-from-cursor) (1, 1)
+<Control>KP_Divide	signal(select-all) (true,)
+<Control>KP_Down	signal(move-cursor) (5, 1, false)
+<Control>KP_End	signal(move-cursor) (8, 1, false)
+<Control>KP_Home	signal(move-cursor) (8, -1, false)
+<Control>KP_Insert	signal(copy-clipboard) 
+<Control>KP_Left	signal(move-cursor) (2, -1, false)
+<Control>KP_Next	signal(move-cursor) (9, 1, false)
+<Control>KP_Page_Up	signal(move-cursor) (9, -1, false)
+<Control>KP_Right	signal(move-cursor) (2, 1, false)
+<Control>KP_Space	signal(show-completion) 
+<Control>KP_Tab	signal(move-focus) (0,)
+<Control>KP_Up	signal(move-cursor) (5, -1, false)
+<Control>Left	signal(move-cursor) (2, -1, false)
+<Control>Page_Down	signal(move-cursor) (9, 1, false)
+<Control>Page_Up	signal(move-cursor) (9, -1, false)
+<Control>Right	signal(move-cursor) (2, 1, false)
+<Control>Tab	signal(move-focus) (0,)
+<Control>Up	signal(move-cursor) (5, -1, false)
+<Control>a	signal(select-all) (true,)
+<Control>backslash	signal(select-all) (false,)
+<Control>c	signal(copy-clipboard) 
+<Control>percent	signal(move-to-matching-bracket) (false,)
+<Control>period	action(misc.insert-emoji) 
+<Control>semicolon	action(misc.insert-emoji) 
+<Control>slash	signal(select-all) (true,)
+<Control>space	signal(show-completion) 
+<Control>v	signal(paste-clipboard) 
+<Control>x	signal(cut-clipboard) 
+<Control>y	action(text.redo) 
+<Control>z	action(text.undo) 
+<Shift><Alt>Down	signal(move-viewport) (0, 1)
+<Shift><Alt>End	signal(move-viewport) (2, 1)
+<Shift><Alt>Home	signal(move-viewport) (2, -1)
+<Shift><Alt>KP_Down	signal(move-viewport) (0, 1)
+<Shift><Alt>KP_End	signal(move-viewport) (2, 1)
+<Shift><Alt>KP_Home	signal(move-viewport) (2, -1)
+<Shift><Alt>KP_Next	signal(move-viewport) (1, 1)
+<Shift><Alt>KP_Page_Up	signal(move-viewport) (1, -1)
+<Shift><Alt>KP_Up	signal(move-viewport) (0, -1)
+<Shift><Alt>Page_Down	signal(move-viewport) (1, 1)
+<Shift><Alt>Page_Up	signal(move-viewport) (1, -1)
+<Shift><Alt>Up	signal(move-viewport) (0, -1)
+<Shift><Control>BackSpace	signal(delete-from-cursor) (5, -1)
+<Shift><Control>Delete	signal(delete-from-cursor) (5, 1)
+<Shift><Control>Down	signal(move-cursor) (5, 1, true)
+<Shift><Control>End	signal(move-cursor) (8, 1, true)
+<Shift><Control>Home	signal(move-cursor) (8, -1, true)
+<Shift><Control>KP_Delete	signal(delete-from-cursor) (5, 1)
+<Shift><Control>KP_Down	signal(move-cursor) (5, 1, true)
+<Shift><Control>KP_End	signal(move-cursor) (8, 1, true)
+<Shift><Control>KP_Home	signal(move-cursor) (8, -1, true)
+<Shift><Control>KP_Left	signal(move-cursor) (2, -1, true)
+<Shift><Control>KP_Next	signal(move-cursor) (9, 1, true)
+<Shift><Control>KP_Page_Up	signal(move-cursor) (9, -1, true)
+<Shift><Control>KP_Right	signal(move-cursor) (2, 1, true)
+<Shift><Control>KP_Tab	signal(move-focus) (1,)
+<Shift><Control>KP_Up	signal(move-cursor) (5, -1, true)
+<Shift><Control>Left	signal(move-cursor) (2, -1, true)
+<Shift><Control>Page_Down	signal(move-cursor) (9, 1, true)
+<Shift><Control>Page_Up	signal(move-cursor) (9, -1, true)
+<Shift><Control>Right	signal(move-cursor) (2, 1, true)
+<Shift><Control>Tab	signal(move-focus) (1,)
+<Shift><Control>Up	signal(move-cursor) (5, -1, true)
+<Shift><Control>a	signal(change-number) (1,)
+<Shift><Control>a	signal(select-all) (false,)
+<Shift><Control>x	signal(change-number) (-1,)
+<Shift><Control>z	action(text.redo) 
+<Shift>BackSpace	signal(backspace) 
+<Shift>Delete	signal(cut-clipboard) 
+<Shift>Down	signal(move-cursor) (3, 1, true)
+<Shift>End	signal(move-cursor) (4, 1, true)
+<Shift>Home	signal(move-cursor) (4, -1, true)
+<Shift>Insert	signal(paste-clipboard) 
+<Shift>KP_Delete	signal(cut-clipboard) 
+<Shift>KP_Down	signal(move-cursor) (3, 1, true)
+<Shift>KP_End	signal(move-cursor) (4, 1, true)
+<Shift>KP_Home	signal(move-cursor) (4, -1, true)
+<Shift>KP_Insert	signal(paste-clipboard) 
+<Shift>KP_Left	signal(move-cursor) (1, -1, true)
+<Shift>KP_Next	signal(move-cursor) (7, 1, true)
+<Shift>KP_Page_Up	signal(move-cursor) (7, -1, true)
+<Shift>KP_Right	signal(move-cursor) (1, 1, true)
+<Shift>KP_Up	signal(move-cursor) (3, -1, true)
+<Shift>Left	signal(move-cursor) (1, -1, true)
+<Shift>Page_Down	signal(move-cursor) (7, 1, true)
+<Shift>Page_Up	signal(move-cursor) (7, -1, true)
+<Shift>Right	signal(move-cursor) (1, 1, true)
+<Shift>Up	signal(move-cursor) (3, -1, true)
+BackSpace	signal(backspace) 
+Clear	action(text.clear) 
+Copy	signal(copy-clipboard) 
+Cut	signal(cut-clipboard) 
+Delete	signal(delete-from-cursor) (0, 1)
+Down	signal(move-cursor) (3, 1, false)
+End	signal(move-cursor) (4, 1, false)
+F7	signal(toggle-cursor-visible) 
+Home	signal(move-cursor) (4, -1, false)
+Insert	signal(toggle-overwrite) 
+KP_Delete	signal(delete-from-cursor) (0, 1)
+KP_Down	signal(move-cursor) (3, 1, false)
+KP_End	signal(move-cursor) (4, 1, false)
+KP_Home	signal(move-cursor) (4, -1, false)
+KP_Insert	signal(toggle-overwrite) 
+KP_Left	signal(move-cursor) (1, -1, false)
+KP_Next	signal(move-cursor) (7, 1, false)
+KP_Page_Up	signal(move-cursor) (7, -1, false)
+KP_Right	signal(move-cursor) (1, 1, false)
+KP_Up	signal(move-cursor) (3, -1, false)
+Left	signal(move-cursor) (1, -1, false)
+Menu|0x100811b6|<Shift>F10	action(menu.popup) 
+Page_Down	signal(move-cursor) (7, 1, false)
+Page_Up	signal(move-cursor) (7, -1, false)
+Paste	signal(paste-clipboard) 
+Redo	action(text.redo) 
+Right	signal(move-cursor) (1, 1, false)
+Undo	action(text.undo) 
+Up	signal(move-cursor) (3, -1, false)
+```

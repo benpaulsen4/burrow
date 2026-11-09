@@ -1,8 +1,10 @@
 #!/bin/sh
 # Open a note in the container, drive it with xdotool, then screenshot.
 # Usage: tools/xvfb/drive.sh NAME "ACTION; ACTION; ..." FILE-AND-OPTIONS...
-# Actions: click X,Y | down X,Y | up | type TEXT | key KEYS... | wait SECONDS
-#          | shot NAME (an extra screenshot, to shots/NAME.png, mid-run)
+# Actions: click X,Y | rclick X,Y | down X,Y | up | type TEXT | key KEYS...
+#          | wait SECONDS
+#          | shot NAME (an extra screenshot of the whole screen, popovers
+#            included, to shots/NAME.png, mid-run)
 #   e.g. tools/xvfb/drive.sh title "click 300,110; type XYZ; key Tab; type QQ" \
 #          --dev-open docs/spike/home-server.md
 # Keys arrive only because the window is given X input focus first
@@ -21,9 +23,10 @@ timeout 1.5 tail -f /dev/null || true
 echo "$ACTIONS" | tr ";" "\n" | while read -r verb rest; do
   case "$verb" in
     click) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 1 ;;
+    rclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 3 ;;
     down) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" mousedown 1 ;;
     up) xdotool mouseup 1 ;;
-    shot) timeout 10 import -window "$W" "/src/shots/$rest.png" ;;
+    shot) timeout 10 import -window root "/src/shots/$rest.png" ;;  # root: popovers are windows of their own
     type) xdotool type --delay 40 "$rest" ;;
     key) xdotool key --delay 40 $rest ;;
     wait) timeout "$rest" tail -f /dev/null || true ;;

@@ -120,6 +120,10 @@ fn run_mode(args: &DevArgs, editor: &LiveEditor, text: &str) {
                     1
                 }
             }
+            Mode::Bindings => {
+                super::bindings::run(&ed);
+                0
+            }
             Mode::Open => 0,
         };
         std::process::exit(code);

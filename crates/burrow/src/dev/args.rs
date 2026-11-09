@@ -15,6 +15,9 @@ pub enum Mode {
     /// `--fidelity FILE`: run the TEST-02 checks, print PASS/FAIL, and exit
     /// non-zero on any failure.
     Fidelity,
+    /// `--bindings FILE`: print the editor view's built-in key bindings
+    /// (the §14 binding audit) and quit.
+    Bindings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +36,7 @@ pub struct DevArgs {
     pub header_spike: bool,
 }
 
-pub const USAGE: &str = "usage: burrow (--dev-open | --bench | --nav | --fidelity) FILE \
+pub const USAGE: &str = "usage: burrow (--dev-open | --bench | --nav | --fidelity | --bindings) FILE \
 [--raw] [--cursor LINE:COL] [--scroll LINE] [--dark | --light] [--header-spike]";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> {
@@ -55,6 +58,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> 
             "--bench" => Some(Mode::Bench),
             "--nav" => Some(Mode::Nav),
             "--fidelity" => Some(Mode::Fidelity),
+            "--bindings" => Some(Mode::Bindings),
             _ => None,
         };
         if let Some(m) = m {
@@ -112,6 +116,7 @@ mod tests {
         assert_eq!(p("--bench b.md").unwrap().mode, Mode::Bench);
         assert_eq!(p("--nav b.md").unwrap().mode, Mode::Nav);
         assert_eq!(p("--fidelity b.md").unwrap().mode, Mode::Fidelity);
+        assert_eq!(p("--bindings b.md").unwrap().mode, Mode::Bindings);
         assert!(p("--bench").is_err());
     }
 

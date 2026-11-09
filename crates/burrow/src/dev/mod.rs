@@ -3,6 +3,7 @@
 
 pub mod args;
 pub mod bench;
+pub mod bindings;
 pub mod fidelity;
 pub mod nav;
 pub mod window;
