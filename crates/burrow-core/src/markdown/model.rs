@@ -48,7 +48,7 @@ pub enum Style {
     FrontMatter,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ElementKind {
     Heading,
     Inline,
@@ -66,31 +66,37 @@ pub enum ElementKind {
 }
 
 /// Something whose syntax `markers` hide unless it is active (spec ED-03).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Element {
     pub kind: ElementKind,
     pub range: Range,
     pub markers: Vec<Range>,
     /// Front matter is never revealed by the cursor (spec ED-05).
     pub never_reveal: bool,
+    /// The nearest enclosing element, as an index into `Model::elements`
+    /// (always smaller than this element's own index). ED-03: an active
+    /// element's ancestors are active too.
+    pub parent: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ImageSource {
     /// `![alt](path)`: path as written (may be URL-encoded).
     Path(String),
+    /// `![alt](http(s)://…)`: never fetched, for privacy (spec ED-11).
+    Remote(String),
     /// `![[name.png]]`: resolved by filename (spec ED-11).
     Embed(String),
 }
 
 /// Obsidian size hint: `|300` or `|300x200`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SizeHint {
     pub width: u32,
     pub height: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Widget {
     Task {
         element: usize,
@@ -125,20 +131,20 @@ impl Widget {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockKind {
     Quote,
     Callout(CalloutKind),
     Code,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PillKind {
     Tag,
     Code,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Deco {
     /// Rounded box behind lines `first..=last`.
     Block {
@@ -156,7 +162,7 @@ pub enum Deco {
     CodeLang { line: i32, lang: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LinkKind {
     Wiki,
     Markdown,
@@ -164,7 +170,7 @@ pub enum LinkKind {
 }
 
 /// A link found in the note, for the index and for clicks (spec §8).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LinkRef {
     pub kind: LinkKind,
     pub range: Range,
@@ -174,14 +180,16 @@ pub struct LinkRef {
     pub alias: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TagRef {
     pub range: Range,
     /// Without the leading `#`.
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Every model type is `Eq + Hash`, so the editor can diff models line by
+/// line (PERF-01).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Model {
     pub styles: Vec<(Style, Range)>,
     pub elements: Vec<Element>,

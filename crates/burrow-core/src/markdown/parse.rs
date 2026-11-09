@@ -5,6 +5,7 @@ use super::pos::{Pos, Range, Src};
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options, parse_document};
 use regex::Regex;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 static TASK_RE: LazyLock<Regex> =
@@ -43,8 +44,19 @@ pub fn parse(text: &str) -> Model {
 
     let arena = Arena::new();
     let root = parse_document(&arena, src.comrak_input(), &options());
+    // The element each AST node produced, keyed by node address, so every
+    // element can point at its nearest enclosing element (ED-03).
+    let mut owners: HashMap<*const AstNode, usize> = HashMap::new();
     for node in root.descendants() {
-        visit(node, &src, &mut m, &mut no_tags);
+        let parent = node
+            .ancestors()
+            .skip(1)
+            .find_map(|a| owners.get(&std::ptr::from_ref(a)).copied());
+        let before = m.elements.len();
+        visit(node, &src, &mut m, &mut no_tags, parent);
+        if m.elements.len() > before {
+            owners.insert(std::ptr::from_ref(node), before);
+        }
     }
     tags(&src, &mut m, &no_tags);
     m
@@ -77,6 +89,7 @@ fn front_matter(src: &Src, m: &mut Model, no_tags: &mut Vec<Range>) {
         range: r,
         markers: vec![r],
         never_reveal: true,
+        parent: None,
     });
     m.front_matter = Some(r);
     no_tags.push(r);
@@ -87,6 +100,7 @@ fn front_matter(src: &Src, m: &mut Model, no_tags: &mut Vec<Range>) {
 fn element(
     src: &Src,
     m: &mut Model,
+    parent: Option<usize>,
     kind: ElementKind,
     range: Range,
     markers: Vec<Range>,
@@ -99,6 +113,7 @@ fn element(
         range,
         markers,
         never_reveal: false,
+        parent,
     });
     Some(m.elements.len() - 1)
 }
@@ -154,7 +169,13 @@ fn standalone_image<'a>(node: &'a AstNode<'a>, src: &Src, r: Range) -> bool {
     })
 }
 
-fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<Range>) {
+fn visit<'a>(
+    node: &'a AstNode<'a>,
+    src: &Src,
+    m: &mut Model,
+    no_tags: &mut Vec<Range>,
+    parent: Option<usize>,
+) {
     let ast = node.data.borrow();
     let r = src.range(ast.sourcepos);
     if !src.valid(r) {
@@ -184,7 +205,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 ));
             }
             m.styles.push((Style::Heading(h.level), whole));
-            let _ = element(src, m, ElementKind::Heading, whole, markers);
+            let _ = element(src, m, parent, ElementKind::Heading, whole, markers);
         }
         NodeValue::Strong | NodeValue::Emph | NodeValue::Strikethrough | NodeValue::Highlight => {
             let (style, n) = match &ast.value {
@@ -200,7 +221,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 }
             };
             m.styles.push((style, r));
-            let _ = element(src, m, ElementKind::Inline, r, delimited(r, n));
+            let _ = element(src, m, parent, ElementKind::Inline, r, delimited(r, n));
         }
         NodeValue::Code(c) => {
             m.styles.push((Style::InlineCode, r));
@@ -211,6 +232,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             let _ = element(
                 src,
                 m,
+                parent,
                 ElementKind::Inline,
                 r,
                 delimited(r, c.num_backticks as i32),
@@ -233,7 +255,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                     Range::new(r.start, Pos::new(r.start.line, r.start.col + 1)),
                     Range::new(text_end, r.end),
                 ];
-                let _ = element(src, m, ElementKind::Link, r, markers);
+                let _ = element(src, m, parent, ElementKind::Link, r, markers);
                 m.links.push(LinkRef {
                     kind: LinkKind::Markdown,
                     range: r,
@@ -284,7 +306,8 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 if is_image_name(&target) {
                     let size = alias.as_deref().and_then(|a| size_hint(&format!("|{a}")));
                     let standalone = standalone_image(node, src, r);
-                    if standalone && let Some(el) = element(src, m, ElementKind::Image, r, vec![r])
+                    if standalone
+                        && let Some(el) = element(src, m, parent, ElementKind::Image, r, vec![r])
                     {
                         m.widgets.push(Widget::Image {
                             element: el,
@@ -309,7 +332,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 Range::new(r.start, Pos::new(r.start.line, open_end)),
                 Range::new(Pos::new(r.end.line, r.end.col - 2), r.end),
             ];
-            let _ = element(src, m, ElementKind::WikiLink, r, markers);
+            let _ = element(src, m, parent, ElementKind::WikiLink, r, markers);
             m.links.push(LinkRef {
                 kind: LinkKind::Wiki,
                 range: r,
@@ -327,13 +350,20 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                     .and_then(|s| s.split_once("]("))
                     .map(|(a, _)| a)
                     .unwrap_or("");
-                let Some(el) = element(src, m, ElementKind::Image, r, vec![r]) else {
+                let Some(el) = element(src, m, parent, ElementKind::Image, r, vec![r]) else {
                     return;
+                };
+                let url = link.url.clone();
+                let lower = url.to_ascii_lowercase();
+                let source = if lower.starts_with("http://") || lower.starts_with("https://") {
+                    ImageSource::Remote(url)
+                } else {
+                    ImageSource::Path(url)
                 };
                 m.widgets.push(Widget::Image {
                     element: el,
                     line: r.start.line,
-                    source: ImageSource::Path(link.url.clone()),
+                    source,
                     size: size_hint(alt),
                 });
             } else {
@@ -381,7 +411,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 first,
                 last,
             });
-            let _ = element(src, m, kind, whole, markers);
+            let _ = element(src, m, parent, kind, whole, markers);
         }
         NodeValue::CodeBlock(cb) => {
             let (first, last) = (r.start.line, r.end.line);
@@ -429,7 +459,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                     lang: lang.to_string(),
                 });
             }
-            let _ = element(src, m, ElementKind::CodeBlock, whole, markers);
+            let _ = element(src, m, parent, ElementKind::CodeBlock, whole, markers);
         }
         NodeValue::Item(list) => {
             let l = r.start.line;
@@ -446,7 +476,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                         at: marker.start,
                         depth: list_depth(node),
                     });
-                    let _ = element(src, m, ElementKind::ListItem, bullet, vec![bullet]);
+                    let _ = element(src, m, parent, ElementKind::ListItem, bullet, vec![bullet]);
                 }
                 ListType::Ordered => {
                     m.styles.push((Style::ListMarker, marker));
@@ -464,7 +494,8 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
                 );
                 let sym = c.get(1).unwrap();
                 let checked = sym.as_str() != " ";
-                let Some(el) = element(src, m, ElementKind::Task, marker, vec![marker]) else {
+                let Some(el) = element(src, m, parent, ElementKind::Task, marker, vec![marker])
+                else {
                     return;
                 };
                 if checked {
@@ -488,6 +519,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             let _ = element(
                 src,
                 m,
+                parent,
                 ElementKind::Rule,
                 src.text_range(l),
                 vec![src.text_range(l)],
@@ -505,7 +537,7 @@ fn visit<'a>(node: &'a AstNode<'a>, src: &Src, m: &mut Model, no_tags: &mut Vec<
             // grid's space (spec §6.1 G7).
             let mut markers: Vec<Range> = (first..last).map(|l| src.whole_line(l)).collect();
             markers.push(src.text_range(last));
-            let Some(el) = element(src, m, ElementKind::Table, whole, markers) else {
+            let Some(el) = element(src, m, parent, ElementKind::Table, whole, markers) else {
                 return;
             };
             m.widgets.push(Widget::Table {

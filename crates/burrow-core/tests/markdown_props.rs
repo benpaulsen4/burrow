@@ -54,7 +54,10 @@ fn check(text: &str) {
     for (_, r) in &m.styles {
         check_range(text, *r, "style");
     }
-    for e in &m.elements {
+    for (i, e) in m.elements.iter().enumerate() {
+        if let Some(p) = e.parent {
+            assert!(p < i, "parent {p} of element {i} isn't earlier in {text:?}");
+        }
         check_range(text, e.range, "element");
         for mk in &e.markers {
             check_range(text, *mk, "marker");

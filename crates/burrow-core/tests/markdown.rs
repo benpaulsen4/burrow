@@ -698,3 +698,80 @@ fn two_images_on_one_line_stay_inline() {
     let m = parse("![a](x.png) ![b](y.png)");
     assert!(m.widgets.is_empty());
 }
+
+// ---- Milestone 2: parents, remote images, hashing ----
+
+#[test]
+fn bold_in_a_link_in_a_callout_has_both_as_ancestors() {
+    let s = "> [!tip] T\n> see [**b**](u)";
+    let m = parse(s);
+    let bold = m
+        .elements
+        .iter()
+        .position(|e| e.kind == ElementKind::Inline)
+        .unwrap();
+    let link = m.elements[bold].parent.expect("bold has a parent");
+    assert_eq!(m.elements[link].kind, ElementKind::Link);
+    let callout = m.elements[link].parent.expect("link has a parent");
+    assert_eq!(m.elements[callout].kind, ElementKind::Callout);
+    assert_eq!(m.elements[callout].parent, None);
+}
+
+#[test]
+fn inline_in_a_list_item_points_at_the_item() {
+    let m = parse("- a **b**");
+    let bold = find(&m, ElementKind::Inline);
+    let item = bold.parent.expect("parent");
+    assert_eq!(m.elements[item].kind, ElementKind::ListItem);
+}
+
+#[test]
+fn top_level_elements_and_front_matter_have_no_parent() {
+    let m = parse("---\na: b\n---\n# H **x**\n\n**y**");
+    assert_eq!(find(&m, ElementKind::FrontMatter).parent, None);
+    assert_eq!(find(&m, ElementKind::Heading).parent, None);
+    let inlines: Vec<_> = m
+        .elements
+        .iter()
+        .filter(|e| e.kind == ElementKind::Inline)
+        .collect();
+    assert_eq!(
+        inlines[0].parent.map(|p| m.elements[p].kind),
+        Some(ElementKind::Heading)
+    );
+    assert_eq!(inlines[1].parent, None);
+}
+
+#[test]
+fn web_images_are_remote() {
+    let m = parse("![a](https://example.com/x.png)\n\n![b](HTTP://e.com/y.png)\n\n![c](local.png)");
+    let sources: Vec<_> = m
+        .widgets
+        .iter()
+        .filter_map(|w| match w {
+            Widget::Image { source, .. } => Some(source.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            ImageSource::Remote("https://example.com/x.png".into()),
+            ImageSource::Remote("HTTP://e.com/y.png".into()),
+            ImageSource::Path("local.png".into()),
+        ]
+    );
+}
+
+#[test]
+fn models_hash_and_compare_by_value() {
+    use std::collections::HashSet;
+    let a = parse("# H\n\n- [ ] t **b** #tag\n\n|a|\n|-|\n|1|");
+    let set: HashSet<Model> = [
+        a.clone(),
+        parse("# H\n\n- [ ] t **b** #tag\n\n|a|\n|-|\n|1|"),
+    ]
+    .into();
+    assert_eq!(set.len(), 1);
+    assert_ne!(a, parse("# H2"));
+}
