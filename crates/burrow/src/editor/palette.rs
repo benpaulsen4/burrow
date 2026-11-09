@@ -1,0 +1,198 @@
+//! The editor's colours (spec THEME-01, THEME-02).
+//!
+//! GTK can't read CSS custom properties, so text tags and `snapshot_layer`
+//! drawing take their colours from here: one light table and one dark table,
+//! with values copied from the mockup generator
+//! (`design/generator/components.py`, the `.t-light` and `.t-dark` blocks).
+//! This is the only place in the app with colour values.
+//!
+//! The accent-coloured parts (links, wikilinks, the tag pill's tint and
+//! text) follow the system accent colour from `AdwStyleManager`.
+
+use burrow_core::markdown::CalloutKind;
+use relm4::gtk::gdk::RGBA;
+
+const fn rgb(hex: u32) -> RGBA {
+    rgba(hex, 1.0)
+}
+
+const fn rgba(hex: u32, alpha: f32) -> RGBA {
+    RGBA::new(
+        ((hex >> 16) & 0xff) as f32 / 255.0,
+        ((hex >> 8) & 0xff) as f32 / 255.0,
+        (hex & 0xff) as f32 / 255.0,
+        alpha,
+    )
+}
+
+/// Background and title colour of one callout kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalloutColors {
+    pub bg: RGBA,
+    pub fg: RGBA,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Palette {
+    pub dark: bool,
+    /// Secondary text: struck text, done tasks, quotes, list numbers.
+    pub dim: RGBA,
+    pub faint: RGBA,
+    /// Revealed syntax markers and raw front matter (`--syn`).
+    pub syntax: RGBA,
+    pub code_bg: RGBA,
+    /// Inline code pill (`--pill`).
+    pub pill_bg: RGBA,
+    pub highlight_bg: RGBA,
+    pub quote_bg: RGBA,
+    /// Rules and table borders (`--border`).
+    pub border: RGBA,
+    /// Behind images while loading, and behind placeholders (`--img-bg`).
+    pub image_bg: RGBA,
+    /// Links and wikilinks, and tag text: the accent as a text colour.
+    pub accent_text: RGBA,
+    /// Tag pill tint: the accent at low alpha.
+    pub tag_bg: RGBA,
+    callouts: [CalloutColors; 4],
+}
+
+impl Palette {
+    /// The palette for a light or dark style. `accent` is
+    /// `AdwStyleManager::accent_color_rgba()`, and `accent_text` is the
+    /// accent's standalone (text) variant for this style.
+    pub fn new(dark: bool, accent: RGBA, accent_text: RGBA) -> Self {
+        let tag_alpha = if dark { 0.30 } else { 0.14 };
+        let tag_bg = RGBA::new(accent.red(), accent.green(), accent.blue(), tag_alpha);
+        if dark {
+            Self {
+                dark,
+                dim: rgb(0xa2a2a8),
+                faint: rgb(0x7c7c82),
+                syntax: rgb(0x9a9aa0),
+                code_bg: rgba(0xffffff, 0.06),
+                pill_bg: rgba(0xffffff, 0.10),
+                highlight_bg: rgba(0xf6d32d, 0.32),
+                quote_bg: rgba(0xffffff, 0.05),
+                border: rgba(0xffffff, 0.10),
+                image_bg: rgb(0x2a2a2e),
+                accent_text,
+                tag_bg,
+                callouts: [
+                    CalloutColors {
+                        bg: rgba(0x3584e4, 0.17),
+                        fg: rgb(0xa8cdf5),
+                    },
+                    CalloutColors {
+                        bg: rgba(0x2ec27e, 0.15),
+                        fg: rgb(0x8ff0a4),
+                    },
+                    CalloutColors {
+                        bg: rgba(0xe5a50a, 0.15),
+                        fg: rgb(0xf8e45c),
+                    },
+                    CalloutColors {
+                        bg: rgba(0xe01b24, 0.18),
+                        fg: rgb(0xff8a80),
+                    },
+                ],
+            }
+        } else {
+            Self {
+                dark,
+                dim: rgb(0x62626a),
+                faint: rgb(0x8b8b91),
+                syntax: rgb(0x77767b),
+                code_bg: rgb(0xf0f0f2),
+                pill_bg: rgba(0x000006, 0.07),
+                highlight_bg: rgba(0xf8e45c, 0.60),
+                quote_bg: rgb(0xf4f4f5),
+                border: rgba(0x000006, 0.09),
+                image_bg: rgb(0xf4f4f5),
+                accent_text,
+                tag_bg,
+                callouts: [
+                    CalloutColors {
+                        bg: rgb(0xe6effb),
+                        fg: rgb(0x0457ad),
+                    },
+                    CalloutColors {
+                        bg: rgb(0xe0f5e9),
+                        fg: rgb(0x1b6b42),
+                    },
+                    CalloutColors {
+                        bg: rgb(0xfdf3d8),
+                        fg: rgb(0x7a4d00),
+                    },
+                    CalloutColors {
+                        bg: rgb(0xfce8e8),
+                        fg: rgb(0xa51d2d),
+                    },
+                ],
+            }
+        }
+    }
+
+    pub fn callout(&self, kind: CalloutKind) -> CalloutColors {
+        self.callouts[match kind {
+            CalloutKind::Note => 0,
+            CalloutKind::Tip => 1,
+            CalloutKind::Warning => 2,
+            CalloutKind::Danger => 3,
+        }]
+    }
+}
+
+/// The palette for the current style and accent (needs GTK initialised).
+pub fn current() -> Palette {
+    let sm = relm4::adw::StyleManager::default();
+    let dark = sm.is_dark();
+    Palette::new(
+        dark,
+        sm.accent_color_rgba(),
+        sm.accent_color().to_standalone_rgba(dark),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLUE: RGBA = rgb(0x3584e4);
+    const BLUE_TEXT: RGBA = rgb(0x0461be);
+
+    #[test]
+    fn hex_values_convert_exactly() {
+        let c = rgb(0xfdf3d8);
+        assert_eq!(
+            (c.red(), c.green(), c.blue(), c.alpha()),
+            (253.0 / 255.0, 243.0 / 255.0, 216.0 / 255.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn light_values_match_the_mockup_generator() {
+        let p = Palette::new(false, BLUE, BLUE_TEXT);
+        assert_eq!(p.code_bg, rgb(0xf0f0f2));
+        assert_eq!(p.quote_bg, rgb(0xf4f4f5));
+        assert_eq!(p.callout(CalloutKind::Warning).bg, rgb(0xfdf3d8));
+        assert_eq!(p.callout(CalloutKind::Warning).fg, rgb(0x7a4d00));
+        assert_eq!(p.highlight_bg, rgba(0xf8e45c, 0.6));
+    }
+
+    #[test]
+    fn dark_values_match_the_mockup_generator() {
+        let p = Palette::new(true, BLUE, rgb(0x81d0ff));
+        assert_eq!(p.code_bg, rgba(0xffffff, 0.06));
+        assert_eq!(p.callout(CalloutKind::Danger).bg, rgba(0xe01b24, 0.18));
+        assert_eq!(p.callout(CalloutKind::Tip).fg, rgb(0x8ff0a4));
+    }
+
+    #[test]
+    fn accent_colours_follow_the_accent() {
+        let green = rgb(0x3a944a);
+        let p = Palette::new(false, green, rgb(0x15772e));
+        assert_eq!(p.accent_text, rgb(0x15772e));
+        assert_eq!(p.tag_bg, rgba(0x3a944a, 0.14));
+        assert_eq!(Palette::new(true, green, green).tag_bg.alpha(), 0.30);
+    }
+}

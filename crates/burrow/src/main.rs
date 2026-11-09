@@ -5,6 +5,7 @@
 //! vault and sidebar.
 
 mod dev;
+mod editor;
 mod note_header;
 
 use relm4::prelude::*;
