@@ -42,6 +42,10 @@ struct State {
     /// A re-parse is queued at `HIGH_IDLE`.
     scheduled: bool,
     timing: Timing,
+    /// A mouse button is down: reveal changes wait for its release (ED-04).
+    pointer_down: bool,
+    /// A reveal change was skipped while the button was down.
+    deferred: bool,
 }
 
 struct Inner {
@@ -102,6 +106,33 @@ impl LiveEditor {
                 && let Some(i) = w.upgrade()
             {
                 i.update_active();
+            }
+        });
+        // ED-04: while a button is held (a click or a drag selection), the
+        // text mustn't shift under the pointer. A legacy controller sees
+        // presses and releases without claiming them, whoever handles them.
+        let pointer = gtk::EventControllerLegacy::new();
+        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = Rc::downgrade(&inner);
+        pointer.connect_event(move |_, event| {
+            if let Some(i) = w.upgrade() {
+                match event.event_type() {
+                    gtk::gdk::EventType::ButtonPress => i.set_pointer_down(true),
+                    gtk::gdk::EventType::ButtonRelease => i.set_pointer_down(false),
+                    _ => {}
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        inner.view.add_controller(pointer);
+        // ED-05: refuse deletions that cross into hidden front matter. The
+        // handler runs before the default one (delete-range is RUN_LAST).
+        let w = Rc::downgrade(&inner);
+        inner.buffer.connect_delete_range(move |b, s, e| {
+            if let Some(i) = w.upgrade()
+                && !i.deletion_allowed(s, e)
+            {
+                b.stop_signal_emission_by_name("delete-range");
             }
         });
         let w = Rc::downgrade(&inner);
@@ -182,6 +213,17 @@ impl LiveEditor {
     /// Re-parse and restyle now, as the idle handler would.
     pub fn reparse_now(&self) -> Timing {
         self.inner.reparse_now()
+    }
+
+    /// Hold back reveal changes while a mouse button is down (ED-04). The
+    /// editor calls this itself from its pointer events; tests call it too.
+    pub fn set_pointer_down(&self, down: bool) {
+        self.inner.set_pointer_down(down);
+    }
+
+    /// Which elements are active (one flag per model element).
+    pub fn active(&self) -> Vec<bool> {
+        self.inner.state.borrow().active.clone()
     }
 
     pub fn active_count(&self) -> usize {
@@ -366,13 +408,84 @@ impl Inner {
         }
     }
 
+    fn set_pointer_down(&self, down: bool) {
+        let apply = {
+            let mut st = self.state.borrow_mut();
+            st.pointer_down = down;
+            !down && std::mem::take(&mut st.deferred)
+        };
+        if apply {
+            self.update_active();
+        }
+    }
+
+    /// The hidden front matter, unless Show Markdown Syntax is on.
+    /// None while a re-parse is pending, because the model is stale then.
+    fn hidden_front_matter(&self) -> Option<Range> {
+        let st = self.state.borrow();
+        if st.raw || st.scheduled {
+            None
+        } else {
+            st.model.front_matter
+        }
+    }
+
+    /// ED-05: a deletion may not reach into hidden front matter, unless it
+    /// takes all of it.
+    fn deletion_allowed(&self, s: &gtk::TextIter, e: &gtk::TextIter) -> bool {
+        let Some(fm) = self.hidden_front_matter() else {
+            return true;
+        };
+        let (a, b) = (to_pos(s).min(to_pos(e)), to_pos(s).max(to_pos(e)));
+        a >= fm.end || (a <= fm.start && b >= fm.end)
+    }
+
+    /// ED-05: a cursor inside hidden front matter moves to the first body
+    /// position. Returns true if it moved.
+    fn keep_cursor_out_of_front_matter(&self) -> bool {
+        let Some(fm) = self.hidden_front_matter() else {
+            return false;
+        };
+        let b = &self.buffer;
+        let insert = b.iter_at_mark(&b.get_insert());
+        let bound = b.iter_at_mark(&b.selection_bound());
+        if to_pos(&insert) >= fm.end {
+            return false;
+        }
+        // A selection over all of it (Ctrl+A) may start there.
+        let (a, z) = (
+            to_pos(&insert).min(to_pos(&bound)),
+            to_pos(&insert).max(to_pos(&bound)),
+        );
+        if a <= fm.start && z >= fm.end {
+            return false;
+        }
+        let body = self.iter(fm.end);
+        if insert == body {
+            return false; // already as far as it can go (end of buffer)
+        }
+        if insert == bound {
+            b.place_cursor(&body);
+        } else {
+            b.move_mark(&b.get_insert(), &body);
+        }
+        true
+    }
+
     /// Recompute the active set after a cursor or selection change, and
     /// show or hide only the markers that changed (PERF-04).
     fn update_active(&self) {
+        if self.keep_cursor_out_of_front_matter() {
+            return; // moving the cursor re-enters this
+        }
         let new = {
-            let st = self.state.borrow();
+            let mut st = self.state.borrow_mut();
             if st.scheduled {
                 return; // a re-parse is coming and recomputes everything
+            }
+            if st.pointer_down {
+                st.deferred = true;
+                return;
             }
             active_elements(&st.model, self.cursor())
         };

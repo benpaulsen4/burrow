@@ -43,7 +43,78 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     type_then_undo(ed, original, &mut r);
     copy_rendered_line(ed, &mut r);
     ed.load(original);
+    front_matter_guard(ed, original, &mut r);
+    ed.load(original);
+    deferred_reveal(ed, &mut r);
+    ed.load(original);
     r
+}
+
+/// ED-05: the cursor stays out of hidden front matter, and Backspace at
+/// the first body character can't delete into it.
+fn front_matter_guard(ed: &LiveEditor, original: &str, r: &mut Report) {
+    let Some(fm) = ed.with_model(|m| m.front_matter) else {
+        println!("SKIP front matter: this note has none");
+        return;
+    };
+    let body = ed.first_body_pos();
+    r.check(
+        "opening puts the cursor at the first body position",
+        ed.cursor_pos() == body,
+        || format!("cursor at {:?}, body starts at {body:?}", ed.cursor_pos()),
+    );
+    let inside = (fm.start.line..fm.end.line).all(|l| {
+        ed.place_cursor(Pos::new(l, 1));
+        ed.cursor_pos() == body
+    });
+    r.check(
+        "the cursor never rests in hidden front matter",
+        inside,
+        || "a cursor placed inside stayed there".into(),
+    );
+    ed.place_cursor(body);
+    ed.view().emit_backspace();
+    r.check(
+        "Backspace at the first body character is refused",
+        ed.text() == original,
+        || "the front matter changed".into(),
+    );
+    let b = ed.buffer().clone();
+    b.select_range(&b.start_iter(), &b.end_iter());
+    b.delete_selection(true, true);
+    let emptied = ed.text().is_empty();
+    b.undo();
+    r.check(
+        "deleting a selection that covers the front matter is allowed",
+        emptied && ed.text() == original,
+        || format!("emptied {emptied}, restored {}", ed.text() == original),
+    );
+}
+
+/// ED-04: with a button held, moving the cursor reveals nothing until the
+/// button is released.
+fn deferred_reveal(ed: &LiveEditor, r: &mut Report) {
+    let target = ed.with_model(|m| {
+        m.elements
+            .iter()
+            .position(|e| e.kind == ElementKind::Inline)
+            .map(|i| (i, m.elements[i].range))
+    });
+    let Some((i, range)) = target else {
+        println!("SKIP deferred reveal: no inline style in this note");
+        return;
+    };
+    ed.place_cursor(Pos::new(range.start.line + 1, 0));
+    ed.set_pointer_down(true);
+    ed.place_cursor(Pos::new(range.start.line, range.start.col + 3));
+    let held = ed.active()[i];
+    ed.set_pointer_down(false);
+    let released = ed.active()[i];
+    r.check(
+        "reveal waits for the button release",
+        !held && released,
+        || format!("active while held {held}, after release {released}"),
+    );
 }
 
 /// FILE-03: revealing and hiding never change the text.
@@ -70,9 +141,11 @@ fn reveal_sweep(ed: &LiveEditor, original: &str, r: &mut Report) {
 /// Typing in 30 places, then undoing everything, gives the original.
 fn type_then_undo(ed: &LiveEditor, original: &str, r: &mut Report) {
     let b = ed.buffer().clone();
-    let lines = b.line_count();
+    // Type in the body only: hidden front matter can't take the cursor.
+    let first = ed.first_body_pos().line;
+    let lines = (b.line_count() - first).max(1);
     for i in 0..30 {
-        let line = (i * 7919) % lines.max(1);
+        let line = first + (i * 7919) % lines;
         let mut it = ed.view().iter_at(Pos::new(line, 1));
         b.begin_user_action();
         b.insert(&mut it, if i % 5 == 0 { "\n" } else { "a" });
