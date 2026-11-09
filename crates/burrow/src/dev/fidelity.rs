@@ -59,7 +59,28 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     tables(ed, original, &mut r);
     ed.load(original);
+    table_cells_raw(ed, &mut r);
+    ed.load(original);
     r
+}
+
+/// ED-12: in a revealed table, inline Markdown in cells stays plain
+/// monospace: nothing hidden, no inline style.
+fn table_cells_raw(ed: &LiveEditor, r: &mut Report) {
+    ed.load(
+        "Above\n\n| **b** [l](http://x.io) | `c` [[W]] #t |\n|---|---|\n| ==h== ~~s~~ *e* | x |\n",
+    );
+    ed.place_cursor(Pos::new(2, 4));
+    ed.reparse_now();
+    let bad: Vec<_> = (2..=4)
+        .map(|l| (l, ed.hidden_or_styled_chars(l)))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    r.check(
+        "a revealed table's cells have no hidden or inline-styled text",
+        bad.is_empty(),
+        || format!("lines with hidden/styled characters: {bad:?}"),
+    );
 }
 
 /// ED-12 and FILE-03: arrowing down into a collapsed table lands on its

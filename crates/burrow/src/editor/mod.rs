@@ -237,6 +237,16 @@ impl LiveEditor {
                     i.state.borrow_mut().line_move = Some(count.signum());
                 }
             });
+        // After the default handler has run, the move is over: a move that
+        // went nowhere sends no notify, and mustn't leave `line_move` for the
+        // next, unrelated cursor change.
+        let w = Rc::downgrade(&inner);
+        inner.view.connect_local("move-cursor", true, move |_| {
+            if let Some(i) = w.upgrade() {
+                i.state.borrow_mut().line_move = None;
+            }
+            None
+        });
         // ED-05: refuse deletions that cross into hidden front matter. The
         // handler runs before the default one (delete-range is RUN_LAST).
         for name in ["undo", "redo"] {
@@ -446,6 +456,24 @@ impl LiveEditor {
             .iter()
             .filter(|a| **a)
             .count()
+    }
+
+    /// For tests: how many characters on `line` carry a hiding tag or an
+    /// inline style.
+    pub fn hidden_or_styled_chars(&self, line: i32) -> usize {
+        let mut it = self.inner.view.iter_at(Pos::new(line, 0));
+        let mut n = 0;
+        while it.line() == line && !it.ends_line() {
+            if it
+                .tags()
+                .iter()
+                .any(|t| self.inner.tags.is_hiding_or_inline(t))
+            {
+                n += 1;
+            }
+            it.forward_char();
+        }
+        n
     }
 
     /// Read the current model.

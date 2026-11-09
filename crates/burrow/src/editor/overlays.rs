@@ -13,7 +13,8 @@
 use super::Inner;
 use super::images;
 use super::tags::TASK_INDENT;
-use burrow_core::markdown::{ImageSource, Pos, SizeHint, Widget};
+use super::view::BLOCK_INSET;
+use burrow_core::markdown::{ElementKind, ImageSource, Pos, SizeHint, Widget};
 use relm4::gtk::{self, gdk, glib, graphene, prelude::*};
 use std::path::PathBuf;
 
@@ -515,6 +516,20 @@ impl Inner {
             ) = (w, slot)
             {
                 let shown = !(st.raw || st.active.get(*element).copied().unwrap_or(false));
+                // Inside a quote or callout the grid sits within the box's
+                // padding, like the text does.
+                let boxed = {
+                    let mut p = st.model.elements[*element].parent;
+                    let mut found = false;
+                    while let Some(j) = p {
+                        let e = &st.model.elements[j];
+                        found |= matches!(e.kind, ElementKind::Quote | ElementKind::Callout);
+                        p = e.parent;
+                    }
+                    found
+                };
+                let inset = if boxed { BLOCK_INSET } else { 0 };
+                let column = column - 2 * inset;
                 let slot = &mut pools.tables[k];
                 if *last_line < top || *last_line > bottom || !shown {
                     slot.placed = false;
@@ -534,7 +549,7 @@ impl Inner {
                 let (y, h) = self
                     .view
                     .line_yrange(&self.view.iter_at(Pos::new(*last_line, 0)));
-                let x = margin;
+                let x = margin + inset;
                 let y = y + h - (slot.height + IMAGE_GAP) + IMAGE_GAP / 2;
                 if slot.at != Some((x, y)) {
                     self.view.move_overlay(&slot.grid, x, y);

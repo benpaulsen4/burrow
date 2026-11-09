@@ -181,6 +181,13 @@ fn visit<'a>(
     if !src.valid(r) {
         return;
     }
+    // ED-12: a table's cells show as raw text, so inline Markdown inside one
+    // makes no elements, styles or decos (revealed, the table is plain
+    // monospace). Links and tags in cells still feed the index.
+    let cell = node
+        .ancestors()
+        .skip(1)
+        .any(|a| matches!(a.data.borrow().value, NodeValue::TableCell));
     match &ast.value {
         NodeValue::Heading(h) if !h.setext => {
             let l = r.start.line;
@@ -227,6 +234,9 @@ fn visit<'a>(
             let _ = element(src, m, parent, ElementKind::Heading, whole, vec![underline]);
         }
         NodeValue::Strong | NodeValue::Emph | NodeValue::Strikethrough | NodeValue::Highlight => {
+            if cell {
+                return;
+            }
             let (style, n) = match &ast.value {
                 NodeValue::Strong => (Style::Strong, 2),
                 NodeValue::Emph => (Style::Emph, 1),
@@ -242,6 +252,7 @@ fn visit<'a>(
             m.styles.push((style, r));
             let _ = element(src, m, parent, ElementKind::Inline, r, delimited(r, n));
         }
+        NodeValue::Code(_) if cell => no_tags.push(r),
         NodeValue::Code(c) => {
             m.styles.push((Style::InlineCode, r));
             m.decos.push(Deco::Pill {
@@ -264,7 +275,9 @@ fn visit<'a>(
                 .as_bytes()
                 .get(r.start.col as usize)
                 .copied();
-            m.styles.push((Style::Link, r));
+            if !cell {
+                m.styles.push((Style::Link, r));
+            }
             if first == Some(b'[') {
                 let text_end = node
                     .last_child()
@@ -274,7 +287,9 @@ fn visit<'a>(
                     Range::new(r.start, Pos::new(r.start.line, r.start.col + 1)),
                     Range::new(text_end, r.end),
                 ];
-                let _ = element(src, m, parent, ElementKind::Link, r, markers);
+                if !cell {
+                    let _ = element(src, m, parent, ElementKind::Link, r, markers);
+                }
                 m.links.push(LinkRef {
                     kind: LinkKind::Markdown,
                     range: r,
@@ -321,6 +336,9 @@ fn visit<'a>(
                 // Block references are v2: left as plain text (spec §2).
                 return;
             }
+            if w.embed && cell {
+                return;
+            }
             if w.embed {
                 if is_image_name(&target) {
                     let size = alias.as_deref().and_then(|a| size_hint(&format!("|{a}")));
@@ -342,7 +360,9 @@ fn visit<'a>(
                 // Note and PDF embeds are v2: left as plain text.
                 return;
             }
-            m.styles.push((Style::WikiLink, r));
+            if !cell {
+                m.styles.push((Style::WikiLink, r));
+            }
             let open_end = match raw.find('|') {
                 Some(i) => r.start.col + i as i32 + 1,
                 None => r.start.col + 2,
@@ -351,7 +371,9 @@ fn visit<'a>(
                 Range::new(r.start, Pos::new(r.start.line, open_end)),
                 Range::new(Pos::new(r.end.line, r.end.col - 2), r.end),
             ];
-            let _ = element(src, m, parent, ElementKind::WikiLink, r, markers);
+            if !cell {
+                let _ = element(src, m, parent, ElementKind::WikiLink, r, markers);
+            }
             m.links.push(LinkRef {
                 kind: LinkKind::Wiki,
                 range: r,
@@ -362,6 +384,9 @@ fn visit<'a>(
         }
         NodeValue::Image(link) => {
             no_tags.push(r);
+            if cell {
+                return;
+            }
             if standalone_image(node, src, r) {
                 let raw = src.slice(r);
                 let alt = raw

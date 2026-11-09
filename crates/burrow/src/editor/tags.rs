@@ -160,6 +160,24 @@ impl Tags {
         }
     }
 
+    /// Is `t` one that hides text or gives it inline styling (for tests)?
+    pub fn is_hiding_or_inline(&self, t: &gtk::TextTag) -> bool {
+        [
+            &self.hidden,
+            &self.ghost,
+            &self.marker,
+            &self.strong,
+            &self.emph,
+            &self.strike,
+            &self.highlight,
+            &self.code,
+            &self.link,
+            &self.wikilink,
+            &self.tag,
+        ]
+        .contains(&t)
+    }
+
     /// Every tag, for clearing a span.
     pub fn all(&self) -> &[gtk::TextTag] {
         &self.all

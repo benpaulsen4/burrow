@@ -883,3 +883,17 @@ fn fence_in_a_quote_closes_after_the_quote_marker() {
     let e = find(&parse(s), ElementKind::CodeBlock).clone();
     assert_eq!(e.markers.len(), 2, "both fence lines hide");
 }
+
+#[test]
+fn table_cells_make_no_inline_elements_but_keep_link_refs() {
+    let src = "| a | b |\n|---|---|\n| **bold** [l](http://x.io) | `c` [[W]] #t |\n";
+    let m = parse(src);
+    assert_eq!(m.elements.len(), 1, "{:?}", m.elements);
+    assert_eq!(m.elements[0].kind, ElementKind::Table);
+    assert!(m.styles.is_empty(), "{:?}", m.styles);
+    assert!(m.decos.is_empty(), "{:?}", m.decos);
+    let kinds: Vec<_> = m.links.iter().map(|l| l.kind).collect();
+    assert_eq!(kinds, vec![LinkKind::Markdown, LinkKind::Wiki]);
+    assert_eq!(m.links[1].target, "W");
+    assert_eq!(m.tags.len(), 1);
+}
