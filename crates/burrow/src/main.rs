@@ -1,46 +1,25 @@
 //! Burrow: a native GNOME notes app for plain Markdown vaults.
 //!
-//! Milestone 1 only proves the GTK stack builds; the real window arrives in
-//! milestone 2 (editor) and 3 (vault and sidebar).
+//! Milestone 2 runs the live editor on a single file through developer
+//! modes (`burrow --dev-open FILE`, see `dev::args`). Milestone 3 brings the
+//! vault and sidebar.
 
-use relm4::adw;
-use relm4::adw::prelude::*;
+mod dev;
+mod note_header;
+
 use relm4::prelude::*;
 
 pub const APP_ID: &str = "tech.benpaulsen.Burrow";
 
-struct App;
-
-#[relm4::component]
-impl SimpleComponent for App {
-    type Init = ();
-    type Input = ();
-    type Output = ();
-
-    view! {
-        adw::ApplicationWindow {
-            set_title: Some("Burrow"),
-            set_default_size: (900, 700),
-
-            adw::ToolbarView {
-                add_top_bar = &adw::HeaderBar {},
-                #[wrap(Some)]
-                set_content = &adw::StatusPage {
-                    set_title: "Burrow",
-                    set_description: Some("Nothing to see yet."),
-                },
-            },
-        }
-    }
-
-    fn init(_: (), root: Self::Root, _sender: ComponentSender<Self>) -> ComponentParts<Self> {
-        let model = App;
-        let widgets = view_output!();
-        ComponentParts { model, widgets }
-    }
-}
-
 fn main() {
-    // Keep GTK from parsing our arguments; later milestones take a vault path.
-    RelmApp::new(APP_ID).with_args(Vec::new()).run::<App>(());
+    let args = match dev::args::parse(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("burrow: {e}\n{}", dev::args::USAGE);
+            std::process::exit(2);
+        }
+    };
+    let app = RelmApp::new(APP_ID).with_args(Vec::new());
+    relm4::set_global_css(include_str!("style.css"));
+    app.run::<dev::window::DevWindow>(args);
 }

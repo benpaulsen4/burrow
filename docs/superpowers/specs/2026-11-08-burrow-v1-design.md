@@ -1215,6 +1215,13 @@ with rabbit ears, in `design/icon/`).
   that's accepted for v1, and per-block re-parsing is logged for v1.x.
 - **GtkSourceView's Alt+Up/Down (move line) is kept.**
 
+**Decided in milestone 2 (editor):**
+- **The note header spike passed (ED-24).** The header is an overlay child of
+  a `GtkOverlay` that wraps the editor's `ScrolledWindow`, placed through
+  `get-child-position` at the vertical adjustment's offset; the view reserves
+  its height as top margin. Tab from the last header field moves to the body
+  through a `focus()` override, because GTK sorts Tab order by position.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.

@@ -1,0 +1,7 @@
+# Throwaway image for running Burrow under Xvfb, isolated from the desktop
+# (AGENTS.md, spec TEST-04). Derived from Ben's GTK build image; the local
+# image `localhost/burrow-spike-run` is the same thing, already built.
+#   podman build -t localhost/burrow-xvfb tools/xvfb
+FROM localhost/punchcard-build
+RUN pacman -Sy --noconfirm --needed gtksourceview5 xdotool imagemagick xorg-server-xvfb \
+    && pacman -Scc --noconfirm
