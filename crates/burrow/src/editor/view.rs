@@ -77,6 +77,8 @@ mod imp {
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
         pub on_margin: RefCell<Option<MarginCallback>>,
+        pub width: Cell<i32>,
+        pub on_width: RefCell<Option<MarginCallback>>,
     }
 
     #[glib::object_subclass]
@@ -101,6 +103,11 @@ mod imp {
                 }
             }
             self.parent_size_allocate(width, height, baseline);
+            if width != self.width.replace(width)
+                && let Some(f) = self.on_width.borrow().as_ref()
+            {
+                f(width);
+            }
         }
     }
 
@@ -166,6 +173,12 @@ impl LiveView {
     /// inside allocation (so tags carrying margins can follow).
     pub fn connect_margin_changed(&self, f: impl Fn(i32) + 'static) {
         *self.imp().on_margin.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Called after an allocation that changed the view's width (the text
+    /// re-wraps, so overlays must be re-positioned).
+    pub fn connect_width_changed(&self, f: impl Fn(i32) + 'static) {
+        *self.imp().on_width.borrow_mut() = Some(Box::new(f));
     }
 
     /// The iterator at `p`, clamped to the buffer: a line past the end gives

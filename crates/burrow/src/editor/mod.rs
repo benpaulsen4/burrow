@@ -8,6 +8,7 @@
 // Task 21 removes this once everything is wired.
 #![allow(dead_code)]
 
+mod overlays;
 pub mod palette;
 pub mod tags;
 pub mod view;
@@ -18,7 +19,7 @@ use burrow_core::markdown::{
 use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
 use sourceview5::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
@@ -60,6 +61,10 @@ struct Inner {
     /// The note's folder, for resolving images (Task 15).
     base_dir: PathBuf,
     state: RefCell<State>,
+    overlays: RefCell<overlays::Pools>,
+    /// An idle overlay-positioning pass is queued.
+    position_pending: Cell<bool>,
+    me: RefCell<Weak<Inner>>,
 }
 
 /// The editor controller. Cheap to clone; clones share one editor.
@@ -88,8 +93,85 @@ impl LiveEditor {
             tags,
             base_dir,
             state: RefCell::default(),
+            overlays: RefCell::default(),
+            position_pending: Cell::new(false),
+            me: RefCell::default(),
         });
+        *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.apply_palette();
+
+        // §6.1 G5: overlays never get clicks, so hit-test them here, before
+        // the text view sees the press.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = Rc::downgrade(&inner);
+        click.connect_pressed(move |g, _, x, y| {
+            if let Some(i) = w.upgrade()
+                && let Some(wi) = i.overlay_at(x, y)
+            {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                i.activate_widget(wi);
+            }
+        });
+        inner.view.add_controller(click);
+        // ED-23: Ctrl+Enter toggles the task on the cursor's line.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = Rc::downgrade(&inner);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let ctrl_enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
+                && mods & gtk::accelerator_get_default_mod_mask()
+                    == gtk::gdk::ModifierType::CONTROL_MASK;
+            match w.upgrade() {
+                Some(i) if ctrl_enter && i.toggle_task_at_cursor() => glib::Propagation::Stop,
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        inner.view.add_controller(keys);
+        // PERF-02: re-position overlays when the text re-wraps or scrolls.
+        let w = Rc::downgrade(&inner);
+        inner.view.connect_width_changed(move |_| {
+            if let Some(i) = w.upgrade() {
+                i.schedule_position();
+            }
+        });
+        // The note header sets the top margin, which moves every overlay.
+        let w = Rc::downgrade(&inner);
+        inner
+            .view
+            .connect_notify_local(Some("top-margin"), move |v, _| {
+                // GTK 4.24 doesn't update its overlay children's scroll offset
+                // when the top margin changes, so they end up off by the
+                // change until the next scroll (measured under Xvfb). Emitting
+                // value-changed makes the view recompute that offset.
+                if let Some(adj) = v.vadjustment() {
+                    adj.emit_by_name::<()>("value-changed", &[]);
+                }
+                if let Some(i) = w.upgrade() {
+                    i.schedule_position();
+                }
+            });
+        let w = Rc::downgrade(&inner);
+        inner
+            .view
+            .connect_notify_local(Some("vadjustment"), move |v, _| {
+                let Some(adj) = v.vadjustment() else { return };
+                // value-changed: scrolling. changed: the text's height
+                // changed, which is how GTK's lazy line validation (or a
+                // restyle) shows that lines above may have moved.
+                let w2 = w.clone();
+                adj.connect_value_changed(move |_| {
+                    if let Some(i) = w2.upgrade() {
+                        i.schedule_position();
+                    }
+                });
+                let w2 = w.clone();
+                adj.connect_changed(move |_| {
+                    if let Some(i) = w2.upgrade() {
+                        i.schedule_position();
+                    }
+                });
+            });
 
         let w = Rc::downgrade(&inner);
         inner.buffer.connect_changed(move |_| {
@@ -247,6 +329,35 @@ impl LiveEditor {
         self.inner.set_pointer_down(down);
     }
 
+    pub fn task_count(&self) -> usize {
+        self.with_model(|m| {
+            m.widgets
+                .iter()
+                .filter(|w| matches!(w, burrow_core::markdown::Widget::Task { .. }))
+                .count()
+        })
+    }
+
+    /// Click the `n`th task's checkbox the way a pointer would: hit-test
+    /// its overlay's centre, then act on what was hit (§6.1 G5). Returns
+    /// false if no overlay was found there.
+    pub fn click_nth_task(&self, n: usize) -> bool {
+        self.inner.position_overlays();
+        let Some(wi) = self.inner.nth_task(n) else {
+            return false;
+        };
+        let Some((x, y)) = self.inner.overlay_centre(wi) else {
+            return false;
+        };
+        match self.inner.overlay_at(x, y) {
+            Some(hit) if hit == wi => {
+                self.inner.activate_widget(hit);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Which elements are active (one flag per model element).
     pub fn active(&self) -> Vec<bool> {
         self.inner.state.borrow().active.clone()
@@ -293,6 +404,20 @@ impl Inner {
         self.view.set_palette(p);
     }
 
+    /// Position overlays once GTK has laid out the text (PERF-02).
+    fn schedule_position(&self) {
+        if self.position_pending.replace(true) {
+            return;
+        }
+        let w = self.me.borrow().clone();
+        glib::idle_add_local_once(move || {
+            if let Some(i) = w.upgrade() {
+                i.position_pending.set(false);
+                i.position_overlays();
+            }
+        });
+    }
+
     fn schedule(this: &Rc<Self>) {
         let mut st = this.state.borrow_mut();
         if st.scheduled {
@@ -328,6 +453,8 @@ impl Inner {
         }
         self.restyle_lines(0, self.buffer.line_count() - 1);
         self.refresh_decos();
+        self.rebind_overlays();
+        self.schedule_position();
         let timing = Timing {
             parse_us: (t1 - t0).as_micros(),
             style_us: t1.elapsed().as_micros(),
@@ -370,17 +497,20 @@ impl Inner {
         }
     }
 
-    /// Extra room some elements need while their markers are hidden: a
-    /// task's checkbox, a callout's icon. Returns the tag and the line.
-    fn room(&self, st: &State, i: usize) -> Option<(&gtk::TextTag, Range)> {
+    /// Extra room some elements need on their first line: a task's
+    /// checkbox (whenever it shows: hidden marker, or raw mode, ED-06) and a
+    /// callout's icon (while its markers are hidden). Returns the tag, the
+    /// line, and whether the room is wanted now.
+    fn room(&self, st: &State, i: usize) -> Option<(&gtk::TextTag, Range, bool)> {
         let el = &st.model.elements[i];
-        let tag = match el.kind {
-            ElementKind::Task => &self.tags.task_line,
-            ElementKind::Callout => &self.tags.callout_room,
+        let active = st.active.get(i).copied().unwrap_or(false);
+        let (tag, wanted) = match el.kind {
+            ElementKind::Task => (&self.tags.task_line, st.raw || !active),
+            ElementKind::Callout => (&self.tags.callout_room, !Self::shown(st, i)),
             _ => return None,
         };
         let l = el.range.start.line;
-        Some((tag, Range::new(Pos::new(l, 0), Pos::new(l + 1, 0))))
+        Some((tag, Range::new(Pos::new(l, 0), Pos::new(l + 1, 0)), wanted))
     }
 
     /// Restyle lines `first..=last` from scratch: clear every tag there,
@@ -425,8 +555,7 @@ impl Inner {
                     self.apply(self.hiding_tag(&st, i), m);
                 }
             }
-            if hide
-                && let Some((tag, r)) = self.room(&st, i)
+            if let Some((tag, r, true)) = self.room(&st, i)
                 && let Some(r) = clip(&r)
             {
                 self.apply(tag, r);
@@ -546,11 +675,11 @@ impl Inner {
                     self.apply(tag, *m);
                 }
             }
-            if let Some((room, r)) = self.room(&st, i) {
-                if shown {
-                    self.unapply(room, r);
-                } else {
+            if let Some((room, r, wanted)) = self.room(&st, i) {
+                if wanted {
                     self.apply(room, r);
+                } else {
+                    self.unapply(room, r);
                 }
             }
             decos_changed |= matches!(
@@ -562,9 +691,11 @@ impl Inner {
             );
         }
         drop(st);
+        self.sync_widgets_of(&changed);
         if decos_changed {
             self.refresh_decos();
         }
+        self.schedule_position();
     }
 
     /// Decorations for the view, minus those whose syntax is showing: a

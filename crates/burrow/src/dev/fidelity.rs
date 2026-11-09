@@ -49,7 +49,39 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     deferred_reveal(ed, &mut r);
     ed.load(original);
+    checkbox_toggle(ed, &mut r);
+    ed.load(original);
     r
+}
+
+/// ED-19: clicking a checkbox changes exactly one character, and one undo
+/// restores it.
+fn checkbox_toggle(ed: &LiveEditor, r: &mut Report) {
+    if ed.task_count() == 0 {
+        println!("SKIP checkbox: no tasks in this note");
+        return;
+    }
+    let before = ed.text();
+    let hit = ed.click_nth_task(0);
+    ed.reparse_now();
+    let after = ed.text();
+    let diff = before
+        .chars()
+        .zip(after.chars())
+        .filter(|(a, b)| a != b)
+        .count();
+    r.check(
+        "a checkbox click changes exactly one character",
+        hit && diff == 1 && before.len() == after.len(),
+        || format!("hit {hit}, {diff} characters changed"),
+    );
+    ed.buffer().undo();
+    ed.reparse_now();
+    r.check(
+        "one undo restores the checkbox",
+        ed.text() == before,
+        || "the text differs after undo".into(),
+    );
 }
 
 /// ED-05: the cursor stays out of hidden front matter, and Backspace at
