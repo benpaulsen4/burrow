@@ -81,6 +81,7 @@ impl SimpleComponent for DevWindow {
                 }
             });
         }
+        run_mode(&args, &editor, &text);
         if args.mode == Mode::Open && args.header_spike {
             let (v, h) = (view.clone(), header.clone());
             gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
@@ -92,6 +93,32 @@ impl SimpleComponent for DevWindow {
             widgets,
         }
     }
+}
+
+/// The headless modes run once the window has been laid out, print their
+/// results, and quit.
+fn run_mode(args: &DevArgs, editor: &LiveEditor, text: &str) {
+    let (ed, text, mode) = (editor.clone(), text.to_string(), args.mode);
+    if mode == Mode::Open {
+        return;
+    }
+    gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
+        let code = match mode {
+            Mode::Fidelity => {
+                if super::fidelity::run(&ed, &text).ok() {
+                    0
+                } else {
+                    1
+                }
+            }
+            Mode::Nav => {
+                super::nav::run(&ed);
+                0
+            }
+            Mode::Bench | Mode::Open => 0,
+        };
+        std::process::exit(code);
+    });
 }
 
 /// Window shortcuts the developer window needs (spec §14): Ctrl+M toggles
