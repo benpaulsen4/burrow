@@ -393,6 +393,20 @@ impl LiveEditor {
         }
     }
 
+    /// Position the overlays now; returns how long it took, in µs (PERF-02).
+    pub fn position_now(&self) -> u128 {
+        let t = Instant::now();
+        self.inner.position_overlays();
+        t.elapsed().as_micros()
+    }
+
+    /// Run any restyling still queued for idle time to completion, and
+    /// return how long each idle chunk took, in µs (PERF-01). Restyling is
+    /// all synchronous for now, so there is nothing to drain.
+    pub fn drain_restyle(&self) -> Vec<u128> {
+        Vec::new()
+    }
+
     /// Each image widget's displayed size, and whether its picture (rather
     /// than a placeholder) shows, in model order.
     pub fn image_states(&self) -> Vec<((i32, i32), bool)> {

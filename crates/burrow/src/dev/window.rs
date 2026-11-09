@@ -115,7 +115,14 @@ fn run_mode(args: &DevArgs, editor: &LiveEditor, text: &str) {
                 super::nav::run(&ed);
                 0
             }
-            Mode::Bench | Mode::Open => 0,
+            Mode::Bench => {
+                if super::bench::run(&ed, &text) {
+                    0
+                } else {
+                    1
+                }
+            }
+            Mode::Open => 0,
         };
         std::process::exit(code);
     });
