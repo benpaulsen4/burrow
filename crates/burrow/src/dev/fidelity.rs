@@ -45,6 +45,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     front_matter_guard(ed, original, &mut r);
     ed.load(original);
+    undo_front_matter_edit(ed, original, &mut r);
+    ed.load(original);
     deferred_reveal(ed, &mut r);
     ed.load(original);
     r
@@ -88,6 +90,34 @@ fn front_matter_guard(ed: &LiveEditor, original: &str, r: &mut Report) {
         "deleting a selection that covers the front matter is allowed",
         emptied && ed.text() == original,
         || format!("emptied {emptied}, restored {}", ed.text() == original),
+    );
+}
+
+/// ED-05: undo and redo pass the guard. Edit the YAML in raw mode, switch
+/// raw off, then undo: the buffer must return to the original.
+fn undo_front_matter_edit(ed: &LiveEditor, original: &str, r: &mut Report) {
+    let Some(fm) = ed.with_model(|m| m.front_matter) else {
+        println!("SKIP undo in front matter: this note has none");
+        return;
+    };
+    let b = ed.buffer().clone();
+    ed.set_raw(true);
+    let mut it = ed.view().iter_at(Pos::new(fm.start.line + 1, 1));
+    b.begin_user_action();
+    b.insert(&mut it, "X");
+    b.end_user_action();
+    let edited = ed.text();
+    ed.reparse_now();
+    ed.set_raw(false);
+    b.undo();
+    let undone = ed.text() == original;
+    b.redo();
+    let redone = ed.text() == edited;
+    b.undo();
+    r.check(
+        "undo and redo pass the guard after a raw-mode front matter edit",
+        undone && redone && edited != original,
+        || format!("undone {undone}, redone {redone}"),
     );
 }
 

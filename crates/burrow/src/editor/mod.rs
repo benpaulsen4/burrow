@@ -46,6 +46,11 @@ struct State {
     pointer_down: bool,
     /// A reveal change was skipped while the button was down.
     deferred: bool,
+    /// The buffer is running an undo or redo, which the front-matter guard
+    /// must let through: refusing one would consume its history entry.
+    undoing: bool,
+    /// `update_active` is moving the cursor out of front matter.
+    guarding: bool,
 }
 
 struct Inner {
@@ -127,6 +132,27 @@ impl LiveEditor {
         inner.view.add_controller(pointer);
         // ED-05: refuse deletions that cross into hidden front matter. The
         // handler runs before the default one (delete-range is RUN_LAST).
+        for name in ["undo", "redo"] {
+            for after in [false, true] {
+                let w = Rc::downgrade(&inner);
+                inner.buffer.connect_local(name, after, move |_| {
+                    if let Some(i) = w.upgrade() {
+                        i.state.borrow_mut().undoing = !after;
+                    }
+                    None
+                });
+            }
+        }
+        // ED-04: a lost release (focus leaves mid-click) mustn't leave
+        // reveal deferred for good.
+        let focus = gtk::EventControllerFocus::new();
+        let w = Rc::downgrade(&inner);
+        focus.connect_leave(move |_| {
+            if let Some(i) = w.upgrade() {
+                i.set_pointer_down(false);
+            }
+        });
+        inner.view.add_controller(focus);
         let w = Rc::downgrade(&inner);
         inner.buffer.connect_delete_range(move |b, s, e| {
             if let Some(i) = w.upgrade()
@@ -423,7 +449,7 @@ impl Inner {
     /// None while a re-parse is pending, because the model is stale then.
     fn hidden_front_matter(&self) -> Option<Range> {
         let st = self.state.borrow();
-        if st.raw || st.scheduled {
+        if st.raw || st.scheduled || st.undoing {
             None
         } else {
             st.model.front_matter
@@ -464,20 +490,25 @@ impl Inner {
         if insert == body {
             return false; // already as far as it can go (end of buffer)
         }
+        self.state.borrow_mut().guarding = true;
         if insert == bound {
             b.place_cursor(&body);
         } else {
             b.move_mark(&b.get_insert(), &body);
         }
+        self.state.borrow_mut().guarding = false;
         true
     }
 
     /// Recompute the active set after a cursor or selection change, and
     /// show or hide only the markers that changed (PERF-04).
     fn update_active(&self) {
-        if self.keep_cursor_out_of_front_matter() {
-            return; // moving the cursor re-enters this
+        if self.state.borrow().guarding {
+            return; // the guard is moving the cursor; it recomputes after
         }
+        // Moving the cursor re-enters this only while `guarding`, so the
+        // active set is recomputed below, once, after the move.
+        self.keep_cursor_out_of_front_matter();
         let new = {
             let mut st = self.state.borrow_mut();
             if st.scheduled {
