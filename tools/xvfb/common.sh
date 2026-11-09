@@ -21,10 +21,16 @@ up() {
     podman start "$C" >/dev/null
   fi
   podman exec "$C" sh -c 'pgrep -x Xvfb >/dev/null || (Xvfb :99 -screen 0 1100x1100x24 >/dev/null 2>&1 &)'
+  # Wait up to ~5 s for the display to accept connections.
+  podman exec "$C" sh -c 'for i in $(seq 1 25); do DISPLAY=:99 xdotool getdisplaygeometry >/dev/null 2>&1 && exit 0; sleep 0.2; done; echo "burrow: Xvfb :99 did not come up" >&2; exit 1' || exit 1
 }
 
 build() {
-  podman exec "$C" sh -c "cd /src && cargo build -q -p burrow $CARGO_FLAG 2>&1 | grep -E '^error' -A12 || true"
+  # A failed build must fail the script, not run a stale binary.
+  if ! podman exec "$C" sh -c "cd /src && cargo build -q -p burrow $CARGO_FLAG > /tmp/build.log 2>&1 || { tail -n 40 /tmp/build.log >&2; exit 1; }"; then
+    echo "burrow: build failed" >&2
+    exit 1
+  fi
 }
 
 # The environment every Burrow run in the container gets.
