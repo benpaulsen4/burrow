@@ -1224,6 +1224,9 @@ with rabbit ears, in `design/icon/`).
   `get-child-position` at the vertical adjustment's offset; the view reserves
   its height as top margin. Tab from the last header field moves to the body
   through a `focus()` override, because GTK sorts Tab order by position.
+- **Screen readers get the rendered text.** GTK 4.24 leaves invisible text
+  out of a text view's accessible text, so hidden Markdown markers aren't
+  read (probed over AT-SPI under Xvfb; Orca itself is on Ben's checklist).
 
 ## 21. Revision history
 

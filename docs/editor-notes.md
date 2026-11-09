@@ -103,6 +103,12 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
 - **GtkSourceView's default style scheme paints a fixed light
   background.** The buffer has no style scheme, so the view follows
   libadwaita's light and dark.
+- **Invisible text is left out of the accessible text** (ED-23). AT-SPI
+  (`tools/xvfb/a11y-probe.sh target/fixtures/r1.md`) reports 616 characters
+  for a 1,054-character buffer. Hidden markers (`**`, `[[`, `- [`, fences,
+  front matter) are absent; revealed ones, like the `# ` of the heading
+  under the cursor, are present. Orca and IME across hidden markers are on
+  Ben's checklist.
 
 ## Full binding list
 
