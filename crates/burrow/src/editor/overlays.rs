@@ -1,8 +1,10 @@
-//! Widgets floated over the text: task checkboxes (and, from Tasks 15 and
-//! 16, images and tables).
+//! Widgets floated over the text: task checkboxes and images (and, from
+//! Task 16, tables).
 //!
 //! - GTK can't remove a text view's overlay children (§6.1 G4), so each
 //!   kind of widget comes from a pool and is reused; spare ones are hidden.
+//!   Each image slot owns its space-reserving tag, reused with it, so the
+//!   tag table never grows (G4).
 //! - Overlay children never get clicks (§6.1 G5). A capture-phase click
 //!   gesture on the view hit-tests them and acts for them, so they're
 //!   display widgets only.
@@ -10,13 +12,17 @@
 //!   may have moved them (PERF-02).
 
 use super::Inner;
+use super::images;
 use super::tags::TASK_INDENT;
-use burrow_core::markdown::Widget;
-use relm4::gtk::{self, graphene, prelude::*};
+use burrow_core::markdown::{ImageSource, Pos, SizeHint, Widget};
+use relm4::gtk::{self, gdk, glib, graphene, prelude::*};
+use std::path::PathBuf;
 
 /// Lines beyond the visible ones that are positioned too, so widgets are
 /// already in place when they scroll in.
 const POSITION_SLACK: i32 = 40;
+/// Space between an image and the text below it.
+const IMAGE_GAP: i32 = 12;
 
 pub(super) struct TaskSlot {
     button: gtk::CheckButton,
@@ -27,10 +33,36 @@ pub(super) struct TaskSlot {
     placed: bool,
 }
 
+pub(super) struct ImageSlot {
+    frame: gtk::Box,
+    picture: gtk::Picture,
+    placeholder: gtk::Box,
+    icon: gtk::Image,
+    title: gtk::Label,
+    note: gtk::Label,
+    /// Reserves the image's height below its line (§6.1 G7).
+    space: gtk::TextTag,
+    /// `space` is applied to a line.
+    reserved: bool,
+    size: (i32, i32),
+    at: Option<(i32, i32)>,
+    /// Positioned for its current binding (see `TaskSlot::placed`).
+    placed: bool,
+}
+
+/// A decoded image, or why there isn't one.
+#[derive(Clone)]
+pub(super) enum Texture {
+    Loading,
+    Ready(gdk::Texture),
+    Failed,
+}
+
 /// The pools, and which slot each model widget is bound to.
 #[derive(Default)]
 pub(super) struct Pools {
     tasks: Vec<TaskSlot>,
+    images: Vec<ImageSlot>,
     /// One entry per `model.widgets` entry.
     bound: Vec<Option<Slot>>,
 }
@@ -38,6 +70,23 @@ pub(super) struct Pools {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Slot {
     Task(usize),
+    Image(usize),
+}
+
+impl Pools {
+    fn widget(&self, slot: Slot) -> gtk::Widget {
+        match slot {
+            Slot::Task(k) => self.tasks[k].button.clone().upcast(),
+            Slot::Image(k) => self.images[k].frame.clone().upcast(),
+        }
+    }
+
+    fn placed(&self, slot: Slot) -> bool {
+        match slot {
+            Slot::Task(k) => self.tasks[k].placed,
+            Slot::Image(k) => self.images[k].placed,
+        }
+    }
 }
 
 impl Inner {
@@ -46,7 +95,7 @@ impl Inner {
         let widgets = self.state.borrow().model.widgets.clone();
         let mut pools = std::mem::take(&mut *self.overlays.borrow_mut());
         pools.bound.clear();
-        let mut tasks = 0;
+        let (mut tasks, mut imgs) = (0, 0);
         for w in &widgets {
             let slot = match w {
                 Widget::Task { checked, .. } => {
@@ -66,7 +115,20 @@ impl Inner {
                     tasks += 1;
                     Some(Slot::Task(tasks - 1))
                 }
-                _ => None,
+                Widget::Image {
+                    line, source, size, ..
+                } => {
+                    if imgs == pools.images.len() {
+                        pools.images.push(self.new_image_slot());
+                    }
+                    let slot = &mut pools.images[imgs];
+                    slot.placed = false;
+                    slot.frame.set_visible(false);
+                    self.fill_image(slot, *line, source, *size);
+                    imgs += 1;
+                    Some(Slot::Image(imgs - 1))
+                }
+                Widget::Table { .. } => None,
             };
             pools.bound.push(slot);
         }
@@ -74,12 +136,174 @@ impl Inner {
             spare.placed = false;
             spare.button.set_visible(false);
         }
+        for spare in &mut pools.images[imgs..] {
+            spare.placed = false;
+            spare.frame.set_visible(false);
+            self.unreserve(spare);
+        }
         *self.overlays.borrow_mut() = pools;
         for wi in 0..widgets.len() {
             self.sync_widget(wi);
         }
         // Place the ones in range now, so they don't wait (hidden) for idle.
         self.position_overlays();
+    }
+
+    fn new_image_slot(&self) -> ImageSlot {
+        let picture = gtk::Picture::new();
+        picture.set_content_fit(gtk::ContentFit::Contain);
+        picture.set_can_shrink(true);
+        let icon = gtk::Image::new();
+        let title = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .max_width_chars(24)
+            .build();
+        let note = gtk::Label::builder().css_classes(["dim-label"]).build();
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        text.set_valign(gtk::Align::Center);
+        text.append(&title);
+        text.append(&note);
+        let placeholder = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        placeholder.add_css_class("md-image-placeholder");
+        placeholder.set_hexpand(true);
+        placeholder.set_vexpand(true);
+        placeholder.append(&icon);
+        placeholder.append(&text);
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        frame.add_css_class("md-image");
+        frame.set_overflow(gtk::Overflow::Hidden);
+        frame.append(&picture);
+        frame.append(&placeholder);
+        frame.set_visible(false);
+        self.view.add_overlay(&frame, 0, 0);
+        let space = gtk::TextTag::new(None);
+        self.buffer.tag_table().add(&space);
+        ImageSlot {
+            frame,
+            picture,
+            placeholder,
+            icon,
+            title,
+            note,
+            space,
+            reserved: false,
+            size: (0, 0),
+            at: None,
+            placed: false,
+        }
+    }
+
+    /// The texture for `path`: from the cache, or start decoding it on a
+    /// worker thread (ED-11: images are decoded off the main thread).
+    fn texture(&self, path: &PathBuf) -> Texture {
+        if let Some(t) = self.textures.borrow().get(path) {
+            return t.clone();
+        }
+        self.textures
+            .borrow_mut()
+            .insert(path.clone(), Texture::Loading);
+        let p = path.clone();
+        // gdk_texture_new_from_filename is thread-safe (GTK documents it).
+        let job = gtk::gio::spawn_blocking(move || gdk::Texture::from_filename(&p).ok());
+        let w = self.me.borrow().clone();
+        let path = path.clone();
+        glib::spawn_future_local(async move {
+            let tex = job.await.ok().flatten();
+            if let Some(i) = w.upgrade() {
+                let t = tex.map_or(Texture::Failed, Texture::Ready);
+                i.textures.borrow_mut().insert(path, t);
+                i.rebind_overlays();
+                i.schedule_position();
+            }
+        });
+        Texture::Loading
+    }
+
+    /// Show `source` in an image slot: the picture, or a placeholder. The
+    /// frame itself is shown by the positioning pass.
+    fn fill_image(
+        &self,
+        slot: &mut ImageSlot,
+        line: i32,
+        source: &ImageSource,
+        hint: Option<SizeHint>,
+    ) {
+        // Remote sources are never fetched (ED-11), and a path is only ever
+        // a filesystem path (`images::resolve`).
+        let file = images::resolve(self.base_dir.as_path(), source);
+        let tex = file.as_ref().map(|f| self.texture(f));
+        let name = match source {
+            ImageSource::Path(p) | ImageSource::Embed(p) => {
+                let p = images::percent_decode(p);
+                p.rsplit('/').next().unwrap_or(&p).to_string()
+            }
+            ImageSource::Remote(url) => url.clone(),
+        };
+        let natural = match &tex {
+            Some(Texture::Ready(t)) => {
+                slot.picture.set_paintable(Some(t));
+                Some((t.width(), t.height()))
+            }
+            _ => {
+                slot.picture.set_paintable(None::<&gdk::Paintable>);
+                None
+            }
+        };
+        let (icon, note) = match &tex {
+            Some(Texture::Ready(_)) | Some(Texture::Loading) => ("", ""),
+            Some(Texture::Failed) => ("image-missing-symbolic", ""),
+            None => ("web-browser-symbolic", "Remote images aren't loaded"),
+        };
+        let loaded = matches!(tex, Some(Texture::Ready(_)));
+        slot.picture.set_visible(loaded);
+        slot.placeholder.set_visible(!loaded);
+        slot.icon
+            .set_icon_name(Some(icon).filter(|i| !i.is_empty()));
+        slot.title
+            .set_label(if icon.is_empty() { "" } else { &name });
+        slot.note.set_label(note);
+        slot.note.set_visible(!note.is_empty());
+        let column = self.view.width() - 2 * self.view.column_margin();
+        let size = images::display_size(natural, hint, column);
+        self.size_image(slot, line, size);
+    }
+
+    /// Give an image slot its size, and reserve that height under `line`.
+    fn size_image(&self, slot: &mut ImageSlot, line: i32, (w, h): (i32, i32)) {
+        if slot.size != (w, h) {
+            slot.size = (w, h);
+            slot.frame.set_size_request(w, h);
+            slot.space.set_pixels_below_lines(h + IMAGE_GAP);
+        }
+        let (a, b) = (
+            self.iter(Pos::new(line, 0)),
+            self.iter(Pos::new(line + 1, 0)),
+        );
+        // Already exactly on this line (text typed into the line extends the
+        // tag, so check both ends rather than trusting a flag).
+        if slot.reserved && a.starts_tag(Some(&slot.space)) && b.ends_tag(Some(&slot.space)) {
+            return;
+        }
+        self.unreserve(slot);
+        self.buffer.apply_tag(&slot.space, &a, &b);
+        slot.reserved = true;
+    }
+
+    /// Take the slot's space tag off the text. It's applied to one run, so
+    /// find that by its toggles.
+    fn unreserve(&self, slot: &mut ImageSlot) {
+        if !std::mem::take(&mut slot.reserved) {
+            return;
+        }
+        let mut a = self.buffer.start_iter();
+        if !a.starts_tag(Some(&slot.space)) && !a.forward_to_tag_toggle(Some(&slot.space)) {
+            return;
+        }
+        let mut b = a;
+        if !b.forward_to_tag_toggle(Some(&slot.space)) {
+            b = self.buffer.end_iter();
+        }
+        self.buffer.remove_tag(&slot.space, &a, &b);
     }
 
     /// Show or hide widget `wi`'s overlay to match its element's state.
@@ -99,7 +323,10 @@ impl Inner {
                     .button
                     .set_visible(pools.tasks[k].placed && (st.raw || !active));
             }
-            None => {}
+            // Images always show once placed; revealing only shows their
+            // source line above them (ED-11), which the `collapse` room tag
+            // handles.
+            Some(Slot::Image(_)) | None => {}
         }
     }
 
@@ -127,6 +354,8 @@ impl Inner {
         }
         let (top, bottom) = self.view.visible_lines();
         let (top, bottom) = (top - POSITION_SLACK, bottom + POSITION_SLACK);
+        let margin = self.view.column_margin();
+        let column = self.view.width() - 2 * margin;
         let st = self.state.borrow();
         let mut pools = self.overlays.borrow_mut();
         for (wi, w) in st.model.widgets.iter().enumerate() {
@@ -157,6 +386,32 @@ impl Inner {
                 }
                 slot.placed = true;
             }
+            if let (Widget::Image { line, size, .. }, Slot::Image(k)) = (w, slot) {
+                let slot = &mut pools.images[k];
+                if *line < top || *line > bottom {
+                    slot.placed = false;
+                    slot.frame.set_visible(false);
+                    continue;
+                }
+                // The column may have changed width since binding.
+                let natural = slot
+                    .picture
+                    .paintable()
+                    .map(|p| (p.intrinsic_width(), p.intrinsic_height()));
+                let want = images::display_size(natural, *size, column);
+                self.size_image(slot, *line, want);
+                let (y, h) = self
+                    .view
+                    .line_yrange(&self.view.iter_at(Pos::new(*line, 0)));
+                let x = margin;
+                let y = y + h - (slot.size.1 + IMAGE_GAP) + IMAGE_GAP / 2;
+                if slot.at != Some((x, y)) {
+                    self.view.move_overlay(&slot.frame, x, y);
+                    slot.at = Some((x, y));
+                }
+                slot.frame.set_visible(true);
+                slot.placed = true;
+            }
         }
     }
 
@@ -166,26 +421,31 @@ impl Inner {
         let pools = self.overlays.borrow();
         let point = graphene::Point::new(x as f32, y as f32);
         pools.bound.iter().position(|slot| {
-            let w: gtk::Widget = match slot {
-                Some(Slot::Task(k)) => pools.tasks[*k].button.clone().upcast(),
-                None => return false,
-            };
-            let placed = matches!(slot, Some(Slot::Task(k)) if pools.tasks[*k].placed);
-            placed
+            let Some(slot) = slot else { return false };
+            let w = pools.widget(*slot);
+            pools.placed(*slot)
                 && w.is_visible()
                 && w.compute_bounds(&self.view)
                     .is_some_and(|b| b.contains_point(&point))
         })
     }
 
-    /// What a click on widget `wi` does.
+    /// What a click on widget `wi` does: a checkbox toggles; an image puts
+    /// the cursor on its line.
     pub(super) fn activate_widget(&self, wi: usize) {
-        let is_task = matches!(
-            self.state.borrow().model.widgets.get(wi),
-            Some(Widget::Task { .. })
-        );
-        if is_task {
-            self.toggle_task(wi);
+        let target = match self.state.borrow().model.widgets.get(wi) {
+            Some(Widget::Task { .. }) => None,
+            Some(Widget::Image { line, .. }) => Some(Pos::new(*line, i32::MAX)),
+            _ => return,
+        };
+        match target {
+            None => self.toggle_task(wi),
+            // ED-11: clicking an image puts the cursor on its line, which
+            // shows its source.
+            Some(p) => {
+                self.buffer.place_cursor(&self.iter(p));
+                self.view.grab_focus();
+            }
         }
     }
 
@@ -265,15 +525,32 @@ impl Inner {
     pub(super) fn visible_overlays(&self) -> usize {
         let pools = self.overlays.borrow();
         pools.tasks.iter().filter(|t| t.button.is_visible()).count()
+            + pools.images.iter().filter(|t| t.frame.is_visible()).count()
+    }
+
+    /// For tests and the bench: the size and whether a picture is showing,
+    /// for each image widget in model order.
+    pub(super) fn image_states(&self) -> Vec<((i32, i32), bool)> {
+        let pools = self.overlays.borrow();
+        pools
+            .bound
+            .iter()
+            .filter_map(|s| match s {
+                Some(Slot::Image(k)) => {
+                    let s = &pools.images[*k];
+                    Some((s.size, s.picture.is_visible()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// For tests: the centre of widget `wi`'s overlay, if it's showing.
     pub(super) fn overlay_centre(&self, wi: usize) -> Option<(f64, f64)> {
         let pools = self.overlays.borrow();
-        let w: gtk::Widget = match pools.bound.get(wi).copied().flatten()? {
-            Slot::Task(k) => pools.tasks[k].button.clone().upcast(),
-        };
-        if !w.is_visible() {
+        let slot = pools.bound.get(wi).copied().flatten()?;
+        let w = pools.widget(slot);
+        if !pools.placed(slot) || !w.is_visible() {
             return None;
         }
         let b = w.compute_bounds(&self.view)?;

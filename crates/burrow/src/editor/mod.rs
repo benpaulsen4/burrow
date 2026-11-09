@@ -8,6 +8,7 @@
 // Task 21 removes this once everything is wired.
 #![allow(dead_code)]
 
+pub mod images;
 mod overlays;
 pub mod palette;
 pub mod tags;
@@ -62,6 +63,8 @@ struct Inner {
     base_dir: PathBuf,
     state: RefCell<State>,
     overlays: RefCell<overlays::Pools>,
+    /// Decoded images by path (ED-11).
+    textures: RefCell<std::collections::HashMap<PathBuf, overlays::Texture>>,
     /// An idle overlay-positioning pass is queued.
     position_pending: Cell<bool>,
     me: RefCell<Weak<Inner>>,
@@ -94,6 +97,7 @@ impl LiveEditor {
             base_dir,
             state: RefCell::default(),
             overlays: RefCell::default(),
+            textures: RefCell::default(),
             position_pending: Cell::new(false),
             me: RefCell::default(),
         });
@@ -358,6 +362,12 @@ impl LiveEditor {
         }
     }
 
+    /// Each image widget's displayed size, and whether its picture (rather
+    /// than a placeholder) shows, in model order.
+    pub fn image_states(&self) -> Vec<((i32, i32), bool)> {
+        self.inner.image_states()
+    }
+
     /// For tests: how many overlays are showing.
     pub fn visible_overlays(&self) -> usize {
         self.inner.visible_overlays()
@@ -541,6 +551,13 @@ impl Inner {
         let (tag, wanted) = match el.kind {
             ElementKind::Task => (&self.tags.task_line, st.raw || !active),
             ElementKind::Callout => (&self.tags.callout_room, !Self::shown(st, i)),
+            ElementKind::Image => {
+                // §6.1 G7: a hidden image's line collapses to its newline,
+                // in a tiny font, which carries the image's reserved space.
+                let l = el.range.end.line;
+                let newline = Range::new(Pos::new(l, i32::MAX), Pos::new(l + 1, 0));
+                return Some((&self.tags.collapse, newline, !Self::shown(st, i)));
+            }
             _ => return None,
         };
         let l = el.range.start.line;

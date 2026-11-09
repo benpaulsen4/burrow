@@ -53,7 +53,60 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     far_task_overlays(ed, &mut r);
     ed.load(original);
+    images(ed, &mut r);
+    ed.load(original);
     r
+}
+
+/// Run the main loop for `ms` milliseconds, so idle work and image decoding
+/// finish.
+pub fn pump(ms: u64) {
+    let ctx = gtk::glib::MainContext::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while std::time::Instant::now() < end {
+        while ctx.pending() {
+            ctx.iteration(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// ED-11: images decode off the main thread and show at their hinted size;
+/// remote and missing ones show placeholders. Prints what it saw, so a
+/// note without images (or without the fixture PNG) is visible in the log.
+fn images(ed: &LiveEditor, r: &mut Report) {
+    pump(1000);
+    let states = ed.image_states();
+    if states.is_empty() {
+        println!("SKIP images: no images in this note");
+        return;
+    }
+    for (i, (size, picture)) in states.iter().enumerate() {
+        println!(
+            "image {i}: {}x{} {}",
+            size.0,
+            size.1,
+            if *picture { "picture" } else { "placeholder" }
+        );
+    }
+    let sources = ed.with_model(|m| {
+        m.widgets
+            .iter()
+            .filter_map(|w| match w {
+                burrow_core::markdown::Widget::Image { source, .. } => Some(source.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let remote_ok = sources.iter().zip(&states).all(|(s, (size, picture))| {
+        !matches!(s, burrow_core::markdown::ImageSource::Remote(_))
+            || (!picture && *size == (240, 60))
+    });
+    r.check(
+        "remote images show a 240 x 60 placeholder",
+        remote_ok,
+        || format!("{states:?}"),
+    );
 }
 
 /// ED-19: clicking a checkbox changes exactly one character, and one undo
