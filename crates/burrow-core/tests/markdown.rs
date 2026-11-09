@@ -845,3 +845,41 @@ fn table_in_a_callout_has_no_quote_column() {
         .unwrap();
     assert_eq!(rows, [["a", "b"], ["1", "2"]]);
 }
+
+// ---- Milestone 2: setext headings and fences ----
+
+#[test]
+fn setext_heading_hides_its_underline_and_the_break_before_it() {
+    let s = "Title\n=====\n\npara";
+    let m = parse(s);
+    let h = find(&m, ElementKind::Heading);
+    assert_eq!(h.range, Range::new(Pos::new(0, 0), Pos::new(1, 5)));
+    assert_eq!(h.markers, [Range::new(Pos::new(0, 5), Pos::new(1, 5))]);
+    let (style, r) = m
+        .styles
+        .iter()
+        .find(|(st, _)| matches!(st, Style::Heading(_)))
+        .unwrap();
+    assert_eq!(*style, Style::Heading(1));
+    assert_eq!(text_of(s, *r), "Title");
+}
+
+#[test]
+fn setext_level_two_uses_dashes() {
+    let m = parse("Sub\n---");
+    assert!(m.styles.iter().any(|(st, _)| *st == Style::Heading(2)));
+}
+
+#[test]
+fn a_shorter_fence_inside_a_long_fence_doesnt_close_it() {
+    let s = "````\ncode\n```";
+    let e = find(&parse(s), ElementKind::CodeBlock).clone();
+    assert_eq!(markers(s, &e), ["````\n"], "only the opening fence hides");
+}
+
+#[test]
+fn fence_in_a_quote_closes_after_the_quote_marker() {
+    let s = "> ```sh\n> code\n> ```";
+    let e = find(&parse(s), ElementKind::CodeBlock).clone();
+    assert_eq!(e.markers.len(), 2, "both fence lines hide");
+}

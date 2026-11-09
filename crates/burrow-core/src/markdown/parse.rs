@@ -210,6 +210,22 @@ fn visit<'a>(
             m.styles.push((Style::Heading(h.level), whole));
             let _ = element(src, m, parent, ElementKind::Heading, whole, markers);
         }
+        NodeValue::Heading(h) => {
+            // Setext: text lines, then an `===` or `---` underline. Hide the
+            // underline *and the line break before it*, so the two lines
+            // render as one (§6.1 G7: the underline's own newline stays).
+            let (first, last) = (r.start.line, r.end.line);
+            if last <= first {
+                return;
+            }
+            let text_end = Pos::new(last - 1, src.len(last - 1));
+            let start = Pos::new(first, tail(src, first, r.start.col).0 as i32);
+            m.styles
+                .push((Style::Heading(h.level), Range::new(start, text_end)));
+            let whole = Range::new(start, Pos::new(last, src.len(last)));
+            let underline = Range::new(text_end, whole.end);
+            let _ = element(src, m, parent, ElementKind::Heading, whole, vec![underline]);
+        }
         NodeValue::Strong | NodeValue::Emph | NodeValue::Strikethrough | NodeValue::Highlight => {
             let (style, n) = match &ast.value {
                 NodeValue::Strong => (Style::Strong, 2),
@@ -432,8 +448,9 @@ fn visit<'a>(
                 });
                 return;
             }
-            let fence = src.line(last).trim_start();
-            let closed = last > first && (fence.starts_with("```") || fence.starts_with("~~~"));
+            // comrak knows whether a closing fence (of the right character
+            // and at least the opening length) ended the block.
+            let closed = cb.closed && last > first;
             let mut markers = vec![src.whole_line(first)];
             if closed {
                 markers.push(src.whole_line(last));
