@@ -22,6 +22,9 @@ pub(super) struct TaskSlot {
     button: gtk::CheckButton,
     /// Last position given to `move_overlay`, to skip no-op moves.
     at: Option<(i32, i32)>,
+    /// Positioned for its current binding. Only a placed slot is shown or
+    /// hit-tested: an unplaced one sits at (0, 0) or at its old task's spot.
+    placed: bool,
 }
 
 /// The pools, and which slot each model widget is bound to.
@@ -52,8 +55,13 @@ impl Inner {
                         button.set_can_focus(false);
                         button.add_css_class("md-task");
                         self.view.add_overlay(&button, 0, 0);
-                        pools.tasks.push(TaskSlot { button, at: None });
+                        pools.tasks.push(TaskSlot {
+                            button,
+                            at: None,
+                            placed: false,
+                        });
                     }
+                    pools.tasks[tasks].placed = false;
                     pools.tasks[tasks].button.set_active(*checked);
                     tasks += 1;
                     Some(Slot::Task(tasks - 1))
@@ -62,13 +70,16 @@ impl Inner {
             };
             pools.bound.push(slot);
         }
-        for spare in &pools.tasks[tasks..] {
+        for spare in &mut pools.tasks[tasks..] {
+            spare.placed = false;
             spare.button.set_visible(false);
         }
         *self.overlays.borrow_mut() = pools;
         for wi in 0..widgets.len() {
             self.sync_widget(wi);
         }
+        // Place the ones in range now, so they don't wait (hidden) for idle.
+        self.position_overlays();
     }
 
     /// Show or hide widget `wi`'s overlay to match its element's state.
@@ -84,7 +95,9 @@ impl Inner {
                 // ED-03: the checkbox becomes the raw `[ ]` while active.
                 // ED-06: in raw mode it shows beside the raw marker.
                 let active = st.active.get(el).copied().unwrap_or(false);
-                pools.tasks[k].button.set_visible(st.raw || !active);
+                pools.tasks[k]
+                    .button
+                    .set_visible(pools.tasks[k].placed && (st.raw || !active));
             }
             None => {}
         }
@@ -121,12 +134,19 @@ impl Inner {
                 continue;
             };
             if let (Widget::Task { line, element, .. }, Slot::Task(k)) = (w, slot) {
-                if *line < top || *line > bottom {
+                let active = st.active.get(*element).copied().unwrap_or(false);
+                let slot = &mut pools.tasks[k];
+                // Out of range, or showing its raw marker instead: not
+                // placed, so not shown and not hit-testable. It's placed
+                // again by the pass that follows the change.
+                if *line < top || *line > bottom || !(st.raw || !active) {
+                    slot.placed = false;
+                    slot.button.set_visible(false);
                     continue;
                 }
+                slot.button.set_visible(true);
                 let start = st.model.elements[*element].range.start;
                 let rect = self.view.pos_rect(&self.view.iter_at(start));
-                let slot = &mut pools.tasks[k];
                 let (_, h, _, _) = slot.button.measure(gtk::Orientation::Vertical, -1);
                 let (_, bw, _, _) = slot.button.measure(gtk::Orientation::Horizontal, -1);
                 let x = rect.x() - TASK_INDENT + (TASK_INDENT - bw) / 2 - 4;
@@ -135,6 +155,7 @@ impl Inner {
                     self.view.move_overlay(&slot.button, x, y);
                     slot.at = Some((x, y));
                 }
+                slot.placed = true;
             }
         }
     }
@@ -149,7 +170,9 @@ impl Inner {
                 Some(Slot::Task(k)) => pools.tasks[*k].button.clone().upcast(),
                 None => return false,
             };
-            w.is_visible()
+            let placed = matches!(slot, Some(Slot::Task(k)) if pools.tasks[*k].placed);
+            placed
+                && w.is_visible()
                 && w.compute_bounds(&self.view)
                     .is_some_and(|b| b.contains_point(&point))
         })
@@ -178,9 +201,27 @@ impl Inner {
         let mut a = self.iter(symbol);
         let mut b = a;
         b.forward_char();
+        // The replace would push a caret sitting right before the symbol
+        // past the new character: put the selection back where it was.
+        let (insert, bound) = (
+            self.buffer.iter_at_mark(&self.buffer.get_insert()).offset(),
+            self.buffer
+                .iter_at_mark(&self.buffer.selection_bound())
+                .offset(),
+        );
         self.buffer.begin_user_action();
         self.buffer.delete(&mut a, &mut b);
         self.buffer.insert(&mut a, if checked { " " } else { "x" });
+        let at = |o: i32| self.buffer.iter_at_offset(o);
+        if (
+            self.buffer.iter_at_mark(&self.buffer.get_insert()).offset(),
+            self.buffer
+                .iter_at_mark(&self.buffer.selection_bound())
+                .offset(),
+        ) != (insert, bound)
+        {
+            self.buffer.select_range(&at(insert), &at(bound));
+        }
         self.buffer.end_user_action();
     }
 
@@ -218,6 +259,12 @@ impl Inner {
             .filter(|(_, w)| matches!(w, Widget::Task { .. }))
             .nth(n)
             .map(|(i, _)| i)
+    }
+
+    /// For tests: how many overlays are showing.
+    pub(super) fn visible_overlays(&self) -> usize {
+        let pools = self.overlays.borrow();
+        pools.tasks.iter().filter(|t| t.button.is_visible()).count()
     }
 
     /// For tests: the centre of widget `wi`'s overlay, if it's showing.

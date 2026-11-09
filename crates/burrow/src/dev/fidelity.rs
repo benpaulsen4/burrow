@@ -51,6 +51,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     checkbox_toggle(ed, &mut r);
     ed.load(original);
+    far_task_overlays(ed, &mut r);
+    ed.load(original);
     r
 }
 
@@ -61,6 +63,9 @@ fn checkbox_toggle(ed: &LiveEditor, r: &mut Report) {
         println!("SKIP checkbox: no tasks in this note");
         return;
     }
+    // A pointer can only click what's on screen.
+    ed.scroll_to_nth_task(0);
+    settle();
     let before = ed.text();
     let hit = ed.click_nth_task(0);
     ed.reparse_now();
@@ -81,6 +86,73 @@ fn checkbox_toggle(ed: &LiveEditor, r: &mut Report) {
         "one undo restores the checkbox",
         ed.text() == before,
         || "the text differs after undo".into(),
+    );
+}
+
+/// Let GTK lay out and run idle work, so scrolling and positioning settle.
+fn settle() {
+    let ctx = gtk::glib::MainContext::default();
+    for _ in 0..50 {
+        while ctx.iteration(false) {}
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// G5: overlays far from the viewport aren't shown or hit-testable, and
+/// show up (and work) once scrolled to. Also: a toggle keeps the caret.
+fn far_task_overlays(ed: &LiveEditor, r: &mut Report) {
+    let mut text = String::new();
+    for i in 0..130 {
+        text.push_str(&format!("Paragraph {i}\n\n"));
+    }
+    text.push_str("- [ ] far task one\n- [ ] far task two\n");
+    ed.load(&text);
+    settle();
+    ed.view().vadjustment().unwrap().set_value(0.0);
+    settle();
+    r.check(
+        "no task overlay shows for tasks far below the viewport",
+        ed.visible_overlays() == 0,
+        || format!("{} overlays visible at scroll 0", ed.visible_overlays()),
+    );
+    r.check(
+        "a click at the origin hits no overlay",
+        ed.overlay_hit(1.0, 1.0).is_none() && ed.overlay_hit(10.0, 10.0).is_none(),
+        || "an overlay answered at the top-left".into(),
+    );
+    ed.scroll_to_nth_task(0);
+    settle();
+    ed.place_cursor(Pos::new(0, 0));
+    settle();
+    r.check(
+        "scrolling to a far task shows its checkbox",
+        ed.visible_overlays() >= 1,
+        || "no overlay after scrolling".into(),
+    );
+    let hit = ed.click_nth_task(1);
+    r.check(
+        "the far checkbox toggles the right task",
+        hit && ed
+            .text()
+            .ends_with("- [ ] far task one\n- [x] far task two\n"),
+        || {
+            format!(
+                "hit {hit}, text tail {:?}",
+                &ed.text()[ed.text().len() - 40..]
+            )
+        },
+    );
+    // ED-19: the caret keeps its place when it's right before the symbol.
+    let Some(sym) = ed.nth_task_symbol(0) else {
+        return;
+    };
+    ed.place_cursor(sym);
+    let before = ed.cursor_pos();
+    ed.toggle_nth_task(0);
+    r.check(
+        "toggling a task keeps the caret where it was",
+        ed.cursor_pos() == before,
+        || format!("caret {:?} became {:?}", before, ed.cursor_pos()),
     );
 }
 

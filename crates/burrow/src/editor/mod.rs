@@ -358,6 +358,40 @@ impl LiveEditor {
         }
     }
 
+    /// For tests: how many overlays are showing.
+    pub fn visible_overlays(&self) -> usize {
+        self.inner.visible_overlays()
+    }
+
+    /// For tests: the model widget a click at (x, y) would hit.
+    pub fn overlay_hit(&self, x: f64, y: f64) -> Option<usize> {
+        self.inner.overlay_at(x, y)
+    }
+
+    /// For tests: toggle the `n`th task directly, with no hit-test.
+    pub fn toggle_nth_task(&self, n: usize) {
+        if let Some(wi) = self.inner.nth_task(n) {
+            self.inner.toggle_task(wi);
+        }
+    }
+
+    /// For tests: where the `n`th task's `[ ]` symbol is.
+    pub fn nth_task_symbol(&self, n: usize) -> Option<Pos> {
+        let wi = self.inner.nth_task(n)?;
+        match self.inner.state.borrow().model.widgets.get(wi) {
+            Some(burrow_core::markdown::Widget::Task { symbol, .. }) => Some(*symbol),
+            _ => None,
+        }
+    }
+
+    /// For tests: scroll so the `n`th task is at the top of the view.
+    pub fn scroll_to_nth_task(&self, n: usize) {
+        if let Some(p) = self.nth_task_symbol(n) {
+            let mut it = self.inner.view.iter_at(p);
+            self.inner.view.scroll_to_iter(&mut it, 0.0, true, 0.0, 0.0);
+        }
+    }
+
     /// Which elements are active (one flag per model element).
     pub fn active(&self) -> Vec<bool> {
         self.inner.state.borrow().active.clone()
