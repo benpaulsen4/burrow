@@ -775,3 +775,73 @@ fn models_hash_and_compare_by_value() {
     assert_eq!(set.len(), 1);
     assert_ne!(a, parse("# H2"));
 }
+
+// ---- Milestone 2: markers inside containers ----
+
+fn all(m: &Model, kind: ElementKind) -> Vec<&Element> {
+    m.elements.iter().filter(|e| e.kind == kind).collect()
+}
+
+#[test]
+fn nested_quote_hides_its_own_marker() {
+    let s = "> > nested\n> > two";
+    let m = parse(s);
+    let quotes = all(&m, ElementKind::Quote);
+    assert_eq!(markers(s, quotes[0]), ["> ", "> "]);
+    assert_eq!(
+        quotes[1].markers[0],
+        Range::new(Pos::new(0, 2), Pos::new(0, 4))
+    );
+    assert_eq!(
+        quotes[1].markers[1],
+        Range::new(Pos::new(1, 2), Pos::new(1, 4))
+    );
+}
+
+#[test]
+fn quote_in_a_list_item_hides_its_marker_on_every_line() {
+    let s = "- > quote\n  > more";
+    let m = parse(s);
+    let q = find(&m, ElementKind::Quote);
+    assert_eq!(
+        q.markers,
+        [
+            Range::new(Pos::new(0, 2), Pos::new(0, 4)),
+            Range::new(Pos::new(1, 2), Pos::new(1, 4)),
+        ]
+    );
+}
+
+#[test]
+fn heading_in_a_quote_hides_its_hashes() {
+    let s = "> # Heading";
+    let m = parse(s);
+    let h = find(&m, ElementKind::Heading);
+    assert_eq!(markers(s, h), ["# "]);
+    let style = m
+        .styles
+        .iter()
+        .find(|(st, _)| *st == Style::Heading(1))
+        .unwrap()
+        .1;
+    assert_eq!(
+        text_of(s, style),
+        "# Heading",
+        "the quote's `> ` isn't heading text"
+    );
+}
+
+#[test]
+fn table_in_a_callout_has_no_quote_column() {
+    let s = "> [!note] T\n> |a|b|\n> |-|-|\n> |1|2|";
+    let m = parse(s);
+    let rows = m
+        .widgets
+        .iter()
+        .find_map(|w| match w {
+            Widget::Table { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(rows, [["a", "b"], ["1", "2"]]);
+}

@@ -185,15 +185,18 @@ fn visit<'a>(
         NodeValue::Heading(h) if !h.setext => {
             let l = r.start.line;
             let line = src.line(l);
-            let lead = line.len() - line.trim_start().len();
+            // Inside a quote or list, the heading starts after the
+            // container's prefix (`> # H`), not at column 0.
+            let (from, rest) = tail(src, l, r.start.col);
+            let lead = from + rest.len() - rest.trim_start().len();
             let hashes = line[lead..].bytes().take_while(|&b| b == b'#').count();
             let spaces = line[lead + hashes..]
                 .bytes()
                 .take_while(|&b| b == b' ' || b == b'\t')
                 .count();
-            let whole = src.text_range(l);
+            let whole = Range::new(Pos::new(l, from as i32), Pos::new(l, src.len(l)));
             let mut markers = vec![Range::new(
-                Pos::new(l, 0),
+                Pos::new(l, from as i32),
                 Pos::new(l, (lead + hashes + spaces) as i32),
             )];
             if let Some(c) = CLOSING_HASHES_RE.find(line)
@@ -376,22 +379,25 @@ fn visit<'a>(
             let mut markers = Vec::new();
             let mut callout = None;
             for l in first..=last {
-                let line = src.line(l);
+                // Each `>` sits at the quote's own column: after an outer
+                // `> ` for a nested quote, or after a list item's indent.
+                let (from, rest) = tail(src, l, r.start.col);
+                let at = |n: usize| Pos::new(l, (from + n) as i32);
                 if l == first
-                    && let Some(c) = CALLOUT_RE.captures(line)
+                    && let Some(c) = CALLOUT_RE.captures(rest)
                 {
                     let kind = CalloutKind::from_type(&c[2]);
                     callout = Some(kind);
-                    let end = c.get(0).unwrap().end() as i32;
-                    markers.push(Range::new(Pos::new(l, 0), Pos::new(l, end)));
+                    let end = c.get(0).unwrap().end();
+                    markers.push(Range::new(at(0), at(end)));
                     m.styles.push((
                         Style::CalloutTitle(kind),
-                        Range::new(Pos::new(l, end), Pos::new(l, src.len(l))),
+                        Range::new(at(end), Pos::new(l, src.len(l))),
                     ));
                     continue;
                 }
-                if let Some(q) = QUOTE_RE.find(line) {
-                    markers.push(Range::new(Pos::new(l, 0), Pos::new(l, q.end() as i32)));
+                if let Some(q) = QUOTE_RE.find(rest) {
+                    markers.push(Range::new(at(0), at(q.end())));
                 }
             }
             let whole = Range::new(Pos::new(first, 0), Pos::new(last, src.len(last)));
@@ -529,7 +535,8 @@ fn visit<'a>(
             let (first, last) = (r.start.line, r.end.line);
             let rows = (first..=last)
                 .filter(|&l| l != first + 1) // the delimiter row
-                .map(|l| src.line(l))
+                // Skip a container's prefix, such as a callout's `> `.
+                .map(|l| tail(src, l, r.start.col).1)
                 .map(split_row)
                 .collect();
             let whole = Range::new(Pos::new(first, 0), Pos::new(last, src.len(last)));
@@ -551,6 +558,18 @@ fn visit<'a>(
         }
         _ => {}
     }
+}
+
+/// Line `l` from byte `col` on, with `col` clamped to the line and moved
+/// back to a character boundary (a container's column only holds exactly on
+/// the line its node starts on).
+fn tail<'a>(src: &Src<'a>, l: i32, col: i32) -> (usize, &'a str) {
+    let line = src.line(l);
+    let mut from = (col.max(0) as usize).min(line.len());
+    while !line.is_char_boundary(from) {
+        from -= 1;
+    }
+    (from, &line[from..])
 }
 
 /// Width of a list marker plus the spaces after it, starting at `col`.
