@@ -3,10 +3,12 @@
 mod model;
 mod parse;
 mod pos;
+mod reveal;
 
 pub use model::*;
 pub use parse::parse;
 pub use pos::{Caret, Pos, Range};
+pub use reveal::{Cursor, active_elements};
 
 pub(crate) use parse::front_matter_close;
 pub(crate) use pos::{BOM, Src};
