@@ -469,6 +469,24 @@ impl Inner {
         }
     }
 
+    /// Forget where every overlay was put, so the next pass places them all
+    /// again (the bench's worst case for PERF-02).
+    pub(super) fn invalidate_positions(&self) {
+        let mut pools = self.overlays.borrow_mut();
+        for t in &mut pools.tasks {
+            t.at = None;
+            t.placed = false;
+        }
+        for t in &mut pools.tables {
+            t.at = None;
+            t.placed = false;
+        }
+        for t in &mut pools.images {
+            t.at = None;
+            t.placed = false;
+        }
+    }
+
     /// Move the overlays on (and near) the visible lines into place.
     pub(super) fn position_overlays(&self) {
         if self.view.width() <= 0 {
@@ -504,7 +522,11 @@ impl Inner {
                 let y = rect.y() + (rect.height() - h) / 2;
                 if slot.at != Some((x, y)) {
                     self.view.move_overlay(&slot.button, x, y);
+                    self.moved.set(self.moved.get() + 1);
                     slot.at = Some((x, y));
+                }
+                if !slot.placed {
+                    self.moved.set(self.moved.get() + 1);
                 }
                 slot.placed = true;
             }
@@ -553,9 +575,13 @@ impl Inner {
                 let y = y + h - (slot.height + IMAGE_GAP) + IMAGE_GAP / 2;
                 if slot.at != Some((x, y)) {
                     self.view.move_overlay(&slot.grid, x, y);
+                    self.moved.set(self.moved.get() + 1);
                     slot.at = Some((x, y));
                 }
                 slot.grid.set_visible(true);
+                if !slot.placed {
+                    self.moved.set(self.moved.get() + 1);
+                }
                 slot.placed = true;
             }
             if let (Widget::Image { line, size, .. }, Slot::Image(k)) = (w, slot) {
@@ -583,9 +609,13 @@ impl Inner {
                 let y = y + h - (slot.size.1 + IMAGE_GAP) + IMAGE_GAP / 2;
                 if slot.at != Some((x, y)) {
                     self.view.move_overlay(&slot.frame, x, y);
+                    self.moved.set(self.moved.get() + 1);
                     slot.at = Some((x, y));
                 }
                 slot.frame.set_visible(true);
+                if !slot.placed {
+                    self.moved.set(self.moved.get() + 1);
+                }
                 slot.placed = true;
             }
         }

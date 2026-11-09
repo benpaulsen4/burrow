@@ -71,6 +71,8 @@ struct Inner {
     textures: RefCell<std::collections::HashMap<PathBuf, overlays::Texture>>,
     /// An idle overlay-positioning pass is queued.
     position_pending: Cell<bool>,
+    /// Overlays moved or newly placed so far (bench: PERF-02).
+    moved: Cell<usize>,
     me: RefCell<Weak<Inner>>,
 }
 
@@ -103,6 +105,7 @@ impl LiveEditor {
             overlays: RefCell::default(),
             textures: RefCell::default(),
             position_pending: Cell::new(false),
+            moved: Cell::new(0),
             me: RefCell::default(),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
@@ -395,9 +398,21 @@ impl LiveEditor {
 
     /// Position the overlays now; returns how long it took, in µs (PERF-02).
     pub fn position_now(&self) -> u128 {
+        self.position_pass().0
+    }
+
+    /// One positioning pass: how long it took in µs, and how many overlays
+    /// it moved or newly placed.
+    pub fn position_pass(&self) -> (u128, usize) {
+        let before = self.inner.moved.get();
         let t = Instant::now();
         self.inner.position_overlays();
-        t.elapsed().as_micros()
+        (t.elapsed().as_micros(), self.inner.moved.get() - before)
+    }
+
+    /// Forget every overlay's position, so the next pass moves them all.
+    pub fn invalidate_positions(&self) {
+        self.inner.invalidate_positions();
     }
 
     /// Run any restyling still queued for idle time to completion, and
@@ -405,6 +420,25 @@ impl LiveEditor {
     /// all synchronous for now, so there is nothing to drain.
     pub fn drain_restyle(&self) -> Vec<u128> {
         Vec::new()
+    }
+
+    /// Restyling or overlay positioning is still queued. Task 18 extends
+    /// this to cover queued restyle chunks.
+    pub fn work_pending(&self) -> bool {
+        self.restyle_pending() || self.inner.position_pending.get()
+    }
+
+    /// A re-parse or restyle is still queued (PERF-01).
+    pub fn restyle_pending(&self) -> bool {
+        self.inner.state.borrow().scheduled
+    }
+
+    /// How many visible lines have tags that disagree with the model:
+    /// body tag missing, a style missing, or a marker not hidden when it
+    /// should be. 0 means the first screen is styled (PERF-03).
+    pub fn visible_style_mismatches(&self) -> usize {
+        let (first, last) = self.inner.view.visible_lines();
+        self.inner.style_mismatches(first, last)
     }
 
     /// Each image widget's displayed size, and whether its picture (rather
@@ -639,6 +673,43 @@ impl Inner {
             ],
             _ => Vec::new(),
         }
+    }
+
+    /// Lines `first..=last` whose tags disagree with the model (bench).
+    fn style_mismatches(&self, first: i32, last: i32) -> usize {
+        let st = self.state.borrow();
+        let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));
+        let at = |p: Pos| self.iter(p);
+        let mut bad = 0;
+        for l in first..=last.min(self.buffer.line_count() - 1) {
+            if !at(Pos::new(l, 0)).has_tag(&self.tags.body) {
+                bad += 1;
+            }
+        }
+        let clip = |r: &Range| -> Option<Range> {
+            let a = r.start.max(span.start);
+            let b = r.end.min(span.end);
+            (a < b).then(|| Range::new(a, b))
+        };
+        for (style, r) in &st.model.styles {
+            if let Some(r) = clip(r)
+                && !at(r.start).has_tag(self.tags.for_style(*style))
+            {
+                bad += 1;
+            }
+        }
+        for (i, el) in st.model.elements.iter().enumerate() {
+            if Self::shown(&st, i) {
+                continue;
+            }
+            let tag = self.hiding_tag(&st, i);
+            for m in el.markers.iter().filter_map(clip) {
+                if !at(m.start).has_tag(tag) {
+                    bad += 1;
+                }
+            }
+        }
+        bad
     }
 
     /// Restyle lines `first..=last` from scratch: clear every tag there,
