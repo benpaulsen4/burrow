@@ -1,0 +1,318 @@
+//! `LiveView`: the GtkSourceView subclass the editor draws into (spec ED-01).
+//!
+//! - Positions convert through [`LiveView::iter_at`], which clamps, because
+//!   GTK aborts on a byte index past the end of a line (§6.1 G3).
+//! - Screen positions come from `cursor_locations` (§6.1 G1), never from
+//!   `iter_location` or `iter_at_location` (G2).
+//! - Rounded backgrounds, bullets, rules and code-language labels are drawn
+//!   in `snapshot_layer`, which never chains up to GtkSourceView's (G2).
+//! - The text column is centred, with a maximum width (ED-09).
+
+use super::palette::Palette;
+use burrow_core::markdown::{BlockKind, Deco, PillKind, Pos};
+use relm4::gtk::{self, gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
+use sourceview5::subclass::prelude::*;
+use std::cell::{Cell, RefCell};
+
+/// Horizontal padding inside quote, callout and code boxes (ED-08: 16 px).
+pub const BLOCK_INSET: i32 = 16;
+/// Corner radius of boxes (ED-08: 10 px).
+pub const RADIUS: f32 = 10.0;
+/// Below this width the minimum margin is the narrow one (ED-09).
+pub const NARROW_WIDTH: i32 = 600;
+
+/// The Line Width preference (spec ED-09, §12). Milestone 2 uses `Medium`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineWidth {
+    Narrow,
+    #[default]
+    Medium,
+    Wide,
+    Full,
+}
+
+impl LineWidth {
+    pub fn max(self) -> Option<i32> {
+        match self {
+            Self::Narrow => Some(640),
+            Self::Medium => Some(760),
+            Self::Wide => Some(960),
+            Self::Full => None,
+        }
+    }
+}
+
+/// The left and right margin for a view `width` wide: the text column is
+/// centred and at most `line_width` wide, with at least 18 px of margin at
+/// narrow sizes and 56 px on the desktop (ED-09).
+pub fn column_margin(width: i32, line_width: LineWidth) -> i32 {
+    let min = if width < NARROW_WIDTH { 18 } else { 56 };
+    match line_width.max() {
+        Some(max) => ((width - max) / 2).max(min),
+        None => min,
+    }
+}
+
+type MarginCallback = Box<dyn Fn(i32)>;
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct LiveView {
+        pub decos: RefCell<Vec<Deco>>,
+        pub palette: RefCell<Option<Palette>>,
+        pub line_width: Cell<LineWidth>,
+        pub margin: Cell<i32>,
+        pub on_margin: RefCell<Option<MarginCallback>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for LiveView {
+        const NAME: &'static str = "BurrowLiveView";
+        type Type = super::LiveView;
+        type ParentType = sourceview5::View;
+    }
+
+    impl ObjectImpl for LiveView {}
+
+    impl WidgetImpl for LiveView {
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let m = column_margin(width, self.line_width.get());
+            if m != self.margin.get() {
+                self.margin.set(m);
+                let obj = self.obj();
+                obj.set_left_margin(m);
+                obj.set_right_margin(m);
+                if let Some(f) = self.on_margin.borrow().as_ref() {
+                    f(m);
+                }
+            }
+            self.parent_size_allocate(width, height, baseline);
+        }
+    }
+
+    impl ViewImpl for LiveView {}
+
+    impl TextViewImpl for LiveView {
+        fn snapshot_layer(&self, layer: gtk::TextViewLayer, snapshot: gtk::Snapshot) {
+            // Deliberately NOT chaining up: GtkSourceView's snapshot_layer
+            // calls gtk_text_view_get_iter_at_location, which aborts the
+            // process on lines with invisible text (§6.1 G2). We lose only
+            // its current-line highlight and background pattern.
+            if layer == gtk::TextViewLayer::BelowText {
+                self.obj().draw_decos(&snapshot);
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct LiveView(ObjectSubclass<imp::LiveView>)
+        @extends sourceview5::View, gtk::TextView, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
+}
+
+impl LiveView {
+    pub fn new(buffer: &sourceview5::Buffer) -> Self {
+        let view: Self = glib::Object::builder().property("buffer", buffer).build();
+        view.set_wrap_mode(gtk::WrapMode::WordChar);
+        view.set_bottom_margin(120);
+        view.set_pixels_inside_wrap(2);
+        view.add_css_class("burrow-editor");
+        view
+    }
+
+    pub fn set_decos(&self, decos: Vec<Deco>) {
+        *self.imp().decos.borrow_mut() = decos;
+        self.queue_draw();
+    }
+
+    pub fn set_palette(&self, palette: Palette) {
+        *self.imp().palette.borrow_mut() = Some(palette);
+        self.queue_draw();
+    }
+
+    pub fn set_line_width(&self, w: LineWidth) {
+        self.imp().line_width.set(w);
+        self.imp().margin.set(-1);
+        self.queue_allocate();
+    }
+
+    /// The current column margin (0 before the first allocation).
+    pub fn column_margin(&self) -> i32 {
+        self.imp().margin.get().max(0)
+    }
+
+    /// Called with the new margin whenever the column margin changes, from
+    /// inside allocation (so tags carrying margins can follow).
+    pub fn connect_margin_changed(&self, f: impl Fn(i32) + 'static) {
+        *self.imp().on_margin.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// The iterator at `p`, clamped to the buffer: a line past the end gives
+    /// the end; a column past the line's end gives the line's end (§6.1 G3:
+    /// GTK aborts the process instead of returning None).
+    pub fn iter_at(&self, p: Pos) -> gtk::TextIter {
+        let buf = self.buffer();
+        if p.line < 0 {
+            return buf.start_iter();
+        }
+        let Some(mut it) = buf.iter_at_line(p.line) else {
+            return buf.end_iter();
+        };
+        if p.col <= 0 {
+            return it;
+        }
+        let mut end = it;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        if p.col >= end.line_index() {
+            return end;
+        }
+        it.set_line_index(p.col);
+        it
+    }
+
+    /// Where `it` is drawn, in buffer coordinates. Uses the cursor-location
+    /// path because `iter_location` ignores invisible text and returns x
+    /// positions shifted by the hidden bytes earlier on the line (§6.1 G1).
+    pub fn pos_rect(&self, it: &gtk::TextIter) -> gdk::Rectangle {
+        self.cursor_locations(Some(it)).0
+    }
+
+    /// The first and last buffer lines that are at least partly visible.
+    /// `line_at_y` takes no x position, so it's safe on lines with hidden
+    /// text (§6.1 G2).
+    pub fn visible_lines(&self) -> (i32, i32) {
+        let r = self.visible_rect();
+        let (top, _) = self.line_at_y(r.y());
+        let (bottom, _) = self.line_at_y(r.y() + r.height());
+        (top.line(), bottom.line())
+    }
+
+    fn line_top(&self, line: i32) -> (i32, i32) {
+        self.line_yrange(&self.iter_at(Pos::new(line, 0)))
+    }
+
+    fn draw_decos(&self, snapshot: &gtk::Snapshot) {
+        let palette = self.imp().palette.borrow();
+        let Some(pal) = palette.as_ref() else {
+            return;
+        };
+        let (first, last) = self.visible_lines();
+        let margin = self.column_margin();
+        let width = self.width();
+        for d in self.imp().decos.borrow().iter() {
+            let (a, b) = match d {
+                Deco::Block { first, last, .. } => (*first, *last),
+                Deco::Pill { range, .. } => (range.start.line, range.end.line),
+                Deco::Bullet { at, .. } => (at.line, at.line),
+                Deco::Rule { line } | Deco::CodeLang { line, .. } => (*line, *line),
+            };
+            if b < first || a > last {
+                continue;
+            }
+            match d {
+                Deco::Block { kind, first, last } => {
+                    let (y1, _) = self.line_top(*first);
+                    let (y2, h2) = self.line_top(*last);
+                    let x = (margin - BLOCK_INSET) as f32;
+                    let w = (width - 2 * (margin - BLOCK_INSET)) as f32;
+                    let color = match kind {
+                        BlockKind::Quote => pal.quote_bg,
+                        BlockKind::Callout(k) => pal.callout(*k).bg,
+                        BlockKind::Code => pal.code_bg,
+                    };
+                    let rect = graphene::Rect::new(x, y1 as f32, w, (y2 + h2 - y1) as f32);
+                    rounded(snapshot, rect, RADIUS, &color);
+                }
+                Deco::Pill { kind, range } => {
+                    if range.start.line != range.end.line {
+                        continue;
+                    }
+                    let a = self.pos_rect(&self.iter_at(range.start));
+                    let b = self.pos_rect(&self.iter_at(range.end));
+                    let (padx, pady) = (4.0, 1.0);
+                    let h = a.height() as f32 - 2.0 * pady;
+                    let rect = graphene::Rect::new(
+                        a.x() as f32 - padx,
+                        a.y() as f32 + pady,
+                        (b.x() - a.x()) as f32 + 2.0 * padx,
+                        h,
+                    );
+                    let (color, radius) = match kind {
+                        PillKind::Tag => (pal.tag_bg, h / 2.0),
+                        PillKind::Code => (pal.pill_bg, 5.0),
+                    };
+                    rounded(snapshot, rect, radius, &color);
+                }
+                Deco::Bullet { at, depth } => {
+                    // The `-` is drawn transparent, not hidden, so the bullet
+                    // takes its place without moving the text (ED-07).
+                    let a = self.pos_rect(&self.iter_at(*at));
+                    let b = self.pos_rect(&self.iter_at(Pos::new(at.line, at.col + 1)));
+                    let glyph = if *depth == 0 { "•" } else { "◦" };
+                    let layout = self.create_pango_layout(Some(glyph));
+                    let (gw, gh) = layout.pixel_size();
+                    let x = a.x() + (b.x() - a.x() - gw) / 2;
+                    let y = a.y() + (a.height() - gh) / 2;
+                    snapshot.save();
+                    snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+                    snapshot.append_layout(&layout, &pal.dim);
+                    snapshot.restore();
+                }
+                Deco::Rule { line } => {
+                    let (y, h) = self.line_top(*line);
+                    let rect = graphene::Rect::new(
+                        margin as f32,
+                        (y + h / 2) as f32,
+                        (width - 2 * margin) as f32,
+                        1.0,
+                    );
+                    snapshot.append_color(&pal.border, &rect);
+                }
+                Deco::CodeLang { line, lang } => {
+                    let (y, _) = self.line_top(*line);
+                    let layout = self.create_pango_layout(Some(lang));
+                    let mut font = pango::FontDescription::new();
+                    font.set_size(9 * pango::SCALE);
+                    layout.set_font_description(Some(&font));
+                    let (lw, _) = layout.pixel_size();
+                    let x = width - margin + BLOCK_INSET - 12 - lw;
+                    snapshot.save();
+                    snapshot.translate(&graphene::Point::new(x as f32, (y - 4) as f32));
+                    snapshot.append_layout(&layout, &pal.dim);
+                    snapshot.restore();
+                }
+            }
+        }
+    }
+}
+
+fn rounded(snapshot: &gtk::Snapshot, rect: graphene::Rect, radius: f32, color: &gdk::RGBA) {
+    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(rect, radius));
+    snapshot.append_color(color, &rect);
+    snapshot.pop();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_is_centred_up_to_the_line_width() {
+        assert_eq!(column_margin(1000, LineWidth::Medium), 120);
+        assert_eq!(column_margin(1000, LineWidth::Narrow), 180);
+        assert_eq!(column_margin(1200, LineWidth::Wide), 120);
+    }
+
+    #[test]
+    fn margins_never_shrink_below_the_minimum() {
+        assert_eq!(column_margin(800, LineWidth::Medium), 56);
+        assert_eq!(column_margin(400, LineWidth::Medium), 18);
+        assert_eq!(column_margin(1000, LineWidth::Full), 56);
+        assert_eq!(column_margin(599, LineWidth::Full), 18);
+    }
+}

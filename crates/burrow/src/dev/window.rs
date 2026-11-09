@@ -1,6 +1,8 @@
 //! The developer window: one note in the editor, under a header bar.
 
 use super::args::{DevArgs, Mode};
+use crate::editor::palette;
+use crate::editor::view::LiveView;
 use crate::note_header::NoteHeader;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
@@ -49,11 +51,11 @@ impl SimpleComponent for DevWindow {
         let buffer = sourceview5::Buffer::new(None::<&gtk::TextTagTable>);
         buffer.set_highlight_syntax(false);
         buffer.set_text(&text);
-        let view = sourceview5::View::with_buffer(&buffer);
-        view.set_wrap_mode(gtk::WrapMode::WordChar);
-        view.set_left_margin(56);
-        view.set_right_margin(56);
-        view.set_bottom_margin(120);
+        // Task 11 replaces this with the live editor; for now, the raw text
+        // with the model's decorations drawn under it.
+        let view = LiveView::new(&buffer);
+        view.set_palette(palette::current());
+        view.set_decos(burrow_core::markdown::parse(&text).decos);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&view)
@@ -111,7 +113,7 @@ fn spike_properties_row() -> gtk::Box {
 
 /// Prints what the ED-24 spike must show, for the Xvfb run to check:
 /// focus order, typing into the title, and the popover opening.
-fn header_spike_probe(view: &sourceview5::View, header: &NoteHeader) {
+fn header_spike_probe(view: &LiveView, header: &NoteHeader) {
     let window = view.root().and_downcast::<gtk::Window>().expect("window");
     let focused = |w: &gtk::Window| {
         gtk::prelude::GtkWindowExt::focus(w)

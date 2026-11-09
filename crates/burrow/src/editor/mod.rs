@@ -4,3 +4,4 @@
 #![allow(dead_code)]
 
 pub mod palette;
+pub mod view;
