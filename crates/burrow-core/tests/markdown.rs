@@ -418,12 +418,13 @@ fn crlf_text_parses_with_the_same_positions() {
 }
 
 #[test]
-fn touches_has_one_position_of_slack() {
+fn touches_has_one_character_of_slack() {
+    let line = "0123456789abcdef";
     let r = Range::new(Pos::new(0, 5), Pos::new(0, 10));
-    assert!(r.touches(Pos::new(0, 4)));
-    assert!(r.touches(Pos::new(0, 11)));
-    assert!(!r.touches(Pos::new(0, 3)));
-    assert!(!r.touches(Pos::new(0, 12)));
+    assert!(r.touches(Caret::new(Pos::new(0, 4), line)));
+    assert!(r.touches(Caret::new(Pos::new(0, 11), line)));
+    assert!(!r.touches(Caret::new(Pos::new(0, 3), line)));
+    assert!(!r.touches(Caret::new(Pos::new(0, 12), line)));
 }
 
 // ---- Positions follow GTK's line breaking (spec ED-02) ----
@@ -465,10 +466,10 @@ fn list_item_reveals_only_around_its_marker() {
     let e = find(&parse(s), ElementKind::ListItem).clone();
     assert_eq!(e.range, Range::new(Pos::new(0, 0), Pos::new(0, 1)));
     assert!(
-        e.range.touches(Pos::new(0, 2)),
+        e.range.touches(Caret::new(Pos::new(0, 2), s)),
         "cursor at the start of the text reveals the marker"
     );
-    assert!(!e.range.touches(Pos::new(0, 5)));
+    assert!(!e.range.touches(Caret::new(Pos::new(0, 5), s)));
 }
 
 // ---- Fix round 1 ----

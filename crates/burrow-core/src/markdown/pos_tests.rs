@@ -56,3 +56,62 @@ fn overlaps_works_in_either_direction() {
     assert!(r.overlaps(Pos::new(0, 12), Pos::new(0, 8)));
     assert!(!r.overlaps(Pos::new(0, 11), Pos::new(0, 20)));
 }
+
+#[test]
+fn overlaps_needs_a_shared_character() {
+    let r = Range::new(Pos::new(1, 0), Pos::new(1, 4));
+    // Triple-click on line 0 selects (0,0)..(1,0): it only meets line 1.
+    assert!(!r.overlaps(Pos::new(0, 0), Pos::new(1, 0)));
+    assert!(!r.overlaps(Pos::new(1, 4), Pos::new(2, 0)));
+    assert!(r.overlaps(Pos::new(0, 0), Pos::new(1, 1)));
+    assert!(r.overlaps(Pos::new(1, 3), Pos::new(1, 9)));
+    // A selection inside the range, and one covering it.
+    assert!(r.overlaps(Pos::new(1, 1), Pos::new(1, 2)));
+    assert!(r.overlaps(Pos::new(0, 0), Pos::new(9, 0)));
+    // An empty selection is a caret, not a selection.
+    assert!(!r.overlaps(Pos::new(1, 2), Pos::new(1, 2)));
+}
+
+#[test]
+fn caret_neighbours_are_whole_characters_on_the_same_line() {
+    let c = Caret::new(Pos::new(3, 2), "é**b**");
+    assert_eq!(c.before, Pos::new(3, 0));
+    assert_eq!(c.after, Pos::new(3, 3));
+    let start = Caret::new(Pos::new(3, 0), "ab");
+    assert_eq!(
+        (start.before, start.after),
+        (Pos::new(3, 0), Pos::new(3, 1))
+    );
+    let end = Caret::new(Pos::new(3, 2), "ab");
+    assert_eq!((end.before, end.after), (Pos::new(3, 1), Pos::new(3, 2)));
+    // Past the end, or inside a character, clamps back to a boundary.
+    assert_eq!(Caret::new(Pos::new(0, 9), "ab").at, Pos::new(0, 2));
+    assert_eq!(Caret::new(Pos::new(0, 1), "é").at, Pos::new(0, 0));
+}
+
+#[test]
+fn touches_reaches_one_character_either_side() {
+    let line = "日**b**日x";
+    // `**b**` is bytes 3..8; the CJK characters are 3 bytes each.
+    let r = Range::new(Pos::new(0, 3), Pos::new(0, 8));
+    assert!(
+        r.touches(Caret::new(Pos::new(0, 0), line)),
+        "one character before"
+    );
+    assert!(
+        r.touches(Caret::new(Pos::new(0, 11), line)),
+        "one character after"
+    );
+    assert!(!r.touches(Caret::new(Pos::new(0, 12), line)));
+}
+
+#[test]
+fn touches_never_crosses_a_line_break() {
+    // A range ending at the start of the next line (a whole-line marker)
+    // reaches one character into that line, and no further.
+    let r = Range::new(Pos::new(0, 0), Pos::new(1, 0));
+    assert!(r.touches(Caret::new(Pos::new(1, 1), "abc")));
+    assert!(!r.touches(Caret::new(Pos::new(1, 2), "abc")));
+    let heading = Range::new(Pos::new(2, 0), Pos::new(2, 4));
+    assert!(!heading.touches(Caret::new(Pos::new(1, 3), "abc")));
+}

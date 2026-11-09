@@ -33,25 +33,69 @@ impl Range {
         Self { start, end }
     }
 
-    /// True when a collapsed cursor at `p` should activate this element:
-    /// anywhere inside it, or one position either side (spec ED-03; GTK skips
-    /// invisible text, so the element must reveal *before* the cursor would
-    /// jump over its markers).
-    pub fn touches(&self, p: Pos) -> bool {
-        let before = Pos::new(self.start.line, self.start.col - 1);
-        let after = Pos::new(self.end.line, self.end.col + 1);
-        before <= p && p <= after
+    /// True when `p` is inside the range or on either edge of it.
+    pub fn contains_inclusive(&self, p: Pos) -> bool {
+        self.start <= p && p <= self.end
     }
 
-    /// True when the selection between `a` and `b` (either order) overlaps
-    /// this range, ends included.
+    /// True when a collapsed cursor should activate this element: the cursor,
+    /// or the character position either side of it on its line, is inside the
+    /// range or on its edge (spec ED-03; GTK skips invisible text, so the
+    /// element must reveal *before* the cursor would jump over its markers,
+    /// §6.1 G6). Neighbours are whole characters, never bytes, and never on
+    /// another line.
+    pub fn touches(&self, c: Caret) -> bool {
+        self.contains_inclusive(c.before)
+            || self.contains_inclusive(c.at)
+            || self.contains_inclusive(c.after)
+    }
+
+    /// True when the selection between `a` and `b` (either order) shares at
+    /// least one character with this range. Edges that only meet don't count,
+    /// so a triple-click selection that ends at (n + 1, 0) doesn't reveal the
+    /// next line (§6.1 G6). An empty selection overlaps nothing.
     pub fn overlaps(&self, a: Pos, b: Pos) -> bool {
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        a <= self.end && self.start <= b
+        a < b && a < self.end && self.start < b
     }
 
     pub fn is_empty(&self) -> bool {
         self.start >= self.end
+    }
+}
+
+/// A collapsed cursor, with the character positions either side of it on
+/// its own line (equal to `at` at the start or end of the line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caret {
+    pub at: Pos,
+    pub before: Pos,
+    pub after: Pos,
+}
+
+impl Caret {
+    /// The caret at `at`, given the text of its line (without the line
+    /// break). A column past the end or inside a character is clamped back
+    /// to the nearest character boundary.
+    pub fn new(at: Pos, line: &str) -> Self {
+        let mut col = (at.col.max(0) as usize).min(line.len());
+        while !line.is_char_boundary(col) {
+            col -= 1;
+        }
+        let before = line[..col]
+            .chars()
+            .next_back()
+            .map_or(col, |c| col - c.len_utf8());
+        let after = line[col..]
+            .chars()
+            .next()
+            .map_or(col, |c| col + c.len_utf8());
+        let p = |c: usize| Pos::new(at.line, c as i32);
+        Self {
+            at: p(col),
+            before: p(before),
+            after: p(after),
+        }
     }
 }
 
