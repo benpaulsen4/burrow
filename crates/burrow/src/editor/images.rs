@@ -48,7 +48,8 @@ pub fn resolve(note_dir: &Path, source: &ImageSource) -> Option<PathBuf> {
 /// The size to show an image at (ED-11): its natural size, or the hinted
 /// width (and height, or the natural aspect ratio), capped at the column
 /// width and never upscaled past its natural size. `natural` is None while
-/// it loads, or if it failed: then the hinted size, or the placeholder.
+/// it loads: then the hinted size, or the placeholder. (A missing, failed
+/// or remote image is always `PLACEHOLDER`; the caller doesn't ask.)
 pub fn display_size(
     natural: Option<(i32, i32)>,
     hint: Option<SizeHint>,

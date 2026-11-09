@@ -55,6 +55,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     images(ed, &mut r);
     ed.load(original);
+    placeholders(ed, &mut r);
+    ed.load(original);
     r
 }
 
@@ -385,5 +387,30 @@ fn copy_rendered_line(ed: &LiveEditor, r: &mut Report) {
         "copying a rendered line gives its raw Markdown",
         got.as_deref() == Some(raw.as_str()),
         || format!("line {line}: got {got:?}, want {raw:?}"),
+    );
+}
+
+/// ED-11: a missing, failed or remote image is always a 240 x 60
+/// placeholder, whatever its size hint or name length, as really allocated;
+/// and an image on a last line with no trailing newline still fits (G7).
+fn placeholders(ed: &LiveEditor, r: &mut Report) {
+    let long = "a-very-long-file-name-that-would-widen-the-placeholder-if-it-could.png";
+    let note = format!(
+        "# T\n\n![x|500]({long})\n\n![[{long}|400x90]]\n\n![r|300](https://example.com/{long})\n\ntext\n\n![[missing-last.png]]"
+    );
+    ed.load(&note);
+    pump(600);
+    settle();
+    let alloc = ed.image_allocations();
+    r.check(
+        "missing, embed and remote images allocate exactly 240 x 60",
+        alloc.len() == 4 && alloc.iter().all(|a| *a == (240, 60)),
+        || format!("{alloc:?}"),
+    );
+    let fits = ed.image_fits();
+    r.check(
+        "an image on the last line, with no trailing newline, fits its space",
+        fits.len() == 4 && fits.iter().all(|f| *f),
+        || format!("{fits:?}"),
     );
 }

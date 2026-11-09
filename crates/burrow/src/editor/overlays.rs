@@ -45,6 +45,9 @@ pub(super) struct ImageSlot {
     /// `space` is applied to a line.
     reserved: bool,
     size: (i32, i32),
+    /// Missing, failed or remote: always the 240 x 60 placeholder (ED-11),
+    /// whatever the size hint. The hint only sizes a still-loading image.
+    fixed: bool,
     at: Option<(i32, i32)>,
     /// Positioned for its current binding (see `TaskSlot::placed`).
     placed: bool,
@@ -154,13 +157,26 @@ impl Inner {
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
         let icon = gtk::Image::new();
+        // Labels that shrink to whatever room there is, so a long name never
+        // widens the placeholder past its fixed size.
         let title = gtk::Label::builder()
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .max_width_chars(24)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
+            .max_width_chars(1)
+            .xalign(0.0)
+            .hexpand(true)
             .build();
-        let note = gtk::Label::builder().css_classes(["dim-label"]).build();
+        let note = gtk::Label::builder()
+            .css_classes(["dim-label"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
+            .max_width_chars(1)
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
         let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
         text.set_valign(gtk::Align::Center);
+        text.set_hexpand(true);
         text.append(&title);
         text.append(&note);
         let placeholder = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -188,6 +204,7 @@ impl Inner {
             space,
             reserved: false,
             size: (0, 0),
+            fixed: false,
             at: None,
             placed: false,
         }
@@ -263,9 +280,26 @@ impl Inner {
             .set_label(if icon.is_empty() { "" } else { &name });
         slot.note.set_label(note);
         slot.note.set_visible(!note.is_empty());
-        let column = self.view.width() - 2 * self.view.column_margin();
-        let size = images::display_size(natural, hint, column);
+        slot.fixed = !matches!(tex, Some(Texture::Ready(_)) | Some(Texture::Loading));
+        // Before the first allocation the column isn't known: don't cap by
+        // it. The positioning pass corrects the size once the width is known.
+        let size = if slot.fixed {
+            images::PLACEHOLDER
+        } else {
+            images::display_size(natural, hint, self.column_width())
+        };
         self.size_image(slot, line, size);
+    }
+
+    /// The text column's width, or effectively unlimited before the view has
+    /// been allocated (a width of 0 would give a negative column).
+    fn column_width(&self) -> i32 {
+        let w = self.view.width();
+        if w <= 0 {
+            i32::MAX
+        } else {
+            (w - 2 * self.view.column_margin()).max(1)
+        }
     }
 
     /// Give an image slot its size, and reserve that height under `line`.
@@ -398,7 +432,11 @@ impl Inner {
                     .picture
                     .paintable()
                     .map(|p| (p.intrinsic_width(), p.intrinsic_height()));
-                let want = images::display_size(natural, *size, column);
+                let want = if slot.fixed {
+                    images::PLACEHOLDER
+                } else {
+                    images::display_size(natural, *size, column)
+                };
                 self.size_image(slot, *line, want);
                 let (y, h) = self
                     .view
@@ -526,6 +564,48 @@ impl Inner {
         let pools = self.overlays.borrow();
         pools.tasks.iter().filter(|t| t.button.is_visible()).count()
             + pools.images.iter().filter(|t| t.frame.is_visible()).count()
+    }
+
+    /// For tests: each image frame's real allocated size, in model order.
+    pub(super) fn image_allocations(&self) -> Vec<(i32, i32)> {
+        let pools = self.overlays.borrow();
+        pools
+            .bound
+            .iter()
+            .filter_map(|s| match s {
+                Some(Slot::Image(k)) => {
+                    let f = &pools.images[*k].frame;
+                    Some((f.width(), f.height()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// For tests: is each image's frame inside its line's reserved space?
+    /// (the frame's bottom is at or above the bottom of the line's rows).
+    pub(super) fn image_fits(&self) -> Vec<bool> {
+        let pools = self.overlays.borrow();
+        let st = self.state.borrow();
+        st.model
+            .widgets
+            .iter()
+            .zip(&pools.bound)
+            .filter_map(|(w, s)| match (w, s) {
+                (Widget::Image { line, .. }, Some(Slot::Image(k))) => {
+                    let f = &pools.images[*k].frame;
+                    let (y, h) = self
+                        .view
+                        .line_yrange(&self.view.iter_at(Pos::new(*line, 0)));
+                    let b = f.compute_bounds(&self.view)?;
+                    let (_, wy) =
+                        self.view
+                            .buffer_to_window_coords(gtk::TextWindowType::Widget, 0, y + h);
+                    Some(f.is_visible() && b.y() + b.height() <= wy as f32 + 1.0)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// For tests and the bench: the size and whether a picture is showing,

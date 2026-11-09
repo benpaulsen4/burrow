@@ -368,6 +368,16 @@ impl LiveEditor {
         self.inner.image_states()
     }
 
+    /// For tests: each image frame's allocated size.
+    pub fn image_allocations(&self) -> Vec<(i32, i32)> {
+        self.inner.image_allocations()
+    }
+
+    /// For tests: does each image frame sit inside its line's space?
+    pub fn image_fits(&self) -> Vec<bool> {
+        self.inner.image_fits()
+    }
+
     /// For tests: how many overlays are showing.
     pub fn visible_overlays(&self) -> usize {
         self.inner.visible_overlays()
