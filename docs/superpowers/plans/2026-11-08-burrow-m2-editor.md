@@ -184,7 +184,7 @@ this code under Xvfb, and the screenshots were checked by eye.
   `focus()`: once the header has no further focusable child in the
   `TabForward` direction, it gives focus to the text view.
 
-- [ ] **Step 1: Add GtkSourceView to the app crate**
+- [x] **Step 1: Add GtkSourceView to the app crate**
 
 `crates/burrow/Cargo.toml`:
 ```toml
@@ -202,7 +202,7 @@ relm4 = { version = "0.11.0", features = ["libadwaita", "gnome_49"] }
 sourceview5 = { version = "0.11.2", features = ["v5_22"] }
 ```
 
-- [ ] **Step 2: Write the failing tests for the developer command line**
+- [x] **Step 2: Write the failing tests for the developer command line**
 
 Create `crates/burrow/src/dev/args.rs` with the module's tests first. Its
 `#[cfg(test)] mod tests` is the block at the end of the file below. Then
@@ -212,7 +212,7 @@ add `mod dev;` to `main.rs`.
 Run: `cargo test -p burrow dev::args`
 Expected: FAIL to compile (`parse` not found).
 
-- [ ] **Step 3: Implement the command line**
+- [x] **Step 3: Implement the command line**
 
 `crates/burrow/src/dev/args.rs`:
 ```rust
@@ -346,7 +346,7 @@ mod tests {
 Run: `cargo test -p burrow dev::args`
 Expected: `test result: ok. 3 passed`.
 
-- [ ] **Step 4: Write the note header**
+- [x] **Step 4: Write the note header**
 
 `crates/burrow/src/note_header.rs`:
 ```rust
@@ -502,7 +502,7 @@ impl NoteHeader {
 }
 ```
 
-- [ ] **Step 5: Write the developer window, CSS and entry point**
+- [x] **Step 5: Write the developer window, CSS and entry point**
 
 The window shows the file in a plain `sourceview5::View` for now (Task 11
 swaps in the live editor). With `--header-spike` it adds a fake properties
@@ -772,7 +772,7 @@ Run: `cargo build -p burrow && cargo clippy --workspace --all-targets -- -D warn
 Expected: both succeed with no warnings. **Don't run the binary on the
 host.**
 
-- [ ] **Step 6: Add the Xvfb tools**
+- [x] **Step 6: Add the Xvfb tools**
 
 `tools/xvfb/Containerfile`:
 ```dockerfile
@@ -910,7 +910,7 @@ Then run `chmod +x tools/xvfb/*.sh`, and set `.gitignore` to:
 *.swp
 ```
 
-- [ ] **Step 7: Run the spike under Xvfb**
+- [x] **Step 7: Run the spike under Xvfb**
 
 Make a long note, then run the probe on it:
 
@@ -931,7 +931,7 @@ spike scroll drift px: [0, 0, 0, 0, 0]
 Look at `shots/spike.png`. The title and the "Due" row should sit above the
 text, the full width of the text column, with a separator under them.
 
-- [ ] **Step 8: Check real typing and Tab with xdotool**
+- [x] **Step 8: Check real typing and Tab with xdotool**
 
 ```bash
 tools/xvfb/drive.sh keys "click 300,110; type XYZ; key Tab; type QQ" --dev-open docs/spike/home-server.md
@@ -940,7 +940,7 @@ Expected: in `shots/keys.png` the title reads `home-serverXYZ` and the first
 body line starts with `QQ---`. Tab moved focus from the title into the body,
 and the keys arrived.
 
-- [ ] **Step 9: Show Ben, then record the outcome**
+- [x] **Step 9: Show Ben, then record the outcome**
 
 Ask Ben to scroll a long note with the header himself (the `--dev-open`
 command is in Task 21's checklist). If scrolling feels wrong to him, switch to
@@ -958,7 +958,7 @@ Add under §20's decision log, in a new group after "Decided after milestone 1":
   through a `focus()` override, because GTK sorts Tab order by position.
 ```
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```bash
 git add .gitignore tools/xvfb crates/burrow docs/superpowers/specs/2026-11-08-burrow-v1-design.md
@@ -998,7 +998,7 @@ side of it on its own line. `overlaps` now needs a shared character.
     character)
   - `burrow_core::markdown::Caret` is re-exported.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `crates/burrow-core/src/markdown/pos_tests.rs`, and update the two
 callers in `tests/markdown.rs`:
@@ -1109,7 +1109,7 @@ callers in `tests/markdown.rs`:
 Run: `cargo test -p burrow-core`
 Expected: FAIL to compile (`Caret` not found).
 
-- [ ] **Step 2: Implement `Caret`, `touches` and `overlaps`**
+- [x] **Step 2: Implement `Caret`, `touches` and `overlaps`**
 
 In `crates/burrow-core/src/markdown/pos.rs`, replace `touches` and
 `overlaps`, and add `Caret` above `BOM`:
@@ -1218,12 +1218,12 @@ In `crates/burrow-core/src/markdown/mod.rs`:
  pub(crate) use pos::{BOM, Src};
 ```
 
-- [ ] **Step 3: Run the tests**
+- [x] **Step 3: Run the tests**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: all pass (lib 11, fs 14, markdown 51, properties 3, title 24).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/burrow-core
@@ -1258,7 +1258,7 @@ git commit -m "fix(core): caret touches whole characters, selections need a shar
     `Hash` too).
 - Consumes: nothing new.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `crates/burrow-core/tests/markdown.rs`, and add the parent-order
 check to the property test's `check`:
@@ -1368,7 +1368,7 @@ Run: `cargo test -p burrow-core`
 Expected: FAIL to compile (no field `parent`, no variant `Remote`, `Model`
 isn't `Hash`).
 
-- [ ] **Step 2: Derive, and add the fields**
+- [x] **Step 2: Derive, and add the fields**
 
 `crates/burrow-core/src/markdown/model.rs`:
 ```diff
@@ -1488,7 +1488,7 @@ isn't `Hash`).
      pub elements: Vec<Element>,
 ```
 
-- [ ] **Step 3: Record parents and remote images in the parser**
+- [x] **Step 3: Record parents and remote images in the parser**
 
 `crates/burrow-core/src/markdown/parse.rs`. `element()` takes the parent;
 `parse` remembers which node produced which element; and `visit` passes the
@@ -1697,12 +1697,12 @@ parent through:
              m.widgets.push(Widget::Table {
 ```
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: all pass (markdown now 56).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow-core
@@ -1735,7 +1735,7 @@ parser and pass with this change.
   containers, and a heading's style range now starts at the heading's own
   column.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `crates/burrow-core/tests/markdown.rs`:
 ```diff
@@ -1823,7 +1823,7 @@ Expected: 4 failures: `nested_quote_hides_its_own_marker`,
 `heading_in_a_quote_hides_its_hashes` and
 `table_in_a_callout_has_no_quote_column`.
 
-- [ ] **Step 2: Read each container line from the node's column**
+- [x] **Step 2: Read each container line from the node's column**
 
 `crates/burrow-core/src/markdown/parse.rs`:
 ```diff
@@ -1915,12 +1915,12 @@ Expected: 4 failures: `nested_quote_hides_its_own_marker`,
      let rest = &src.line(line)[(col as usize).min(src.len(line) as usize)..];
 ```
 
-- [ ] **Step 3: Run the tests**
+- [x] **Step 3: Run the tests**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: all pass (markdown 60).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/burrow-core
@@ -1953,7 +1953,7 @@ parser.
   marker runs from the end of the last text line to the end of the
   underline. There's also a `Style::Heading(level)` over the text lines.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `crates/burrow-core/tests/markdown.rs`:
 ```diff
@@ -2006,7 +2006,7 @@ Append to `crates/burrow-core/tests/markdown.rs`:
 Run: `cargo test -p burrow-core --test markdown`
 Expected: 4 failures, the new tests.
 
-- [ ] **Step 2: Implement**
+- [x] **Step 2: Implement**
 
 `crates/burrow-core/src/markdown/parse.rs`. The new `Heading` arm goes after
 the ATX one (`if !h.setext`), so it only sees setext headings:
@@ -2050,12 +2050,12 @@ the ATX one (`if !h.setext`), so it only sees setext headings:
                  markers.push(src.whole_line(last));
 ```
 
-- [ ] **Step 3: Run the tests**
+- [x] **Step 3: Run the tests**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: all pass (markdown 64).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/burrow-core
@@ -2084,7 +2084,7 @@ applies it. The editor calls it on every cursor move (PERF-04 budget: under
     with one flag per `model.elements` entry
   - both re-exported from `burrow_core::markdown`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `crates/burrow-core/tests/reveal.rs`:
 ```rust
@@ -2179,7 +2179,7 @@ fn caret_far_from_everything_reveals_nothing() {
 Run: `cargo test -p burrow-core --test reveal`
 Expected: FAIL to compile (`Cursor` and `active_elements` not found).
 
-- [ ] **Step 2: Implement**
+- [x] **Step 2: Implement**
 
 `crates/burrow-core/src/markdown/reveal.rs`:
 ```rust
@@ -2251,12 +2251,12 @@ pub fn active_elements(model: &Model, cursor: Cursor) -> Vec<bool> {
  pub(crate) use pos::{BOM, Src};
 ```
 
-- [ ] **Step 3: Run the tests**
+- [x] **Step 3: Run the tests**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: all pass (reveal 8).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/burrow-core
@@ -2293,7 +2293,7 @@ The pure half of incremental restyling.
     Vec<LineSpan>`
   - all re-exported from `burrow_core::markdown`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `crates/burrow-core/tests/diff.rs`:
 ```rust
@@ -2386,7 +2386,7 @@ fn edits_merge_in_order() {
 Run: `cargo test -p burrow-core --test diff`
 Expected: FAIL to compile.
 
-- [ ] **Step 2: Implement**
+- [x] **Step 2: Implement**
 
 `crates/burrow-core/src/markdown/diff.rs`:
 ```rust
@@ -2575,12 +2575,12 @@ pub fn dirty_spans(old: &[u64], new: &[u64], edit: Edit) -> Vec<LineSpan> {
  pub use pos::{Caret, Pos, Range};
 ```
 
-- [ ] **Step 3: Run the tests**
+- [x] **Step 3: Run the tests**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: all pass (diff 7).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/burrow-core
@@ -2612,7 +2612,7 @@ has 5,000 GTK lines, and `big-1mb.md` is 1,048,665 bytes.
     which writes `DIR/{r1.md,long-5000.md,big-1mb.md}` and creates
     `DIR/attachments/`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `crates/burrow-core/tests/fixture.rs`:
 ```rust
@@ -2676,7 +2676,7 @@ fn sized_note_is_at_least_a_megabyte() {
 Run: `cargo test -p burrow-core --test fixture`
 Expected: FAIL to compile (no module `fixture`).
 
-- [ ] **Step 2: Implement the generator**
+- [x] **Step 2: Implement the generator**
 
 `crates/burrow-core/src/fixture.rs`:
 ```rust
@@ -2711,7 +2711,7 @@ Some **bold**, *italic*, ~~struck~~, ==highlighted== and `inline code`.
 2. Update
 
 - [x] Set up Tailscale
-- [ ] Move Jellyfin to Podman
+- [x] Move Jellyfin to Podman
 
 > The best time to make a backup was yesterday.
 
@@ -2788,7 +2788,7 @@ fn build(done: impl Fn(&str, usize) -> bool) -> String {
 In `crates/burrow-core/src/lib.rs`, add `pub mod fixture;` above
 `pub mod fs;`.
 
-- [ ] **Step 3: Add the example that writes the files**
+- [x] **Step 3: Add the example that writes the files**
 
 `crates/burrow-core/examples/fixtures.rs`:
 ```rust
@@ -2808,7 +2808,7 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-- [ ] **Step 4: Run the tests and write the fixtures**
+- [x] **Step 4: Run the tests and write the fixtures**
 
 ```bash
 cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings
@@ -2828,7 +2828,7 @@ podman run --rm -v "$PWD":/src localhost/burrow-spike-run \
 cp target/fixtures/attachments/network.png target/fixtures/network.png   # for the ![[network.png]] embed
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow-core
@@ -2861,7 +2861,7 @@ values only, and never touch a display.
 THEME-01 says the tag pill's tint and text follow the accent. With the
 default blue accent the two are within a shade of each other.
 
-- [ ] **Step 1: Write the module with its tests**
+- [x] **Step 1: Write the module with its tests**
 
 `crates/burrow/src/editor/palette.rs`. The tests are the `#[cfg(test)]`
 block at the end; write them first, and run them against an empty
@@ -3079,12 +3079,12 @@ pub mod palette;
 
 In `crates/burrow/src/main.rs`, add `mod editor;` after `mod dev;`.
 
-- [ ] **Step 2: Run the tests**
+- [x] **Step 2: Run the tests**
 
 Run: `cargo test -p burrow && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: `test result: ok. 7 passed` (3 args, 4 palette); clippy is clean.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add crates/burrow
@@ -3128,7 +3128,7 @@ it.)
   - A bullet is drawn centred over its `-`, which Task 11 makes transparent
     rather than hidden, so list text never shifts.
 
-- [ ] **Step 1: Write the view, with the column tests**
+- [x] **Step 1: Write the view, with the column tests**
 
 `crates/burrow/src/editor/view.rs` (the tests are at the end):
 ```rust
@@ -3466,7 +3466,7 @@ pub mod view;
 Run: `cargo test -p burrow editor::view`
 Expected: `2 passed`.
 
-- [ ] **Step 2: Show the decorations in the developer window**
+- [x] **Step 2: Show the decorations in the developer window**
 
 In `crates/burrow/src/dev/window.rs`, use `LiveView` in place of the plain
 `sourceview5::View`, and give it the palette and the model's decorations:
@@ -3513,7 +3513,7 @@ In `crates/burrow/src/dev/window.rs`, use `LiveView` in place of the plain
 Run: `cargo clippy --workspace --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 3: Look at it under Xvfb**
+- [x] **Step 3: Look at it under Xvfb**
 
 ```bash
 tools/xvfb/shot.sh view --dev-open target/fixtures/r1.md
@@ -3527,7 +3527,7 @@ over these, compared with board R1:
   `` `inline code` ``
 - "•" over each `-`, and "◦" for the nested items.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/burrow
@@ -3598,7 +3598,7 @@ press via `drive.sh`, both show every marker and the raw front matter.
   because `burrow` is a binary and later tasks call the rest of the API.
   Task 21 removes it.
 
-- [ ] **Step 1: Write the tags**
+- [x] **Step 1: Write the tags**
 
 `crates/burrow/src/editor/tags.rs`:
 ```rust
@@ -3854,7 +3854,7 @@ pub fn monospace_family() -> String {
 }
 ```
 
-- [ ] **Step 2: Write the controller**
+- [x] **Step 2: Write the controller**
 
 `crates/burrow/src/editor/mod.rs`:
 ```rust
@@ -4335,7 +4335,7 @@ impl Inner {
 }
 ```
 
-- [ ] **Step 3: Draw callout icons in the view**
+- [x] **Step 3: Draw callout icons in the view**
 
 `crates/burrow/src/editor/view.rs`:
 ```diff
@@ -4415,7 +4415,7 @@ impl Inner {
  
 ```
 
-- [ ] **Step 4: Put the editor in the developer window, with Ctrl+M**
+- [x] **Step 4: Put the editor in the developer window, with Ctrl+M**
 
 `crates/burrow/src/dev/window.rs`:
 ```diff
@@ -4528,7 +4528,7 @@ textview.burrow-editor > text > selection {
 Run: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: all pass; clean.
 
-- [ ] **Step 5: Check it under Xvfb, light, dark and raw**
+- [x] **Step 5: Check it under Xvfb, light, dark and raw**
 
 ```bash
 tools/xvfb/shot.sh ed-light --dev-open target/fixtures/r1.md --cursor 12:8
@@ -4544,7 +4544,7 @@ Expected, comparing each with board R1 (and R2 for `ed-dark`):
 - **`ed-raw` and `ed-ctrlm`:** both show the front matter as dim monospace
   YAML, with every `#`, `**`, `[[` and `- [ ]` visible.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/burrow
@@ -4591,7 +4591,7 @@ table's *last* line (50); Task 16 redirects that to the first row (ED-12).
   - `window::run_mode`, which runs `--fidelity` and `--nav` 800 ms after
     start-up, then exits with code 0, or 1 if a fidelity check failed.
 
-- [ ] **Step 1: Write the fidelity runner**
+- [x] **Step 1: Write the fidelity runner**
 
 `crates/burrow/src/dev/fidelity.rs`:
 ```rust
@@ -4726,7 +4726,7 @@ fn copy_rendered_line(ed: &LiveEditor, r: &mut Report) {
 }
 ```
 
-- [ ] **Step 2: Write the cursor walks**
+- [x] **Step 2: Write the cursor walks**
 
 `crates/burrow/src/dev/nav.rs`:
 ```rust
@@ -4829,7 +4829,7 @@ pub mod nav;
 pub mod window;
 ```
 
-- [ ] **Step 3: Run the modes from the window**
+- [x] **Step 3: Run the modes from the window**
 
 `crates/burrow/src/dev/window.rs`:
 ```diff
@@ -4881,7 +4881,7 @@ pub mod window;
 Run: `cargo clippy --workspace --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 4: Run them under Xvfb**
+- [x] **Step 4: Run them under Xvfb**
 
 ```bash
 tools/xvfb/run.sh --fidelity target/fixtures/r1.md | grep -E '^(PASS|FAIL|SKIP)'
@@ -4890,7 +4890,7 @@ tools/xvfb/run.sh --nav target/fixtures/r1.md | grep '^nav'
 ```
 Expected: four `PASS` lines for each note, and the `nav` lines above.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow
@@ -4941,7 +4941,7 @@ that keep the text from moving under the user:
   Milestone 3's document model owns undo history (ED-17) and should clear
   it on a raw-mode switch, or bypass the guard while undoing.
 
-- [ ] **Step 1: Write the failing fidelity checks**
+- [x] **Step 1: Write the failing fidelity checks**
 
 Add `front_matter_guard` and `deferred_reveal` to
 `crates/burrow/src/dev/fidelity.rs`. Change `type_then_undo` to type in the
@@ -5049,7 +5049,7 @@ body only, because the cursor can no longer enter hidden front matter:
 Run: `tools/xvfb/run.sh --fidelity target/fixtures/r1.md | grep -E '^(PASS|FAIL)'`
 Expected: FAIL to compile (`set_pointer_down` and `active` don't exist yet).
 
-- [ ] **Step 2: Implement the pointer deferral and the guard**
+- [x] **Step 2: Implement the pointer deferral and the guard**
 
 `crates/burrow/src/editor/mod.rs`:
 ```diff
@@ -5205,7 +5205,7 @@ Expected: FAIL to compile (`set_pointer_down` and `active` don't exist yet).
          let changed: Vec<usize> = {
 ```
 
-- [ ] **Step 3: Add press, release and mid-run screenshots to `drive.sh`**
+- [x] **Step 3: Add press, release and mid-run screenshots to `drive.sh`**
 
 ```diff
 --- a/tools/xvfb/drive.sh
@@ -5232,7 +5232,7 @@ Expected: FAIL to compile (`set_pointer_down` and `active` don't exist yet).
      wait) timeout "$rest" tail -f /dev/null || true ;;
 ```
 
-- [ ] **Step 4: Run the checks**
+- [x] **Step 4: Run the checks**
 
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
@@ -5250,7 +5250,7 @@ Expected:
 If the coordinates miss the word (font metrics differ), take a `shot.sh`
 of `r1.md` first and read the position of "bold" off it.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow tools/xvfb/drive.sh
@@ -5310,7 +5310,7 @@ git commit -m "feat(editor): reveal on release, front-matter cursor and deletion
     re-parse, a reveal change, a width change, a top-margin change, a
     scroll, or the text height changing (PERF-02).
 
-- [ ] **Step 1: Write the failing fidelity check**
+- [x] **Step 1: Write the failing fidelity check**
 
 Add `checkbox_toggle` to `crates/burrow/src/dev/fidelity.rs`:
 ```diff
@@ -5360,7 +5360,7 @@ Add `checkbox_toggle` to `crates/burrow/src/dev/fidelity.rs`:
  fn front_matter_guard(ed: &LiveEditor, original: &str, r: &mut Report) {
 ```
 
-- [ ] **Step 2: Write the overlay pools**
+- [x] **Step 2: Write the overlay pools**
 
 `crates/burrow/src/editor/overlays.rs`:
 ```rust
@@ -5604,7 +5604,7 @@ impl Inner {
 }
 ```
 
-- [ ] **Step 3: Wire them into the controller and the view**
+- [x] **Step 3: Wire them into the controller and the view**
 
 `crates/burrow/src/editor/mod.rs`:
 ```diff
@@ -5899,7 +5899,7 @@ impl Inner {
      /// GTK aborts the process instead of returning None).
 ```
 
-- [ ] **Step 4: Run the checks and look**
+- [x] **Step 4: Run the checks and look**
 
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
@@ -5917,7 +5917,7 @@ Expected:
   dim.
 - In `tasks-raw`, each checkbox sits left of its raw `- [x]` marker.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow
@@ -5971,7 +5971,7 @@ which exist show as pictures. In the screenshots:
     and the vault-wide `![[name]]` search are milestone 4's (ED-11,
     LINK-01).
 
-- [ ] **Step 1: Write the sizing and path rules, with their tests**
+- [x] **Step 1: Write the sizing and path rules, with their tests**
 
 `crates/burrow/src/editor/images.rs` (the tests are at the end):
 ```rust
@@ -6138,7 +6138,7 @@ Add `pub mod images;` to `crates/burrow/src/editor/mod.rs`.
 Run: `cargo test -p burrow editor::images`
 Expected: `4 passed`.
 
-- [ ] **Step 2: Write the failing fidelity checks**
+- [x] **Step 2: Write the failing fidelity checks**
 
 Add `pump` and `images` to `crates/burrow/src/dev/fidelity.rs`:
 ```diff
@@ -6208,7 +6208,7 @@ Add `pump` and `images` to `crates/burrow/src/dev/fidelity.rs`:
  fn checkbox_toggle(ed: &LiveEditor, r: &mut Report) {
 ```
 
-- [ ] **Step 3: Add image slots to the overlays**
+- [x] **Step 3: Add image slots to the overlays**
 
 Replace `crates/burrow/src/editor/overlays.rs` with:
 ```rust
@@ -6781,7 +6781,7 @@ Append to `crates/burrow/src/style.css`:
 }
 ```
 
-- [ ] **Step 4: Run the checks and look**
+- [x] **Step 4: Run the checks and look**
 
 Make sure `target/fixtures/attachments/network.png` and
 `target/fixtures/network.png` exist (Task 8, step 4). Then:
@@ -6799,7 +6799,7 @@ Expected:
 - one placeholder image for `home-server.md`, whose PNG doesn't exist
 - the screenshots as described under **Verification**.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow
@@ -6865,7 +6865,7 @@ row instead.) The fix:
     accordingly, then capture `r1` with the cursor in the table under Xvfb
     and compare it with R1; record the screenshot path in the report.
 
-- [ ] **Step 1: Write the failing fidelity checks and the upward walk**
+- [x] **Step 1: Write the failing fidelity checks and the upward walk**
 
 `crates/burrow/src/dev/fidelity.rs`:
 ```diff
@@ -6960,7 +6960,7 @@ row instead.) The fix:
          show("down into code block", start, &walk(ed, start, lines, 1, 5));
 ```
 
-- [ ] **Step 2: Add table slots**
+- [x] **Step 2: Add table slots**
 
 `crates/burrow/src/editor/overlays.rs`. This diff also tidies image sizing:
 a missing or remote image is always the 240 × 60 placeholder, and
@@ -7291,7 +7291,7 @@ positioning re-sizes only real pictures.
 +}
 ```
 
-- [ ] **Step 3: Rooms, and the redirect, in the controller**
+- [x] **Step 3: Rooms, and the redirect, in the controller**
 
 `crates/burrow/src/editor/mod.rs`:
 ```diff
@@ -7489,7 +7489,7 @@ Append to `crates/burrow/src/style.css`:
 .md-table label.cell { border-top: 1px solid alpha(@view_fg_color, 0.09); }
 ```
 
-- [ ] **Step 4: Run the checks and look**
+- [x] **Step 4: Run the checks and look**
 
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
@@ -7504,7 +7504,7 @@ tools/xvfb/shot.sh table-dark --dev-open target/fixtures/r1.md --scroll 36 --dar
 Expected: 14 `PASS` lines per note, the two table walks above, and the
 screenshots as described under **Verification**.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow
@@ -7557,7 +7557,7 @@ says to re-parse per block, so whole-note parsing stays.
     restyle chunks. It's empty until Task 18.
   - `--bench` exits 1 if any target fails.
 
-- [ ] **Step 1: Write the bench**
+- [x] **Step 1: Write the bench**
 
 `crates/burrow/src/dev/bench.rs`:
 ```rust
@@ -7784,7 +7784,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
      pub fn image_states(&self) -> Vec<((i32, i32), bool)> {
 ```
 
-- [ ] **Step 2: Run it for a baseline**
+- [x] **Step 2: Run it for a baseline**
 
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
@@ -7794,7 +7794,7 @@ Expected: about the baseline above. PERF-03 and both PERF-01 sync figures
 FAIL; that is Task 18's job. The first release build in the container takes
 several minutes.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add crates/burrow
@@ -7892,7 +7892,7 @@ character by character, with a from-scratch one:
     edit's line count doesn't add up (a `\n` typed after a `\r` joins into
     one `\r\n`).
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 Append to `crates/burrow-core/tests/diff.rs`:
 ```diff
@@ -7940,7 +7940,7 @@ Append to `crates/burrow-core/tests/diff.rs`:
 Run: `cargo test -p burrow-core --test diff`
 Expected: FAIL to compile (`shift_spans`, `merge_spans`, `map_line`).
 
-- [ ] **Step 2: Implement them**
+- [x] **Step 2: Implement them**
 
 ```diff
 --- a/crates/burrow-core/src/markdown/diff.rs
@@ -8006,7 +8006,7 @@ Expected: FAIL to compile (`shift_spans`, `merge_spans`, `map_line`).
 Run: `cargo test -p burrow-core`
 Expected: all pass (diff 9).
 
-- [ ] **Step 3: Write the failing fidelity checks**
+- [x] **Step 3: Write the failing fidelity checks**
 
 Add the incremental-versus-full comparisons to
 `crates/burrow/src/dev/fidelity.rs`:
@@ -8080,7 +8080,7 @@ Add the incremental-versus-full comparisons to
          b.undo();
 ```
 
-- [ ] **Step 4: Write the incremental restyle**
+- [x] **Step 4: Write the incremental restyle**
 
 `crates/burrow/src/editor/restyle.rs`:
 ```rust
@@ -8324,7 +8324,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 5: Bind overlays near the screen only, with shared space tags**
+- [x] **Step 5: Bind overlays near the screen only, with shared space tags**
 
 Replace `crates/burrow/src/editor/overlays.rs` with:
 ```rust
@@ -9000,7 +9000,7 @@ fn fill_grid(grid: &gtk::Grid, rows: &[Vec<String>]) {
 }
 ```
 
-- [ ] **Step 6: Wire it into the controller**
+- [x] **Step 6: Wire it into the controller**
 
 `crates/burrow/src/editor/mod.rs`. It does the following:
 - records edits from `insert-text` and `delete-range`, after the
@@ -9478,7 +9478,7 @@ re-load figure):
          let chunks = ed.drain_restyle();
 ```
 
-- [ ] **Step 7: Run everything**
+- [x] **Step 7: Run everything**
 
 ```bash
 cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
@@ -9494,7 +9494,7 @@ Expected:
 - `shots/deep.png` shows a table grid, images and a styled R1 copy at
   line 2,400, with every overlay in place.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates
@@ -9531,7 +9531,7 @@ git commit -m "perf(editor): diff-driven restyle, idle chunks, on-screen overlay
     handles before any window shortcut. Milestone 3 must claim it in the
     capture phase for back and forward (NAV-07).
 
-- [ ] **Step 1: Add the `--bindings` mode**
+- [x] **Step 1: Add the `--bindings` mode**
 
 `crates/burrow/src/dev/bindings.rs`:
 ```rust
@@ -9650,7 +9650,7 @@ pub fn run(ed: &LiveEditor) {
 Run: `cargo test -p burrow dev::args && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: pass; clean.
 
-- [ ] **Step 2: Add right-clicks and whole-screen shots to `drive.sh`**
+- [x] **Step 2: Add right-clicks and whole-screen shots to `drive.sh`**
 
 ```diff
 --- a/tools/xvfb/drive.sh
@@ -9682,7 +9682,7 @@ Expected: pass; clean.
      wait) timeout "$rest" tail -f /dev/null || true ;;
 ```
 
-- [ ] **Step 3: Dump the bindings and probe the G2 risks**
+- [x] **Step 3: Dump the bindings and probe the G2 risks**
 
 ```bash
 tools/xvfb/run.sh --bindings target/fixtures/r1.md | grep '^binding' | sed 's/^binding //' > /tmp/bindings.txt
@@ -9700,7 +9700,7 @@ Expected:
 Line 366 is the `==highlighted==` line in `r1.md`. Check that against a
 screenshot if fonts differ.
 
-- [ ] **Step 4: Write `docs/editor-notes.md`**
+- [x] **Step 4: Write `docs/editor-notes.md`**
 
 Put the dumped list in the file's last section:
 ```markdown
@@ -9933,7 +9933,7 @@ Up	signal(move-cursor) (3, -1, false)
 ```
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow docs/editor-notes.md tools/xvfb/drive.sh
@@ -9978,7 +9978,7 @@ heading under the cursor) are included. Record this in spec §20 (Step 3).
   contains. The container has no python-gobject and no network, so the
   walker talks D-Bus through the `gdbus` command-line tool.
 
-- [ ] **Step 1: Write the walker and the probe**
+- [x] **Step 1: Write the walker and the probe**
 
 `tools/xvfb/a11y-walk.py`:
 ```python
@@ -10071,7 +10071,7 @@ podman exec "$C" sh -c "cd /src && DISPLAY=:99 GDK_BACKEND=x11 GSK_RENDERER=cair
 
 Then run `chmod +x tools/xvfb/a11y-probe.sh tools/xvfb/a11y-walk.py`.
 
-- [ ] **Step 2: Run it**
+- [x] **Step 2: Run it**
 
 ```bash
 tools/xvfb/a11y-probe.sh target/fixtures/r1.md
@@ -10079,7 +10079,7 @@ tools/xvfb/a11y-probe.sh target/fixtures/r1.md
 Expected: the output above. If any `contains` line says `True` with the
 cursor elsewhere, stop and raise it with Ben before going further (§18).
 
-- [ ] **Step 3: Record the result**
+- [x] **Step 3: Record the result**
 
 Add to the "Decided in milestone 2" group in spec §20:
 ```markdown
@@ -10089,7 +10089,7 @@ Add to the "Decided in milestone 2" group in spec §20:
 ```
 Add the same finding to the "GTK behaviours" list in `docs/editor-notes.md`.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add tools/xvfb docs
@@ -10113,7 +10113,7 @@ git commit -m "test(editor): AT-SPI probe: hidden markers aren't exposed (ED-23)
   local-image check), `crates/burrow/src/dev/bench.rs` (reports
   `Timing`), and this plan (As built)
 
-- [ ] **Step 1: Remove the dead-code allowance, and use what it hid**
+- [x] **Step 1: Remove the dead-code allowance, and use what it hid**
 
 ```diff
 --- a/crates/burrow/src/editor/mod.rs
@@ -10201,7 +10201,7 @@ git commit -m "test(editor): AT-SPI probe: hidden markers aren't exposed (ED-23)
  
 ```
 
-- [ ] **Step 2: The definition of done**
+- [x] **Step 2: The definition of done**
 
 ```bash
 cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check
@@ -10215,7 +10215,7 @@ tools/xvfb/down.sh
 ```
 Expected: all pass, as listed under **Verification**.
 
-- [ ] **Step 3: Write "As built"**
+- [x] **Step 3: Write "As built"**
 
 Add an "As built" section at the end of this plan:
 - the test and check counts
@@ -10224,7 +10224,7 @@ Add an "As built" section at the end of this plan:
 
 Tick the checkboxes.
 
-- [ ] **Step 4: Hand Ben the checklist**
+- [x] **Step 4: Hand Ben the checklist**
 
 Give Ben these commands. They're for his own session, where running the app
 is his call: fish shell, run from the repository.
@@ -10273,7 +10273,7 @@ cargo run --release -p burrow -- --dev-open target/fixtures/r1.md --header-spike
 Log anything Ben reports as a task in "As built", or fix it before the
 milestone is merged.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/burrow docs/superpowers/plans/2026-11-08-burrow-m2-editor.md
@@ -10337,3 +10337,128 @@ git commit -m "chore(editor): close out milestone 2: dead code, final checks, as
 | `pos_of` overlong column spill | **Deferred to milestone 4.** Positions past a line's end are clamped by `Src::pos_of` and filtered by `Src::valid`, and the editor clamps again (G3). No milestone 2 test or screenshot showed a wrong position. Milestone 4's link rewriting writes text back at model positions, so add a property test there. |
 | Lone `===` title | **Deferred to milestone 3.** Title derivation (NOTE-03) isn't used until the title field is wired in milestone 3. |
 | Grapheme-splitting truncation | **Deferred to milestone 3**, for the same reason. Truncate at a grapheme boundary there (`unicode-segmentation`). |
+
+---
+
+## As built
+
+Milestone 2 was built on branch `m2-editor` (base `79185e5`) by subagent-driven
+development with a review after every task. The plan's code was prototyped
+first, so most tasks transcribed cleanly. The deviations below came out of
+review rounds. Each is a controller ruling in the milestone's ledger
+(`.superpowers/sdd/2026-11-08-burrow-m2-editor/progress.md`).
+
+### Counts
+
+- `cargo test --workspace`: 163 tests pass (the plan said 151; the fix rounds
+  added tests). `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo fmt --check` are clean.
+- `--fidelity` runs 31 checks (the plan said 18; fix rounds added more). All
+  31 pass on `r1.md`, `home-server.md` and `long-5000.md`, under Xvfb in the
+  container.
+- `tools/xvfb/a11y-probe.sh target/fixtures/r1.md`: no hidden marker (`**`,
+  `[[`, `]]`, `- [`, `> [!`, fences, front matter) appears in the
+  accessible text (ED-23).
+
+### Final performance (release build, container, Xvfb)
+
+| Check | Target | `long-5000.md` | `big-1mb.md` |
+|---|---|---|---|
+| PERF-03 open, first screen styled | 200 ms | 18.15 ms median | 114.58 ms median |
+| PERF-01 keystroke | 16 ms | 5.92 ms median, 7.26 p95 | 63.73 ms median, 65.15 p95 (info only) |
+| PERF-01 structural edit, visible region | 16 ms | 2.10 ms | n/a |
+| PERF-01 structural edit, idle chunk | 8 ms | 5.94 ms | n/a |
+| PERF-01 structural edit, whole note | 250 ms | 19.97 ms | n/a |
+| PERF-02 position overlays after scroll | 4 ms | 0.36 ms | n/a |
+| PERF-02 re-place all | 4 ms | 0.05 ms | n/a |
+| PERF-04 cursor move | 1 ms | 0.04 ms | n/a |
+| PERF-04 `active_elements` alone | 1 ms | 0.00 ms | n/a |
+
+Also: open at start-up with a fresh editor 7.82 ms (5k) and 71.13 ms (1 MB);
+re-parse median 2.41 ms (5k) and 41.97 ms (1 MB); keystroke split on the 5k
+note: parse median 3.25 ms, restyle median 0.51 ms; first overlay placed
+after a load 57.96 ms (5k) and 617.46 ms (1 MB). Every judged target passes,
+and the "no restyle left pending" and "0 mismatches" checks pass.
+
+### Deviations from the plan, and why
+
+- **Caret neighbours are grapheme clusters** (ruling 4). `Caret::new` steps to
+  the neighbouring extended grapheme cluster (`unicode-segmentation`), not a
+  `char`. Same signature. GTK's cursor positions are grapheme-like, and NFD
+  text is plausible.
+- **Block boxes are flush with the text column** (ruling 6): x = margin,
+  width = width - 2 x margin, as R1 draws them. Block text is inset by
+  `BLOCK_INSET` (16 px) with 12 px above and below, which gives ED-08's
+  12 x 16 padding.
+- **`clamp_col`** (ruling 7). `LiveView::iter_at` snaps the clamped column
+  down to a UTF-8 char boundary (G3), with a GTK-free helper test.
+- **Undo and redo bypass the front-matter guard** (ruling 8). The ED-05
+  deletion guard is skipped while the buffer performs undo or redo (a flag
+  set from GtkTextBuffer's undo and redo signals), so raw-mode edits to the
+  front matter can be undone without clearing history. A fidelity check
+  covers it. Also fixed: `pointer_down` clears on focus-out, and the active
+  set refreshes after the guard moves the cursor.
+- **Overlay `placed` rule** (ruling 9). An overlay slot is shown and
+  hit-tested only once it has been positioned for the current binding, so a
+  stale overlay can't toggle a far-away task. Toggling a task keeps the caret
+  in place.
+- **Placeholders are 240 x 60 whatever the size hint** (ruling 10). A missing,
+  failed, embedded or remote image's placeholder is always 240 x 60 (ED-11);
+  the hint only sizes the space reserved while a real image decodes. The
+  plan's `display_size` test for a hinted placeholder was overridden.
+- **Table cells are raw text** (ruling 11). Inside table lines core emits no
+  inline elements, styles or decorations, so a revealed table lines up with
+  the grid (ED-12). `LinkRef`s and `TagRef`s are still emitted so milestone
+  4's index sees links in tables.
+- **Tables inside callouts are inset** (ruling 12) by `BLOCK_INSET` on each
+  side (x + 16, width - 32), matching block text.
+- **A revealed table is drawn in the body colour**, per Ben's "match R1"
+  (Task 16 amendment).
+- **Bench fixes** (Task 17 fix round): keystroke samples are non-structural
+  lines, driven through the real scheduled path (cursor, scroll,
+  `HIGH_IDLE`) and judged on the visible lines being styled afterwards;
+  PERF-02 times a real positioning pass, not a cached no-op; the idle-chunk
+  PASS is no longer vacuous (`REQUIRE_IDLE_CHUNKS = true`); PERF-03 checks that
+  the first screen is styled and has no stale chunks.
+- **Task 18, measured-layout overlay placement** (ruling 14). Overlays are
+  placed only after GTK has measured the lines, never synchronously after a
+  load. Queued lines scrolled into view are restyled first (above-screen
+  lines in descending order); the redundant post-load reparse is gone; a
+  permanent mid-chunk fidelity sequence was added. New GTK behaviours found
+  were added to spec section 6.1 as **G8** (heavily tagged `set_text` is
+  pathologically slow: remove tags first), **G9** (unmeasured lines count as
+  0 px: count the first screen from the viewport height and place overlays
+  after GTK's validation idle) and **G10** (`scroll_to_iter` lands short on a
+  long note: use `scroll_to_mark`). The **G4** row was reworded to say overlays
+  are pooled and space tags are shared per height.
+- **Overlays on a 1 MB note** (ruling 15) appear about 0.6 s after open,
+  because GTK must measure the whole note first. Accepted for v1; on Ben's
+  checklist.
+- **Task 21:** `active_count` and the module-wide `#![allow(dead_code)]` are
+  removed. The bench reports the keystroke split through a new
+  `LiveEditor::last_timing()` (the plan's `reparse_now()` call no longer
+  matched, because the bench now drives the real scheduled path). The
+  local-image check was added to `--fidelity` as written.
+
+### Deferred (logged in the ledger; none blocks the milestone)
+
+- Shift+Tab from the body into the header isn't probed (checklist).
+- Clicking a checkbox doesn't focus the editor; no automated Ctrl+Enter or
+  real `GestureClick` test.
+- Body line height is about 29 px against R1's 24 px (ED-08).
+- Texture cache never evicts, and a failed image load is permanent (M4/M7);
+  space tags and table heights are never evicted.
+- Compact nested quote `> > a\n>> b` leaves the inner `>` visible.
+- `StyleManager` handlers aren't disconnected, the monospace font change
+  isn't followed (matters once milestone 3 makes the editor per note).
+- Per-block re-parsing for 1 MB notes (keystroke 64 ms there) is logged for
+  v1.x.
+- Editor notes: the section 14 "none" row misses several shortcuts, and the
+  binding dump can't see the hard-coded Tab, Enter and Esc.
+- Accessibility probe: add a cursor-on-bold probe; warn on image decode
+  fallback.
+
+### Ben's checklist
+
+Handed over in the task report. Anything Ben reports is logged here or fixed
+before merge.

@@ -240,15 +240,24 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         picks.extend(mid.get(i).copied());
     }
     let mut stale = 0;
+    let (mut parse_us, mut style_us) = (Vec::new(), Vec::new());
     let samples: Vec<u128> = picks
         .iter()
         .map(|l| {
             let (us, styled) = keystroke(ed, *l);
             stale += usize::from(!styled);
+            let timing = ed.last_timing();
+            parse_us.push(timing.parse_us);
+            style_us.push(timing.style_us);
             us
         })
         .collect();
     ok &= verdict("PERF-01 keystroke", warm(samples), 16.0);
+    println!(
+        "info keystroke split: parse median {:.2} ms, restyle median {:.2} ms",
+        stats(parse_us).0,
+        stats(style_us).0
+    );
     let styled = stale == 0;
     println!(
         "{} PERF-01 keystroke left the visible lines styled ({stale} of {} stale)",

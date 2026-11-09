@@ -351,6 +351,15 @@ fn images(ed: &LiveEditor, r: &mut Report) {
         remote_ok,
         || format!("{states:?}"),
     );
+    let local_ok = sources.iter().zip(&states).all(|(s, (_, picture))| {
+        let exists = crate::editor::images::resolve(ed.base_dir(), s).is_some_and(|p| p.exists());
+        *picture == exists
+    });
+    r.check(
+        "local images that exist show as pictures, others as placeholders",
+        local_ok,
+        || format!("{states:?}"),
+    );
 }
 
 /// ED-19: clicking a checkbox changes exactly one character, and one undo

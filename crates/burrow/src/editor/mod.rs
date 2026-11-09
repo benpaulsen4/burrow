@@ -3,11 +3,6 @@
 //! The buffer always holds exactly the file's text (ED-01). Styling is tags;
 //! syntax hides with an invisible tag unless its element is active (ED-03).
 
-// `burrow` is a binary, so editor API that only later tasks and milestones
-// call (developer modes, the window in milestone 3) counts as dead code.
-// Task 21 removes this once everything is wired.
-#![allow(dead_code)]
-
 pub mod images;
 mod overlays;
 pub mod palette;
@@ -422,6 +417,11 @@ impl LiveEditor {
         self.inner.state.borrow().raw
     }
 
+    /// How long the most recent re-parse and restyle took (PERF-01 split).
+    pub fn last_timing(&self) -> Timing {
+        self.inner.state.borrow().timing
+    }
+
     /// Re-parse and restyle now, as the idle handler would.
     pub fn reparse_now(&self) -> Timing {
         self.inner.reparse_now()
@@ -619,16 +619,6 @@ impl LiveEditor {
     /// Which elements are active (one flag per model element).
     pub fn active(&self) -> Vec<bool> {
         self.inner.state.borrow().active.clone()
-    }
-
-    pub fn active_count(&self) -> usize {
-        self.inner
-            .state
-            .borrow()
-            .active
-            .iter()
-            .filter(|a| **a)
-            .count()
     }
 
     /// For tests: how many characters on `line` carry a hiding tag or an
