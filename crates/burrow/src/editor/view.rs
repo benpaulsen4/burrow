@@ -18,9 +18,6 @@ use std::cell::{Cell, RefCell};
 pub const BLOCK_INSET: i32 = 16;
 /// Corner radius of boxes (ED-08: 10 px).
 pub const RADIUS: f32 = 10.0;
-/// No text line is shorter than this (`shown_lines`); collapsed widget
-/// lines are, but they're few.
-const MIN_LINE_PX: i32 = 8;
 /// Below this width the minimum margin is the narrow one (ED-09).
 pub const NARROW_WIDTH: i32 = 600;
 
@@ -245,14 +242,21 @@ impl LiveView {
         p
     }
 
-    /// The visible lines, for deciding what to restyle or bind first. GTK
-    /// counts lines it hasn't measured yet (right after a load, say) as 0 px
-    /// tall, so `visible_lines` can then reach the end of the note: cap the
-    /// range at what the view's height can show.
-    pub fn shown_lines(&self) -> (i32, i32) {
-        let (top, bottom) = self.visible_lines();
-        let rows = self.visible_rect().height() / MIN_LINE_PX + 1;
-        (top, bottom.min(top + rows))
+    /// Scroll so `p` is at `yalign` (0 top, 0.5 middle) of the view. §6.1
+    /// G10: `scroll_to_iter` doesn't wait for line heights and lands short
+    /// on a long note; `scroll_to_mark` scrolls once they're measured. The
+    /// scroll is deferred, so it goes through one reused mark.
+    pub fn scroll_to_pos(&self, p: Pos, yalign: f64) {
+        let b = self.buffer();
+        let it = self.iter_at(p);
+        let mark = match b.mark("burrow-scroll") {
+            Some(m) => {
+                b.move_mark(&m, &it);
+                m
+            }
+            None => b.create_mark(Some("burrow-scroll"), &it, true),
+        };
+        self.scroll_to_mark(&mark, 0.0, true, 0.0, yalign);
     }
 
     fn line_top(&self, line: i32) -> (i32, i32) {

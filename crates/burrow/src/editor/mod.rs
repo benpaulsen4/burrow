@@ -363,10 +363,15 @@ impl LiveEditor {
         let t = Instant::now();
         let b = &self.inner.buffer;
         self.inner.state.borrow_mut().full_restyle = true;
-        // Replacing tagged text is pathologically slow in GTK (17 s for a
-        // fully styled 1 MB note, measured for the plan); clearing the tags
-        // first takes a fraction of that.
+        // §6.1 G8: replacing tagged text is pathologically slow in GTK (17 s
+        // for a fully styled 1 MB note, measured for the plan); clearing the
+        // tags first takes a fraction of that.
         b.remove_all_tags(&b.start_iter(), &b.end_iter());
+        // A newly opened note shows from its start. GTK hasn't measured the
+        // new lines (§6.1 G9), so the first screen is counted from line 0.
+        if let Some(adj) = self.inner.view.vadjustment() {
+            adj.set_value(0.0);
+        }
         b.begin_irreversible_action();
         b.set_text(text);
         b.end_irreversible_action();
@@ -445,12 +450,10 @@ impl LiveEditor {
             return false;
         };
         // Overlays exist only near the screen: bring the task there first.
-        // scroll_to_mark waits for line heights to be known (scroll_to_iter
-        // doesn't, and lands short on a long note).
+        // §6.1 G10: scroll_to_mark waits for line heights to be known
+        // (scroll_to_iter doesn't, and lands short on a long note).
         let line = self.with_model(|m| overlays::anchor_line(&m.widgets[wi]));
-        let b = &self.inner.buffer;
-        let mark = b.create_mark(None, &self.inner.view.iter_at(Pos::new(line, 0)), true);
-        self.inner.view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.5);
+        self.inner.view.scroll_to_pos(Pos::new(line, 0), 0.5);
         let ctx = glib::MainContext::default();
         for _ in 0..10 {
             while ctx.pending() {
@@ -458,7 +461,6 @@ impl LiveEditor {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        b.delete_mark(&mark);
         self.inner.position_overlays();
         let Some((x, y)) = self.inner.overlay_centre(wi) else {
             return false;
@@ -495,6 +497,18 @@ impl LiveEditor {
     /// return how long each idle chunk took, in µs (PERF-01).
     pub fn drain_restyle(&self) -> Vec<u128> {
         std::iter::from_fn(|| self.inner.restyle_chunk()).collect()
+    }
+
+    /// Run one idle restyle chunk now; its time in µs, or None if nothing
+    /// was queued (PERF-01; for fidelity checks).
+    pub fn one_chunk(&self) -> Option<u128> {
+        self.inner.restyle_chunk()
+    }
+
+    /// For tests: every overlay showing now, with the model widget it's
+    /// placed for (None: showing but not placed) and its position.
+    pub fn overlay_spots(&self) -> Vec<overlays::OverlaySpot> {
+        self.inner.overlay_spots()
     }
 
     /// Restyle the whole note from scratch, synchronously.
@@ -549,7 +563,7 @@ impl LiveEditor {
     /// body tag missing, a style missing, or a marker not hidden when it
     /// should be. 0 means the first screen is styled (PERF-03).
     pub fn visible_style_mismatches(&self) -> usize {
-        let (first, last) = self.inner.view.shown_lines();
+        let (first, last) = self.inner.first_screen();
         self.inner.style_mismatches(first, last)
     }
 
@@ -598,8 +612,7 @@ impl LiveEditor {
     /// For tests: scroll so the `n`th task is at the top of the view.
     pub fn scroll_to_nth_task(&self, n: usize) {
         if let Some(p) = self.nth_task_symbol(n) {
-            let mut it = self.inner.view.iter_at(p);
-            self.inner.view.scroll_to_iter(&mut it, 0.0, true, 0.0, 0.0);
+            self.inner.view.scroll_to_pos(p, 0.0);
         }
     }
 
@@ -691,7 +704,10 @@ impl Inner {
         // characters never show unstyled (PERF-01).
         let w: Weak<Self> = Rc::downgrade(this);
         glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
-            if let Some(i) = w.upgrade() {
+            // `load` (or a dev call) may have re-parsed already.
+            if let Some(i) = w.upgrade()
+                && i.state.borrow().scheduled
+            {
                 i.reparse_now();
             }
             glib::ControlFlow::Break
@@ -797,7 +813,9 @@ impl Inner {
         let at = |p: Pos| self.iter(p);
         let mut bad = 0;
         for l in first..=last.min(self.buffer.line_count() - 1) {
-            if !at(Pos::new(l, 0)).has_tag(&self.tags.body) {
+            let it = at(Pos::new(l, 0));
+            // An empty last line has no character to carry a tag.
+            if !it.is_end() && !it.has_tag(&self.tags.body) {
                 bad += 1;
             }
         }

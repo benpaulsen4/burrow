@@ -85,6 +85,10 @@ pub(super) enum Texture {
 /// shows.
 pub type ImageState = ((i32, i32), bool);
 
+/// A showing overlay: the widget it's placed for (None if it isn't placed)
+/// and where it was put.
+pub type OverlaySpot = (Option<usize>, Option<(i32, i32)>);
+
 /// The pools, and which slot each bound model widget uses.
 #[derive(Default)]
 pub(super) struct Pools {
@@ -281,11 +285,14 @@ impl Inner {
         self.refresh_lines(line, line);
     }
 
-    /// Forget every binding (after a re-parse, widget indices change). The
-    /// slots stay as they are until the positioning pass that follows binds
-    /// them again (mostly to the same widgets, so nothing moves) or hides
-    /// them.
-    pub(super) fn unbind_overlays(&self) {
+    /// Forget every binding (after a re-parse, widget indices change).
+    /// With `hide`, every slot hides until a positioning pass places it
+    /// again: after a load, or anything else that changes every line's
+    /// height, no line is measured yet (§6.1 G9), so nothing may show at a
+    /// stale position. Without it, the slots stay as they are until the
+    /// pass that follows binds them again (mostly to the same widgets, so
+    /// nothing moves) or hides them.
+    pub(super) fn unbind_overlays(&self, hide: bool) {
         let mut pools = self.overlays.borrow_mut();
         pools.bound.clear();
         for s in &mut pools.tasks {
@@ -296,6 +303,9 @@ impl Inner {
         }
         for s in &mut pools.tables {
             (s.wi, s.placed) = (None, false);
+        }
+        if hide {
+            pools.hide_unplaced();
         }
     }
 
@@ -535,8 +545,10 @@ impl Inner {
                 for wi in wis {
                     i.refresh_space(wi);
                 }
-                i.unbind_overlays();
-                i.position_overlays();
+                // The new space changes line heights GTK hasn't measured
+                // yet (§6.1 G9): position once it has.
+                i.unbind_overlays(false);
+                i.schedule_position();
             }
         });
         Texture::Loading
@@ -618,7 +630,9 @@ impl Inner {
             self.overlays.borrow_mut().hide_unplaced();
             return;
         }
-        let (top, bottom) = self.view.shown_lines();
+        let (top, bottom) = self.first_screen();
+        // Queued lines that scrolled into view are styled before they show.
+        self.restyle_shown_queue(top, bottom);
         let (top, bottom) = (top - WINDOW_SLACK, bottom + WINDOW_SLACK);
         self.bind_window(top, bottom);
         let margin = self.view.column_margin();
@@ -890,6 +904,30 @@ impl Inner {
         pools.tasks.iter().filter(|t| t.button.is_visible()).count()
             + pools.images.iter().filter(|t| t.frame.is_visible()).count()
             + pools.tables.iter().filter(|t| t.grid.is_visible()).count()
+    }
+
+    /// For tests: each showing slot's placed widget (None if it isn't
+    /// placed) and where it was put.
+    pub(super) fn overlay_spots(&self) -> Vec<OverlaySpot> {
+        let pools = self.overlays.borrow();
+        let tasks = pools
+            .tasks
+            .iter()
+            .map(|s| (s.button.is_visible(), s.placed, s.wi, s.at));
+        let images = pools
+            .images
+            .iter()
+            .map(|s| (s.frame.is_visible(), s.placed, s.wi, s.at));
+        let tables = pools
+            .tables
+            .iter()
+            .map(|s| (s.grid.is_visible(), s.placed, s.wi, s.at));
+        tasks
+            .chain(images)
+            .chain(tables)
+            .filter(|(visible, ..)| *visible)
+            .map(|(_, placed, wi, at)| (wi.filter(|_| placed), at))
+            .collect()
     }
 
     /// The bound image slots, in model order.

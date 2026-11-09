@@ -76,9 +76,7 @@ impl SimpleComponent for DevWindow {
         if let Some(line) = args.scroll {
             let v = view.clone();
             gtk::glib::timeout_add_local_once(Duration::from_millis(300), move || {
-                if let Some(mut it) = v.buffer().iter_at_line(line) {
-                    v.scroll_to_iter(&mut it, 0.0, true, 0.0, 0.0);
-                }
+                v.scroll_to_pos(Pos::new(line, 0), 0.0);
             });
         }
         run_mode(&args, &editor, &text);

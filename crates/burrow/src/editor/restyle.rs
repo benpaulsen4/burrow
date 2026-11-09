@@ -28,6 +28,11 @@ const VISIBLE_SLACK: i32 = 60;
 const CHUNK_BUDGET: Duration = Duration::from_millis(6);
 /// Lines restyled between budget checks.
 const CHUNK_LINES: i32 = 40;
+/// No text line is shorter than this (`first_screen`).
+const MIN_LINE_PX: i32 = 8;
+/// The viewport height assumed before the view is allocated (the window's
+/// default height, rounded up).
+const UNALLOCATED_HEIGHT: i32 = 1200;
 
 /// GTK line breaks in `s`: `\n`, `\r\n`, a lone `\r`, U+2029 (FILE-01).
 pub(super) fn line_breaks(s: &str) -> i32 {
@@ -93,6 +98,31 @@ fn outside(spans: &[LineSpan], top: i32, bottom: i32) -> Vec<LineSpan> {
         }
     }
     out
+}
+
+/// The idle queue, nearest the screen first: the spans below `bottom` in
+/// order, then those above `top` from the bottom up, in chunk-sized pieces
+/// (a chunk takes each span from its first line). `spans` lie outside
+/// `top..=bottom`.
+fn order_queue(spans: Vec<LineSpan>, top: i32, bottom: i32) -> Vec<LineSpan> {
+    let (mut below, above): (Vec<LineSpan>, Vec<LineSpan>) =
+        spans.into_iter().partition(|s| s.first > bottom);
+    below.sort_by_key(|s| s.first);
+    let mut pieces: Vec<LineSpan> = above
+        .iter()
+        .flat_map(|s| {
+            let last = s.last.min(top - 1);
+            (s.first..=last)
+                .step_by(CHUNK_LINES as usize)
+                .map(move |a| LineSpan {
+                    first: a,
+                    last: (a + CHUNK_LINES - 1).min(last),
+                })
+        })
+        .collect();
+    pieces.sort_by_key(|s| std::cmp::Reverse(s.first));
+    below.extend(pieces);
+    below
 }
 
 /// The model's styles and elements by line, so restyling a few lines
@@ -249,7 +279,7 @@ impl Inner {
         let sigs = line_signatures(&model, lines);
         let index = LineIndex::build(&model, lines);
         let active = active_elements(&model, self.cursor());
-        let dirty = {
+        let (dirty, full) = {
             let mut st = self.state.borrow_mut();
             let edit = st.pending_edit.take().unwrap_or(Edit {
                 first: lines,
@@ -316,19 +346,30 @@ impl Inner {
             st.index = index;
             st.active = active;
             st.sigs = sigs;
-            merge_spans(spans)
+            let dirty = merge_spans(spans)
                 .into_iter()
                 .map(|s| LineSpan {
                     first: s.first.max(0),
                     last: s.last.min(lines - 1),
                 })
                 .filter(|s| s.first <= s.last)
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (dirty, full)
         };
         self.restyle_spans(&dirty);
         self.refresh_decos();
-        self.unbind_overlays();
-        self.position_overlays();
+        if full {
+            // A load or raw-mode switch: no line is measured yet (§6.1 G9).
+            // Overlays hide, and are placed once GTK has measured the
+            // lines: its validation idle runs before the scheduled pass.
+            self.unbind_overlays(true);
+            self.schedule_position();
+        } else {
+            // An edit: only the edited lines changed height, and the pass
+            // that follows GTK's re-measure corrects anything below them.
+            self.unbind_overlays(false);
+            self.position_overlays();
+        }
         let timing = Timing {
             parse_us: (t1 - t0).as_micros(),
             style_us: t1.elapsed().as_micros(),
@@ -347,7 +388,7 @@ impl Inner {
             }
             return;
         }
-        let (top, bottom) = self.view.shown_lines();
+        let (top, bottom) = self.first_screen();
         let (top, bottom) = (top - VISIBLE_SLACK, bottom + VISIBLE_SLACK);
         for s in spans {
             let (a, b) = (s.first.max(top), s.last.min(bottom));
@@ -355,11 +396,84 @@ impl Inner {
                 self.restyle_lines(a, b);
             }
         }
-        // The lines below the screen first: they're the next to be seen.
-        let mut queue = outside(spans, top, bottom);
-        queue.sort_by_key(|s| (s.first < top, s.first));
-        self.state.borrow_mut().queue = queue;
+        self.state.borrow_mut().queue = order_queue(outside(spans, top, bottom), top, bottom);
         self.schedule_chunks();
+    }
+
+    /// The lines the viewport shows, from its top line: as many as its
+    /// height holds at `MIN_LINE_PX` a line, not counting lines that
+    /// collapse (hidden front matter, a hidden table's rows). GTK's own
+    /// visible range can't be trusted here: it counts lines it hasn't
+    /// measured yet as 0 px tall (§6.1 G9), so right after a load it can
+    /// reach the end of the note, or stop at the first line.
+    pub(super) fn first_screen(&self) -> (i32, i32) {
+        let top = self.view.visible_lines().0.max(0);
+        let height = match self.view.visible_rect().height() {
+            h if h > 0 => h,
+            _ => UNALLOCATED_HEIGHT,
+        };
+        let lines = self.buffer.line_count();
+        let st = self.state.borrow();
+        // Collapsed runs at or below `top`, sorted.
+        let mut collapsed: Vec<(i32, i32)> = Vec::new();
+        if !st.raw
+            && let Some(fm) = st.model.front_matter
+        {
+            collapsed.push((fm.start.line, fm.end.line - 1));
+        }
+        for w in &st.model.widgets {
+            if let burrow_core::markdown::Widget::Table {
+                element,
+                first_line,
+                last_line,
+                ..
+            } = w
+                && *last_line > top
+                && !st.raw
+                && !st.active.get(*element).copied().unwrap_or(false)
+            {
+                collapsed.push((*first_line, *last_line - 1));
+            }
+        }
+        collapsed.sort_unstable();
+        let mut budget = height / MIN_LINE_PX + 1;
+        let mut l = top;
+        let mut runs = collapsed.iter().peekable();
+        while l < lines - 1 && budget > 0 {
+            while runs.next_if(|(_, b)| *b < l).is_some() {}
+            if !runs.peek().is_some_and(|(a, b)| *a <= l && l <= *b) {
+                budget -= 1;
+            }
+            l += 1;
+        }
+        (top, l)
+    }
+
+    /// Restyle now the queued lines within `top..=bottom` (± the slack):
+    /// they've scrolled into view before the idle chunks reached them.
+    pub(super) fn restyle_shown_queue(&self, top: i32, bottom: i32) {
+        let (top, bottom) = (top - VISIBLE_SLACK, bottom + VISIBLE_SLACK);
+        let shown: Vec<LineSpan> = {
+            let mut st = self.state.borrow_mut();
+            if st.scheduled || st.queue.is_empty() {
+                return;
+            }
+            let shown = st
+                .queue
+                .iter()
+                .map(|s| LineSpan {
+                    first: s.first.max(top),
+                    last: s.last.min(bottom),
+                })
+                .filter(|s| s.first <= s.last)
+                .collect();
+            let rest = outside(&st.queue, top, bottom);
+            st.queue = order_queue(rest, top, bottom);
+            shown
+        };
+        for s in shown {
+            self.restyle_lines(s.first, s.last);
+        }
     }
 
     /// Restyle lines `first..=last` now, or, while a re-parse is pending
@@ -453,6 +567,16 @@ mod tests {
         assert_eq!(line_hashes("x\n").len(), 2);
         let h = line_hashes("a\r\na\na");
         assert!(h[0] == h[1] && h[1] == h[2]);
+    }
+
+    #[test]
+    fn queue_is_nearest_the_screen_first() {
+        let s = |a, b| LineSpan { first: a, last: b };
+        let q = order_queue(vec![s(0, 99), s(300, 310), s(200, 250)], 100, 150);
+        assert_eq!(
+            q,
+            [s(200, 250), s(300, 310), s(80, 99), s(40, 79), s(0, 39)]
+        );
     }
 
     #[test]

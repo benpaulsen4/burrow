@@ -187,6 +187,21 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         if styled { "PASS" } else { "FAIL" }
     );
     ok &= styled;
+    // Overlays wait until GTK has measured the new lines (§6.1 G9): how
+    // long after a load the first one shows. Reported, not judged.
+    ed.load(original);
+    let t = Instant::now();
+    let ctx = glib::MainContext::default();
+    while !ed.overlay_spots().iter().any(|s| s.0.is_some())
+        && t.elapsed() < std::time::Duration::from_secs(10)
+    {
+        ctx.iteration(true);
+    }
+    println!(
+        "info first overlay placed after a load: {:.2} ms",
+        t.elapsed().as_micros() as f64 / 1000.0
+    );
+    settle(ed);
     if large {
         // Ben (Task 18): typing in a 1 MB note may stay around 50 ms in v1
         // (the whole note is re-parsed per keystroke). Measured, not judged.
