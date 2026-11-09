@@ -53,6 +53,17 @@ pub fn column_margin(width: i32, line_width: LineWidth) -> i32 {
     }
 }
 
+/// `col` (a byte offset) clamped to `0..=line.len()` and snapped down to a
+/// UTF-8 character boundary, so GTK never sees an index inside a character
+/// (§6.1 G3).
+fn clamp_col(line: &str, col: i32) -> i32 {
+    let mut c = (col.max(0) as usize).min(line.len());
+    while !line.is_char_boundary(c) {
+        c -= 1;
+    }
+    c as i32
+}
+
 type MarginCallback = Box<dyn Fn(i32)>;
 
 mod imp {
@@ -168,10 +179,8 @@ impl LiveView {
         if !end.ends_line() {
             end.forward_to_line_end();
         }
-        if p.col >= end.line_index() {
-            return end;
-        }
-        it.set_line_index(p.col);
+        let line = buf.text(&it, &end, true);
+        it.set_line_index(clamp_col(line.as_str(), p.col));
         it
     }
 
@@ -218,8 +227,9 @@ impl LiveView {
                 Deco::Block { kind, first, last } => {
                     let (y1, _) = self.line_top(*first);
                     let (y2, h2) = self.line_top(*last);
-                    let x = (margin - BLOCK_INSET) as f32;
-                    let w = (width - 2 * (margin - BLOCK_INSET)) as f32;
+                    // Flush with the text column (ED-08, board R1).
+                    let x = margin as f32;
+                    let w = (width - 2 * margin) as f32;
                     let color = match kind {
                         BlockKind::Quote => pal.quote_bg,
                         BlockKind::Callout(k) => pal.callout(*k).bg,
@@ -234,6 +244,10 @@ impl LiveView {
                     }
                     let a = self.pos_rect(&self.iter_at(range.start));
                     let b = self.pos_rect(&self.iter_at(range.end));
+                    // A pill split by soft wrap would get a negative width.
+                    if a.y() != b.y() {
+                        continue;
+                    }
                     let (padx, pady) = (4.0, 1.0);
                     let h = a.height() as f32 - 2.0 * pady;
                     let rect = graphene::Rect::new(
@@ -280,7 +294,7 @@ impl LiveView {
                     font.set_size(9 * pango::SCALE);
                     layout.set_font_description(Some(&font));
                     let (lw, _) = layout.pixel_size();
-                    let x = width - margin + BLOCK_INSET - 12 - lw;
+                    let x = width - margin - 12 - lw;
                     snapshot.save();
                     snapshot.translate(&graphene::Point::new(x as f32, (y - 4) as f32));
                     snapshot.append_layout(&layout, &pal.dim);
@@ -300,6 +314,16 @@ fn rounded(snapshot: &gtk::Snapshot, rect: graphene::Rect, radius: f32, color: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamp_col_snaps_to_char_boundaries() {
+        assert_eq!(clamp_col("aé b", 2), 1); // inside the two-byte é
+        assert_eq!(clamp_col("aé b", 3), 3);
+        assert_eq!(clamp_col("abc", 10), 3);
+        assert_eq!(clamp_col("abc", -4), 0);
+        assert_eq!(clamp_col("", 5), 0);
+        assert_eq!(clamp_col("", 0), 0);
+    }
 
     #[test]
     fn column_is_centred_up_to_the_line_width() {
