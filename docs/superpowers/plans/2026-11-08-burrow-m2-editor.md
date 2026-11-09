@@ -2711,7 +2711,7 @@ Some **bold**, *italic*, ~~struck~~, ==highlighted== and `inline code`.
 2. Update
 
 - [x] Set up Tailscale
-- [x] Move Jellyfin to Podman
+- [ ] Move Jellyfin to Podman
 
 > The best time to make a backup was yesterday.
 
