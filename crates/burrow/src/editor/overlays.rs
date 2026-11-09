@@ -1,5 +1,4 @@
-//! Widgets floated over the text: task checkboxes and images (and, from
-//! Task 16, tables).
+//! Widgets floated over the text: task checkboxes, images and table grids.
 //!
 //! - GTK can't remove a text view's overlay children (§6.1 G4), so each
 //!   kind of widget comes from a pool and is reused; spare ones are hidden.
@@ -53,6 +52,21 @@ pub(super) struct ImageSlot {
     placed: bool,
 }
 
+pub(super) struct TableSlot {
+    grid: gtk::Grid,
+    /// The rows the grid shows now, to skip rebuilding unchanged grids.
+    rows: Vec<Vec<String>>,
+    /// Reserves the grid's height below the table's last line (§6.1 G7).
+    space: gtk::TextTag,
+    /// `space` is applied to a line.
+    reserved: bool,
+    height: i32,
+    width: i32,
+    at: Option<(i32, i32)>,
+    /// Positioned for its current binding (see `TaskSlot::placed`).
+    placed: bool,
+}
+
 /// A decoded image, or why there isn't one.
 #[derive(Clone)]
 pub(super) enum Texture {
@@ -66,6 +80,7 @@ pub(super) enum Texture {
 pub(super) struct Pools {
     tasks: Vec<TaskSlot>,
     images: Vec<ImageSlot>,
+    tables: Vec<TableSlot>,
     /// One entry per `model.widgets` entry.
     bound: Vec<Option<Slot>>,
 }
@@ -74,6 +89,7 @@ pub(super) struct Pools {
 pub(super) enum Slot {
     Task(usize),
     Image(usize),
+    Table(usize),
 }
 
 impl Pools {
@@ -81,6 +97,7 @@ impl Pools {
         match slot {
             Slot::Task(k) => self.tasks[k].button.clone().upcast(),
             Slot::Image(k) => self.images[k].frame.clone().upcast(),
+            Slot::Table(k) => self.tables[k].grid.clone().upcast(),
         }
     }
 
@@ -88,6 +105,7 @@ impl Pools {
         match slot {
             Slot::Task(k) => self.tasks[k].placed,
             Slot::Image(k) => self.images[k].placed,
+            Slot::Table(k) => self.tables[k].placed,
         }
     }
 }
@@ -98,7 +116,7 @@ impl Inner {
         let widgets = self.state.borrow().model.widgets.clone();
         let mut pools = std::mem::take(&mut *self.overlays.borrow_mut());
         pools.bound.clear();
-        let (mut tasks, mut imgs) = (0, 0);
+        let (mut tasks, mut imgs, mut grids) = (0, 0, 0);
         for w in &widgets {
             let slot = match w {
                 Widget::Task { checked, .. } => {
@@ -131,7 +149,21 @@ impl Inner {
                     imgs += 1;
                     Some(Slot::Image(imgs - 1))
                 }
-                Widget::Table { .. } => None,
+                Widget::Table { rows, .. } => {
+                    if grids == pools.tables.len() {
+                        pools.tables.push(self.new_table_slot());
+                    }
+                    let slot = &mut pools.tables[grids];
+                    slot.placed = false;
+                    slot.grid.set_visible(false);
+                    if &slot.rows != rows {
+                        fill_grid(&slot.grid, rows);
+                        slot.rows = rows.clone();
+                        slot.height = 0;
+                    }
+                    grids += 1;
+                    Some(Slot::Table(grids - 1))
+                }
             };
             pools.bound.push(slot);
         }
@@ -142,7 +174,12 @@ impl Inner {
         for spare in &mut pools.images[imgs..] {
             spare.placed = false;
             spare.frame.set_visible(false);
-            self.unreserve(spare);
+            self.unreserve(&spare.space, &mut spare.reserved);
+        }
+        for spare in &mut pools.tables[grids..] {
+            spare.placed = false;
+            spare.grid.set_visible(false);
+            self.unreserve(&spare.space, &mut spare.reserved);
         }
         *self.overlays.borrow_mut() = pools;
         for wi in 0..widgets.len() {
@@ -150,6 +187,27 @@ impl Inner {
         }
         // Place the ones in range now, so they don't wait (hidden) for idle.
         self.position_overlays();
+    }
+
+    fn new_table_slot(&self) -> TableSlot {
+        let grid = gtk::Grid::new();
+        grid.add_css_class("md-table");
+        grid.set_overflow(gtk::Overflow::Hidden);
+        grid.set_column_homogeneous(false);
+        grid.set_visible(false);
+        self.view.add_overlay(&grid, 0, 0);
+        let space = gtk::TextTag::new(None);
+        self.buffer.tag_table().add(&space);
+        TableSlot {
+            grid,
+            rows: Vec::new(),
+            space,
+            reserved: false,
+            height: 0,
+            width: 0,
+            at: None,
+            placed: false,
+        }
     }
 
     fn new_image_slot(&self) -> ImageSlot {
@@ -309,35 +367,44 @@ impl Inner {
             slot.frame.set_size_request(w, h);
             slot.space.set_pixels_below_lines(h + IMAGE_GAP);
         }
+        self.reserve(&slot.space, &mut slot.reserved, Some(line));
+    }
+
+    /// Apply a slot's space tag to `line` (or nowhere, for None), moving it
+    /// from wherever it was. A no-op when it's already exactly there (text
+    /// typed into the line extends the tag, so check both ends).
+    fn reserve(&self, space: &gtk::TextTag, reserved: &mut bool, line: Option<i32>) {
+        let Some(line) = line else {
+            self.unreserve(space, reserved);
+            return;
+        };
         let (a, b) = (
             self.iter(Pos::new(line, 0)),
             self.iter(Pos::new(line + 1, 0)),
         );
-        // Already exactly on this line (text typed into the line extends the
-        // tag, so check both ends rather than trusting a flag).
-        if slot.reserved && a.starts_tag(Some(&slot.space)) && b.ends_tag(Some(&slot.space)) {
+        if *reserved && a.starts_tag(Some(space)) && b.ends_tag(Some(space)) {
             return;
         }
-        self.unreserve(slot);
-        self.buffer.apply_tag(&slot.space, &a, &b);
-        slot.reserved = true;
+        self.unreserve(space, reserved);
+        self.buffer.apply_tag(space, &a, &b);
+        *reserved = true;
     }
 
-    /// Take the slot's space tag off the text. It's applied to one run, so
-    /// find that by its toggles.
-    fn unreserve(&self, slot: &mut ImageSlot) {
-        if !std::mem::take(&mut slot.reserved) {
+    /// Take a space tag off the text. It's applied to one run, so find that
+    /// by its toggles.
+    fn unreserve(&self, space: &gtk::TextTag, reserved: &mut bool) {
+        if !std::mem::take(reserved) {
             return;
         }
         let mut a = self.buffer.start_iter();
-        if !a.starts_tag(Some(&slot.space)) && !a.forward_to_tag_toggle(Some(&slot.space)) {
+        if !a.starts_tag(Some(space)) && !a.forward_to_tag_toggle(Some(space)) {
             return;
         }
         let mut b = a;
-        if !b.forward_to_tag_toggle(Some(&slot.space)) {
+        if !b.forward_to_tag_toggle(Some(space)) {
             b = self.buffer.end_iter();
         }
-        self.buffer.remove_tag(&slot.space, &a, &b);
+        self.buffer.remove_tag(space, &a, &b);
     }
 
     /// Show or hide widget `wi`'s overlay to match its element's state.
@@ -360,6 +427,26 @@ impl Inner {
             // Images always show once placed; revealing only shows their
             // source line above them (ED-11), which the `collapse` room tag
             // handles.
+            Some(Slot::Table(k)) => {
+                // ED-12: the grid hides while the raw table shows; ED-06:
+                // in raw mode only the raw text shows.
+                let active = st.active.get(el).copied().unwrap_or(false);
+                let shown = !(st.raw || active);
+                let Widget::Table { last_line, .. } = w else {
+                    return;
+                };
+                let (space, mut reserved) =
+                    (pools.tables[k].space.clone(), pools.tables[k].reserved);
+                drop(pools);
+                self.reserve(&space, &mut reserved, shown.then_some(*last_line));
+                let mut pools = self.overlays.borrow_mut();
+                let slot = &mut pools.tables[k];
+                slot.reserved = reserved;
+                if !shown {
+                    slot.placed = false;
+                    slot.grid.set_visible(false);
+                }
+            }
             Some(Slot::Image(_)) | None => {}
         }
     }
@@ -420,6 +507,42 @@ impl Inner {
                 }
                 slot.placed = true;
             }
+            if let (
+                Widget::Table {
+                    element, last_line, ..
+                },
+                Slot::Table(k),
+            ) = (w, slot)
+            {
+                let shown = !(st.raw || st.active.get(*element).copied().unwrap_or(false));
+                let slot = &mut pools.tables[k];
+                if *last_line < top || *last_line > bottom || !shown {
+                    slot.placed = false;
+                    slot.grid.set_visible(false);
+                    continue;
+                }
+                if slot.width != column {
+                    slot.width = column;
+                    slot.grid.set_size_request(column, -1);
+                    slot.height = 0;
+                }
+                if slot.height == 0 {
+                    let (_, nat, _, _) = slot.grid.measure(gtk::Orientation::Vertical, column);
+                    slot.height = nat;
+                    slot.space.set_pixels_below_lines(nat + IMAGE_GAP);
+                }
+                let (y, h) = self
+                    .view
+                    .line_yrange(&self.view.iter_at(Pos::new(*last_line, 0)));
+                let x = margin;
+                let y = y + h - (slot.height + IMAGE_GAP) + IMAGE_GAP / 2;
+                if slot.at != Some((x, y)) {
+                    self.view.move_overlay(&slot.grid, x, y);
+                    slot.at = Some((x, y));
+                }
+                slot.grid.set_visible(true);
+                slot.placed = true;
+            }
             if let (Widget::Image { line, size, .. }, Slot::Image(k)) = (w, slot) {
                 let slot = &mut pools.images[k];
                 if *line < top || *line > bottom {
@@ -469,12 +592,14 @@ impl Inner {
     }
 
     /// What a click on widget `wi` does: a checkbox toggles; an image puts
-    /// the cursor on its line.
+    /// the cursor on its line; a table puts it on its first row, which shows
+    /// the raw table (ED-12).
     pub(super) fn activate_widget(&self, wi: usize) {
         let target = match self.state.borrow().model.widgets.get(wi) {
             Some(Widget::Task { .. }) => None,
             Some(Widget::Image { line, .. }) => Some(Pos::new(*line, i32::MAX)),
-            _ => return,
+            Some(Widget::Table { first_line, .. }) => Some(Pos::new(*first_line, 0)),
+            None => return,
         };
         match target {
             None => self.toggle_task(wi),
@@ -564,6 +689,7 @@ impl Inner {
         let pools = self.overlays.borrow();
         pools.tasks.iter().filter(|t| t.button.is_visible()).count()
             + pools.images.iter().filter(|t| t.frame.is_visible()).count()
+            + pools.tables.iter().filter(|t| t.grid.is_visible()).count()
     }
 
     /// For tests: each image frame's real allocated size, in model order.
@@ -638,5 +764,23 @@ impl Inner {
             (b.x() + b.width() / 2.0) as f64,
             (b.y() + b.height() / 2.0) as f64,
         ))
+    }
+}
+
+/// Rebuild a grid's labels: a header row, then the body rows (ED-12). Cell
+/// Markdown shows as raw text (rendered cells are v2).
+fn fill_grid(grid: &gtk::Grid, rows: &[Vec<String>]) {
+    while let Some(c) = grid.first_child() {
+        grid.remove(&c);
+    }
+    for (r, row) in rows.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            let l = gtk::Label::new(Some(cell));
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            l.set_wrap(true);
+            l.add_css_class(if r == 0 { "head" } else { "cell" });
+            grid.attach(&l, c as i32, r as i32, 1, 1);
+        }
     }
 }

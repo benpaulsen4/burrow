@@ -15,7 +15,7 @@ pub mod tags;
 pub mod view;
 
 use burrow_core::markdown::{
-    BlockKind, Caret, Cursor, Deco, ElementKind, Model, Pos, Range, active_elements, parse,
+    BlockKind, Caret, Cursor, Deco, ElementKind, Model, Pos, Range, Widget, active_elements, parse,
 };
 use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
@@ -53,6 +53,10 @@ struct State {
     undoing: bool,
     /// `update_active` is moving the cursor out of front matter.
     guarding: bool,
+    /// Where the cursor was at the last reveal update (ED-12 redirect).
+    last_cursor: Option<Pos>,
+    /// A keyboard move by lines is under way: +1 down, -1 up.
+    line_move: Option<i32>,
 }
 
 struct Inner {
@@ -216,6 +220,23 @@ impl LiveEditor {
             glib::Propagation::Proceed
         });
         inner.view.add_controller(pointer);
+        // ED-12: note keyboard moves by lines, so the cursor can be sent
+        // into a collapsed table instead of jumping over it (§6.1 G6). The
+        // handler runs before the default one, which moves the cursor.
+        let w = Rc::downgrade(&inner);
+        inner
+            .view
+            .connect_move_cursor(move |_, step, count, extend| {
+                if let Some(i) = w.upgrade()
+                    && !extend
+                    && matches!(
+                        step,
+                        gtk::MovementStep::DisplayLines | gtk::MovementStep::Paragraphs
+                    )
+                {
+                    i.state.borrow_mut().line_move = Some(count.signum());
+                }
+            });
         // ED-05: refuse deletions that cross into hidden front matter. The
         // handler runs before the default one (delete-range is RUN_LAST).
         for name in ["undo", "redo"] {
@@ -551,27 +572,31 @@ impl Inner {
         }
     }
 
-    /// Extra room some elements need on their first line: a task's
-    /// checkbox (whenever it shows: hidden marker, or raw mode, ED-06) and a
-    /// callout's icon (while its markers are hidden). Returns the tag, the
-    /// line, and whether the room is wanted now.
-    fn room(&self, st: &State, i: usize) -> Option<(&gtk::TextTag, Range, bool)> {
+    /// Tags some elements need besides hiding their markers, each with the
+    /// range it covers and whether it's wanted now:
+    /// - a task's checkbox room (whenever the checkbox shows: hidden marker,
+    ///   or raw mode, ED-06), a callout's icon room (while hidden)
+    /// - a hidden image's or table's last newline, collapsed to carry the
+    ///   widget's reserved space (§6.1 G7)
+    /// - a revealed table, in monospace so its columns line up (ED-12).
+    fn rooms(&self, st: &State, i: usize) -> Vec<(&gtk::TextTag, Range, bool)> {
         let el = &st.model.elements[i];
         let active = st.active.get(i).copied().unwrap_or(false);
-        let (tag, wanted) = match el.kind {
-            ElementKind::Task => (&self.tags.task_line, st.raw || !active),
-            ElementKind::Callout => (&self.tags.callout_room, !Self::shown(st, i)),
-            ElementKind::Image => {
-                // §6.1 G7: a hidden image's line collapses to its newline,
-                // in a tiny font, which carries the image's reserved space.
-                let l = el.range.end.line;
-                let newline = Range::new(Pos::new(l, i32::MAX), Pos::new(l + 1, 0));
-                return Some((&self.tags.collapse, newline, !Self::shown(st, i)));
-            }
-            _ => return None,
-        };
-        let l = el.range.start.line;
-        Some((tag, Range::new(Pos::new(l, 0), Pos::new(l + 1, 0)), wanted))
+        let shown = Self::shown(st, i);
+        let first = el.range.start.line;
+        let line = Range::new(Pos::new(first, 0), Pos::new(first + 1, 0));
+        let last = el.range.end.line;
+        let newline = Range::new(Pos::new(last, i32::MAX), Pos::new(last + 1, 0));
+        match el.kind {
+            ElementKind::Task => vec![(&self.tags.task_line, line, st.raw || !active)],
+            ElementKind::Callout => vec![(&self.tags.callout_room, line, !shown)],
+            ElementKind::Image => vec![(&self.tags.collapse, newline, !shown)],
+            ElementKind::Table => vec![
+                (&self.tags.collapse, newline, !shown),
+                (&self.tags.table_raw, el.range, shown),
+            ],
+            _ => Vec::new(),
+        }
     }
 
     /// Restyle lines `first..=last` from scratch: clear every tag there,
@@ -611,15 +636,19 @@ impl Inner {
             }
             let hide = !Self::shown(&st, i);
             for m in el.markers.iter().filter_map(clip) {
-                self.apply(&self.tags.marker, m);
+                // A revealed table is body-coloured monospace (Ben, R1), not
+                // dim syntax, so it doesn't get the marker tag.
+                if hide || el.kind != ElementKind::Table {
+                    self.apply(&self.tags.marker, m);
+                }
                 if hide {
                     self.apply(self.hiding_tag(&st, i), m);
                 }
             }
-            if let Some((tag, r, true)) = self.room(&st, i)
-                && let Some(r) = clip(&r)
-            {
-                self.apply(tag, r);
+            for (tag, r, wanted) in self.rooms(&st, i) {
+                if wanted && let Some(r) = clip(&r) {
+                    self.apply(tag, r);
+                }
             }
         }
     }
@@ -690,6 +719,52 @@ impl Inner {
         true
     }
 
+    /// ED-12, §6.1 G6: a collapsed table has no visible line to stop on,
+    /// so moving down by a line jumps over it. Send the cursor to its first
+    /// row when moving down, or its last row when moving up, instead.
+    /// Returns true if it moved.
+    fn redirect_into_table(&self) -> bool {
+        let b = &self.buffer;
+        let insert = b.iter_at_mark(&b.get_insert());
+        let c = to_pos(&insert);
+        let (prev, dir, stale) = {
+            let mut st = self.state.borrow_mut();
+            let prev = st.last_cursor.replace(c);
+            let dir = st.line_move.take();
+            (prev, dir, st.scheduled || st.pointer_down)
+        };
+        let (Some(prev), Some(dir)) = (prev, dir) else {
+            return false;
+        };
+        if stale || insert != b.iter_at_mark(&b.selection_bound()) {
+            return false;
+        }
+        let target = {
+            let st = self.state.borrow();
+            st.model.widgets.iter().find_map(|w| match w {
+                Widget::Table {
+                    element,
+                    first_line: first,
+                    last_line: last,
+                    ..
+                } if !st.active.get(*element).copied().unwrap_or(true) => {
+                    if dir > 0 && prev.line < *first && c.line >= *first && c.line != *first {
+                        Some(Pos::new(*first, 0))
+                    } else if dir < 0 && prev.line > *last && c.line <= *last && c.line != *last {
+                        Some(Pos::new(*last, 0))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+        };
+        let Some(p) = target else { return false };
+        self.state.borrow_mut().last_cursor = Some(p);
+        b.place_cursor(&self.iter(p));
+        true
+    }
+
     /// Recompute the active set after a cursor or selection change, and
     /// show or hide only the markers that changed (PERF-04).
     fn update_active(&self) {
@@ -699,6 +774,9 @@ impl Inner {
         // Moving the cursor re-enters this only while `guarding`, so the
         // active set is recomputed below, once, after the move.
         self.keep_cursor_out_of_front_matter();
+        if self.redirect_into_table() {
+            return; // moving the cursor re-enters this
+        }
         let new = {
             let mut st = self.state.borrow_mut();
             if st.scheduled {
@@ -736,7 +814,18 @@ impl Inner {
                     self.apply(tag, *m);
                 }
             }
-            if let Some((room, r, wanted)) = self.room(&st, i) {
+            if el.kind == ElementKind::Table {
+                // The revealed table takes the body colour, not the dim
+                // marker one.
+                for m in &el.markers {
+                    if shown {
+                        self.unapply(&self.tags.marker, *m);
+                    } else {
+                        self.apply(&self.tags.marker, *m);
+                    }
+                }
+            }
+            for (room, r, wanted) in self.rooms(&st, i) {
                 if wanted {
                     self.apply(room, r);
                 } else {
@@ -749,6 +838,7 @@ impl Inner {
                     | ElementKind::Rule
                     | ElementKind::CodeBlock
                     | ElementKind::Callout
+                    | ElementKind::Table
             );
         }
         drop(st);

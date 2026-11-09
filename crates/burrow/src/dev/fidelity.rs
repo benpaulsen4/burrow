@@ -57,7 +57,41 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     placeholders(ed, &mut r);
     ed.load(original);
+    tables(ed, original, &mut r);
+    ed.load(original);
     r
+}
+
+/// ED-12 and FILE-03: arrowing down into a collapsed table lands on its
+/// first row, and walking through it without typing changes nothing.
+fn tables(ed: &LiveEditor, original: &str, r: &mut Report) {
+    let table = ed.with_model(|m| {
+        m.widgets.iter().find_map(|w| match w {
+            burrow_core::markdown::Widget::Table {
+                first_line,
+                last_line,
+                ..
+            } => Some((*first_line, *last_line)),
+            _ => None,
+        })
+    });
+    let Some((first, last)) = table else {
+        println!("SKIP tables: no table in this note");
+        return;
+    };
+    let start = Pos::new((first - 2).max(0), 0);
+    let path = super::nav::walk(ed, start, gtk::MovementStep::DisplayLines, 1, 8);
+    let entered = path.iter().find(|p| p.line >= first);
+    r.check(
+        "arrowing down into a table lands on its first row",
+        entered.is_some_and(|p| p.line == first),
+        || format!("path {path:?}, table {first}..={last}"),
+    );
+    r.check(
+        "moving through a table changes nothing",
+        ed.text() == original,
+        || "the text changed".into(),
+    );
 }
 
 /// Run the main loop for `ms` milliseconds, so idle work and image decoding
