@@ -65,6 +65,35 @@ restic snapshots --latest 3
 Backups go to the [[NAS]] every night.
 "#;
 
+/// Space around headings, blocks and widgets, including a fence directly
+/// after a heading or quote (§6.1 G11), and an image after a heading.
+pub const SPACING_NOTE: &str = "Intro paragraph.
+
+## Heading then fence
+```sh
+echo one
+```
+
+Text after the first block.
+
+> quote then fence
+```sh
+echo two
+```
+
+Text after the second block.
+
+## Heading then paragraph
+Plain line right after the heading.
+
+## Heading then image
+![alt](network.png)
+
+> ![alt](network.png)
+
+Closing paragraph.
+";
+
 /// The R1 reference note: front matter, then every R1 element once.
 pub fn r1_note() -> String {
     format!("{R1_FRONT_MATTER}{R1_BODY}")

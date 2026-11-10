@@ -83,8 +83,8 @@ struct Inner {
     overlays: RefCell<overlays::Pools>,
     /// Decoded images by path (ED-11).
     textures: RefCell<std::collections::HashMap<PathBuf, overlays::Texture>>,
-    /// Space-reserving tags, one per height (§6.1 G4, G7).
-    space_tags: RefCell<std::collections::HashMap<i32, gtk::TextTag>>,
+    /// Space-reserving tags, one per (above?, height) (§6.1 G4, G11).
+    space_tags: RefCell<std::collections::HashMap<(bool, i32), gtk::TextTag>>,
     /// Measured table grid heights, by (rows hash, column width).
     table_heights: RefCell<std::collections::HashMap<(u64, i32), i32>>,
     /// An idle overlay-positioning pass is queued.
@@ -557,7 +557,8 @@ impl LiveEditor {
                 .fold(0u64, |acc, (i, _)| acc | 1 << i);
             for t in &on {
                 if !tags.contains(t) {
-                    bits |= (t.pixels_above_lines() as u64 & 0xFF_FFFF) << 40;
+                    bits |= (t.pixels_above_lines() as u64 & 0xFFF) << 40;
+                    bits |= (t.pixels_below_lines() as u64 & 0xFFF) << 52;
                 }
             }
             out.push(bits);
@@ -814,38 +815,68 @@ impl Inner {
         }
     }
 
-    /// The height widget `w` reserves on its anchor line right now: an
-    /// image always, a table while its grid shows instead of its text.
-    fn room_of(&self, st: &State, w: &Widget) -> i32 {
-        let wanted = match w {
-            Widget::Image { .. } => true,
-            Widget::Table { element, .. } => !Self::shown(st, *element),
-            Widget::Task { .. } => false,
-        };
-        if wanted {
-            self.reserved_height(&st.model, w).unwrap_or(0)
-        } else {
-            0
+    /// Whether a marker of a hidden element covers any text of `line`.
+    fn line_has_hidden_text(&self, st: &State, line: i32) -> bool {
+        let (top, bottom) = (Pos::new(line, 0), Pos::new(line + 1, 0));
+        st.index.elements(&st.model, line, line).any(|i| {
+            let el = &st.model.elements[i];
+            !Self::shown(st, i)
+                && el.kind != ElementKind::ListItem
+                && el.markers.iter().any(|m| m.start < bottom && m.end > top)
+        })
+    }
+
+    /// Whether `line`, newline included, is hidden whole: such a line has
+    /// no height, and GTK drops its space above too (§6.1 G7, G11).
+    fn line_fully_hidden(&self, st: &State, line: i32) -> bool {
+        let (top, bottom) = (Pos::new(line, 0), Pos::new(line + 1, 0));
+        st.index.elements(&st.model, line, line).any(|i| {
+            let el = &st.model.elements[i];
+            !Self::shown(st, i)
+                && el.kind != ElementKind::ListItem
+                && el.markers.iter().any(|m| m.start <= top && m.end >= bottom)
+        })
+    }
+
+    /// The room widgets reserve on `line` right now, as (above, below).
+    /// A table's room (while its grid shows) is above its collapsed
+    /// newline. An image's is below its line while its source shows and the
+    /// line has no hidden text, so the picture follows the source (board
+    /// R1); otherwise it's above (§6.1 G11).
+    fn rooms_on(&self, st: &State, line: i32) -> (i32, i32) {
+        let (mut above, mut below) = (0, 0);
+        let mut has_hidden = None;
+        for wi in st.index.widgets_on(line, line) {
+            let w = &st.model.widgets[wi];
+            let Some(h) = self.reserved_height(&st.model, w) else {
+                continue;
+            };
+            match w {
+                Widget::Image { element, .. } => {
+                    let hidden =
+                        *has_hidden.get_or_insert_with(|| self.line_has_hidden_text(st, line));
+                    if Self::shown(st, *element) && !hidden {
+                        below = below.max(h);
+                    } else {
+                        above = above.max(h);
+                    }
+                }
+                Widget::Table { element, .. } if !Self::shown(st, *element) => {
+                    above = above.max(h);
+                }
+                _ => {}
+            }
         }
+        (above, below)
     }
 
-    /// The tallest room reserved on `line` (an image's or table's space).
-    fn room_on(&self, st: &State, line: i32) -> i32 {
-        st.index
-            .widgets_on(line, line)
-            .map(|wi| self.room_of(st, &st.model.widgets[wi]))
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// §6.1 G11: all the vertical space that sits above `line`, in pixels.
-    /// A line that can hold hidden text never gets `pixels-below-lines`, so
-    /// space that belongs below a line (a heading's, a block's, a widget's
-    /// room) is above the line after it, or above the widget's own line.
-    /// Space adds up the way a below margin and an above margin did, with
-    /// one exception that keeps parity: a block's padding below a widget
-    /// line was always overridden by the widget's room, so it's dropped.
-    pub(super) fn above_px(&self, st: &State, line: i32) -> i32 {
+    /// §6.1 G11: the space that belongs on `line`'s own account: its heading
+    /// or block padding, the heading or block padding carried from the line
+    /// before, and a widget's room above it. Spaces add up the way a below
+    /// margin and an above margin did, with one exception that keeps
+    /// parity: block padding below a widget's line was always overridden by
+    /// the widget's room, so it's dropped.
+    fn own_space(&self, st: &State, line: i32) -> i32 {
         use burrow_core::markdown::Style;
         let (mut block_first, mut heading) = (false, 0);
         let (mut block_after, mut heading_after) = (false, 0);
@@ -869,17 +900,56 @@ impl Inner {
         } else {
             heading_after
         };
-        let carried = if carried > 0 && line > 0 && self.room_on(st, line - 1) > 0 {
+        let carried = if carried > 0 && line > 0 && {
+            let (a, b) = self.rooms_on(st, line - 1);
+            a + b > 0
+        } {
             0
         } else {
             carried
         };
-        own + carried + self.room_on(st, line)
+        own + carried + self.rooms_on(st, line).0
     }
 
-    /// Put `line`'s space above it (§6.1 G11): replace any shared space
-    /// tag on it with the one for its current total.
-    fn refresh_above(&self, st: &State, line: i32) {
+    /// All the vertical space around `line`, as (above, below) pixels
+    /// (§6.1 G11). A line that can hold hidden text never gets a below
+    /// margin, so space that belongs below a line is above the line after
+    /// it. A fully hidden line (a fence, front matter) has no height and
+    /// GTK drops its space too, so its space moves to the next line.
+    pub(super) fn space_around(&self, st: &State, line: i32) -> (i32, i32) {
+        if self.line_fully_hidden(st, line) {
+            return (0, 0);
+        }
+        let mut above = self.own_space(st, line);
+        let mut k = line - 1;
+        while k >= 0 && self.line_fully_hidden(st, k) {
+            above += self.own_space(st, k);
+            k -= 1;
+        }
+        (above, self.rooms_on(st, line).1)
+    }
+
+    /// The space carried onto a block's first visible line from the line
+    /// before it: the box starts below it, not at the line's top. Its first
+    /// line may be a hidden fence, so look for the first line that shows.
+    fn block_skip(&self, st: &State, first: i32) -> i32 {
+        use burrow_core::markdown::Style;
+        let mut n = first;
+        while n + 1 < self.buffer.line_count() && self.line_fully_hidden(st, n) {
+            n += 1;
+        }
+        let padded = st
+            .index
+            .styles(&st.model, n, n)
+            .any(|si| st.model.styles[si].0 == Style::BlockFirst);
+        let pad = if padded { tags::BLOCK_SPACE } else { 0 };
+        // A widget's room on that line is inside the box.
+        (self.space_around(st, n).0 - pad - self.rooms_on(st, n).0).max(0)
+    }
+
+    /// Put `line`'s space on it (§6.1 G11): replace any shared space tag on
+    /// it with the ones for its current totals.
+    fn refresh_space_line(&self, st: &State, line: i32) {
         if line < 0 || line >= self.buffer.line_count() {
             return;
         }
@@ -887,9 +957,16 @@ impl Inner {
         for t in self.space_tags() {
             self.unapply(&t, r);
         }
-        let h = self.above_px(st, line);
-        if h > 0 {
-            self.apply(&self.space_tag(h), r);
+        self.apply_space(st, line, r);
+    }
+
+    fn apply_space(&self, st: &State, line: i32, r: Range) {
+        let (above, below) = self.space_around(st, line);
+        if above > 0 {
+            self.apply(&self.space_tag(true, above), r);
+        }
+        if below > 0 {
+            self.apply(&self.space_tag(false, below), r);
         }
     }
 
@@ -936,6 +1013,16 @@ impl Inner {
     /// Restyle lines `first..=last` from scratch: clear every tag there,
     /// then apply the model's styles and markers, clipped to those lines.
     fn restyle_lines(&self, first: i32, last: i32) {
+        // A fully hidden line's space moves to the next line that shows
+        // (§6.1 G11), so a span ending in one runs on to that line.
+        let last = {
+            let st = self.state.borrow();
+            let mut l = last;
+            while l + 1 < self.buffer.line_count() && self.line_fully_hidden(&st, l) {
+                l += 1;
+            }
+            l
+        };
         let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));
         let (s, e) = (self.iter(span.start), self.iter(span.end));
         for t in self.tags.all().iter().chain(&self.space_tags()) {
@@ -992,11 +1079,7 @@ impl Inner {
         // The tags above were cleared with every space tag, so only the
         // non-zero totals need applying.
         for l in first..=last.min(self.buffer.line_count() - 1) {
-            let h = self.above_px(&st, l);
-            if h > 0 {
-                let r = Range::new(Pos::new(l, 0), Pos::new(l + 1, 0));
-                self.apply(&self.space_tag(h), r);
-            }
+            self.apply_space(&st, l, Range::new(Pos::new(l, 0), Pos::new(l + 1, 0)));
         }
     }
 
@@ -1238,12 +1321,22 @@ impl Inner {
                     self.unapply(&room, r);
                 }
             }
-            // A table's room comes and goes with its text showing; the line
-            // after it may have dropped or taken a block's padding.
-            if let Some(w) = st.index.widget_of(i).map(|wi| &st.model.widgets[wi]) {
-                let line = overlays::anchor_line(w);
-                self.refresh_above(&st, line);
-                self.refresh_above(&st, line + 1);
+            // Showing or hiding syntax changes the space on the lines it
+            // touches: a table's room, an image's side, a fence line that
+            // collapses (its space moves to the next line), and whether a
+            // widget's line holds hidden text.
+            let (top, bottom) = (el.range.start.line, el.range.end.line);
+            let mut lines = vec![top, top + 1, bottom, bottom + 1];
+            lines.extend(
+                st.index
+                    .widgets_on(top, bottom)
+                    .flat_map(|wi| [overlays::anchor_line(&st.model.widgets[wi])].into_iter())
+                    .flat_map(|l| [l, l + 1]),
+            );
+            lines.sort_unstable();
+            lines.dedup();
+            for l in lines {
+                self.refresh_space_line(&st, l);
             }
             decos_changed |= matches!(
                 el.kind,
@@ -1328,8 +1421,19 @@ impl Inner {
                 Some((e.markers.first()?.end, *kind))
             })
             .collect();
+        // Space carried onto a block's first visible line is outside its box.
+        let skips = st
+            .model
+            .decos
+            .iter()
+            .filter_map(|d| match d {
+                Deco::Block { first, .. } => Some((*first, self.block_skip(&st, *first))),
+                _ => None,
+            })
+            .filter(|(_, px)| *px > 0)
+            .collect();
         drop(st);
-        self.view.set_decos(decos);
+        self.view.set_decos(decos, skips);
         self.view.set_callout_icons(icons);
     }
 }

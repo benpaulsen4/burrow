@@ -350,6 +350,12 @@ impl Inner {
                     });
                 }
             }
+            // A line's space depends on the line before it (carried heading
+            // or block padding, a widget's room, a collapsed fence), and
+            // signatures don't say so: always restyle the line after.
+            for s in &mut spans {
+                s.last += 1;
+            }
             st.queue.clear();
             st.scheduled = false;
             st.model = model;

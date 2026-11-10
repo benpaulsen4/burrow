@@ -72,6 +72,9 @@ mod imp {
     #[derive(Default)]
     pub struct LiveView {
         pub decos: RefCell<Vec<Deco>>,
+        /// Per block's first line: the pixels of space carried onto it from
+        /// the line before (§6.1 G11), which the box starts below.
+        pub block_skips: RefCell<std::collections::HashMap<i32, i32>>,
         pub icons: RefCell<Vec<(Pos, CalloutKind)>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
@@ -144,8 +147,9 @@ impl LiveView {
         view
     }
 
-    pub fn set_decos(&self, decos: Vec<Deco>) {
+    pub fn set_decos(&self, decos: Vec<Deco>, skips: std::collections::HashMap<i32, i32>) {
         *self.imp().decos.borrow_mut() = decos;
+        *self.imp().block_skips.borrow_mut() = skips;
         self.queue_draw();
     }
 
@@ -283,7 +287,8 @@ impl LiveView {
             }
             match d {
                 Deco::Block { kind, first, last } => {
-                    let (y1, _) = self.line_top(*first);
+                    let skip = self.imp().block_skips.borrow().get(first).copied();
+                    let y1 = self.line_top(*first).0 + skip.unwrap_or(0);
                     let (y2, h2) = self.line_top(*last);
                     // Flush with the text column (ED-08, board R1).
                     let x = margin as f32;
@@ -349,7 +354,8 @@ impl LiveView {
                     snapshot.append_color(&pal.border, &rect);
                 }
                 Deco::CodeLang { line, lang } => {
-                    let (y, _) = self.line_top(*line);
+                    let skip = self.imp().block_skips.borrow().get(&(line - 1)).copied();
+                    let y = self.line_top(*line).0 + skip.unwrap_or(0);
                     let layout = self.create_pango_layout(Some(lang));
                     let mut font = pango::FontDescription::new();
                     font.set_size(9 * pango::SCALE);

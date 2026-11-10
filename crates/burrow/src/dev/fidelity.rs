@@ -75,6 +75,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     heading_toggle_restyles_next_line(ed, &mut r);
     ed.load(original);
+    widget_after_block_restyles_next_line(ed, &mut r);
+    ed.load(original);
     edits_mid_chunk(ed, original, &mut r);
     ed.load(original);
     overlays_after_load(ed, original, &mut r);
@@ -123,6 +125,53 @@ fn heading_toggle_restyles_next_line(ed: &LiveEditor, r: &mut Report) {
             &format!("typing and deleting `## ` on line {line} restyles the next line"),
             typed.is_none() && deleted.is_none(),
             || format!("after typing: {typed:?}, after deleting: {deleted:?}"),
+        );
+    }
+}
+
+/// §6.1 G11, PERF-01: a widget's room on a block's last line drops the
+/// block's padding carried to the line after it, so adding or removing an
+/// image there must restyle that line too.
+fn widget_after_block_restyles_next_line(ed: &LiveEditor, r: &mut Report) {
+    let b = ed.buffer().clone();
+    // The last line of each quote or callout that has a line after it.
+    let ends: Vec<(i32, i32)> = ed.with_model(|m| {
+        m.elements
+            .iter()
+            .filter(|e| matches!(e.kind, ElementKind::Quote | ElementKind::Callout))
+            .filter(|e| e.range.end.line + 1 < b.line_count())
+            .map(|e| (e.range.end.line, e.range.end.col))
+            .collect()
+    });
+    r.check(
+        "the note has a quote or callout to put an image in",
+        !ends.is_empty(),
+        || "no quote or callout with a line after it".into(),
+    );
+    let picks = [ends.first(), ends.get(ends.len() / 2), ends.last()];
+    for (line, col) in picks.into_iter().flatten() {
+        let image = "![a](network.png)";
+        let mut it = ed.view().iter_at(Pos::new(*line, *col));
+        b.begin_user_action();
+        b.insert(&mut it, image);
+        b.end_user_action();
+        ed.reparse_now();
+        let added = differs_from_full(ed);
+        let mut s = ed.view().iter_at(Pos::new(*line, *col));
+        let mut e = ed
+            .view()
+            .iter_at(Pos::new(*line, *col + image.len() as i32));
+        b.begin_user_action();
+        b.delete(&mut s, &mut e);
+        b.end_user_action();
+        ed.reparse_now();
+        let removed = differs_from_full(ed);
+        r.check(
+            &format!(
+                "adding and removing an image ending a block on line {line} restyles the next line"
+            ),
+            added.is_none() && removed.is_none(),
+            || format!("after adding: {added:?}, after removing: {removed:?}"),
         );
     }
 }
@@ -763,6 +812,11 @@ fn pointer_sweep(ed: &LiveEditor, r: &mut Report) {
         (
             "cursor on a heading",
             first_of(ElementKind::Heading).map(|l| Pos::new(l, 3)),
+            false,
+        ),
+        (
+            "cursor on an image",
+            first_of(ElementKind::Image).map(|l| Pos::new(l, 4)),
             false,
         ),
         (

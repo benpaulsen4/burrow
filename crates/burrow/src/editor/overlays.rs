@@ -189,14 +189,19 @@ fn table_inset(m: &Model, element: usize) -> i32 {
 }
 
 impl Inner {
-    /// The shared space tag for a height of space above a line (§6.1 G11,
-    /// G4).
-    pub(super) fn space_tag(&self, height: i32) -> gtk::TextTag {
+    /// The shared space tag for a height of space above (or, when `above`
+    /// is false, below) a line (§6.1 G11, G4).
+    pub(super) fn space_tag(&self, above: bool, height: i32) -> gtk::TextTag {
         self.space_tags
             .borrow_mut()
-            .entry(height)
+            .entry((above, height))
             .or_insert_with(|| {
-                let t = gtk::TextTag::builder().pixels_above_lines(height).build();
+                let b = gtk::TextTag::builder();
+                let t = if above {
+                    b.pixels_above_lines(height).build()
+                } else {
+                    b.pixels_below_lines(height).build()
+                };
                 self.buffer.tag_table().add(&t);
                 t
             })
@@ -276,12 +281,15 @@ impl Inner {
                 return;
             };
             let line = anchor_line(w);
-            (line, self.above_px(&st, line))
+            (line, self.space_around(&st, line))
         };
         let it = self.iter(Pos::new(line, 0));
-        let has = |t: &gtk::TextTag| it.has_tag(t) && t.pixels_above_lines() == want;
-        let tags = self.space_tags();
-        if tags.iter().any(has) || (want == 0 && !tags.iter().any(|t| it.has_tag(t))) {
+        let (mut above, mut below) = (0, 0);
+        for t in self.space_tags().iter().filter(|t| it.has_tag(*t)) {
+            above = above.max(t.pixels_above_lines());
+            below = below.max(t.pixels_below_lines());
+        }
+        if (above, below) == want {
             return;
         }
         // Totals on the line after depend on this room too (`above_px`).
@@ -748,13 +756,14 @@ impl Inner {
                         .view
                         .line_yrange(&self.view.iter_at(Pos::new(*line, 0)));
                     let room = s.size.1 + WIDGET_GAP;
-                    // The room is the last of the line's space above it
-                    // (§6.1 G11). While the image is hidden, its line is
-                    // just a collapsed newline, so this is the line's
-                    // bottom. Revealed, the source text follows the room.
-                    let shown = st.raw || st.active.get(*element).copied().unwrap_or(false);
-                    let bottom = if shown {
-                        y + self.above_px(&st, *line)
+                    // The room is the line's bottom (below the source while
+                    // it shows, board R1, or above a collapsed newline
+                    // while hidden), unless the line holds other hidden
+                    // text, which forces the room above the source
+                    // (§6.1 G11).
+                    let (above, below) = self.space_around(&st, *line);
+                    let bottom = if Self::shown(&st, *element) && below == 0 {
+                        y + above
                     } else {
                         y + h
                     };
