@@ -9,7 +9,7 @@
 //! - The text column is centred, with a maximum width (ED-09).
 
 use super::palette::Palette;
-use burrow_core::markdown::{BlockKind, CalloutKind, Deco, PillKind, Pos};
+use burrow_core::markdown::{BlockKind, CalloutKind, Deco, PillKind, Pos, Range};
 use relm4::gtk::{self, gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 use sourceview5::subclass::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -217,6 +217,39 @@ impl LiveView {
         self.cursor_locations(Some(it)).0
     }
 
+    /// The display-line pieces of a single-line `range`: the start rect of
+    /// each piece, its right edge, and whether it holds the range's start or
+    /// end. A pill's ends can differ in y without a wrap, because the pill's
+    /// font is smaller than the text beside it, so a piece ends when the
+    /// range's end starts at or below the piece's bottom. The display-line
+    /// end comes from `forward_display_line_end`, which doesn't hit-test
+    /// (§6.1 G2).
+    fn pill_segments(&self, range: Range) -> Vec<(gdk::Rectangle, i32, bool, bool)> {
+        let end = self.iter_at(range.end);
+        let end_rect = self.pos_rect(&end);
+        let mut cur = self.iter_at(range.start);
+        let mut out = Vec::new();
+        // A guard against a layout that doesn't advance.
+        for n in 0..64 {
+            let a = self.pos_rect(&cur);
+            if end_rect.y() < a.y() + a.height() {
+                out.push((a, end_rect.x(), n == 0, true));
+                break;
+            }
+            let mut line_end = cur;
+            self.forward_display_line_end(&mut line_end);
+            if line_end <= cur {
+                break;
+            }
+            out.push((a, self.pos_rect(&line_end).x(), n == 0, false));
+            cur = line_end;
+            if !cur.forward_char() || cur >= end {
+                break;
+            }
+        }
+        out
+    }
+
     /// The first and last buffer lines that are at least partly visible.
     /// `line_at_y` takes no x position, so it's safe on lines with hidden
     /// text (§6.1 G2).
@@ -308,36 +341,21 @@ impl LiveView {
                     if range.start.line != range.end.line {
                         continue;
                     }
-                    let a = self.pos_rect(&self.iter_at(range.start));
-                    let b = self.pos_rect(&self.iter_at(range.end));
-                    // A pill split by soft wrap would get a negative width. The
-                    // ends can differ in y without a wrap (the pill's font is
-                    // smaller than the text beside it), so test for the end
-                    // starting at or below the start's bottom instead.
-                    if b.y() >= a.y() + a.height() {
-                        continue;
-                    }
-                    // Padding per kind, tuned against board R1. The pill's own
-                    // font is smaller than the line's, so its rect is padded
-                    // outwards vertically (ED-07).
-                    let (padx, pady) = match kind {
-                        PillKind::Tag => (2.0, -2.0),
-                        PillKind::Code => (4.0, -0.5),
-                        PillKind::Highlight => (3.0, -1.5),
-                    };
-                    let h = a.height() as f32 - 2.0 * pady;
-                    let rect = graphene::Rect::new(
-                        a.x() as f32 - padx,
-                        a.y() as f32 + pady,
-                        (b.x() - a.x()) as f32 + 2.0 * padx,
-                        h,
-                    );
+                    let (padx, pady) = (pill_pad_x(*kind), pill_pad_y(*kind));
                     let (color, radius) = match kind {
-                        PillKind::Tag => (pal.tag_bg, h / 2.0),
-                        PillKind::Code => (pal.pill_bg, 5.0),
-                        PillKind::Highlight => (pal.highlight_bg, 4.0),
+                        PillKind::Tag => (pal.tag_bg, None),
+                        PillKind::Code => (pal.pill_bg, Some(5.0)),
+                        PillKind::Highlight => (pal.highlight_bg, Some(4.0)),
                     };
-                    rounded(snapshot, rect, radius, &color);
+                    // One rect per display line, so a pill that soft wrap
+                    // splits keeps its background on both lines (ED-07).
+                    for (a, x2, first, last) in self.pill_segments(*range) {
+                        let h = a.height() as f32 - 2.0 * pady;
+                        let x1 = a.x() as f32 - if first { padx } else { 0.0 };
+                        let x2 = x2 as f32 + if last { padx } else { 0.0 };
+                        let rect = graphene::Rect::new(x1, a.y() as f32 + pady, x2 - x1, h);
+                        rounded(snapshot, rect, radius.unwrap_or(h / 2.0), &color);
+                    }
                 }
                 Deco::Bullet { at, depth } => {
                     // The `-` is drawn transparent, not hidden, so the bullet
@@ -394,6 +412,34 @@ impl LiveView {
             icon.snapshot_symbolic(snapshot, size as f64, size as f64, &[pal.callout(*kind).fg]);
             snapshot.restore();
         }
+    }
+}
+
+/// Gap between two pills, or between a pill and the text beside it, in px.
+/// R1 shows about 4 px between its tag pills.
+pub const PILL_GAP: f32 = 4.0;
+/// Width of a space in the body font, in px, which the pill gap builds on.
+pub const SPACE_WIDTH: f32 = 5.0;
+
+/// How far a pill's box extends left and right of its text, in px. Taken
+/// from board R1: about 8 px for tags, 5 for inline code, 3 for a highlight.
+/// The room comes from letter spacing on the neighbouring spaces (ED-07).
+pub fn pill_pad_x(kind: PillKind) -> f32 {
+    match kind {
+        PillKind::Tag => 8.0,
+        PillKind::Code => 5.0,
+        PillKind::Highlight => 3.0,
+    }
+}
+
+/// Vertical padding of a pill's box against its line rect, in px. A negative
+/// value makes the box taller than the line rect on each side: the pill's
+/// own font is smaller than the line's, and R1's pills are tall.
+pub fn pill_pad_y(kind: PillKind) -> f32 {
+    match kind {
+        PillKind::Tag => -2.0,
+        PillKind::Code => -0.5,
+        PillKind::Highlight => -1.5,
     }
 }
 

@@ -942,8 +942,8 @@ fn heading_after_lands_on_the_line_after_the_heading() {
 }
 
 #[test]
-fn highlight_on_one_line_gets_a_pill() {
-    let s = "a ==marked== b\n\n==two\nlines==\n";
+fn highlight_gets_one_pill_per_line() {
+    let s = "a ==marked== b\n\n==two\nlines== c\n\n> ==in\n> quote==\n";
     let m = parse(s);
     let pills: Vec<_> = m
         .decos
@@ -952,11 +952,23 @@ fn highlight_on_one_line_gets_a_pill() {
             Deco::Pill {
                 kind: PillKind::Highlight,
                 range,
-            } => Some(*range),
+            } => Some((
+                range.start.line,
+                range.start.col,
+                range.end.line,
+                range.end.col,
+            )),
             _ => None,
         })
         .collect();
-    assert_eq!(pills.len(), 1);
-    assert_eq!((pills[0].start.line, pills[0].start.col), (0, 2));
-    assert_eq!(pills[0].end.col, 12);
+    assert_eq!(
+        pills,
+        [
+            (0, 2, 0, 12),
+            (2, 0, 2, 5),
+            (3, 0, 3, 7),
+            (5, 2, 5, 6),
+            (6, 2, 6, 9)
+        ]
+    );
 }

@@ -11,8 +11,8 @@ pub mod tags;
 pub mod view;
 
 use burrow_core::markdown::{
-    BlockKind, Caret, Cursor, Deco, Edit, ElementKind, LineSpan, Model, Pos, Range, Widget,
-    active_elements,
+    BlockKind, Caret, Cursor, Deco, Edit, ElementKind, LineSpan, Model, PillKind, Pos, Range,
+    Style, Widget, active_elements,
 };
 use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
@@ -1046,8 +1046,18 @@ impl Inner {
             let b = r.end.min(span.end);
             (a < b).then(|| Range::new(a, b))
         };
+        let mut pills = Vec::new();
         for si in st.index.styles(&st.model, first, last + 1) {
             let (style, r) = &st.model.styles[si];
+            if r.start.line == r.end.line
+                && let Some(kind) = match style {
+                    Style::Tag => Some(PillKind::Tag),
+                    Style::InlineCode => Some(PillKind::Code),
+                    _ => None,
+                }
+            {
+                pills.push((kind, *r));
+            }
             if let Some(r) = clip(r)
                 && let Some(tag) = self.tags.for_style(*style)
             {
@@ -1074,6 +1084,32 @@ impl Inner {
                 if wanted && let Some(r) = clip(&r) {
                     self.apply(&tag, r);
                 }
+            }
+        }
+        // A pill's horizontal padding and the gap between pills are letter
+        // spacing on the space beside it (the buffer text stays as is,
+        // ED-01). A space between two pills serves both.
+        let mut room: std::collections::HashMap<(i32, i32), f32> = Default::default();
+        for (kind, r) in pills {
+            let want = view::pill_pad_x(kind) + view::PILL_GAP / 2.0;
+            let mut before = self.iter(r.start);
+            if before.backward_char() && before.char() == ' ' && before.line() == r.start.line {
+                *room
+                    .entry((before.line(), before.line_index()))
+                    .or_default() += want;
+            }
+            let after = self.iter(r.end);
+            if after.char() == ' ' {
+                *room.entry((after.line(), after.line_index())).or_default() += want;
+            }
+        }
+        for ((line, col), want) in room {
+            let it = self.iter(Pos::new(line, col));
+            let mut next = it;
+            next.forward_char();
+            // Where the space is already wide enough, nothing is added.
+            if let Some(tag) = self.tags.pill_room(want - view::SPACE_WIDTH) {
+                self.buffer.apply_tag(tag, &it, &next);
             }
         }
         // The tags above were cleared with every space tag, so only the

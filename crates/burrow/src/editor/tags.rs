@@ -24,6 +24,8 @@ const HEADING_ABOVE: [i32; 6] = [8, 10, 6, 4, 4, 4];
 const HEADING_BELOW: [i32; 6] = [8, 8, 6, 4, 4, 4];
 /// Padding above a boxed block's first line, and below its last (as space
 /// above the line after it, §6.1 G11).
+/// Extra widths in px a space beside a pill can take (see `pill_room`).
+const PILL_ROOM: [i32; 6] = [3, 5, 8, 10, 12, 15];
 pub const BLOCK_SPACE: i32 = 12;
 
 /// Vertical space a heading of `level` puts above its own line.
@@ -56,6 +58,11 @@ pub struct Tags {
     link: gtk::TextTag,
     wikilink: gtk::TextTag,
     tag: gtk::TextTag,
+    /// Extra letter spacing on the space beside a pill, which is where the
+    /// pill's horizontal padding and the gap between pills come from (ED-07).
+    /// One tag per size in `PILL_ROOM` (Pango trims letter spacing at a
+    /// run's outer edges, so it can't go on the pill's own characters).
+    pill_room: Vec<gtk::TextTag>,
     quote: gtk::TextTag,
     callouts: Vec<gtk::TextTag>,
     callout_titles: Vec<gtk::TextTag>,
@@ -113,6 +120,10 @@ impl Tags {
         let link = add(t().underline(pango::Underline::Single).build());
         let wikilink = add(t().weight(500).build());
         let tag = add(t().weight(500).scale(0.875).build());
+        let pill_room = PILL_ROOM
+            .iter()
+            .map(|px| add(t().letter_spacing(px * pango::SCALE).build()))
+            .collect();
         let quote = add(t().build());
         let callouts = (0..4).map(|_| add(t().build())).collect();
         let callout_titles = (0..4).map(|_| add(t().weight(700).build())).collect();
@@ -156,6 +167,7 @@ impl Tags {
             link,
             wikilink,
             tag,
+            pill_room,
             quote,
             callouts,
             callout_titles,
@@ -173,6 +185,22 @@ impl Tags {
             hidden,
             all,
         }
+    }
+
+    /// The tag that widens a space by about `px` more pixels, or none when
+    /// that is under 2 px.
+    pub fn pill_room(&self, px: f32) -> Option<&gtk::TextTag> {
+        if px < 2.0 {
+            return None;
+        }
+        let i = (0..PILL_ROOM.len())
+            .min_by(|&a, &b| {
+                (PILL_ROOM[a] as f32 - px)
+                    .abs()
+                    .total_cmp(&(PILL_ROOM[b] as f32 - px).abs())
+            })
+            .unwrap_or(0);
+        Some(&self.pill_room[i])
     }
 
     /// Is `t` one that hides text or gives it inline styling (for tests)?

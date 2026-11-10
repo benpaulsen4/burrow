@@ -287,11 +287,31 @@ fn visit<'a>(
                 }
             };
             m.styles.push((style, r));
-            if style == Style::Highlight && r.start.line == r.end.line {
-                m.decos.push(Deco::Pill {
-                    kind: PillKind::Highlight,
-                    range: r,
-                });
+            if style == Style::Highlight {
+                // One pill per line: the view draws a rounded rect for each
+                // display line of it (ED-07).
+                for line in r.start.line..=r.end.line {
+                    let text = src.line(line);
+                    let start = if line == r.start.line {
+                        r.start.col
+                    } else {
+                        // Skip indentation and quote markers.
+                        text.bytes()
+                            .take_while(|b| matches!(b, b' ' | b'\t' | b'>'))
+                            .count() as i32
+                    };
+                    let end = if line == r.end.line {
+                        r.end.col
+                    } else {
+                        src.len(line)
+                    };
+                    if start < end {
+                        m.decos.push(Deco::Pill {
+                            kind: PillKind::Highlight,
+                            range: Range::new(Pos::new(line, start), Pos::new(line, end)),
+                        });
+                    }
+                }
             }
             let _ = element(src, m, parent, ElementKind::Inline, r, delimited(r, n));
         }

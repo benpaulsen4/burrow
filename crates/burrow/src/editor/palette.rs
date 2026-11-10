@@ -176,6 +176,7 @@ mod tests {
         assert_eq!(p.quote_bg, rgb(0xf4f4f5));
         assert_eq!(p.callout(CalloutKind::Warning).bg, rgb(0xfdf3d8));
         assert_eq!(p.callout(CalloutKind::Warning).fg, rgb(0x7a4d00));
+        // Sampled from the highlighted word on board R1.
         assert_eq!(p.highlight_bg, rgb(0xfbef9d));
     }
 
@@ -185,6 +186,8 @@ mod tests {
         assert_eq!(p.code_bg, rgba(0xffffff, 0.06));
         assert_eq!(p.callout(CalloutKind::Danger).bg, rgba(0xe01b24, 0.18));
         assert_eq!(p.callout(CalloutKind::Tip).fg, rgb(0x8ff0a4));
+        // Sampled from the highlighted word on board R2.
+        assert_eq!(p.highlight_bg, rgb(0x625723));
     }
 
     #[test]
