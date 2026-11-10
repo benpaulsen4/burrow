@@ -42,11 +42,18 @@ impl LineWidth {
     }
 }
 
+/// The margin on each side at narrow sizes (ED-09).
+const NARROW_MARGIN: i32 = 18;
+
 /// The left and right margin for a view `width` wide: the text column is
 /// centred and at most `line_width` wide, with at least 18 px of margin at
 /// narrow sizes and 56 px on the desktop (ED-09).
 pub fn column_margin(width: i32, line_width: LineWidth) -> i32 {
-    let min = if width < NARROW_WIDTH { 18 } else { 56 };
+    let min = if width < NARROW_WIDTH {
+        NARROW_MARGIN
+    } else {
+        56
+    };
     match line_width.max() {
         Some(max) => ((width - max) / 2).max(min),
         None => min,
@@ -96,6 +103,23 @@ mod imp {
     impl ObjectImpl for LiveView {}
 
     impl WidgetImpl for LiveView {
+        /// GtkTextView reports `left_margin + right_margin` plus the widest
+        /// overlay child's minimum as its minimum width. `size_allocate`
+        /// below sets the margins to centre the column, and tables and images
+        /// are sized to the column with `set_size_request`, so the minimum
+        /// followed the last allocation up and the window could never shrink
+        /// again (ED-09). Wrapped text needs no width, and the overlays are
+        /// resized to the column on every allocation, so the minimum is just
+        /// the narrow-mode margins.
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let (min, nat, min_base, nat_base) = self.parent_measure(orientation, for_size);
+            if orientation != gtk::Orientation::Horizontal {
+                return (min, nat, min_base, nat_base);
+            }
+            let min = 2 * NARROW_MARGIN;
+            (min, nat.max(min), min_base, nat_base)
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             let m = column_margin(width, self.line_width.get());
             if m != self.margin.get() {

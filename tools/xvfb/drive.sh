@@ -3,6 +3,8 @@
 # Usage: tools/xvfb/drive.sh NAME "ACTION; ACTION; ..." FILE-AND-OPTIONS...
 # Actions: click X,Y | rclick X,Y | down X,Y | move X,Y | up | type TEXT
 #          | key KEYS...
+#          | size W,H (resize the window; no window manager, so xdotool does it)
+#          | geom (print the window's geometry)
 #          | wait SECONDS
 #          | shot NAME (an extra screenshot of the whole screen, popovers
 #            included, to shots/NAME.png, mid-run)
@@ -31,6 +33,8 @@ echo "$ACTIONS" | tr ";" "\n" | while read -r verb rest; do
     shot) timeout 10 import -window root "/src/shots/$rest.png" ;;  # root: popovers are windows of their own
     type) xdotool type --delay 40 "$rest" ;;
     key) xdotool key --delay 40 $rest ;;
+    size) xdotool windowsize "$W" "${rest%,*}" "${rest#*,}" ;;
+    geom) xdotool getwindowgeometry "$W" | tr "\n" " "; echo ;;
     wait) timeout "$rest" tail -f /dev/null || true ;;
     "") ;;
     *) echo "unknown action $verb" >&2; exit 1 ;;
