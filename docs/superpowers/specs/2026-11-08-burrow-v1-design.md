@@ -1227,6 +1227,11 @@ with rabbit ears, in `design/icon/`).
 - **Screen readers get the rendered text.** GTK 4.24 leaves invisible text
   out of a text view's accessible text, so hidden Markdown markers aren't
   read (probed over AT-SPI under Xvfb; Orca itself is on Ben's checklist).
+- **Copy and cut always take the raw Markdown, including hidden markers and
+  front matter** (Ruling 17, milestone 2 final review). GTK copies only
+  visible text, so the editor handles the view's `copy-clipboard` and
+  `cut-clipboard` itself; a cut is one undo step and goes through the
+  front-matter guard (ED-05).
 
 ## 21. Revision history
 

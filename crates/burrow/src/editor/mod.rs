@@ -161,6 +161,25 @@ impl LiveEditor {
             }
         });
         inner.view.add_controller(keys);
+        // Ruling 17: copy and cut take the raw Markdown. GTK's own handlers
+        // (which run last) copy only the visible text, which would drop
+        // hidden markers and front matter.
+        let w = Rc::downgrade(&inner);
+        inner.view.connect_copy_clipboard(move |v| {
+            if let Some(i) = w.upgrade()
+                && i.copy_raw()
+            {
+                v.stop_signal_emission_by_name("copy-clipboard");
+            }
+        });
+        let w = Rc::downgrade(&inner);
+        inner.view.connect_cut_clipboard(move |v| {
+            if let Some(i) = w.upgrade()
+                && i.cut_raw()
+            {
+                v.stop_signal_emission_by_name("cut-clipboard");
+            }
+        });
         // PERF-02: re-position overlays when the text re-wraps or scrolls.
         let w = Rc::downgrade(&inner);
         inner.view.connect_width_changed(move |_| {
@@ -962,6 +981,33 @@ impl Inner {
         };
         let (a, b) = (to_pos(s).min(to_pos(e)), to_pos(s).max(to_pos(e)));
         a >= fm.end || (a <= fm.start && b >= fm.end)
+    }
+
+    /// Ruling 17: put the selection's raw text on the clipboard. Returns
+    /// false, leaving it to GTK, when nothing is selected.
+    fn copy_raw(&self) -> bool {
+        let Some((s, e)) = self.buffer.selection_bounds() else {
+            return false;
+        };
+        self.view
+            .clipboard()
+            .set_text(&self.buffer.text(&s, &e, true));
+        true
+    }
+
+    /// Ruling 17: copy the raw selection, then delete it as one undo step.
+    /// The deletion goes through the front-matter guard (ED-05), which
+    /// allows a selection over all of the front matter.
+    fn cut_raw(&self) -> bool {
+        if !self.copy_raw() {
+            return false;
+        }
+        let b = &self.buffer;
+        b.begin_user_action();
+        b.delete_selection(true, self.view.is_editable());
+        b.end_user_action();
+        self.view.scroll_mark_onscreen(&b.get_insert());
+        true
     }
 
     /// ED-05, after a re-parse: an undo or redo (which the guard lets
