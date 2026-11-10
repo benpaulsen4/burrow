@@ -672,7 +672,9 @@ comment at each workaround that points at this section.
 | G8 | Replacing heavily tagged text is pathologically slow (`set_text` over a fully styled 1 MB buffer took 17 s) | Remove all tags before replacing the whole text |
 | G9 | Lines GTK hasn't measured yet (after a load, or a restyle that changes their height) count as 0 px tall, so `get_line_at_y` and `get_line_yrange` give wrong lines and positions until its validation idle has run | Don't trust the visible range right after a load: count the first screen from the viewport's height. Don't place overlays at positions read before the lines are measured: hide them and position after GTK's validation idle |
 | G10 | `scroll_to_iter` doesn't wait for line heights, so on a long note it lands short | Scroll with `scroll_to_mark`, which scrolls once the lines are measured |
-| G11 | A line with hidden text and a bottom margin aborts the process when a pixel in that margin is mapped to an iter. `gtk_text_layout_get_iter_at_position` passes the line's *raw* byte count to a function that counts only *visible* bytes, so the walk runs off the line (`Byte index 20 is off the end of the line`). Click press, drag-select, drag-and-drop, PageUp/PageDown, long-press and AT-SPI all go through it, so filtering pointer events can't fix it. The top margin is safe | Never set `pixels-below-lines` on a line that can hold hidden text; put the space above the next line instead. Burrow totals each line's space in `Inner::above_px` (heading, block padding, the line before's heading or block padding, an image's or table's room) and applies one shared `pixels-above-lines` tag. Exceptions: a revealed image whose line holds no hidden text keeps its room *below* the source (board R1); a fully hidden line (fence, front matter) has no height and GTK drops its space, so that space moves to the next line that shows; the model emits `Style::HeadingAfter` and `Style::BlockAfter` on the line after. The fidelity runner sweeps every pixel of the visible lines through `iter_at_location` |
+| G11 | A line with hidden text and a bottom margin aborts the process when a pixel in that margin is mapped to an iter. `gtk_text_layout_get_iter_at_position` passes the line's *raw* byte count to a function that counts only *visible* bytes, so the walk runs off the line (`Byte index 20 is off the end of the line`). Click press, drag-select, drag-and-drop, PageUp/PageDown, long-press and AT-SPI all go through it, so filtering pointer events can't fix it. The top margin is safe | Never set `pixels-below-lines` on a line that can hold hidden text; put the space above the next line instead. Burrow totals each line's space in `Inner::space_around` and `own_space` (heading, block padding, the line before's heading or block padding, an image's or table's room) and applies one shared `pixels-above-lines` tag. Exceptions: a revealed image whose line holds no hidden text keeps its room *below* the source (board R1); a fully hidden line (fence, front matter) has no height and GTK drops its space, so that space moves to the next line that shows; the model emits `Style::HeadingAfter` and `Style::BlockAfter` on the line after. The fidelity runner sweeps every pixel of the visible lines through `iter_at_location` |
+| G12 | `GtkTextView`'s minimum width is `left_margin + right_margin` plus its overlay children's size requests. Centring the column through margins, or sizing overlays to the column, makes the minimum follow the last allocation up, so the window can't shrink again | `LiveView` overrides `measure` to report a small horizontal minimum (the narrow-mode margins). Wrapped text needs no width, and overlays are resized to the column on every allocation (ED-09) |
+| G13 | An unfocused `GtkText` keeps its selection and draws it as a grey box | The note title clears its selection (keeping the cursor) when focus leaves it (ED-24) |
 
 ### 6.2 Performance (MUST)
 
@@ -1236,6 +1238,31 @@ with rabbit ears, in `design/icon/`).
 - **Task 20's AT-SPI result doesn't cover IME.** The probe reads the
   accessible text only; pre-edit and commit next to hidden markers are
   checked by hand, on Ben's milestone 2 checklist.
+
+**Decided at milestone 2's checklist (2026-11-10):**
+- **Line height is tightened to match R1:** body lines 1.3, with item, task
+  and callout-title gaps set from R1's measured pitch (ED-08).
+- **A checkbox click doesn't focus the editor,** and that's right.
+- **The 1 MB note's overlays appearing about 0.6 s after it opens is fine.**
+- **Shift+Tab from the body does nothing; Ctrl+Shift+Tab moves to the
+  header.** The Tab order title, then properties, then body stays (ED-24);
+  Shift+Tab becomes list outdent in milestone 7 (ED-17).
+- **Ben won't test Orca or IME himself.** They're covered by the AT-SPI
+  probe only, and otherwise left until milestone 8's accessibility pass.
+- **Enter continuing a list is milestone 7** (ED-17); Ben noticed its
+  absence.
+- **Vertical spacing that meets on one line sums** (for example a heading
+  after a heading). It doesn't take the larger value, because summing keeps
+  the old layout.
+- **A block that ends the note adds no trailing scroll space** (it used to
+  add 12 px).
+- **A revealed image keeps its picture below its source line** when that
+  line holds no hidden text, and puts it above otherwise. Board R1 needs
+  source above picture, and G11 only applies while text is hidden.
+- **Pill padding and the gap between pills come from letter-spacing** on the
+  neighbouring visible character, plus a first-line indent for pills at the
+  start of a line. The buffer is never changed.
+- **Nested list items keep the top-level item gap.**
 
 ## 21. Revision history
 

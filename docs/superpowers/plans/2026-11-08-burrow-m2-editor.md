@@ -10241,6 +10241,8 @@ cargo run --release -p burrow -- --dev-open target/fixtures/r1.md --header-spike
 2. **Clicks don't select** (ED-04): click into `**bold**`, a link and a tag.
    The text mustn't shift between press and release, and a click must never
    become a selection. Drag-select across a line with hidden syntax.
+   Ben's drag-select crashed the app (G11); fixed in Checklist fixes,
+   Task 1.
 3. **Light and dark:** switch the system style and the accent colour while
    the note is open. Links, tag pills, checkboxes, the cursor and the
    selection follow the accent; callouts and code follow the style
@@ -10254,12 +10256,16 @@ cargo run --release -p burrow -- --dev-open target/fixtures/r1.md --header-spike
    (about 29 px against 24 px). Should it be tuned (ED-08)?
 6. **Note header:** with `--header-spike`, scroll a long note quickly. The
    title and the "Due" row must move exactly with the text. Click the title,
-   type, and press Tab into the body. Open the "Due" popover.
+   type, and press Tab into the body. Open the "Due" popover. (Corrected
+   2026-11-10: Tab from the title goes to the properties first, by design,
+   and then to the body (ED-24). The probe now needs `--probe` too.)
 7. **Back from the body to the header:** press Ctrl+Shift+Tab, then
    Shift+Tab, from the body. Neither was probed automatically. Shift+Tab
    currently inserts a tab character, because the view accepts tabs.
    **Question:** should Shift+Tab move focus back to the header, or stay a
    text key (milestone 7 gives it list outdent, ED-17)?
+   **Answer (2026-11-10):** Shift+Tab does nothing (it doesn't insert a
+   tab); Ctrl+Shift+Tab goes back to the header. Both are fine.
 8. **Orca:** turn on Orca and arrow through `r1.md`. It should read the
    rendered text, without `**`, `[[` or `- [ ]`. It should read a revealed
    marker only while it's on screen. Check a checkbox and the table: the
@@ -10291,6 +10297,8 @@ cargo run --release -p burrow -- --dev-open target/fixtures/r1.md --header-spike
     off a few times on `r1.md`. Under Xvfb (cairo renderer) a faint, dim
     glyph was sometimes left in the header area afterwards. Is it visible on
     your desktop?
+    **Answer (2026-11-10):** the artefact was the stale title selection
+    (G13); fixed.
 
 Log anything Ben reports as a task in "As built", or fix it before the
 milestone is merged.
@@ -10526,6 +10534,38 @@ within noise (5k keystroke median 5.76 ms, 1 MB open 115.86 ms).
   click handler that reads it must re-parse first (`reparse_if_stale()`;
   docs/editor-notes.md, "Rule: re-parse before reading the model").
 
+### Checklist fixes
+
+Ben's checklist (2026-11-10) found six problems. Fixed on `m2-editor`, with
+his answers recorded in spec §20 ("Decided at milestone 2's checklist") and
+G11 to G13 added to §6.1.
+
+| Task | Fix | Commits |
+|---|---|---|
+| 1 | Drag-select crash: no bottom margin on lines with hidden text (G11). Spacing is totalled per line by `space_around` and `own_space`; the fidelity runner sweeps every pixel of the visible lines | `5f86b17`, `f7bc7d2` |
+| 2 | Tag, code and highlight pills missing or wrong; padding and gap from letter-spacing on the neighbouring character; per-line rounded highlights; line-start pills flush with the column | `b0ebfe6`, `92d402a`, `aea0c4f` |
+| 3 | Line height tightened to R1 (checklist item 5); heading and code block spacing; prose fixtures | `19b4b3d`, `0b70f17` |
+| 4 | The window couldn't shrink (G12, ED-09) | `c6bf169` |
+| 5 | Stale title selection drawn grey (G13, ED-24); the spike probe needs `--probe` | `45b100c` |
+
+Deviations and notes:
+- Spaces that meet on one line sum (heading after heading is 18 px, not the
+  larger 10); a revealed image keeps its picture below its source when the
+  line holds no hidden text.
+- The GtkGizmo "snapshot without a current allocation" warnings Ben saw
+  weren't reproduced under Xvfb (cairo, debug). If he sees them again, run
+  under gdb with `G_DEBUG=fatal-warnings` to catch the widget.
+
+Deferred to milestone 3:
+- The bench check (`style_mismatches`) doesn't check pill-room or indent
+  tags.
+- `SPACE_WIDTH` is hard-coded at 5.0, so a different font size skews pill
+  room.
+- A fence directly after a heading sits about 2 px below it.
+- Real images wider than the column at a narrow width are untested.
+- The reveal path doesn't follow a hidden run forward for adjacent fenced
+  blocks.
+
 ### Ben's checklist
 
 The commands are under Task 21, Step 4. Anything Ben reports is logged here
@@ -10538,6 +10578,8 @@ or fixed before merge.
 2. **Clicks don't select** (ED-04): click into `**bold**`, a link and a tag.
    The text mustn't shift between press and release, and a click must never
    become a selection. Drag-select across a line with hidden syntax.
+   Ben's drag-select crashed the app (G11); fixed in Checklist fixes,
+   Task 1.
 3. **Light and dark:** switch the system style and the accent colour while
    the note is open. Links, tag pills, checkboxes, the cursor and the
    selection follow the accent; callouts and code follow the style
@@ -10551,12 +10593,16 @@ or fixed before merge.
    (about 29 px against 24 px). Should it be tuned (ED-08)?
 6. **Note header:** with `--header-spike`, scroll a long note quickly. The
    title and the "Due" row must move exactly with the text. Click the title,
-   type, and press Tab into the body. Open the "Due" popover.
+   type, and press Tab into the body. Open the "Due" popover. (Corrected
+   2026-11-10: Tab from the title goes to the properties first, by design,
+   and then to the body (ED-24). The probe now needs `--probe` too.)
 7. **Back from the body to the header:** press Ctrl+Shift+Tab, then
    Shift+Tab, from the body. Neither was probed automatically. Shift+Tab
    currently inserts a tab character, because the view accepts tabs.
    **Question:** should Shift+Tab move focus back to the header, or stay a
    text key (milestone 7 gives it list outdent, ED-17)?
+   **Answer (2026-11-10):** Shift+Tab does nothing (it doesn't insert a
+   tab); Ctrl+Shift+Tab goes back to the header. Both are fine.
 8. **Orca:** turn on Orca and arrow through `r1.md`. It should read the
    rendered text, without `**`, `[[` or `- [ ]`. It should read a revealed
    marker only while it's on screen. Check a checkbox and the table: the
@@ -10588,3 +10634,5 @@ or fixed before merge.
     off a few times on `r1.md`. Under Xvfb (cairo renderer) a faint, dim
     glyph was sometimes left in the header area afterwards. Is it visible on
     your desktop?
+    **Answer (2026-11-10):** the artefact was the stale title selection
+    (G13); fixed.

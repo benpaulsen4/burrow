@@ -98,7 +98,7 @@ impl NoteHeader {
             .has_frame(false)
             .css_classes(["note-title"])
             .build();
-        // Focus leaving the title drops its selection (keeping the cursor),
+        // §6.1 G13: focus leaving the title drops its selection (keeping the cursor),
         // or the unfocused GtkText draws it as a grey box. Shift+Tab into
         // the title selects all of it, so this is easy to hit (ED-24).
         let focus = gtk::EventControllerFocus::new();

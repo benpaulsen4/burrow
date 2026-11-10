@@ -103,7 +103,7 @@ mod imp {
     impl ObjectImpl for LiveView {}
 
     impl WidgetImpl for LiveView {
-        /// GtkTextView reports `left_margin + right_margin` plus the widest
+        /// (§6.1 G12) GtkTextView reports `left_margin + right_margin` plus the widest
         /// overlay child's minimum as its minimum width. `size_allocate`
         /// below sets the margins to centre the column, and tables and images
         /// are sized to the column with `set_size_request`, so the minimum
