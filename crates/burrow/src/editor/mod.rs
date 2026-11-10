@@ -542,27 +542,29 @@ impl LiveEditor {
     /// One value per character: which editor tags cover it, and the height
     /// any space tag on it reserves. For checking that incremental
     /// restyling matches a full one.
-    pub fn style_snapshot(&self) -> Vec<u128> {
+    pub fn style_snapshot(&self) -> Vec<u64> {
         let tags = self.inner.tags.all();
-        // 64 bits for tags, then two 12-bit heights.
-        debug_assert!(tags.len() <= 64);
         let b = &self.inner.buffer;
         let mut out = Vec::with_capacity(b.char_count() as usize);
         let mut it = b.start_iter();
         while !it.is_end() {
+            // A hash of the tag indices and space heights, so the number of
+            // tags is unlimited (FNV-1a).
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            let mut mix = |v: u64| h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
             let on = it.tags();
-            let mut bits = tags
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| on.contains(t))
-                .fold(0u128, |acc, (i, _)| acc | 1u128 << i);
-            for t in &on {
-                if !tags.contains(t) {
-                    bits |= (t.pixels_above_lines() as u128 & 0xFFF) << 64;
-                    bits |= (t.pixels_below_lines() as u128 & 0xFFF) << 76;
+            for (i, t) in tags.iter().enumerate() {
+                if on.contains(t) {
+                    mix(i as u64);
                 }
             }
-            out.push(bits);
+            for t in &on {
+                if !tags.contains(t) {
+                    mix(1 << 32 | t.pixels_above_lines() as u64);
+                    mix(2 << 32 | t.pixels_below_lines() as u64);
+                }
+            }
+            out.push(h);
             it.forward_char();
         }
         out

@@ -19,9 +19,9 @@ pub const ICON_INDENT: i32 = 24;
 const HEADING_SCALE: [f64; 6] = [1.69, 1.31, 1.125, 1.0, 1.0, 0.9];
 const HEADING_WEIGHT: [i32; 6] = [800, 700, 700, 700, 700, 700];
 /// Space above headings, on top of the blank line before them.
-const HEADING_ABOVE: [i32; 6] = [8, 10, 6, 4, 4, 4];
+const HEADING_ABOVE: [i32; 6] = [4, 5, 3, 3, 3, 3];
 /// Space below headings. It's applied above the next line (§6.1 G11).
-const HEADING_BELOW: [i32; 6] = [8, 8, 6, 4, 4, 4];
+const HEADING_BELOW: [i32; 6] = [4, 2, 2, 2, 2, 2];
 /// Padding above a boxed block's first line, and below its last (as space
 /// above the line after it, §6.1 G11).
 /// Extra widths in px a space beside a pill can take (see `pill_room`).
@@ -126,7 +126,7 @@ impl Tags {
                 add(t()
                     .weight(HEADING_WEIGHT[i])
                     .scale(HEADING_SCALE[i])
-                    .line_height(1.3)
+                    .line_height(1.15)
                     .build())
             })
             .collect();
@@ -147,7 +147,7 @@ impl Tags {
         let quote = add(t().build());
         let callouts = (0..4).map(|_| add(t().build())).collect();
         let callout_titles = (0..4).map(|_| add(t().weight(700).build())).collect();
-        let codeblock = add(t().scale(0.84).line_height(1.6).build());
+        let codeblock = add(t().scale(0.84).line_height(1.52).build());
         // Vertical space around headings and blocks is never a property of
         // these tags: a line that can hold hidden text mustn't have a bottom
         // margin (§6.1 G11), so `Inner::above_px` totals it per line and

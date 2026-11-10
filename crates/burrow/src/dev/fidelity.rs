@@ -77,6 +77,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     widget_after_block_restyles_next_line(ed, &mut r);
     ed.load(original);
+    gap_edits_restyle_neighbours(ed, original, &mut r);
+    ed.load(original);
     edits_mid_chunk(ed, original, &mut r);
     ed.load(original);
     overlays_after_load(ed, original, &mut r);
@@ -172,6 +174,84 @@ fn widget_after_block_restyles_next_line(ed: &LiveEditor, r: &mut Report) {
             ),
             added.is_none() && removed.is_none(),
             || format!("after adding: {added:?}, after removing: {removed:?}"),
+        );
+    }
+}
+
+/// ED-08, §6.1 G11: list items, tasks and callout bodies get space above
+/// that depends on the line before, so edits that change a line's kind must
+/// restyle the line after it. Each edit's incremental restyle must match a
+/// full one.
+fn gap_edits_restyle_neighbours(ed: &LiveEditor, original: &str, r: &mut Report) {
+    let lines: Vec<&str> = original.split('\n').collect();
+    let is_task = |l: &str| {
+        let t = l.trim_start();
+        t.starts_with("- [ ] ") || t.starts_with("- [x] ")
+    };
+    let is_item = |l: &str| {
+        let t = l.trim_start();
+        !is_task(l) && (t.starts_with("- ") || t.starts_with("* "))
+    };
+    // Lines after the front matter, which this skips.
+    let body = ed.first_body_pos().line as usize;
+    let find = |f: &dyn Fn(usize) -> bool| (body..lines.len()).find(|&i| f(i));
+    // (name, line, start col, end line, end col, text to insert)
+    let mut edits: Vec<(&str, usize, i32, usize, i32, &str)> = Vec::new();
+    if let Some(i) = find(&|i| is_item(lines[i])) {
+        edits.push((
+            "inserting a list item under an item",
+            i + 1,
+            0,
+            i + 1,
+            0,
+            "- new\n",
+        ));
+    }
+    if let Some(i) = find(&|i| {
+        is_item(lines[i])
+            && (i == 0 || !is_item(lines[i - 1]))
+            && i + 1 < lines.len()
+            && is_item(lines[i + 1])
+    }) {
+        edits.push(("deleting the first item of a list", i, 0, i + 1, 0, ""));
+    }
+    if let Some(i) = find(&|i| is_task(lines[i]) && i > 0 && is_task(lines[i - 1])) {
+        edits.push(("turning a task into plain text", i, 0, i, 6, ""));
+        edits.push((
+            "turning the task before it into plain text",
+            i - 1,
+            0,
+            i - 1,
+            6,
+            "",
+        ));
+    }
+    if let Some(i) = find(&|i| lines[i].starts_with("> [!") && i + 1 < lines.len()) {
+        edits.push(("deleting a callout's title line", i, 0, i + 1, 0, ""));
+    }
+    r.check(
+        "the note has lists, tasks or callouts to edit for gap checks",
+        !edits.is_empty() || !original.contains("- "),
+        || "no list item, task or callout found".into(),
+    );
+    let b = ed.buffer().clone();
+    for (name, l0, c0, l1, c1, text) in edits {
+        ed.load(original);
+        b.begin_user_action();
+        let mut s = ed.view().iter_at(Pos::new(l0 as i32, c0));
+        let mut e = ed.view().iter_at(Pos::new(l1 as i32, c1));
+        b.delete(&mut s, &mut e);
+        if !text.is_empty() {
+            let mut at = ed.view().iter_at(Pos::new(l0 as i32, c0));
+            b.insert(&mut at, text);
+        }
+        b.end_user_action();
+        ed.reparse_now();
+        let d = differs_from_full(ed);
+        r.check(
+            &format!("{name} on line {l0} restyles like a full restyle"),
+            d.is_none(),
+            || format!("first differing character: {d:?}"),
         );
     }
 }
