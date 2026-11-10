@@ -634,6 +634,36 @@ fn undo_front_matter_edit(ed: &LiveEditor, original: &str, r: &mut Report) {
         undone && redone && edited != original,
         || format!("undone {undone}, redone {redone}"),
     );
+    // The undo put the cursor in the (hidden) front matter: once the main
+    // loop has run the re-parse, it must be back in the body, so typing
+    // can't edit hidden text.
+    settle();
+    let body = ed.first_body_pos();
+    let cursor = ed.cursor_pos();
+    b.begin_user_action();
+    b.insert_at_cursor("Q");
+    b.end_user_action();
+    ed.reparse_now();
+    let head = |t: &str| -> String { t.split_inclusive('\n').take(body.line as usize).collect() };
+    let kept = head(&ed.text()) == head(original);
+    r.check(
+        "after that undo the cursor leaves the front matter, and typing lands in the body",
+        cursor >= body && kept,
+        || format!("cursor {cursor:?}, body starts at {body:?}, front matter kept {kept}"),
+    );
+    // Switching Show Markdown Syntax off with the cursor in the front
+    // matter (it was being edited) moves the cursor to the body too.
+    ed.load(original);
+    ed.set_raw(true);
+    ed.place_cursor(Pos::new(fm.start.line + 1, 1));
+    let was_inside = ed.cursor_pos() < body;
+    ed.set_raw(false);
+    let cursor = ed.cursor_pos();
+    r.check(
+        "switching raw mode off moves the cursor out of the front matter",
+        was_inside && cursor >= body,
+        || format!("placed inside {was_inside}, cursor {cursor:?}, body starts at {body:?}"),
+    );
 }
 
 /// ED-04: with a button held, moving the cursor reveals nothing until the

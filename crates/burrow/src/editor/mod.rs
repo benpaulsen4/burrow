@@ -410,6 +410,7 @@ impl LiveEditor {
             st.full_restyle = true;
         }
         self.inner.reparse_now();
+        self.inner.leave_front_matter();
     }
 
     pub fn raw(&self) -> bool {
@@ -716,6 +717,7 @@ impl Inner {
                 && i.state.borrow().scheduled
             {
                 i.reparse_now();
+                i.leave_front_matter();
             }
             glib::ControlFlow::Break
         });
@@ -960,6 +962,16 @@ impl Inner {
         };
         let (a, b) = (to_pos(s).min(to_pos(e)), to_pos(s).max(to_pos(e)));
         a >= fm.end || (a <= fm.start && b >= fm.end)
+    }
+
+    /// ED-05, after a re-parse: an undo or redo (which the guard lets
+    /// through) or switching Show Markdown Syntax off can leave the cursor
+    /// in front matter that's now hidden. Move it out, and recompute what
+    /// it reveals.
+    fn leave_front_matter(&self) {
+        if self.keep_cursor_out_of_front_matter() {
+            self.update_active();
+        }
     }
 
     /// ED-05: a cursor inside hidden front matter moves to the first body
