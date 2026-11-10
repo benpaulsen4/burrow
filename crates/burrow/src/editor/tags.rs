@@ -122,7 +122,9 @@ impl Tags {
             .underline(pango::Underline::None)
             .build());
         // Pango treats a foreground alpha of 0 as "unset", so use the
-        // smallest alpha it accepts (1/65535).
+        // smallest alpha it accepts (1/65535). THEME-01 exemption: this
+        // colour is never seen (it's transparent in light and dark alike),
+        // so it's a literal rather than a palette colour.
         let ghost = add(t()
             .foreground_rgba(&gdk::RGBA::new(0.0, 0.0, 0.0, 1.0 / 65535.0))
             .build());

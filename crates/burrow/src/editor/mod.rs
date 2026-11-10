@@ -292,8 +292,8 @@ impl LiveEditor {
             }
             None
         });
-        // ED-05: refuse deletions that cross into hidden front matter. The
-        // handler runs before the default one (delete-range is RUN_LAST).
+        // ED-05: the front-matter guard lets undo and redo through (see
+        // `undoing`): note when the buffer is running one.
         for name in ["undo", "redo"] {
             for after in [false, true] {
                 let w = Rc::downgrade(&inner);
@@ -315,6 +315,8 @@ impl LiveEditor {
             }
         });
         inner.view.add_controller(focus);
+        // ED-05: refuse deletions that cross into hidden front matter. The
+        // handler runs before the default one (delete-range is RUN_LAST).
         let w = Rc::downgrade(&inner);
         inner.buffer.connect_delete_range(move |b, s, e| {
             if let Some(i) = w.upgrade()

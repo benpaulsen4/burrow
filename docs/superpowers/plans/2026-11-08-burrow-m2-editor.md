@@ -10250,25 +10250,47 @@ cargo run --release -p burrow -- --dev-open target/fixtures/r1.md --header-spike
    both columns. Known differences:
    - the paragraph gap is approximate
    - the text column is 760 px of text (Ben confirmed, 2026-11-08).
-5. **Note header:** with `--header-spike`, scroll a long note quickly. The
+5. **Line height against R1:** body lines currently look looser than R1
+   (about 29 px against 24 px). Should it be tuned (ED-08)?
+6. **Note header:** with `--header-spike`, scroll a long note quickly. The
    title and the "Due" row must move exactly with the text. Click the title,
    type, and press Tab into the body. Open the "Due" popover.
-6. **Orca:** turn on Orca and arrow through `r1.md`. It should read the
+7. **Back from the body to the header:** press Ctrl+Shift+Tab, then
+   Shift+Tab, from the body. Neither was probed automatically. Shift+Tab
+   currently inserts a tab character, because the view accepts tabs.
+   **Question:** should Shift+Tab move focus back to the header, or stay a
+   text key (milestone 7 gives it list outdent, ED-17)?
+8. **Orca:** turn on Orca and arrow through `r1.md`. It should read the
    rendered text, without `**`, `[[` or `- [ ]`. It should read a revealed
    marker only while it's on screen. Check a checkbox and the table: the
    grid is a display widget, so say whether Orca reads anything useful there
    (ED-23).
-7. **IME:** with ibus, type Japanese (or use the emoji picker, Ctrl+.)
-   directly after a hidden `**` and directly before a hidden `]]`. The
-   pre-edit text must appear in place, and committing must insert exactly
-   what was chosen, with markers intact.
-8. **Narrow window:** shrink the window to 360 px wide. The margins drop to
-   18 px, and the header, checkboxes, images and tables stay in the column
-   (ED-09).
-9. **Large note:** `big-1mb.md` opens quickly, scrolls smoothly, and its
-   overlays appear as they come into view. Typing in it takes about 50 ms
-   per keystroke (it re-parses 1 MB), and §6.2 only sets PERF-01 on the
-   5,000-line note; Ben accepted this for v1 (2026-11-08), per-block re-parsing is logged for v1.x.
+9. **Orca and the drawn bullet:** does Orca read a list item's hidden `-`
+   (also `1.`, `> ` and `|`)? The AT-SPI probe doesn't cover it.
+10. **IME:** with ibus, type Japanese (or use the emoji picker, Ctrl+.)
+    directly after a hidden `**` and directly before a hidden `]]`. The
+    pre-edit text must appear in place, and committing must insert exactly
+    what was chosen, with markers intact. (The AT-SPI result doesn't cover
+    IME, §20.)
+11. **Copy with front matter:** in `r1.md`, press Ctrl+A then Ctrl+C, and
+    paste into another app (a text editor). The paste must include the front
+    matter and every Markdown marker, byte for byte (Ruling 17).
+12. **Checkbox clicks and focus:** clicking a checkbox currently doesn't
+    focus the editor. Should it?
+13. **Narrow window:** shrink the window to 360 px wide. The margins drop to
+    18 px, and the header, checkboxes, images and tables stay in the column
+    (ED-09).
+14. **Large note:** `big-1mb.md` opens quickly and scrolls smoothly. Its
+    overlays (checkboxes, images, tables) appear about 0.6 s after it opens,
+    because GTK must measure the whole note first (ruling 15). **Question:**
+    is that delay acceptable? Typing in it takes about 64 ms per keystroke
+    (it re-parses 1 MB); §6.2 only sets PERF-01 on the 5,000-line note, Ben
+    accepted this for v1 (2026-11-08), and per-block re-parsing is logged
+    for v1.x.
+15. **Header-area artefact:** switch Show Markdown Syntax (Ctrl+M) on and
+    off a few times on `r1.md`. Under Xvfb (cairo renderer) a faint, dim
+    glyph was sometimes left in the header area afterwards. Is it visible on
+    your desktop?
 
 Log anything Ben reports as a task in "As built", or fix it before the
 milestone is merged.
@@ -10350,12 +10372,12 @@ review rounds. Each is a controller ruling in the milestone's ledger
 
 ### Counts
 
-- `cargo test --workspace`: 163 tests pass (the plan said 151; the fix rounds
-  added tests). `cargo clippy --workspace --all-targets -- -D warnings` and
-  `cargo fmt --check` are clean.
-- `--fidelity` runs 31 checks (the plan said 18; fix rounds added more). All
-  31 pass on `r1.md`, `home-server.md` and `long-5000.md`, under Xvfb in the
-  container.
+- `cargo test --workspace`: 166 tests pass (the plan said 151; the fix rounds
+  and the final-review fixes added tests). `cargo clippy --workspace
+  --all-targets -- -D warnings` and `cargo fmt --check` are clean.
+- `--fidelity` runs 41 checks (the plan said 18; fix rounds and the
+  final-review fixes added more). All 41 pass on `r1.md`, `home-server.md`
+  and `long-5000.md`, under Xvfb in the container.
 - `tools/xvfb/a11y-probe.sh target/fixtures/r1.md`: no hidden marker (`**`,
   `[[`, `]]`, `- [`, `> [!`, fences, front matter) appears in the
   accessible text (ED-23).
@@ -10440,25 +10462,129 @@ and the "no restyle left pending" and "0 mismatches" checks pass.
   matched, because the bench now drives the real scheduled path). The
   local-image check was added to `--fidelity` as written.
 
+### Final-review fixes (data safety)
+
+The whole-branch review reproduced four ways to lose or corrupt text. Each
+has a fidelity check that failed before its fix:
+- **Toggles on a stale model** (ED-19, ED-23). A key or click between an
+  edit and its `HIGH_IDLE` re-parse toggled an old position. Ctrl+Enter and
+  the checkbox click now re-parse first (`reparse_if_stale`), and a toggle
+  refuses a position that doesn't hold ` `, `x` or `X`. The rule for later
+  handlers is in docs/editor-notes.md.
+- **Front-matter guard off while a re-parse is pending** (ED-05). The guard
+  now keeps the model's range when every pending edit is below it, and
+  otherwise re-reads it from the buffer's leading lines with
+  `burrow_core::markdown::front_matter_in_lines`.
+- **Cursor left in hidden front matter** (ED-05) after an undo of a raw-mode
+  YAML edit, and (found on the way) after switching Show Markdown Syntax off
+  with the cursor in the YAML. Both now move it to the body.
+- **Copy and cut dropped hidden text.** Ruling 17 (§20): the clipboard gets
+  the raw Markdown. The editor handles the view's `copy-clipboard` and
+  `cut-clipboard` itself.
+
+The bench figures above were re-run after these fixes and are unchanged
+within noise (5k keystroke median 5.76 ms, 1 MB open 115.86 ms).
+
 ### Deferred (logged in the ledger; none blocks the milestone)
 
-- Shift+Tab from the body into the header isn't probed (checklist).
-- Clicking a checkbox doesn't focus the editor; no automated Ctrl+Enter or
-  real `GestureClick` test.
-- Body line height is about 29 px against R1's 24 px (ED-08).
-- Texture cache never evicts, and a failed image load is permanent (M4/M7);
-  space tags and table heights are never evicted.
-- Compact nested quote `> > a\n>> b` leaves the inner `>` visible.
-- `StyleManager` handlers aren't disconnected, the monospace font change
-  isn't followed (matters once milestone 3 makes the editor per note).
-- Per-block re-parsing for 1 MB notes (keystroke 64 ms there) is logged for
-  v1.x.
-- Editor notes: the section 14 "none" row misses several shortcuts, and the
-  binding dump can't see the hard-coded Tab, Enter and Esc.
-- Accessibility probe: add a cursor-on-bold probe; warn on image decode
-  fallback.
+| Item | Target |
+|---|---|
+| Image paths: absolute and `../` paths, and vault-rooted `/x` | M4 |
+| Drag and drop: the drop target while live, and a drag source that carries only visible text | M7 (drop audit) |
+| Space tags and table heights don't grow back on resize | M3 |
+| `shown_lines` with long front matter | M5 |
+| Icon cache ignores theme and size | M3 |
+| Edit-pass overlays use stale heights for one frame; `restyle_shown_queue` re-sort; the bench's 10 s wait on notes without overlays | v1.x |
+| Task 12/13 test weaknesses: vacuous `reveal_sweep`, a SKIP that should fail, `block_on` without a timeout (the clipboard checks now time out; Ruling 17 fix), nav check only prints, tautological open-cursor check, no real-pointer check, no save check | M3 |
+| Compact nested quote (`> > a` then `>> b`) leaves the inner `>` visible | M7 |
+| Thin tests for quoted fences and setext headings | M4 |
+| `iter_at` allocation, O(N²) image rebind, late table heights | v1.x |
+| Bullet glyph and code-label geometry | M7, after Ben's R1 check |
+| Task 1 tooling items | any time |
+| Note header over-measures at width 0 | M3 |
+| `StyleManager` handlers aren't disconnected; the monospace font change isn't followed | M3 |
+| A re-parse ignores `pointer_down` | M3 |
+| Bench: the structural edit's whole-note figure is summed sync chunks, not wall-clock; the 1 MB PERF-03 single sample stops at `load()` return; PERF-04 excludes overlay sync | v1.x (bench work) |
+| Texture cache never evicts; a failed image load is permanent | M4 / M7 |
+| Per-block re-parsing for 1 MB notes (keystroke about 64 ms there) | v1.x |
+| Editor notes: the §14 "none" row misses several shortcuts; the binding dump can't see the hard-coded Tab, Enter and Esc | any time (docs) |
+| Accessibility probe: add a cursor-on-bold probe; warn on image decode fallback | any time (tooling) |
+| The PRIMARY selection (middle-click paste) still carries GTK's visible text; Ruling 17 covers copy and cut only | M7 (with the drag source) |
+| Shift+Tab back to the header, checkbox-click focus, line height against R1 | Ben's checklist (items 5, 7, 12) |
+
+### For milestone 3
+
+- `base_dir` is fixed at `LiveEditor::new` (`editor/mod.rs`): use one editor
+  per note, or add a setter.
+- `load()` always resets the scroll and the cursor and clears undo. The
+  reload after an external change needs a keep-position reload.
+- The `StyleManager` and adjustment handlers each editor connects are never
+  disconnected: store their IDs and disconnect them on drop.
+- Space tags and table heights are never evicted.
+- Autosave must read `LiveEditor::text()`, which includes the hidden text.
+- The model is stale between an edit and its `HIGH_IDLE` re-parse. A key or
+  click handler that reads it must re-parse first (`reparse_if_stale()`;
+  docs/editor-notes.md, "Rule: re-parse before reading the model").
 
 ### Ben's checklist
 
-Handed over in the task report. Anything Ben reports is logged here or fixed
-before merge.
+The commands are under Task 21, Step 4. Anything Ben reports is logged here
+or fixed before merge.
+
+**Checklist** (spec TEST-05 and the roadmap's exit list):
+1. **Typing feel** on `long-5000.md`: type and delete at the top, middle and
+   end. Then type ```` ``` ```` on a line near the top and watch the rest
+   restyle. No flicker of unstyled text; no lag.
+2. **Clicks don't select** (ED-04): click into `**bold**`, a link and a tag.
+   The text mustn't shift between press and release, and a click must never
+   become a selection. Drag-select across a line with hidden syntax.
+3. **Light and dark:** switch the system style and the accent colour while
+   the note is open. Links, tag pills, checkboxes, the cursor and the
+   selection follow the accent; callouts and code follow the style
+   (THEME-01).
+4. **R1 side by side:** open `design/mockups/R1-Reference-light.png` next to
+   `r1.md`, then R2 in dark. Move the cursor into each element and compare
+   both columns. Known differences:
+   - the paragraph gap is approximate
+   - the text column is 760 px of text (Ben confirmed, 2026-11-08).
+5. **Line height against R1:** body lines currently look looser than R1
+   (about 29 px against 24 px). Should it be tuned (ED-08)?
+6. **Note header:** with `--header-spike`, scroll a long note quickly. The
+   title and the "Due" row must move exactly with the text. Click the title,
+   type, and press Tab into the body. Open the "Due" popover.
+7. **Back from the body to the header:** press Ctrl+Shift+Tab, then
+   Shift+Tab, from the body. Neither was probed automatically. Shift+Tab
+   currently inserts a tab character, because the view accepts tabs.
+   **Question:** should Shift+Tab move focus back to the header, or stay a
+   text key (milestone 7 gives it list outdent, ED-17)?
+8. **Orca:** turn on Orca and arrow through `r1.md`. It should read the
+   rendered text, without `**`, `[[` or `- [ ]`. It should read a revealed
+   marker only while it's on screen. Check a checkbox and the table: the
+   grid is a display widget, so say whether Orca reads anything useful there
+   (ED-23).
+9. **Orca and the drawn bullet:** does Orca read a list item's hidden `-`
+   (also `1.`, `> ` and `|`)? The AT-SPI probe doesn't cover it.
+10. **IME:** with ibus, type Japanese (or use the emoji picker, Ctrl+.)
+    directly after a hidden `**` and directly before a hidden `]]`. The
+    pre-edit text must appear in place, and committing must insert exactly
+    what was chosen, with markers intact. (The AT-SPI result doesn't cover
+    IME, §20.)
+11. **Copy with front matter:** in `r1.md`, press Ctrl+A then Ctrl+C, and
+    paste into another app (a text editor). The paste must include the front
+    matter and every Markdown marker, byte for byte (Ruling 17).
+12. **Checkbox clicks and focus:** clicking a checkbox currently doesn't
+    focus the editor. Should it?
+13. **Narrow window:** shrink the window to 360 px wide. The margins drop to
+    18 px, and the header, checkboxes, images and tables stay in the column
+    (ED-09).
+14. **Large note:** `big-1mb.md` opens quickly and scrolls smoothly. Its
+    overlays (checkboxes, images, tables) appear about 0.6 s after it opens,
+    because GTK must measure the whole note first (ruling 15). **Question:**
+    is that delay acceptable? Typing in it takes about 64 ms per keystroke
+    (it re-parses 1 MB); §6.2 only sets PERF-01 on the 5,000-line note, Ben
+    accepted this for v1 (2026-11-08), and per-block re-parsing is logged
+    for v1.x.
+15. **Header-area artefact:** switch Show Markdown Syntax (Ctrl+M) on and
+    off a few times on `r1.md`. Under Xvfb (cairo renderer) a faint, dim
+    glyph was sometimes left in the header area afterwards. Is it visible on
+    your desktop?

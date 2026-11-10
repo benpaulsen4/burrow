@@ -1232,6 +1232,9 @@ with rabbit ears, in `design/icon/`).
   visible text, so the editor handles the view's `copy-clipboard` and
   `cut-clipboard` itself; a cut is one undo step and goes through the
   front-matter guard (ED-05).
+- **Task 20's AT-SPI result doesn't cover IME.** The probe reads the
+  accessible text only; pre-edit and commit next to hidden markers are
+  checked by hand, on Ben's milestone 2 checklist.
 
 ## 21. Revision history
 
