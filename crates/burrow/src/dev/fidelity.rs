@@ -51,6 +51,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     checkbox_toggle(ed, &mut r);
     ed.load(original);
+    stale_task_toggles(ed, &mut r);
+    ed.load(original);
     far_task_overlays(ed, &mut r);
     ed.load(original);
     images(ed, &mut r);
@@ -392,6 +394,79 @@ fn checkbox_toggle(ed: &LiveEditor, r: &mut Report) {
         "one undo restores the checkbox",
         ed.text() == before,
         || "the text differs after undo".into(),
+    );
+}
+
+/// ED-19, ED-23: Ctrl+Enter toggles the task on the cursor's line; and
+/// toggles that arrive before the HIGH_IDLE re-parse (a key or click right
+/// after an edit) act on the current text, never a stale model's positions.
+fn stale_task_toggles(ed: &LiveEditor, r: &mut Report) {
+    let note = "- [ ] a\n- [x] b\nplain\n";
+    let b = ed.buffer().clone();
+    ed.load(note);
+    ed.place_cursor(Pos::new(0, 7));
+    let toggled = ed.ctrl_enter();
+    let after = ed.text();
+    ed.reparse_now();
+    b.undo();
+    let undone = ed.text() == note;
+    ed.place_cursor(Pos::new(2, 2));
+    let plain = !ed.ctrl_enter() && ed.text() == note;
+    r.check(
+        "Ctrl+Enter toggles the cursor's task, one undo restores it, and a plain line ignores it",
+        toggled && after == "- [x] a\n- [x] b\nplain\n" && undone && plain,
+        || format!("toggled {toggled}, text {after:?}, undone {undone}, plain line {plain}"),
+    );
+
+    // A new line above the tasks, then Ctrl+Enter with no re-parse between.
+    ed.load(note);
+    ed.place_cursor(Pos::new(0, 0));
+    b.begin_user_action();
+    b.insert_at_cursor("\n");
+    b.end_user_action();
+    let pending = ed.restyle_pending();
+    ed.ctrl_enter();
+    let got = ed.text();
+    r.check(
+        "Ctrl+Enter right after an edit toggles the task now on the cursor's line",
+        pending && got == "\n- [x] a\n- [x] b\nplain\n",
+        || format!("re-parse pending {pending}, text {got:?}"),
+    );
+
+    // Text typed before a task's marker, then a click on its checkbox with
+    // no re-parse between: the line is no longer a task.
+    let note = "- [ ] a\n- [ ] b\n";
+    ed.load(note);
+    settle();
+    let centre = ed.task_centre(1);
+    let mut it = ed.view().iter_at(Pos::new(1, 0));
+    b.begin_user_action();
+    b.insert(&mut it, "zz");
+    b.end_user_action();
+    let pending = ed.restyle_pending();
+    if let Some((x, y)) = centre {
+        ed.click_at(x, y);
+    }
+    let got = ed.text();
+    r.check(
+        "a checkbox click right after an edit acts on the current text",
+        centre.is_some() && pending && got == "- [ ] a\nzz- [ ] b\n",
+        || format!("checkbox at {centre:?}, re-parse pending {pending}, text {got:?}"),
+    );
+
+    // The last line of defence: a toggle whose position doesn't hold a
+    // checkbox symbol changes nothing.
+    ed.load("- [ ] a\n");
+    let mut it = ed.view().iter_at(Pos::new(0, 0));
+    b.begin_user_action();
+    b.insert(&mut it, "z");
+    b.end_user_action();
+    ed.toggle_nth_task(0);
+    let got = ed.text();
+    r.check(
+        "a toggle refuses a position that isn't a checkbox symbol",
+        got == "z- [ ] a\n",
+        || format!("text {got:?}"),
     );
 }
 

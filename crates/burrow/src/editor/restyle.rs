@@ -269,6 +269,16 @@ impl Inner {
         });
     }
 
+    /// The model is stale between an edit and its HIGH_IDLE re-parse. A
+    /// key or click handler that reads the model calls this first
+    /// (docs/editor-notes.md). The idle restyle queue doesn't make the model
+    /// stale, only the styling, so it doesn't count.
+    pub(super) fn reparse_if_stale(&self) {
+        if self.state.borrow().scheduled {
+            self.reparse_now();
+        }
+    }
+
     /// Re-parse, then restyle what changed (PERF-01).
     pub(super) fn reparse_now(&self) -> Timing {
         let t0 = Instant::now();

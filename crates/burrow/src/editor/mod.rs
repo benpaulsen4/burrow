@@ -141,10 +141,9 @@ impl LiveEditor {
         let w = Rc::downgrade(&inner);
         click.connect_pressed(move |g, _, x, y| {
             if let Some(i) = w.upgrade()
-                && let Some(wi) = i.overlay_at(x, y)
+                && i.click_overlay(x, y)
             {
                 g.set_state(gtk::EventSequenceState::Claimed);
-                i.activate_widget(wi);
             }
         });
         inner.view.add_controller(click);
@@ -591,6 +590,24 @@ impl LiveEditor {
     /// For tests: the model widget a click at (x, y) would hit.
     pub fn overlay_hit(&self, x: f64, y: f64) -> Option<usize> {
         self.inner.overlay_at(x, y)
+    }
+
+    /// For tests: what Ctrl+Enter does (ED-23). Returns false when the
+    /// cursor's line has no task.
+    pub fn ctrl_enter(&self) -> bool {
+        self.inner.toggle_task_at_cursor()
+    }
+
+    /// For tests: a pointer press at (x, y) in the view's widget
+    /// coordinates, as the editor's click handler sees it (§6.1 G5).
+    /// Returns true if it hit an overlay.
+    pub fn click_at(&self, x: f64, y: f64) -> bool {
+        self.inner.click_overlay(x, y)
+    }
+
+    /// For tests: the centre of the `n`th task's checkbox, if it's showing.
+    pub fn task_centre(&self, n: usize) -> Option<(f64, f64)> {
+        self.inner.overlay_centre(self.inner.nth_task(n)?)
     }
 
     /// For tests: toggle the `n`th task directly, with no hit-test.

@@ -805,6 +805,21 @@ impl Inner {
         hits.first().copied()
     }
 
+    /// A pointer press at (x, y): activate the overlay there, if any.
+    /// Returns true if one was hit (the press is then claimed).
+    pub(super) fn click_overlay(&self, x: f64, y: f64) -> bool {
+        // Hit-testing reads the model, which is stale until the HIGH_IDLE
+        // re-parse. Re-parsing after an edit also re-positions the
+        // overlays; after a full one they hide until GTK has measured the
+        // lines (§6.1 G9), and the click hits nothing.
+        self.reparse_if_stale();
+        let Some(wi) = self.overlay_at(x, y) else {
+            return false;
+        };
+        self.activate_widget(wi);
+        true
+    }
+
     /// What a click on widget `wi` does: a checkbox toggles; an image puts
     /// the cursor on its line; a table puts it on its first row, which shows
     /// the raw table (ED-12).
@@ -836,6 +851,11 @@ impl Inner {
             _ => return,
         };
         let mut a = self.iter(symbol);
+        // Only ever replace a checkbox symbol: a stale model's position
+        // could hold any character (FILE-03).
+        if !matches!(a.char(), ' ' | 'x' | 'X') {
+            return;
+        }
         let mut b = a;
         b.forward_char();
         // The replace would push a caret sitting right before the symbol
@@ -865,6 +885,8 @@ impl Inner {
     /// ED-23: Ctrl+Enter toggles the task on the cursor's line. Returns
     /// false when the line has no task.
     pub(super) fn toggle_task_at_cursor(&self) -> bool {
+        // The key may arrive before the HIGH_IDLE re-parse of an edit.
+        self.reparse_if_stale();
         let line = {
             let b = &self.buffer;
             b.iter_at_mark(&b.get_insert()).line()

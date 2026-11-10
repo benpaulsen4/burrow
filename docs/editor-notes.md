@@ -110,6 +110,28 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   under the cursor, are present. Orca and IME across hidden markers are on
   Ben's checklist.
 
+## Rule: re-parse before reading the model in a handler
+
+The model (elements, widgets, front matter) is re-parsed at `HIGH_IDLE`
+after each edit. Between an edit and that re-parse it is **stale**: its
+positions are the old text's. Key events are dispatched before `HIGH_IDLE`
+work, so on a long note a key or click can arrive in that gap (found in the
+final review: `x Return Ctrl+Enter` on a 750 KB note toggled a stale position
+and wrote `x- [ ] b`).
+
+**A key or click handler that reads the model must re-parse first if
+`restyle_pending()`**: call `Inner::reparse_if_stale()` at the top of the
+handler. (It re-parses only when a re-parse is scheduled; a non-empty idle
+restyle queue leaves the model current, only the styling behind.) Ctrl+Enter
+and the overlay click handler do this. Milestone 4's Alt+Enter and
+milestone 7's list and table keys must too.
+
+Handlers that can't re-parse (a `delete-range` handler, mid-edit) must not
+trust the model's positions while a re-parse is pending: the front-matter
+guard keeps the model's range only when every pending edit is below it, and
+otherwise reads it again from the buffer's leading lines
+(`burrow_core::markdown::front_matter_in_lines`).
+
 ## Full binding list
 
 ```
