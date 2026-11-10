@@ -257,3 +257,52 @@ fn front_matter_agrees_with_comrak() {
         );
     }
 }
+
+/// The editor's guard re-detects front matter from the buffer's leading
+/// lines while a re-parse is pending (ED-05). It must agree with `parse`.
+fn leading_lines_front_matter(text: &str) -> Option<Range> {
+    front_matter_in_lines(gtk_lines(text))
+}
+
+#[test]
+fn front_matter_from_leading_lines_agrees_with_parse() {
+    let extra = [
+        "---\na: 1\n---",
+        "---\na: 1\n---\n",
+        "---\na: 1\n---\r\nbody",
+        "\u{feff}---\na\n---\nx",
+        "---\n---\nx\n---\ny",
+        "--- \na\n---\n",
+        "---\na\n--- \nb",
+        "---\na\u{2029}---\nb",
+        "---\r---\r\nz\r---",
+    ];
+    for t in TRICKY.iter().chain(FRONT_MATTER_EXTRA).chain(&extra) {
+        assert_eq!(
+            leading_lines_front_matter(t),
+            parse(t).front_matter,
+            "leading-lines front matter disagrees with parse for {t:?}"
+        );
+    }
+}
+
+#[test]
+fn front_matter_from_leading_lines_stops_after_the_closing_fence() {
+    let mut read = 0;
+    let lines = ["---", "a: 1", "---", "body", "more", "and more"];
+    let r = front_matter_in_lines(lines.iter().inspect(|_| read += 1));
+    assert_eq!(r, Some(Range::new(Pos::new(0, 0), Pos::new(3, 0))));
+    // The fence, then one line to learn that it isn't the last one.
+    assert_eq!(read, 4);
+    let mut read = 0;
+    let none = front_matter_in_lines(["# Title", "---", "x", "---"].iter().inspect(|_| read += 1));
+    assert_eq!((none, read), (None, 1));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+    #[test]
+    fn front_matter_from_leading_lines_matches_parse(s in r"(---|\.\.\.|a: 1|\n|\r\n|\r|\u{2029}|\u{feff}| |x){0,24}") {
+        prop_assert_eq!(leading_lines_front_matter(&s), parse(&s).front_matter);
+    }
+}

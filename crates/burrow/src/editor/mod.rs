@@ -919,15 +919,37 @@ impl Inner {
         }
     }
 
-    /// The hidden front matter, unless Show Markdown Syntax is on.
-    /// None while a re-parse is pending, because the model is stale then.
+    /// The hidden front matter, unless Show Markdown Syntax is on or an
+    /// undo or redo is running (the guard must let those through).
+    ///
+    /// While a re-parse is pending the model may be stale, and the guard
+    /// can't re-parse from inside a delete-range handler. The model's range
+    /// still holds if every pending edit is below it; otherwise read it
+    /// again from the buffer's leading lines, which is cheap.
     fn hidden_front_matter(&self) -> Option<Range> {
         let st = self.state.borrow();
-        if st.raw || st.scheduled || st.undoing {
-            None
-        } else {
-            st.model.front_matter
+        if st.raw || st.undoing {
+            return None;
         }
+        if !st.scheduled {
+            return st.model.front_matter;
+        }
+        if let (Some(fm), Some(edit)) = (st.model.front_matter, st.pending_edit)
+            && Pos::new(edit.first, 0) >= fm.end
+        {
+            return Some(fm);
+        }
+        drop(st);
+        let b = &self.buffer;
+        let lines = (0..b.line_count()).filter_map(|l| {
+            let s = b.iter_at_line(l)?;
+            let mut e = s;
+            if !e.ends_line() {
+                e.forward_to_line_end();
+            }
+            Some(b.text(&s, &e, true))
+        });
+        burrow_core::markdown::front_matter_in_lines(lines)
     }
 
     /// ED-05: a deletion may not reach into hidden front matter, unless it

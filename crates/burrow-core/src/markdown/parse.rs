@@ -65,17 +65,37 @@ pub fn parse(text: &str) -> Model {
 /// The line index of the closing fence, when line 0 opens front matter. This
 /// is the one rule for front matter; the title module uses it too.
 pub(crate) fn front_matter_close(src: &Src) -> Option<i32> {
-    if src
-        .line(0)
-        .strip_prefix(super::pos::BOM)
-        .unwrap_or(src.line(0))
-        != "---"
-    {
+    close_fence(&mut (0..src.line_count()).map(|l| src.line(l)))
+}
+
+/// Reads `lines` (each without its delimiter) up to the closing fence.
+fn close_fence<S: AsRef<str>>(lines: &mut impl Iterator<Item = S>) -> Option<i32> {
+    let first = lines.next()?;
+    let first = first.as_ref();
+    if first.strip_prefix(super::pos::BOM).unwrap_or(first) != "---" {
         return None;
     }
     // Like comrak, an immediately adjacent `---` is a thematic break, not an
     // empty front matter block.
-    (2..src.line_count()).find(|&l| src.line(l) == "---")
+    lines
+        .enumerate()
+        .find(|(i, l)| *i >= 1 && l.as_ref() == "---")
+        .map(|(i, _)| i as i32 + 1)
+}
+
+/// The front matter's range, as `parse` finds it, from a note's leading
+/// lines as GTK splits them (each without its delimiter). Reads only as far
+/// as one line past the closing fence, so it's cheap on a long note: the
+/// editor's guard uses it while a re-parse is pending (ED-05).
+pub fn front_matter_in_lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> Option<Range> {
+    let mut lines = lines.into_iter();
+    let close = close_fence(&mut lines)?;
+    // Like `Src::whole_line`: up to the next line, or the end of the last.
+    let end = match lines.next() {
+        Some(_) => Pos::new(close + 1, 0),
+        None => Pos::new(close, "---".len() as i32),
+    };
+    Some(Range::new(Pos::new(0, 0), end))
 }
 
 fn front_matter(src: &Src, m: &mut Model, no_tags: &mut Vec<Range>) {

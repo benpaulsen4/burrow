@@ -45,6 +45,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     front_matter_guard(ed, original, &mut r);
     ed.load(original);
+    front_matter_guard_pending(ed, original, &mut r);
+    ed.load(original);
     undo_front_matter_edit(ed, original, &mut r);
     ed.load(original);
     deferred_reveal(ed, &mut r);
@@ -575,6 +577,34 @@ fn front_matter_guard(ed: &LiveEditor, original: &str, r: &mut Report) {
         "deleting a selection that covers the front matter is allowed",
         emptied && ed.text() == original,
         || format!("emptied {emptied}, restored {}", ed.text() == original),
+    );
+}
+
+/// ED-05: the guard holds while a re-parse is pending. Type at the first
+/// body character, then Backspace twice with no re-parse between: the
+/// second must not join the body to the closing fence.
+fn front_matter_guard_pending(ed: &LiveEditor, original: &str, r: &mut Report) {
+    if ed.with_model(|m| m.front_matter).is_none() {
+        println!("SKIP front matter while pending: this note has none");
+        return;
+    }
+    let b = ed.buffer().clone();
+    ed.place_cursor(ed.first_body_pos());
+    b.begin_user_action();
+    b.insert_at_cursor("a");
+    b.end_user_action();
+    let pending = ed.restyle_pending();
+    ed.view().emit_backspace();
+    ed.view().emit_backspace();
+    r.check(
+        "Backspace into front matter is refused while a re-parse is pending",
+        pending && ed.text() == original,
+        || {
+            let t = ed.text();
+            let l = ed.first_body_pos().line as usize;
+            let near: Vec<&str> = t.lines().skip(l.saturating_sub(2)).take(3).collect();
+            format!("re-parse pending {pending}; the lines near the body start are now {near:?}")
+        },
     );
 }
 
