@@ -80,7 +80,7 @@ impl SimpleComponent for DevWindow {
             });
         }
         run_mode(&args, &editor, &text);
-        if args.mode == Mode::Open && args.header_spike {
+        if args.mode == Mode::Open && args.header_spike && args.probe {
             let (v, h) = (view.clone(), header.clone());
             gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
                 header_spike_probe(&v, &h);

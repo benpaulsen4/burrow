@@ -34,10 +34,12 @@ pub struct DevArgs {
     pub dark: Option<bool>,
     /// Add the ED-24 spike's fake properties row to the note header.
     pub header_spike: bool,
+    /// With `--header-spike`, run the focus/typing/popover probe and print it.
+    pub probe: bool,
 }
 
 pub const USAGE: &str = "usage: burrow (--dev-open | --bench | --nav | --fidelity | --bindings) FILE \
-[--raw] [--cursor LINE:COL] [--scroll LINE] [--dark | --light] [--header-spike]";
+[--raw] [--cursor LINE:COL] [--scroll LINE] [--dark | --light] [--header-spike [--probe]]";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> {
     let mut mode = None;
@@ -50,6 +52,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> 
         scroll: None,
         dark: None,
         header_spike: false,
+        probe: false,
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -73,6 +76,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> 
             "--dark" => out.dark = Some(true),
             "--light" => out.dark = Some(false),
             "--header-spike" => out.header_spike = true,
+            "--probe" => out.probe = true,
             "--scroll" => {
                 let v = it.next().ok_or("--scroll needs LINE")?;
                 out.scroll = Some(v.parse().map_err(|_| format!("bad line {v:?}"))?);
@@ -109,6 +113,14 @@ mod tests {
         assert!(a.raw && a.header_spike);
         assert_eq!(a.scroll, Some(10));
         assert_eq!(a.dark, Some(true));
+    }
+
+    #[test]
+    fn probe_is_a_separate_flag() {
+        let a = p("--dev-open n.md --header-spike").unwrap();
+        assert!(a.header_spike && !a.probe);
+        let a = p("--dev-open n.md --header-spike --probe").unwrap();
+        assert!(a.header_spike && a.probe);
     }
 
     #[test]

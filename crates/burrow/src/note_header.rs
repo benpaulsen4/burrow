@@ -98,6 +98,16 @@ impl NoteHeader {
             .has_frame(false)
             .css_classes(["note-title"])
             .build();
+        // Focus leaving the title drops its selection (keeping the cursor),
+        // or the unfocused GtkText draws it as a grey box. Shift+Tab into
+        // the title selects all of it, so this is easy to hit (ED-24).
+        let focus = gtk::EventControllerFocus::new();
+        let t = title.clone();
+        focus.connect_leave(move |_| {
+            let pos = t.position();
+            t.select_region(pos, pos);
+        });
+        title.add_controller(focus);
         header.append(&title);
         header.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         overlay.add_overlay(&header);
