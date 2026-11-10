@@ -5,8 +5,8 @@
 //! follow the text column.
 
 use super::palette::Palette;
-use super::view::BLOCK_INSET;
-use burrow_core::markdown::{CalloutKind, Style};
+use super::view::{BLOCK_INSET, pill_pad_x};
+use burrow_core::markdown::{CalloutKind, PillKind, Style};
 use relm4::gtk::{self, gdk, pango, prelude::*};
 
 /// Extra left margin on task lines, where the checkbox sits (ED-07).
@@ -63,6 +63,10 @@ pub struct Tags {
     /// One tag per size in `PILL_ROOM` (Pango trims letter spacing at a
     /// run's outer edges, so it can't go on the pill's own characters).
     pill_room: Vec<gtk::TextTag>,
+    /// First-line indent for a line that starts with a pill, so the pill's
+    /// box is flush with the text column and its text sits one pad in
+    /// (board R1). One per pill kind, as the pads differ.
+    pill_indent: [gtk::TextTag; 2],
     quote: gtk::TextTag,
     callouts: Vec<gtk::TextTag>,
     callout_titles: Vec<gtk::TextTag>,
@@ -120,6 +124,8 @@ impl Tags {
         let link = add(t().underline(pango::Underline::Single).build());
         let wikilink = add(t().weight(500).build());
         let tag = add(t().weight(500).scale(0.875).build());
+        let pill_indent =
+            [PillKind::Tag, PillKind::Code].map(|k| add(t().indent(pill_pad_x(k) as i32).build()));
         let pill_room = PILL_ROOM
             .iter()
             .map(|px| add(t().letter_spacing(px * pango::SCALE).build()))
@@ -168,6 +174,7 @@ impl Tags {
             wikilink,
             tag,
             pill_room,
+            pill_indent,
             quote,
             callouts,
             callout_titles,
@@ -201,6 +208,15 @@ impl Tags {
             })
             .unwrap_or(0);
         Some(&self.pill_room[i])
+    }
+
+    /// The first-line indent for a line that starts with a pill of `kind`.
+    pub fn pill_indent(&self, kind: PillKind) -> Option<&gtk::TextTag> {
+        match kind {
+            PillKind::Tag => Some(&self.pill_indent[0]),
+            PillKind::Code => Some(&self.pill_indent[1]),
+            PillKind::Highlight => None,
+        }
     }
 
     /// Is `t` one that hides text or gives it inline styling (for tests)?

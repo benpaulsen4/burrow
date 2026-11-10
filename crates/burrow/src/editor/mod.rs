@@ -1089,26 +1089,52 @@ impl Inner {
         // A pill's horizontal padding and the gap between pills are letter
         // spacing on the space beside it (the buffer text stays as is,
         // ED-01). A space between two pills serves both.
-        let mut room: std::collections::HashMap<(i32, i32), f32> = Default::default();
+        let mut room: std::collections::HashMap<(i32, i32), (f32, f32)> = Default::default();
+        // The visible character beside a pill, if there is one: not the
+        // line's end, and not hidden syntax.
+        let beside = |it: &gtk::TextIter, line: i32| -> Option<(i32, i32, f32)> {
+            let c = it.char();
+            (it.line() == line && !it.is_end() && c != '\n' && !it.has_tag(&self.tags.hidden))
+                .then_some((
+                    it.line(),
+                    it.line_index(),
+                    if c == ' ' { view::SPACE_WIDTH } else { 0.0 },
+                ))
+        };
         for (kind, r) in pills {
             let want = view::pill_pad_x(kind) + view::PILL_GAP / 2.0;
             let mut before = self.iter(r.start);
-            if before.backward_char() && before.char() == ' ' && before.line() == r.start.line {
-                *room
-                    .entry((before.line(), before.line_index()))
-                    .or_default() += want;
+            let starts_line = {
+                let mut p = self.iter(Pos::new(r.start.line, 0));
+                while p < before && p.has_tag(&self.tags.hidden) {
+                    p.forward_char();
+                }
+                p >= before
+            };
+            if starts_line {
+                // Flush with the text column, as on R1.
+                if let Some(tag) = self.tags.pill_indent(kind) {
+                    let from = self.iter(Pos::new(r.start.line, 0));
+                    self.buffer.apply_tag(tag, &from, &self.iter(r.end));
+                }
+            } else if before.backward_char()
+                && let Some((l, c, base)) = beside(&before, r.start.line)
+            {
+                let e = room.entry((l, c)).or_default();
+                *e = (e.0 + want, base);
             }
             let after = self.iter(r.end);
-            if after.char() == ' ' {
-                *room.entry((after.line(), after.line_index())).or_default() += want;
+            if let Some((l, c, base)) = beside(&after, r.start.line) {
+                let e = room.entry((l, c)).or_default();
+                *e = (e.0 + want, base);
             }
         }
-        for ((line, col), want) in room {
+        for ((line, col), (want, base)) in room {
             let it = self.iter(Pos::new(line, col));
             let mut next = it;
             next.forward_char();
-            // Where the space is already wide enough, nothing is added.
-            if let Some(tag) = self.tags.pill_room(want - view::SPACE_WIDTH) {
+            // Where the character is already wide enough, nothing is added.
+            if let Some(tag) = self.tags.pill_room(want - base) {
                 self.buffer.apply_tag(tag, &it, &next);
             }
         }

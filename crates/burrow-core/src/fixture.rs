@@ -94,6 +94,8 @@ Plain line right after the heading.
 Closing paragraph.
 
 A long highlight that wraps: ==the router forgets its DHCP reservations after every firmware update, so check the lease table and write the addresses down before you apply it== and then a tag #homelab and `some code` after it.
+
+Punctuation: (`code`) and #tag, then `a`,`b` and (#tag).
 ";
 
 /// The R1 reference note: front matter, then every R1 element once.
