@@ -287,6 +287,12 @@ fn visit<'a>(
                 }
             };
             m.styles.push((style, r));
+            if style == Style::Highlight && r.start.line == r.end.line {
+                m.decos.push(Deco::Pill {
+                    kind: PillKind::Highlight,
+                    range: r,
+                });
+            }
             let _ = element(src, m, parent, ElementKind::Inline, r, delimited(r, n));
         }
         NodeValue::Code(_) if cell => no_tags.push(r),

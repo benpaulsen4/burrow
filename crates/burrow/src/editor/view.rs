@@ -310,11 +310,21 @@ impl LiveView {
                     }
                     let a = self.pos_rect(&self.iter_at(range.start));
                     let b = self.pos_rect(&self.iter_at(range.end));
-                    // A pill split by soft wrap would get a negative width.
-                    if a.y() != b.y() {
+                    // A pill split by soft wrap would get a negative width. The
+                    // ends can differ in y without a wrap (the pill's font is
+                    // smaller than the text beside it), so test for the end
+                    // starting at or below the start's bottom instead.
+                    if b.y() >= a.y() + a.height() {
                         continue;
                     }
-                    let (padx, pady) = (4.0, 1.0);
+                    // Padding per kind, tuned against board R1. The pill's own
+                    // font is smaller than the line's, so its rect is padded
+                    // outwards vertically (ED-07).
+                    let (padx, pady) = match kind {
+                        PillKind::Tag => (2.0, -2.0),
+                        PillKind::Code => (4.0, -0.5),
+                        PillKind::Highlight => (3.0, -1.5),
+                    };
                     let h = a.height() as f32 - 2.0 * pady;
                     let rect = graphene::Rect::new(
                         a.x() as f32 - padx,
@@ -325,6 +335,7 @@ impl LiveView {
                     let (color, radius) = match kind {
                         PillKind::Tag => (pal.tag_bg, h / 2.0),
                         PillKind::Code => (pal.pill_bg, 5.0),
+                        PillKind::Highlight => (pal.highlight_bg, 4.0),
                     };
                     rounded(snapshot, rect, radius, &color);
                 }
@@ -363,7 +374,7 @@ impl LiveView {
                     let (lw, _) = layout.pixel_size();
                     let x = width - margin - 12 - lw;
                     snapshot.save();
-                    snapshot.translate(&graphene::Point::new(x as f32, (y - 4) as f32));
+                    snapshot.translate(&graphene::Point::new(x as f32, (y + 8) as f32));
                     snapshot.append_layout(&layout, &pal.dim);
                     snapshot.restore();
                 }

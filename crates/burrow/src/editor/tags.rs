@@ -227,7 +227,6 @@ impl Tags {
     pub fn apply_palette(&self, p: &Palette) {
         let fg = |t: &gtk::TextTag, c: &gdk::RGBA| t.set_foreground_rgba(Some(c));
         fg(&self.strike, &p.dim);
-        self.highlight.set_background_rgba(Some(&p.highlight_bg));
         fg(&self.link, &p.accent_text);
         fg(&self.wikilink, &p.accent_text);
         fg(&self.tag, &p.accent_text);

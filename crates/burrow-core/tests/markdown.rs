@@ -940,3 +940,23 @@ fn heading_after_lands_on_the_line_after_the_heading() {
             .all(|(s, _)| !matches!(s, Style::HeadingAfter(_)))
     );
 }
+
+#[test]
+fn highlight_on_one_line_gets_a_pill() {
+    let s = "a ==marked== b\n\n==two\nlines==\n";
+    let m = parse(s);
+    let pills: Vec<_> = m
+        .decos
+        .iter()
+        .filter_map(|d| match d {
+            Deco::Pill {
+                kind: PillKind::Highlight,
+                range,
+            } => Some(*range),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pills.len(), 1);
+    assert_eq!((pills[0].start.line, pills[0].start.col), (0, 2));
+    assert_eq!(pills[0].end.col, 12);
+}

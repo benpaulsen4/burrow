@@ -71,7 +71,7 @@ impl Palette {
                 syntax: rgb(0x9a9aa0),
                 code_bg: rgba(0xffffff, 0.06),
                 pill_bg: rgba(0xffffff, 0.10),
-                highlight_bg: rgba(0xf6d32d, 0.32),
+                highlight_bg: rgb(0x625723),
                 quote_bg: rgba(0xffffff, 0.05),
                 border: rgba(0xffffff, 0.10),
                 image_bg: rgb(0x2a2a2e),
@@ -104,7 +104,7 @@ impl Palette {
                 syntax: rgb(0x77767b),
                 code_bg: rgb(0xf0f0f2),
                 pill_bg: rgba(0x000006, 0.07),
-                highlight_bg: rgba(0xf8e45c, 0.60),
+                highlight_bg: rgb(0xfbef9d),
                 quote_bg: rgb(0xf4f4f5),
                 border: rgba(0x000006, 0.09),
                 image_bg: rgb(0xf4f4f5),
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(p.quote_bg, rgb(0xf4f4f5));
         assert_eq!(p.callout(CalloutKind::Warning).bg, rgb(0xfdf3d8));
         assert_eq!(p.callout(CalloutKind::Warning).fg, rgb(0x7a4d00));
-        assert_eq!(p.highlight_bg, rgba(0xf8e45c, 0.6));
+        assert_eq!(p.highlight_bg, rgb(0xfbef9d));
     }
 
     #[test]

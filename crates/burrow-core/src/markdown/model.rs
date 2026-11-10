@@ -147,6 +147,7 @@ pub enum BlockKind {
 pub enum PillKind {
     Tag,
     Code,
+    Highlight,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
