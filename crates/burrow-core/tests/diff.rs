@@ -116,3 +116,12 @@ fn spans_merge_when_they_touch_or_overlap() {
     ]);
     assert_eq!(merged, [span(0, 5), span(10, 20), span(30, 30)]);
 }
+
+#[test]
+fn heading_or_block_change_dirties_the_line_after_it() {
+    // §6.1 G11: the heading's bottom space is above the next line, so that
+    // line must be restyled too.
+    let old = "para\nnext\n\nlast";
+    let new = "## para\nnext\n\nlast";
+    assert_eq!(spans(old, new, Edit::insert(0, 0)), [(0, 1)]);
+}

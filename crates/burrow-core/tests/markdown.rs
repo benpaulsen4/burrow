@@ -897,3 +897,46 @@ fn table_cells_make_no_inline_elements_but_keep_link_refs() {
     assert_eq!(m.links[1].target, "W");
     assert_eq!(m.tags.len(), 1);
 }
+
+/// Lines carrying a `Style::BlockAfter`.
+fn block_after_lines(m: &Model) -> Vec<i32> {
+    m.styles
+        .iter()
+        .filter(|(s, _)| *s == Style::BlockAfter)
+        .map(|(_, r)| r.start.line)
+        .collect()
+}
+
+#[test]
+fn block_after_lands_on_the_line_after_the_block() {
+    // §6.1 G11: the space below a block belongs above the next line.
+    assert_eq!(block_after_lines(&parse("> a\n> b\n\ntext")), [2]);
+    assert_eq!(block_after_lines(&parse("> [!note]\n> body\n\ntext")), [2]);
+    assert_eq!(block_after_lines(&parse("```\ncode\n```\ntext")), [3]);
+    // An unclosed fence's content runs to the end of the note.
+    assert_eq!(block_after_lines(&parse("```\ncode\nmore")), [] as [i32; 0]);
+}
+
+#[test]
+fn block_after_is_not_emitted_at_the_end_of_the_note() {
+    assert!(block_after_lines(&parse("> a\n> b")).is_empty());
+    assert!(block_after_lines(&parse("```\ncode\n```")).is_empty());
+    // A trailing newline leaves an empty last line, which can carry it.
+    assert_eq!(block_after_lines(&parse("> a\n")), [1]);
+}
+
+#[test]
+fn heading_after_lands_on_the_line_after_the_heading() {
+    let m = parse("## Heading 2\ntext");
+    assert!(
+        m.styles
+            .iter()
+            .any(|(s, r)| *s == Style::HeadingAfter(2) && r.start.line == 1)
+    );
+    let m = parse("## Heading 2");
+    assert!(
+        m.styles
+            .iter()
+            .all(|(s, _)| !matches!(s, Style::HeadingAfter(_)))
+    );
+}

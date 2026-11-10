@@ -11,8 +11,10 @@
 //!   the positioning pass has put it where its current widget is; until
 //!   then it sits at (0, 0) or at its previous widget's spot (§6.1 G5).
 //! - **Space without widgets.** Every image and table reserves its height
-//!   below its line with a shared, height-keyed `pixels-below-lines` tag
-//!   (`Inner::space_tag`), applied by the restyle whether the widget is
+//!   above its anchor line (never below it, §6.1 G11) with a shared,
+//!   height-keyed `pixels-above-lines` tag (`Inner::space_tag`, totalled
+//!   with the line's other space by `Inner::above_px`), applied by the
+//!   restyle whether the widget is
 //!   bound or not, so scrolling never jumps. The tag table grows with the
 //!   number of distinct heights, not with edits (G4).
 //! - **Routed clicks.** Overlay children never get clicks (§6.1 G5). A
@@ -187,13 +189,14 @@ fn table_inset(m: &Model, element: usize) -> i32 {
 }
 
 impl Inner {
-    /// The shared space tag for a height (§6.1 G7, G4).
+    /// The shared space tag for a height of space above a line (§6.1 G11,
+    /// G4).
     pub(super) fn space_tag(&self, height: i32) -> gtk::TextTag {
         self.space_tags
             .borrow_mut()
             .entry(height)
             .or_insert_with(|| {
-                let t = gtk::TextTag::builder().pixels_below_lines(height).build();
+                let t = gtk::TextTag::builder().pixels_above_lines(height).build();
                 self.buffer.tag_table().add(&t);
                 t
             })
@@ -272,17 +275,17 @@ impl Inner {
             let Some(w) = st.model.widgets.get(wi) else {
                 return;
             };
-            let Some(h) = self.reserved_height(&st.model, w) else {
-                return;
-            };
-            (anchor_line(w), h)
+            let line = anchor_line(w);
+            (line, self.above_px(&st, line))
         };
         let it = self.iter(Pos::new(line, 0));
-        let has = |t: &gtk::TextTag| it.has_tag(t) && t.pixels_below_lines() == want;
-        if self.space_tags().iter().any(has) {
+        let has = |t: &gtk::TextTag| it.has_tag(t) && t.pixels_above_lines() == want;
+        let tags = self.space_tags();
+        if tags.iter().any(has) || (want == 0 && !tags.iter().any(|t| it.has_tag(t))) {
             return;
         }
-        self.refresh_lines(line, line);
+        // Totals on the line after depend on this room too (`above_px`).
+        self.refresh_lines(line, line + 1);
     }
 
     /// Forget every binding (after a re-parse, widget indices change).
@@ -739,12 +742,23 @@ impl Inner {
                     let s = &mut pools.tables[k];
                     self.place(&s.grid.clone().upcast(), &mut s.at, &mut s.placed, x, y);
                 }
-                (Widget::Image { line, .. }, Slot::Image(k)) => {
+                (Widget::Image { line, element, .. }, Slot::Image(k)) => {
                     let s = &mut pools.images[k];
                     let (y, h) = self
                         .view
                         .line_yrange(&self.view.iter_at(Pos::new(*line, 0)));
-                    let (x, y) = (margin, y + h - (s.size.1 + WIDGET_GAP) + WIDGET_GAP / 2);
+                    let room = s.size.1 + WIDGET_GAP;
+                    // The room is the last of the line's space above it
+                    // (§6.1 G11). While the image is hidden, its line is
+                    // just a collapsed newline, so this is the line's
+                    // bottom. Revealed, the source text follows the room.
+                    let shown = st.raw || st.active.get(*element).copied().unwrap_or(false);
+                    let bottom = if shown {
+                        y + self.above_px(&st, *line)
+                    } else {
+                        y + h
+                    };
+                    let (x, y) = (margin, bottom - room + WIDGET_GAP / 2);
                     self.place(&s.frame.clone().upcast(), &mut s.at, &mut s.placed, x, y);
                 }
                 _ => {}

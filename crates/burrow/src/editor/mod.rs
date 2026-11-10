@@ -557,7 +557,7 @@ impl LiveEditor {
                 .fold(0u64, |acc, (i, _)| acc | 1 << i);
             for t in &on {
                 if !tags.contains(t) {
-                    bits |= (t.pixels_below_lines() as u64 & 0xFF_FFFF) << 40;
+                    bits |= (t.pixels_above_lines() as u64 & 0xFF_FFFF) << 40;
                 }
             }
             out.push(bits);
@@ -790,8 +790,9 @@ impl Inner {
     /// - a hidden image's or table's last newline, collapsed to carry the
     ///   widget's reserved space (§6.1 G7)
     /// - a revealed table, in monospace so its columns line up (ED-12).
-    /// - an image's or (hidden) table's reserved space, a shared space tag
-    ///   on its anchor line (`overlays`).
+    ///
+    /// An image's or (hidden) table's reserved space isn't a room tag: it's
+    /// part of its anchor line's total space above (`above_px`).
     fn rooms(&self, st: &State, i: usize) -> Vec<(gtk::TextTag, Range, bool)> {
         let el = &st.model.elements[i];
         let active = st.active.get(i).copied().unwrap_or(false);
@@ -801,39 +802,95 @@ impl Inner {
         let last = el.range.end.line;
         let newline = Range::new(Pos::new(last, i32::MAX), Pos::new(last + 1, 0));
         let t = |tag: &gtk::TextTag| tag.clone();
-        // The widget's reserved height and the line that carries it.
-        let space = || {
-            let w = &st.model.widgets[st.index.widget_of(i)?];
-            let h = self.reserved_height(&st.model, w)?;
-            let l = overlays::anchor_line(w);
-            Some((
-                self.space_tag(h),
-                Range::new(Pos::new(l, 0), Pos::new(l + 1, 0)),
-            ))
-        };
         match el.kind {
             ElementKind::Task => vec![(t(&self.tags.task_line), line, st.raw || !active)],
             ElementKind::Callout => vec![(t(&self.tags.callout_room), line, !shown)],
-            ElementKind::Image => {
-                let mut v = vec![(t(&self.tags.collapse), newline, !shown)];
-                v.extend(space().map(|(s, r)| (s, r, true)));
-                v
-            }
-            ElementKind::Table => {
-                let mut v = vec![
-                    (t(&self.tags.collapse), newline, !shown),
-                    (t(&self.tags.table_raw), el.range, shown),
-                ];
-                v.extend(space().map(|(s, r)| (s, r, !shown)));
-                v
-            }
+            ElementKind::Image => vec![(t(&self.tags.collapse), newline, !shown)],
+            ElementKind::Table => vec![
+                (t(&self.tags.collapse), newline, !shown),
+                (t(&self.tags.table_raw), el.range, shown),
+            ],
             _ => Vec::new(),
         }
     }
 
-    /// Whether `t` is one of the shared space tags.
-    fn is_space_tag(&self, t: &gtk::TextTag) -> bool {
-        self.space_tags.borrow().values().any(|s| s == t)
+    /// The height widget `w` reserves on its anchor line right now: an
+    /// image always, a table while its grid shows instead of its text.
+    fn room_of(&self, st: &State, w: &Widget) -> i32 {
+        let wanted = match w {
+            Widget::Image { .. } => true,
+            Widget::Table { element, .. } => !Self::shown(st, *element),
+            Widget::Task { .. } => false,
+        };
+        if wanted {
+            self.reserved_height(&st.model, w).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    /// The tallest room reserved on `line` (an image's or table's space).
+    fn room_on(&self, st: &State, line: i32) -> i32 {
+        st.index
+            .widgets_on(line, line)
+            .map(|wi| self.room_of(st, &st.model.widgets[wi]))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// §6.1 G11: all the vertical space that sits above `line`, in pixels.
+    /// A line that can hold hidden text never gets `pixels-below-lines`, so
+    /// space that belongs below a line (a heading's, a block's, a widget's
+    /// room) is above the line after it, or above the widget's own line.
+    /// Space adds up the way a below margin and an above margin did, with
+    /// one exception that keeps parity: a block's padding below a widget
+    /// line was always overridden by the widget's room, so it's dropped.
+    pub(super) fn above_px(&self, st: &State, line: i32) -> i32 {
+        use burrow_core::markdown::Style;
+        let (mut block_first, mut heading) = (false, 0);
+        let (mut block_after, mut heading_after) = (false, 0);
+        for si in st.index.styles(&st.model, line, line) {
+            match st.model.styles[si].0 {
+                Style::BlockFirst => block_first = true,
+                Style::Heading(l) => heading = heading.max(tags::heading_above(l)),
+                Style::BlockAfter => block_after = true,
+                Style::HeadingAfter(l) => heading_after = heading_after.max(tags::heading_below(l)),
+                _ => {}
+            }
+        }
+        // A block's padding wins over a heading's, as its tag did.
+        let own = if block_first {
+            tags::BLOCK_SPACE
+        } else {
+            heading
+        };
+        let carried = if block_after {
+            tags::BLOCK_SPACE
+        } else {
+            heading_after
+        };
+        let carried = if carried > 0 && line > 0 && self.room_on(st, line - 1) > 0 {
+            0
+        } else {
+            carried
+        };
+        own + carried + self.room_on(st, line)
+    }
+
+    /// Put `line`'s space above it (§6.1 G11): replace any shared space
+    /// tag on it with the one for its current total.
+    fn refresh_above(&self, st: &State, line: i32) {
+        if line < 0 || line >= self.buffer.line_count() {
+            return;
+        }
+        let r = Range::new(Pos::new(line, 0), Pos::new(line + 1, 0));
+        for t in self.space_tags() {
+            self.unapply(&t, r);
+        }
+        let h = self.above_px(st, line);
+        if h > 0 {
+            self.apply(&self.space_tag(h), r);
+        }
     }
 
     /// Lines `first..=last` whose tags disagree with the model (bench).
@@ -856,7 +913,8 @@ impl Inner {
         };
         for (style, r) in &st.model.styles {
             if let Some(r) = clip(r)
-                && !at(r.start).has_tag(self.tags.for_style(*style))
+                && let Some(tag) = self.tags.for_style(*style)
+                && !at(r.start).has_tag(tag)
             {
                 bad += 1;
             }
@@ -903,8 +961,10 @@ impl Inner {
         };
         for si in st.index.styles(&st.model, first, last + 1) {
             let (style, r) = &st.model.styles[si];
-            if let Some(r) = clip(r) {
-                self.apply(self.tags.for_style(*style), r);
+            if let Some(r) = clip(r)
+                && let Some(tag) = self.tags.for_style(*style)
+            {
+                self.apply(tag, r);
             }
         }
         for i in st.index.elements(&st.model, first, last + 1) {
@@ -927,6 +987,15 @@ impl Inner {
                 if wanted && let Some(r) = clip(&r) {
                     self.apply(&tag, r);
                 }
+            }
+        }
+        // The tags above were cleared with every space tag, so only the
+        // non-zero totals need applying.
+        for l in first..=last.min(self.buffer.line_count() - 1) {
+            let h = self.above_px(&st, l);
+            if h > 0 {
+                let r = Range::new(Pos::new(l, 0), Pos::new(l + 1, 0));
+                self.apply(&self.space_tag(h), r);
             }
         }
     }
@@ -1165,14 +1234,16 @@ impl Inner {
             for (room, r, wanted) in self.rooms(&st, i) {
                 if wanted {
                     self.apply(&room, r);
-                } else if self.is_space_tag(&room) {
-                    // Whatever height it was reserved at.
-                    for t in self.space_tags() {
-                        self.unapply(&t, r);
-                    }
                 } else {
                     self.unapply(&room, r);
                 }
+            }
+            // A table's room comes and goes with its text showing; the line
+            // after it may have dropped or taken a block's padding.
+            if let Some(w) = st.index.widget_of(i).map(|wi| &st.model.widgets[wi]) {
+                let line = overlays::anchor_line(w);
+                self.refresh_above(&st, line);
+                self.refresh_above(&st, line + 1);
             }
             decos_changed |= matches!(
                 el.kind,

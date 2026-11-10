@@ -64,6 +64,21 @@ pub fn parse(text: &str) -> Model {
 
 /// The line index of the closing fence, when line 0 opens front matter. This
 /// is the one rule for front matter; the title module uses it too.
+/// §6.1 G11: a boxed block's bottom space goes above the line after it.
+fn block_after(src: &Src, m: &mut Model, last: i32) {
+    if last + 1 < src.line_count() {
+        m.styles.push((Style::BlockAfter, src.text_range(last + 1)));
+    }
+}
+
+/// §6.1 G11: a heading's bottom space goes above the line after it.
+fn heading_after(src: &Src, m: &mut Model, level: u8, last: i32) {
+    if last + 1 < src.line_count() {
+        m.styles
+            .push((Style::HeadingAfter(level), src.text_range(last + 1)));
+    }
+}
+
 pub(crate) fn front_matter_close(src: &Src) -> Option<i32> {
     close_fence(&mut (0..src.line_count()).map(|l| src.line(l)))
 }
@@ -235,6 +250,7 @@ fn visit<'a>(
                 ));
             }
             m.styles.push((Style::Heading(h.level), whole));
+            heading_after(src, m, h.level, l);
             let _ = element(src, m, parent, ElementKind::Heading, whole, markers);
         }
         NodeValue::Heading(h) => {
@@ -249,6 +265,7 @@ fn visit<'a>(
             let start = Pos::new(first, tail(src, first, r.start.col).0 as i32);
             m.styles
                 .push((Style::Heading(h.level), Range::new(start, text_end)));
+            heading_after(src, m, h.level, last);
             let whole = Range::new(start, Pos::new(last, src.len(last)));
             let underline = Range::new(text_end, whole.end);
             let _ = element(src, m, parent, ElementKind::Heading, whole, vec![underline]);
@@ -472,7 +489,7 @@ fn visit<'a>(
             };
             m.styles.push((style, whole));
             m.styles.push((Style::BlockFirst, src.text_range(first)));
-            m.styles.push((Style::BlockLast, src.text_range(last)));
+            block_after(src, m, last);
             m.decos.push(Deco::Block {
                 kind: block,
                 first,
@@ -512,8 +529,7 @@ fn visit<'a>(
                 ));
                 m.styles
                     .push((Style::BlockFirst, src.text_range(inner_first)));
-                m.styles
-                    .push((Style::BlockLast, src.text_range(inner_last)));
+                block_after(src, m, last);
             }
             m.decos.push(Deco::Block {
                 kind: BlockKind::Code,

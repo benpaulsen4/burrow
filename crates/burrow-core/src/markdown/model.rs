@@ -40,9 +40,14 @@ pub enum Style {
     Callout(CalloutKind),
     CalloutTitle(CalloutKind),
     CodeBlock,
-    /// First and last content line of a boxed block (padding inside the box).
+    /// First content line of a boxed block (padding inside the box).
     BlockFirst,
-    BlockLast,
+    /// The line after a boxed block: the block's bottom padding is space
+    /// above this line, never below the block's last line (§6.1 G11). Not
+    /// emitted when the block ends the note.
+    BlockAfter,
+    /// The line after a heading of this level, for the same reason.
+    HeadingAfter(u8),
     TaskDone,
     ListMarker,
     FrontMatter,

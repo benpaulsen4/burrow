@@ -39,6 +39,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
         ed.text() == original,
         || "the buffer differs from the file".into(),
     );
+    pointer_sweep(ed, &mut r);
+    ed.load(original);
     reveal_sweep(ed, original, &mut r);
     type_then_undo(ed, original, &mut r);
     copy_rendered_line(ed, original, &mut r);
@@ -71,6 +73,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     structural_edit(ed, original, &mut r);
     ed.load(original);
+    heading_toggle_restyles_next_line(ed, &mut r);
+    ed.load(original);
     edits_mid_chunk(ed, original, &mut r);
     ed.load(original);
     overlays_after_load(ed, original, &mut r);
@@ -78,6 +82,49 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     scrolled_into_queue(ed, &mut r);
     ed.load(original);
     r
+}
+
+/// §6.1 G11, PERF-01: a heading's space below is above the next line, so
+/// typing `## ` at the start of a paragraph (or deleting it) must restyle
+/// the next line too: the result matches a full restyle.
+fn heading_toggle_restyles_next_line(ed: &LiveEditor, r: &mut Report) {
+    let b = ed.buffer().clone();
+    // Plain lines (no element touches them) that have a line after them.
+    let plain: Vec<i32> = ed.with_model(|m| {
+        (ed.first_body_pos().line..b.line_count() - 1)
+            .filter(|&l| {
+                !m.elements
+                    .iter()
+                    .any(|e| e.range.start.line <= l && e.range.end.line >= l)
+            })
+            .collect()
+    });
+    r.check(
+        "the note has plain lines to type a heading marker on",
+        !plain.is_empty(),
+        || "every line belongs to an element".into(),
+    );
+    let picks = [plain.first(), plain.get(plain.len() / 2), plain.last()];
+    for line in picks.into_iter().flatten() {
+        let mut it = ed.view().iter_at(Pos::new(*line, 0));
+        b.begin_user_action();
+        b.insert(&mut it, "## ");
+        b.end_user_action();
+        ed.reparse_now();
+        let typed = differs_from_full(ed);
+        let mut s = ed.view().iter_at(Pos::new(*line, 0));
+        let mut e = ed.view().iter_at(Pos::new(*line, 3));
+        b.begin_user_action();
+        b.delete(&mut s, &mut e);
+        b.end_user_action();
+        ed.reparse_now();
+        let deleted = differs_from_full(ed);
+        r.check(
+            &format!("typing and deleting `## ` on line {line} restyles the next line"),
+            typed.is_none() && deleted.is_none(),
+            || format!("after typing: {typed:?}, after deleting: {deleted:?}"),
+        );
+    }
 }
 
 /// PERF-01: lines scrolled into view before the idle chunks reach them are
@@ -694,6 +741,66 @@ fn deferred_reveal(ed: &LiveEditor, r: &mut Report) {
         !held && released,
         || format!("active while held {held}, after release {released}"),
     );
+}
+
+/// §6.1 G11: every pixel of every line on screen maps to an iter without
+/// aborting. `gtk_text_layout_get_iter_at_position` mixes raw and visible
+/// byte counts when the pointer is in a line's bottom margin, and every
+/// pointer path in GtkTextView goes through it. This is a test harness, so
+/// it may call `iter_at_location` (the editor code may not, G1/G2): the
+/// point is to prove it's safe. A failure aborts the process.
+fn pointer_sweep(ed: &LiveEditor, r: &mut Report) {
+    let first_of = |kind: ElementKind| {
+        ed.with_model(|m| {
+            m.elements
+                .iter()
+                .find(|e| e.kind == kind)
+                .map(|e| e.range.start.line)
+        })
+    };
+    let states = [
+        ("cursor at the start", Some(ed.first_body_pos()), false),
+        (
+            "cursor on a heading",
+            first_of(ElementKind::Heading).map(|l| Pos::new(l, 3)),
+            false,
+        ),
+        (
+            "cursor in a callout",
+            first_of(ElementKind::Callout).map(|l| Pos::new(l, 3)),
+            false,
+        ),
+        ("raw mode", Some(ed.first_body_pos()), true),
+    ];
+    let mut probes = 0u64;
+    for (name, at, raw) in states {
+        let Some(at) = at else { continue };
+        ed.set_raw(raw);
+        ed.place_cursor(at);
+        ed.view().scroll_to_pos(Pos::new(at.line, 0), 0.0);
+        settle();
+        ed.position_now();
+        let (first, last) = ed.view().visible_lines();
+        let width = ed.view().width();
+        let margin = ed.view().column_margin();
+        let xs = [margin + 1, width / 2, (width - margin - 1).max(margin + 1)];
+        let before = probes;
+        for line in first..=last {
+            let (y, h) = ed.view().line_yrange(&ed.view().iter_at(Pos::new(line, 0)));
+            for y in y..y + h {
+                for x in xs {
+                    let _ = ed.view().iter_at_location(x, y);
+                    probes += 1;
+                }
+            }
+        }
+        r.check(
+            &format!("pointer sweep survives ({name})"),
+            probes > before,
+            || "no pixels were probed".into(),
+        );
+    }
+    ed.set_raw(false);
 }
 
 /// FILE-03: revealing and hiding never change the text.

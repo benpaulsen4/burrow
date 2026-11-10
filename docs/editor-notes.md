@@ -110,6 +110,12 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   under the cursor, are present. Orca and IME across hidden markers are on
   Ben's checklist.
 
+- **A bottom margin on a line with hidden text crashes the app** (§6.1
+  G11). Any pixel in the margin maps through
+  `gtk_text_layout_get_iter_at_position`, which mixes raw and visible byte
+  counts. Spacing that belongs below a line is `pixels-above-lines` on the
+  next one. The fidelity pointer sweep checks it.
+
 ## Rule: re-parse before reading the model in a handler
 
 The model (elements, widgets, front matter) is re-parsed at `HIGH_IDLE`

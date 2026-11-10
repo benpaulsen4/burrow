@@ -293,7 +293,10 @@ impl LiveView {
                         BlockKind::Callout(k) => pal.callout(*k).bg,
                         BlockKind::Code => pal.code_bg,
                     };
-                    let rect = graphene::Rect::new(x, y1 as f32, w, (y2 + h2 - y1) as f32);
+                    // The box's bottom padding is space above the line after
+                    // the block, not part of its last line (§6.1 G11).
+                    let h = y2 + h2 + super::tags::BLOCK_SPACE - y1;
+                    let rect = graphene::Rect::new(x, y1 as f32, w, h as f32);
                     rounded(snapshot, rect, RADIUS, &color);
                 }
                 Deco::Pill { kind, range } => {
