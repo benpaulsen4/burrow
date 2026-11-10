@@ -51,5 +51,25 @@ fn long_note_has_exactly_the_lines_asked_for() {
 fn sized_note_is_at_least_a_megabyte() {
     let s = sized_note(1 << 20);
     assert!(s.len() >= 1 << 20);
-    assert!(s.len() < (1 << 20) + 200);
+    assert!(s.len() < (1 << 20) + 1000);
+}
+
+#[test]
+fn r1_note_ends_with_wrapping_prose() {
+    // Multi-sentence paragraphs that soft-wrap at 760 px (ED-08), at the end
+    // so the other elements keep their positions; repeated in long-5000.
+    let s = r1_note();
+    let tail = s.rsplit_once("\n---\n").expect("the rule").1;
+    let paras: Vec<&str> = tail
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| p.len() > 200)
+        .collect();
+    assert!(paras.len() >= 3, "{} long paragraphs", paras.len());
+    assert!(
+        paras
+            .iter()
+            .all(|p| p.matches('.').count() >= 3 && !p.contains('\n'))
+    );
+    assert!(!s.to_lowercase().contains("lorem"));
 }

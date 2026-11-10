@@ -142,7 +142,8 @@ impl LiveView {
         let view: Self = glib::Object::builder().property("buffer", buffer).build();
         view.set_wrap_mode(gtk::WrapMode::WordChar);
         view.set_bottom_margin(120);
-        view.set_pixels_inside_wrap(2);
+        // R1 lines are one height, wrapped or not: the body line height alone sets it.
+        view.set_pixels_inside_wrap(0);
         view.add_css_class("burrow-editor");
         view
     }

@@ -63,6 +63,12 @@ restic snapshots --latest 3
 ---
 
 Backups go to the [[NAS]] every night.
+
+A home server earns its keep slowly. The first month is all setup: picking a router that lets you reserve addresses, finding a drive that does not run hot, and deciding which services are worth the trouble. Most of them are not, and the ones that survive are the boring ones that quietly do their job.
+
+Backups are the part people skip until the day they need one. A copy that lives on the same disk as the original is only a convenience, and a copy you have never restored is only a hope. Write down where each snapshot goes, how often it runs, and how you would get a file back at two in the morning.
+
+Updates deserve the same patience. Read the release notes before you apply anything, take a snapshot first, and change one thing at a time. When something breaks, the list of what you touched last is the shortest road to the cause.
 "#;
 
 /// Space around headings, blocks and widgets, including a fence directly

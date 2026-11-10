@@ -28,6 +28,20 @@ const HEADING_BELOW: [i32; 6] = [8, 8, 6, 4, 4, 4];
 const PILL_ROOM: [i32; 6] = [3, 5, 8, 10, 12, 15];
 pub const BLOCK_SPACE: i32 = 12;
 
+/// Extra space between consecutive list items and tasks, over the body's
+/// line pitch (R1: items 31 px apart, tasks 33 px, wrapped lines 25.5).
+const ITEM_GAP: i32 = 6;
+const TASK_GAP: i32 = 8;
+
+/// Space between a callout's title line and its body (R1: 28 px apart over
+/// the 25.5 px line).
+pub const CALLOUT_TITLE_GAP: i32 = 3;
+
+/// Space above a list item or task that follows another one.
+pub fn item_gap(task: bool) -> i32 {
+    if task { TASK_GAP } else { ITEM_GAP }
+}
+
 /// Vertical space a heading of `level` puts above its own line.
 pub fn heading_above(level: u8) -> i32 {
     HEADING_ABOVE[(level.clamp(1, 6) - 1) as usize]
@@ -105,7 +119,7 @@ impl Tags {
             b
         };
         let t = gtk::TextTag::builder;
-        let body = add(t().line_height(1.5).build());
+        let body = add(t().line_height(1.3).build());
         let blank = add(t().scale(0.55).build());
         let headings = (0..6)
             .map(|i| {

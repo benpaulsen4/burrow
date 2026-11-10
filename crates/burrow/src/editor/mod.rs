@@ -542,9 +542,10 @@ impl LiveEditor {
     /// One value per character: which editor tags cover it, and the height
     /// any space tag on it reserves. For checking that incremental
     /// restyling matches a full one.
-    pub fn style_snapshot(&self) -> Vec<u64> {
+    pub fn style_snapshot(&self) -> Vec<u128> {
         let tags = self.inner.tags.all();
-        debug_assert!(tags.len() <= 40);
+        // 64 bits for tags, then two 12-bit heights.
+        debug_assert!(tags.len() <= 64);
         let b = &self.inner.buffer;
         let mut out = Vec::with_capacity(b.char_count() as usize);
         let mut it = b.start_iter();
@@ -554,11 +555,11 @@ impl LiveEditor {
                 .iter()
                 .enumerate()
                 .filter(|(_, t)| on.contains(t))
-                .fold(0u64, |acc, (i, _)| acc | 1 << i);
+                .fold(0u128, |acc, (i, _)| acc | 1u128 << i);
             for t in &on {
                 if !tags.contains(t) {
-                    bits |= (t.pixels_above_lines() as u64 & 0xFFF) << 40;
-                    bits |= (t.pixels_below_lines() as u64 & 0xFFF) << 52;
+                    bits |= (t.pixels_above_lines() as u128 & 0xFFF) << 64;
+                    bits |= (t.pixels_below_lines() as u128 & 0xFFF) << 76;
                 }
             }
             out.push(bits);
@@ -908,7 +909,59 @@ impl Inner {
         } else {
             carried
         };
-        own + carried + self.rooms_on(st, line).0
+        own + carried
+            + self.rooms_on(st, line).0
+            + self.item_gap(st, line)
+            + self.title_gap(st, line)
+    }
+
+    /// The gap R1 puts between a callout's title and its first body line,
+    /// inside the box (so `block_skip` leaves it in the box).
+    fn title_gap(&self, st: &State, line: i32) -> i32 {
+        use burrow_core::markdown::Style;
+        let has = |l: i32, f: fn(&Style) -> bool| {
+            l >= 0
+                && st
+                    .index
+                    .styles(&st.model, l, l)
+                    .any(|si| f(&st.model.styles[si].0))
+        };
+        let title = |s: &Style| matches!(s, Style::CalloutTitle(_));
+        let body = |s: &Style| matches!(s, Style::Callout(_));
+        if has(line, body) && !has(line, title) && has(line - 1, title) {
+            tags::CALLOUT_TITLE_GAP
+        } else {
+            0
+        }
+    }
+
+    /// Whether `line` starts a list item: `Some(true)` for a task.
+    fn item_kind(&self, st: &State, line: i32) -> Option<bool> {
+        use burrow_core::markdown::Style;
+        if st
+            .index
+            .widgets_on(line, line)
+            .any(|wi| matches!(st.model.widgets[wi], Widget::Task { .. }))
+        {
+            return Some(true);
+        }
+        st.index
+            .styles(&st.model, line, line)
+            .any(|si| st.model.styles[si].0 == Style::ListMarker)
+            .then_some(false)
+    }
+
+    /// Space between consecutive list items or tasks. The body's line height
+    /// is R1's wrapped-paragraph pitch, and R1 sets its items further apart
+    /// than that (ED-08); it's above the later item (§6.1 G11).
+    fn item_gap(&self, st: &State, line: i32) -> i32 {
+        if line == 0 {
+            return 0;
+        }
+        match (self.item_kind(st, line), self.item_kind(st, line - 1)) {
+            (Some(task), Some(_)) => tags::item_gap(task),
+            _ => 0,
+        }
     }
 
     /// All the vertical space around `line`, as (above, below) pixels
