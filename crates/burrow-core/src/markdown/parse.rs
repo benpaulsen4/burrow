@@ -62,9 +62,7 @@ pub fn parse(text: &str) -> Model {
     m
 }
 
-/// The line index of the closing fence, when line 0 opens front matter. This
-/// is the one rule for front matter; the title module uses it too.
-/// §6.1 G11: a boxed block's bottom space goes above the line after it.
+/// Marks the line after a boxed block, which carries the block's bottom space (§6.1 G11).
 fn block_after(src: &Src, m: &mut Model, last: i32) {
     if last + 1 < src.line_count() {
         m.styles.push((Style::BlockAfter, src.text_range(last + 1)));
@@ -79,6 +77,8 @@ fn heading_after(src: &Src, m: &mut Model, level: u8, last: i32) {
     }
 }
 
+/// The line index of the closing fence, when line 0 opens front matter. This
+/// is the one rule for front matter; the title module uses it too.
 pub(crate) fn front_matter_close(src: &Src) -> Option<i32> {
     close_fence(&mut (0..src.line_count()).map(|l| src.line(l)))
 }

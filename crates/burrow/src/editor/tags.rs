@@ -22,10 +22,10 @@ const HEADING_WEIGHT: [i32; 6] = [800, 700, 700, 700, 700, 700];
 const HEADING_ABOVE: [i32; 6] = [4, 5, 3, 3, 3, 3];
 /// Space below headings. It's applied above the next line (§6.1 G11).
 const HEADING_BELOW: [i32; 6] = [4, 2, 2, 2, 2, 2];
-/// Padding above a boxed block's first line, and below its last (as space
-/// above the line after it, §6.1 G11).
 /// Extra widths in px a space beside a pill can take (see `pill_room`).
 const PILL_ROOM: [i32; 6] = [3, 5, 8, 10, 12, 15];
+/// Padding above a boxed block's first line, and below its last (as space
+/// above the line after it, §6.1 G11).
 pub const BLOCK_SPACE: i32 = 12;
 
 /// Extra space between consecutive list items and tasks, over the body's
@@ -150,7 +150,7 @@ impl Tags {
         let codeblock = add(t().scale(0.84).line_height(1.52).build());
         // Vertical space around headings and blocks is never a property of
         // these tags: a line that can hold hidden text mustn't have a bottom
-        // margin (§6.1 G11), so `Inner::above_px` totals it per line and
+        // margin (§6.1 G11), so `Inner::space_around` totals it per line and
         // applies a shared `pixels-above-lines` tag.
         let block_first = add(t().build());
         let task_done = add(t().build());
@@ -224,6 +224,11 @@ impl Tags {
         Some(&self.pill_room[i])
     }
 
+    /// Every pill room and indent tag, for clearing a span.
+    pub fn pill_tags(&self) -> impl Iterator<Item = &gtk::TextTag> {
+        self.pill_room.iter().chain(&self.pill_indent)
+    }
+
     /// The first-line indent for a line that starts with a pill of `kind`.
     pub fn pill_indent(&self, kind: PillKind) -> Option<&gtk::TextTag> {
         match kind {
@@ -272,7 +277,7 @@ impl Tags {
             Style::CalloutTitle(k) => &self.callout_titles[callout_index(k)],
             Style::CodeBlock => &self.codeblock,
             Style::BlockFirst => &self.block_first,
-            // Spacing only; applied per line by `Inner::above_px`.
+            // Spacing only; applied per line by `Inner::space_around`.
             Style::BlockAfter | Style::HeadingAfter(_) => return None,
             Style::TaskDone => &self.task_done,
             Style::ListMarker => &self.list_marker,

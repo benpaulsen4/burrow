@@ -3,7 +3,7 @@
 //! if any failed. Run it under Xvfb: `tools/xvfb/run.sh --fidelity FILE`.
 
 use crate::editor::LiveEditor;
-use burrow_core::markdown::{ElementKind, Pos};
+use burrow_core::markdown::{ElementKind, Pos, Style};
 use relm4::gtk::{self, prelude::*};
 
 pub struct Report {
@@ -42,6 +42,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     pointer_sweep(ed, &mut r);
     ed.load(original);
     reveal_sweep(ed, original, &mut r);
+    g11_guard(ed, "after the reveal sweep", &mut r);
+    reveal_pills_match_full(ed, &mut r);
     type_then_undo(ed, original, &mut r);
     copy_rendered_line(ed, original, &mut r);
     ed.load(original);
@@ -72,6 +74,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     table_cells_raw(ed, &mut r);
     ed.load(original);
     structural_edit(ed, original, &mut r);
+    g11_guard(ed, "after the structural edits", &mut r);
     ed.load(original);
     heading_toggle_restyles_next_line(ed, &mut r);
     ed.load(original);
@@ -80,6 +83,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     gap_edits_restyle_neighbours(ed, original, &mut r);
     ed.load(original);
     edits_mid_chunk(ed, original, &mut r);
+    g11_guard(ed, "after the edit checks", &mut r);
     ed.load(original);
     overlays_after_load(ed, original, &mut r);
     ed.load(original);
@@ -937,6 +941,50 @@ fn pointer_sweep(ed: &LiveEditor, r: &mut Report) {
     ed.set_raw(false);
 }
 
+/// §6.1 G11: no line holds hidden text and space below lines at once.
+fn g11_guard(ed: &LiveEditor, state: &str, r: &mut Report) {
+    ed.drain_restyle();
+    let bad = ed.g11_violations();
+    r.check(
+        &format!("no line mixes hidden text and space below ({state})"),
+        bad.is_empty(),
+        || format!("lines {bad:?}"),
+    );
+}
+
+/// PERF-01: revealing and hiding syntax beside a pill moves its room and
+/// indent, so the result must match a full restyle, cursor on or off.
+fn reveal_pills_match_full(ed: &LiveEditor, r: &mut Report) {
+    let lines: Vec<i32> = ed.with_model(|m| {
+        let mut l: Vec<i32> = m
+            .styles
+            .iter()
+            .filter(|(s, _)| matches!(s, Style::Tag | Style::InlineCode))
+            .map(|(_, r)| r.start.line)
+            .collect();
+        l.dedup();
+        l.truncate(40);
+        l
+    });
+    let off = ed.first_body_pos();
+    let mut bad = Vec::new();
+    for &line in &lines {
+        ed.place_cursor(Pos::new(line, 0));
+        if differs_from_full(ed).is_some() {
+            bad.push((line, "revealed"));
+        }
+        ed.place_cursor(off);
+        if differs_from_full(ed).is_some() {
+            bad.push((line, "hidden again"));
+        }
+    }
+    r.check(
+        "revealing and hiding lines with pills matches a full restyle",
+        bad.is_empty(),
+        || format!("{bad:?}"),
+    );
+}
+
 /// FILE-03: revealing and hiding never change the text.
 fn reveal_sweep(ed: &LiveEditor, original: &str, r: &mut Report) {
     let b = ed.buffer().clone();
@@ -950,6 +998,7 @@ fn reveal_sweep(ed: &LiveEditor, original: &str, r: &mut Report) {
         b.select_range(&s, &e);
     }
     ed.set_raw(true);
+    g11_guard(ed, "in raw mode", r);
     ed.set_raw(false);
     r.check(
         "reveal and hide sweep keeps the text",

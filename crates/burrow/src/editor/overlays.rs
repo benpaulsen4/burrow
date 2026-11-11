@@ -13,7 +13,7 @@
 //! - **Space without widgets.** Every image and table reserves its height
 //!   above its anchor line (never below it, §6.1 G11) with a shared,
 //!   height-keyed `pixels-above-lines` tag (`Inner::space_tag`, totalled
-//!   with the line's other space by `Inner::above_px`), applied by the
+//!   with the line's other space by `Inner::space_around`), applied by the
 //!   restyle whether the widget is
 //!   bound or not, so scrolling never jumps. The tag table grows with the
 //!   number of distinct heights, not with edits (G4).
@@ -292,7 +292,7 @@ impl Inner {
         if (above, below) == want {
             return;
         }
-        // Totals on the line after depend on this room too (`above_px`).
+        // Totals on the line after depend on this room too (`space_around`).
         self.refresh_lines(line, line + 1);
     }
 

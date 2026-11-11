@@ -682,6 +682,30 @@ impl LiveEditor {
         n
     }
 
+    /// For tests (§6.1 G11): lines where a character carrying the `hidden`
+    /// tag shares its line with a tag that has `pixels-below-lines`, which
+    /// makes GTK's layout crash on that line.
+    pub fn g11_violations(&self) -> Vec<i32> {
+        let b = &self.inner.buffer;
+        let hidden = &self.inner.tags.hidden;
+        (0..b.line_count())
+            .filter(|&line| {
+                let mut it = self.inner.view.iter_at(Pos::new(line, 0));
+                let (mut below, mut has_hidden) = (false, false);
+                while it.line() == line && !it.is_end() {
+                    for t in it.tags() {
+                        below |= t.pixels_below_lines() > 0;
+                        has_hidden |= &t == hidden;
+                    }
+                    if !it.forward_char() {
+                        break;
+                    }
+                }
+                below && has_hidden
+            })
+            .collect()
+    }
+
     /// Read the current model.
     pub fn with_model<R>(&self, f: impl FnOnce(&Model) -> R) -> R {
         f(&self.inner.state.borrow().model)
@@ -796,7 +820,7 @@ impl Inner {
     /// - a revealed table, in monospace so its columns line up (ED-12).
     ///
     /// An image's or (hidden) table's reserved space isn't a room tag: it's
-    /// part of its anchor line's total space above (`above_px`).
+    /// part of its anchor line's total space above (`space_around`).
     fn rooms(&self, st: &State, i: usize) -> Vec<(gtk::TextTag, Range, bool)> {
         let el = &st.model.elements[i];
         let active = st.active.get(i).copied().unwrap_or(false);
@@ -1101,18 +1125,8 @@ impl Inner {
             let b = r.end.min(span.end);
             (a < b).then(|| Range::new(a, b))
         };
-        let mut pills = Vec::new();
         for si in st.index.styles(&st.model, first, last + 1) {
             let (style, r) = &st.model.styles[si];
-            if r.start.line == r.end.line
-                && let Some(kind) = match style {
-                    Style::Tag => Some(PillKind::Tag),
-                    Style::InlineCode => Some(PillKind::Code),
-                    _ => None,
-                }
-            {
-                pills.push((kind, *r));
-            }
             if let Some(r) = clip(r)
                 && let Some(tag) = self.tags.for_style(*style)
             {
@@ -1139,6 +1153,43 @@ impl Inner {
                 if wanted && let Some(r) = clip(&r) {
                     self.apply(&tag, r);
                 }
+            }
+        }
+        self.restyle_pills(&st, first, last);
+        // The tags above were cleared with every space tag, so only the
+        // non-zero totals need applying.
+        for l in first..=last.min(self.buffer.line_count() - 1) {
+            self.apply_space(&st, l, Range::new(Pos::new(l, 0), Pos::new(l + 1, 0)));
+        }
+    }
+
+    /// Pill room and indent for lines `first..=last`: cleared, then worked
+    /// out from the pills on those lines and what is hidden beside them.
+    /// Revealing syntax calls this too, so incremental equals full (PERF-01).
+    fn restyle_pills(&self, st: &State, first: i32, last: i32) {
+        let last = last.min(self.buffer.line_count() - 1);
+        if first > last {
+            return;
+        }
+        let (s, e) = (
+            self.iter(Pos::new(first, 0)),
+            self.iter(Pos::new(last + 1, 0)),
+        );
+        for t in self.tags.pill_tags() {
+            self.buffer.remove_tag(t, &s, &e);
+        }
+        let mut pills = Vec::new();
+        for si in st.index.styles(&st.model, first, last + 1) {
+            let (style, r) = &st.model.styles[si];
+            if r.start.line == r.end.line
+                && (first..=last).contains(&r.start.line)
+                && let Some(kind) = match style {
+                    Style::Tag => Some(PillKind::Tag),
+                    Style::InlineCode => Some(PillKind::Code),
+                    _ => None,
+                }
+            {
+                pills.push((kind, *r));
             }
         }
         // A pill's horizontal padding and the gap between pills are letter
@@ -1192,11 +1243,6 @@ impl Inner {
             if let Some(tag) = self.tags.pill_room(want - base) {
                 self.buffer.apply_tag(tag, &it, &next);
             }
-        }
-        // The tags above were cleared with every space tag, so only the
-        // non-zero totals need applying.
-        for l in first..=last.min(self.buffer.line_count() - 1) {
-            self.apply_space(&st, l, Range::new(Pos::new(l, 0), Pos::new(l + 1, 0)));
         }
     }
 
@@ -1452,6 +1498,7 @@ impl Inner {
             );
             lines.sort_unstable();
             lines.dedup();
+            self.restyle_pills(&st, top, bottom);
             for l in lines {
                 self.refresh_space_line(&st, l);
             }
