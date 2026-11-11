@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128">
+<defs>
+  <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c4936a"/><stop offset="1" stop-color="#a87a52"/></linearGradient>
+  <linearGradient id="pink" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e8cdb5"/><stop offset="1" stop-color="#d4b394"/></linearGradient>
+</defs>
+<g transform="rotate(-9 50 36)"><ellipse cx="50" cy="26" rx="9" ry="23" fill="url(#fur)"/><ellipse cx="50" cy="29" rx="4.5" ry="16" fill="url(#pink)"/></g>
+<g transform="rotate(9 78 36)"><ellipse cx="78" cy="26" rx="9" ry="23" fill="url(#fur)"/><ellipse cx="78" cy="29" rx="4.5" ry="16" fill="url(#pink)"/></g>
+<rect x="24" y="48" width="84" height="72" rx="10" fill="#c0bfbc"/>
+<rect x="24" y="44" width="84" height="72" rx="10" fill="#f6f5f4"/>
+<rect x="20" y="46" width="80" height="72" rx="10" fill="#26a269"/>
+<rect x="20" y="42" width="80" height="70" rx="10" fill="#2ec27e"/>
+<rect x="20" y="42" width="12" height="74" rx="6" fill="#229a62"/>
+<rect x="84" y="42" width="6" height="74" fill="#26a269"/>
+<rect x="40" y="62" width="38" height="22" rx="5" fill="#ffffff"/>
+<path d="M46 70h26M46 77h16" stroke="#8ff0a4" stroke-width="3.2" stroke-linecap="round"/>
+</svg>

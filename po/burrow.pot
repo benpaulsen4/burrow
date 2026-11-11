@@ -1,0 +1,59 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the burrow package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: burrow\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-11 23:56+1000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: crates/burrow/src/app/app.rs:108
+#, rust-format
+msgid "Vault “{name}”"
+msgstr ""
+
+#: crates/burrow/src/app/app.rs:117 crates/burrow/src/app/app.rs:125
+#: crates/burrow/src/app/welcome.rs:80
+msgid "Burrow"
+msgstr ""
+
+#: crates/burrow/src/app/app.rs:132
+msgid "A native GNOME notes app for plain Markdown vaults"
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:47 crates/burrow/src/app/welcome.rs:90
+msgid "Create a Vault"
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:48
+msgid "Create"
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:52 crates/burrow/src/app/welcome.rs:94
+msgid "Open Existing Folder…"
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:116
+msgid "Welcome to Burrow"
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:122
+msgid ""
+"Plain Markdown notes in a folder you own. Start a new vault, or open an "
+"existing one, even from Obsidian."
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:182
+#, rust-format
+msgid "The vault at {path} couldn't be found."
+msgstr ""
