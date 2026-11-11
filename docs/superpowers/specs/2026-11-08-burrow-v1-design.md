@@ -663,7 +663,7 @@ comment at each workaround that points at this section.
 | # | Behaviour | Required handling |
 |---|---|---|
 | G1 | `gtk_text_view_get_iter_location` ignores invisible text, so x positions are shifted by the number of hidden bytes earlier on the line | Use `get_cursor_locations` for all positioning |
-| G2 | `gtk_text_view_get_iter_at_location` **aborts the process** when the point is in the bottom margin (`pixels-below-lines`) of a line with invisible text: the real cause is `gtk_text_layout_get_iter_at_position` (see G11). GtkSourceView's own `snapshot_layer` calls it | Don't chain up to GtkSourceView's `snapshot_layer`. Before using these, audit them for calls to this API: GtkSourceCompletion, hover providers, gutters, space drawing, `GtkSourceSearchContext`, libspelling's menu and word-at-pointer code, the text view's context menu, and drag-and-drop drop positions. Burrow's own popovers (autocomplete, insert menu) are its own `GtkPopover`s. Where a point-to-position lookup is needed, use `get_iter_at_position` (the click path the spike showed is safe), or hit-test using G1's API |
+| G2 | `gtk_text_view_get_iter_at_location` **aborts the process** when the point is in the bottom margin (`pixels-below-lines`) of a line with invisible text: the real cause is `gtk_text_layout_get_iter_at_position` (see G11). GtkSourceView's own `snapshot_layer` calls it | Don't chain up to GtkSourceView's `snapshot_layer`. Before using these, audit them for calls to this API: GtkSourceCompletion, hover providers, gutters, space drawing, `GtkSourceSearchContext`, libspelling's menu and word-at-pointer code, the text view's context menu, and drag-and-drop drop positions. Burrow's own popovers (autocomplete, insert menu) are its own `GtkPopover`s. Where a point-to-position lookup is needed, hit-test using G1's API (cursor locations and line y ranges). `get_iter_at_position` is the click path the spike showed safe, but it ends in `gtk_text_layout_get_iter_at_position`, so it is only safe while G11 holds (no bottom margin on a line with hidden text); prefer G1-style hit-testing in product code |
 | G3 | A byte index past the end of a line aborts the process | Clamp every position conversion |
 | G4 | Overlay children can't be removed (`gtk_text_view_remove` warns "not a child") | Pool overlay widgets and reuse them; hide the ones that aren't in use. Share space-reserving tags (one per height) rather than making one per widget; the spike created a new `TextTag` per widget on every rebuild, which grows the tag table without limit, so don't copy that |
 | G5 | Overlay children don't receive clicks (the text view takes them) | A capture-phase `GestureClick` on the view hit-tests overlays and routes the click. Keep interactive UI out of overlays (ED-24) |
@@ -1249,8 +1249,8 @@ with rabbit ears, in `design/icon/`).
   Shift+Tab becomes list outdent in milestone 7 (ED-17).
 - **Ben won't test Orca or IME himself.** They're covered by the AT-SPI
   probe only, and otherwise left until milestone 8's accessibility pass.
-- **Enter continuing a list is milestone 7** (ED-17); Ben noticed its
-  absence.
+- **Enter continuing a list is milestone 7** (ED-17); Ben asked about it at
+  the checklist; it's milestone 7 (ED-17).
 - **Vertical spacing that meets on one line sums** (for example a heading
   after a heading). It doesn't take the larger value, because summing keeps
   the old layout.

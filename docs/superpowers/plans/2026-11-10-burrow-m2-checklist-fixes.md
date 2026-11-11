@@ -1,6 +1,6 @@
 # Burrow Milestone 2: Checklist Fixes
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Fix what Ben found running milestone 2's manual checklist
 (2026-11-10), on the `m2-editor` branch, before it merges.
@@ -106,7 +106,7 @@ Today these set `pixels-below-lines` (all must go):
 tests), `crates/burrow/src/editor/{tags.rs,overlays.rs,mod.rs,view.rs}`,
 `crates/burrow/src/dev/fidelity.rs`, the spec §6.1.
 
-- [ ] **Step 1: RED, a pointer sweep in `--fidelity`.** Add a fidelity check
+- [x] **Step 1: RED, a pointer sweep in `--fidelity`.** Add a fidelity check
   that, for every line on screen in each reveal state the runner already
   visits (at least: cursor at the start, cursor on a heading, cursor in a
   callout, raw mode), calls `TextViewExt::iter_at_location` (the GTK API that
@@ -116,7 +116,7 @@ tests), `crates/burrow/src/editor/{tags.rs,overlays.rs,mod.rs,view.rs}`,
   end). Run it with `tools/xvfb/run.sh --fidelity target/fixtures/r1.md` and
   on `long-5000.md` and `docs/spike/home-server.md`: it must abort before the
   fix. Record the abort output in your report.
-- [ ] **Step 2: Move the spacing.** Implement G11:
+- [x] **Step 2: Move the spacing.** Implement G11:
   - Heading spacing below → `pixels-above-lines` on the next line.
   - `Style::BlockLast` → replaced by a style on the line *after* the block
     (TDD in burrow-core: the style lands on `last + 1`, and isn't emitted
@@ -131,22 +131,22 @@ tests), `crates/burrow/src/editor/{tags.rs,overlays.rs,mod.rs,view.rs}`,
     signatures) restyles the following line when a line's kind changes (for
     example typing `## ` at the start of a paragraph, or deleting it). Add a
     fidelity or unit check for that.
-- [ ] **Step 3: Visual parity.** Screenshot `r1.md` and
+- [x] **Step 3: Visual parity.** Screenshot `r1.md` and
   `docs/spike/home-server.md` (with `tools/xvfb/shot.sh`) before (the BASE
   commit) and after. The text, widgets and boxes must sit where they did,
   within 1 px. Compare them with `magick compare -metric AE`, and look at
   both. Explain any difference.
-- [ ] **Step 4: GREEN.** The sweep passes on all three notes; the click at
+- [x] **Step 4: GREEN.** The sweep passes on all three notes; the click at
   `300,276` and the upward drag above no longer crash; the rest of the
   fidelity run is still 100% on all three notes; `tools/xvfb/run.sh
   --release --bench target/fixtures/long-5000.md` still meets every target.
-- [ ] **Step 5: Spec.** In §6.1: reword G2 to give the real cause (the
+- [x] **Step 5: Spec.** In §6.1: reword G2 to give the real cause (the
   bottom-margin path of `gtk_text_layout_get_iter_at_position`) and point to
   G11; add the G11 row ("A line with hidden text and a bottom margin aborts
   the process when a pixel in that margin is mapped to an iter" →
   "Never set `pixels-below-lines` on a line that can hold hidden text; put
   the space above the next line"). Add a line to `docs/editor-notes.md`.
-- [ ] **Step 6: Commit** `fix(editor): no bottom margin on lines with hidden
+- [x] **Step 6: Commit** `fix(editor): no bottom margin on lines with hidden
   text (G11, ED-04, FILE-03, TEST-02)`.
 
 ---
@@ -180,18 +180,18 @@ sample the pixel colour from the mockups and put it in `editor::palette`.
 **Files:** `crates/burrow-core/src/markdown/{model.rs,parse.rs}`,
 `crates/burrow/src/editor/{view.rs,palette.rs,tags.rs}`.
 
-- [ ] **Step 1:** Reproduce: `tools/xvfb/shot.sh pills --dev-open
+- [x] **Step 1:** Reproduce: `tools/xvfb/shot.sh pills --dev-open
   target/fixtures/r1.md`, and crop the inline-styles and tags rows of R1 and
   of the shot side by side.
-- [ ] **Step 2:** Fix 1 and 2, the highlight (3), and tune the pill padding
+- [x] **Step 2:** Fix 1 and 2, the highlight (3), and tune the pill padding
   and the gap between adjacent pills to R1 (4). Pills must not overlap each
   other or the neighbouring text.
-- [ ] **Step 3:** Move the language label down so its spacing from the top of
+- [x] **Step 3:** Move the language label down so its spacing from the top of
   the code block matches R1's code block (find it lower down in R1).
-- [ ] **Step 4:** Shots in light and `--dark` (compare with R2), with the
+- [x] **Step 4:** Shots in light and `--dark` (compare with R2), with the
   cursor away from and inside each element (`--cursor LINE:COL`). Look at
   them next to R1/R2 crops. Fidelity still 100% on `r1.md`.
-- [ ] **Step 5: Commit** `fix(editor): pills, rounded highlight and code
+- [x] **Step 5: Commit** `fix(editor): pills, rounded highlight and code
   label match R1 (ED-07, ED-08, THEME-01)`.
 
 ---
@@ -202,26 +202,26 @@ sample the pixel colour from the mockups and put it in `editor::palette`.
 lorem ipsum). The fixtures have no wrapped paragraphs, so nobody noticed.
 Ben's answer (2026-11-10): tighten it.
 
-- [ ] **Step 1:** Add prose to the fixtures generator
+- [x] **Step 1:** Add prose to the fixtures generator
   (`crates/burrow-core/examples/fixtures.rs` or wherever the generator
   lives): a section of three or four multi-sentence paragraphs that soft-wrap
   at 760 px, in `r1.md` (at the end, so existing fidelity positions don't
   move; update the fidelity runner if they do) and in the repeated blocks of
   `long-5000.md`. Plain English prose, not lorem ipsum.
-- [ ] **Step 2:** Measure R1: the baseline-to-baseline distance between
+- [x] **Step 2:** Measure R1: the baseline-to-baseline distance between
   wrapped lines of one paragraph, and the gap between paragraphs (R1's
   "Inline styles" row wraps; the description column also shows body text).
   Measure the same in a shot of the new prose. Say what you measured and
   how.
-- [ ] **Step 3:** Tune the body `line_height` (`tags.rs`), and
+- [x] **Step 3:** Tune the body `line_height` (`tags.rs`), and
   `pixels_inside_wrap` (`view.rs`) if needed, so wrapped lines match R1
   within 1 px. Then check the paragraph gap (the `blank` tag), list items,
   tasks and callouts still look like R1, and fix what drifted. Keep G11
   (no `pixels-below-lines` on lines that can hold hidden text).
-- [ ] **Step 4:** Shots of the prose and the whole of `r1.md`, light and
+- [x] **Step 4:** Shots of the prose and the whole of `r1.md`, light and
   dark, next to R1. Fidelity 100% on all three notes; overlays still sit in
   their rooms; bench still meets its targets.
-- [ ] **Step 5: Commit** `fix(editor): tighter line height to match R1, prose
+- [x] **Step 5: Commit** `fix(editor): tighter line height to match R1, prose
   fixtures (ED-08)`.
 
 ---
@@ -237,21 +237,21 @@ view's left and right margins to centre the 760 px column, and
 minimum width. So the minimum grows with every allocation and never comes
 back down.
 
-- [ ] **Step 1: RED** in Xvfb: open `r1.md`, `xdotool windowsize` the window
+- [x] **Step 1: RED** in Xvfb: open `r1.md`, `xdotool windowsize` the window
   to 1400 wide, then to 360; read the window's and view's allocated widths
   back (`xdotool getwindowgeometry`, or print them from a dev mode). It
   stays wide.
-- [ ] **Step 2:** Override `measure` in `LiveView` so the horizontal minimum
+- [x] **Step 2:** Override `measure` in `LiveView` so the horizontal minimum
   doesn't include the centring margins: only the narrow-mode margins
   (ED-09: 18 px each side at 360 px) plus whatever the parent needs besides
   them. Check the overlay children (header, checkboxes, image and table
   slots) don't then force a minimum width either; if one does, fix it so it
   shrinks with the column.
-- [ ] **Step 3: GREEN:** the window shrinks to 360 px; shot it, and check
+- [x] **Step 3: GREEN:** the window shrinks to 360 px; shot it, and check
   the margins are 18 px and the header, checkboxes, images and tables stay
   in the column (spec ED-09). Widen it again and check the column
   re-centres.
-- [ ] **Step 4: Commit** `fix(editor): the window can shrink again (ED-09)`.
+- [x] **Step 4: Commit** `fix(editor): the window can shrink again (ED-09)`.
 
 ---
 
@@ -273,25 +273,25 @@ back down.
    allocation` warnings several times during normal use (not only with the
    spike).
 
-- [ ] **Step 1:** Clear the title's selection when focus leaves it (keep the
+- [x] **Step 1:** Clear the title's selection when focus leaves it (keep the
   cursor position). Check by shot: no grey box after each of: click title →
   Ctrl+A → click body; Ctrl+Shift+Tab → Tab; Ctrl+M twice.
-- [ ] **Step 2:** Make the probe opt-in: a `--probe` flag (parse it in
+- [x] **Step 2:** Make the probe opt-in: a `--probe` flag (parse it in
   `dev/args.rs`, with a test) that `--header-spike` needs to run the probe.
   Update `tools/xvfb` usage and any docs that run the probe.
-- [ ] **Step 3:** Find which widget logs the GtkGizmo warning (run with
+- [x] **Step 3:** Find which widget logs the GtkGizmo warning (run with
   `G_DEBUG=` unset and `GTK_DEBUG=` as needed, click and select around the
   header, the checkboxes and a table under Xvfb; a gdb breakpoint on
   `g_log` with the message works). Fix it if the cause is ours; if it's
   GTK's and harmless, say why in the report.
-- [ ] **Step 4: Commit** `fix(header): no stale title selection; spike probe
+- [x] **Step 4: Commit** `fix(header): no stale title selection; spike probe
   opt-in (ED-24)`.
 
 ---
 
 ### Task 6: Record Ben's answers and update the docs
 
-- [ ] **Step 1:** In spec §20, add a "Decided at milestone 2's checklist
+- [x] **Step 1:** In spec §20, add a "Decided at milestone 2's checklist
   (2026-11-10)" group:
   - line height: tighten to match R1 (Task 3)
   - a checkbox click doesn't focus the editor, and that's right
@@ -301,9 +301,9 @@ back down.
   - Ben won't test Orca or IME himself: they're covered by the AT-SPI probe
     only, and otherwise left to chance until milestone 8's accessibility pass
   - Enter continuing a list is milestone 7 (ED-17); Ben noticed its absence.
-- [ ] **Step 2:** In the base plan's "As built", add a "Checklist fixes"
+- [x] **Step 2:** In the base plan's "As built", add a "Checklist fixes"
   subsection listing Tasks 1–5 with their commits. Correct "Ben's checklist"
   item 7 (Shift+Tab doesn't insert a tab; it does nothing) and item 6 (Tab
   from the title goes to the properties first; the probe is now `--probe`).
   Note under item 15 that the artefact was the stale title selection.
-- [ ] **Step 3: Commit** `docs: m2 checklist answers and fixes (§20)`.
+- [x] **Step 3: Commit** `docs: m2 checklist answers and fixes (§20)`.

@@ -10254,6 +10254,8 @@ cargo run --release -p burrow -- --dev-open target/fixtures/r1.md --header-spike
    - the text column is 760 px of text (Ben confirmed, 2026-11-08).
 5. **Line height against R1:** body lines currently look looser than R1
    (about 29 px against 24 px). Should it be tuned (ED-08)?
+   **Answer (2026-11-10):** tightened to match R1; see Checklist fixes,
+   Task 3.
 6. **Note header:** with `--header-spike`, scroll a long note quickly. The
    title and the "Due" row must move exactly with the text. Click the title,
    type, and press Tab into the body. Open the "Due" popover. (Corrected
@@ -10548,9 +10550,14 @@ G11 to G13 added to §6.1.
 | 4 | The window couldn't shrink (G12, ED-09) | `c6bf169` |
 | 5 | Stale title selection drawn grey (G13, ED-24); the spike probe needs `--probe` | `45b100c` |
 
+The final review found that revealing syntax left pill room and indent
+stale (PERF-01); fixed, with a fidelity check against a full restyle. The
+structural G11 guard (no hidden text on a line with space below) now runs in
+fidelity after the reveal sweep, raw mode and the edit checks.
+
 Deviations and notes:
-- Spaces that meet on one line sum (heading after heading is 18 px, not the
-  larger 10); a revealed image keeps its picture below its source when the
+- Spaces that meet on one line sum (an H2 after an H2 is 7 px, its 2 below
+  plus the next's 5 above, not the larger 5); a revealed image keeps its picture below its source when the
   line holds no hidden text.
 - The GtkGizmo "snapshot without a current allocation" warnings Ben saw
   weren't reproduced under Xvfb (cairo, debug). If he sees them again, run
@@ -10591,6 +10598,8 @@ or fixed before merge.
    - the text column is 760 px of text (Ben confirmed, 2026-11-08).
 5. **Line height against R1:** body lines currently look looser than R1
    (about 29 px against 24 px). Should it be tuned (ED-08)?
+   **Answer (2026-11-10):** tightened to match R1; see Checklist fixes,
+   Task 3.
 6. **Note header:** with `--header-spike`, scroll a long note quickly. The
    title and the "Due" row must move exactly with the text. Click the title,
    type, and press Tab into the body. Open the "Due" popover. (Corrected
