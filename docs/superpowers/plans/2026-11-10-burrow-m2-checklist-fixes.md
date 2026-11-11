@@ -307,3 +307,97 @@ back down.
   from the title goes to the properties first; the probe is now `--probe`).
   Note under item 15 that the artefact was the stale title selection.
 - [x] **Step 3: Commit** `docs: m2 checklist answers and fixes (§20)`.
+
+---
+
+### Task 7: Code-block padding, the last line, and the empty block (ED-08, G7, G11)
+
+Ben's re-check (2026-11-11) found three code-block faults. All are reproduced
+under Xvfb with `shots/code.md`, `shots/qc.md` and `shots/eof.md`. The root
+causes were found before this task was written.
+
+1. **A revealed code block has uneven padding.**
+   - Symptom: with the cursor in a fenced block, the opening fence sits flush
+     with the box top and a 12 px gap opens between the fence and the
+     first code line. The box has 12 px below the closing fence.
+   - Cause: `parse.rs` puts `Style::BlockFirst` on `inner_first`, the
+     first code line, not on the opening fence.
+2. **The cursor on the line after a code block overlaps the box.**
+   - Symptom: in `shots/eof.md` (`"Intro line\n\n```\ncode\n```\n"`) the
+     box spans y 194–244, but the cursor on the empty last line spans
+     232–251.
+   - Cause: the empty last line of the buffer has no character, so it can't
+     carry a tag. Its `BlockAfter` above-space is never applied, yet
+     `view.rs` draws the box `+ BLOCK_SPACE` below the block's last line
+     anyway. Mid-note there's no fault: with text or a blank line after the
+     block, the box ends exactly where the next line's text starts, the
+     same as a quote.
+3. **A block with no code lines is a thin bar.**
+   - Symptom: a bare `` ``` `` (unclosed), or `` ``` `` followed straight
+     by `` ``` ``, draws a box about 12 px tall when the cursor isn't on
+     it.
+   - Cause: every line of the block is a hidden fence with zero height
+     (G7), and `parse.rs` emits no `BlockFirst` or `BlockAfter` when
+     `inner_last < inner_first`.
+
+- [ ] **Step 1: Failing checks first.** Add fidelity checks, each shown RED
+  before its fix:
+  - (a) A revealed fenced block has equal space, ±1 px, from the box top to
+    the opening fence's text top and from the closing fence's text bottom
+    to the box bottom.
+  - (b) For a block whose next line is the buffer's empty last line, the box
+    bottom is at or above that line's text top, so the cursor never
+    overlaps it.
+  - (c) A block with no code lines, cursor elsewhere, draws a box at least
+    as tall as a one-line code block's box. Use a burrow-core fixture
+    (extend SPACING_NOTE or add one) so the checks run under `--fidelity`.
+  - Add burrow-core unit tests for the style changes.
+- [ ] **Step 2: Fix 1.**
+  - Put `BlockFirst` on the opening fence line (`first`) of a fenced block.
+    While the fence is hidden, `space_around` already carries a fully
+    hidden line's space onto the next visible line, so the formatted
+    layout must not move. Prove it with the existing fidelity pixel checks
+    and an r1.md screenshot compared before and after.
+  - `block_skip` must count `BlockFirst` on any line from `first` to the
+    first visible line, not only on the first visible line.
+  - Check every other reader of `BlockFirst` (code-lang label offset,
+    restyle dirty spans).
+- [ ] **Step 3: Fix 2.** Add §6.1 G14 to the spec: "The buffer's last line,
+  when empty, has no character, so no tag reaches it". Its handling:
+  - The empty last line's above-space goes below the previous visible line
+    instead, but only when that line holds no hidden text (G11). Otherwise
+    it's dropped.
+  - A block's box draws its bottom padding only where that space really
+    exists. When the space moved below the block's last visible line,
+    don't add it twice. When it was dropped, the box keeps today's drawing.
+  - Do this in `space_around` and `own_space` (mod.rs) and in the box
+    drawing (view.rs). Use the `block_skips` pattern if the view needs
+    per-block data from the editor.
+  - Keep G11: never a below-margin on a line holding hidden text. The
+    fidelity G11 guard must still pass.
+  - The incremental restyle must refresh the line before the last line
+    whenever the buffer's last line changes between empty and non-empty,
+    or a block's end moves. Add a gap/restyle fidelity check for typing on
+    the empty last line.
+- [ ] **Step 4: Fix 3.**
+  - A fenced block with no code lines keeps its opening fence's height:
+    draw that fence with the `ghost` tag (transparent, like a bullet's `-`)
+    instead of hiding it, and style it as a one-line code line
+    (`Style::CodeBlock`, so it gets the code font and line height).
+  - The closing fence, if there is one, stays hidden.
+  - It gets `BlockFirst` and `BlockAfter` like any other block, so it reads
+    as an empty one-line code box.
+  - `line_fully_hidden` and `line_has_hidden_text` must treat a ghosted
+    line as visible with no hidden text.
+  - Revealing (cursor on the fence) shows the fence text as now.
+- [ ] **Step 5:** Run `cargo test --workspace`, clippy with
+  `-D warnings` and `cargo fmt --check`. Run fidelity on r1, spacing,
+  home-server and long-5000 with zero FAIL. Look at screenshots of
+  `shots/code.md` and `shots/eof.md` with the cursor in each block, after
+  each block, and elsewhere.
+- [ ] **Step 6:** Spec: add the G14 row. In §20, under the milestone-2
+  checklist group, record: "an empty code block draws as a one-line empty
+  code box, its opening fence kept as a transparent line". In the base
+  plan's As built, add Task 7 under "Checklist fixes".
+- [ ] **Step 7: Commit** `fix(editor): code block padding, last-line space,
+  empty block (ED-08, G14)`. Use more than one commit if that's clearer.
