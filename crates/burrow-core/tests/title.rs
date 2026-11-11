@@ -220,3 +220,110 @@ proptest::proptest! {
         proptest::prop_assert_eq!(validate_title(&derive_title(&s)), Ok(()));
     }
 }
+
+// --- Milestone 3, task 5 ---------------------------------------------------
+
+#[test]
+fn lone_setext_underline_never_titles_a_note() {
+    assert_eq!(derive_title("===\nHello"), "Hello");
+    assert_eq!(derive_title("  =  \nHello"), "Hello");
+    assert_eq!(derive_title("==="), UNTITLED);
+    // Real highlight markup still works.
+    assert_eq!(derive_title("==hi=="), "hi");
+}
+
+#[test]
+fn truncation_never_splits_a_grapheme() {
+    // 79 letters then a family emoji (7 chars, one grapheme): the 80-char cut
+    // would land inside it.
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+    let t = derive_title(&format!("{}{family}", "a".repeat(79)));
+    assert_eq!(t, "a".repeat(79));
+    // A combining accent stays with its base.
+    let t = derive_title(&format!("{}e\u{301}x", "a".repeat(79)));
+    assert_eq!(t, "a".repeat(79));
+    // Flags (two regional indicators) stay whole.
+    let flags = "\u{1F1E9}\u{1F1EA}".repeat(50);
+    let t = derive_title(&flags);
+    assert_eq!(t.chars().count() % 2, 0);
+    assert!(t.chars().count() <= MAX_TITLE_CHARS);
+    // The byte cap also respects graphemes.
+    let t = derive_title(&family.repeat(30));
+    assert!(t.len() <= MAX_DERIVED_TITLE_BYTES);
+    assert_eq!(t.chars().count() % 7, 0);
+}
+
+#[test]
+fn file_name_adds_the_extension() {
+    assert_eq!(file_name("Groceries"), "Groceries.md");
+}
+
+fn s(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| x.to_string()).collect()
+}
+
+#[test]
+fn auto_title_is_unique_among_siblings() {
+    let sib = s(&["Untitled", "untitled 2", "Plan"]);
+    assert_eq!(auto_title("", "", &sib), "Untitled 3");
+    assert_eq!(auto_title("Plan\nbody", "", &sib), "Plan 2");
+    assert_eq!(auto_title("Fresh", "", &sib), "Fresh");
+}
+
+#[test]
+fn auto_title_is_idempotent_and_ignores_itself() {
+    let sib = s(&["Plan", "Plan 2", "Other"]);
+    // Already named correctly: keeps its own name, even though it is "taken".
+    assert_eq!(auto_title("Plan 2\nbody", "Plan 2", &sib), "Plan 2");
+    // Own name in a different case still counts as itself.
+    assert_eq!(auto_title("plan\nbody", "Plan", &sib), "plan");
+    // Feeding the result back in changes nothing.
+    let first = auto_title("Plan\nbody", "Plan 2", &sib);
+    assert_eq!(first, "Plan 2");
+    assert_eq!(auto_title("Plan\nbody", &first, &sib), first);
+}
+
+#[test]
+fn check_rename_validates_then_checks_siblings() {
+    let sib = s(&["Plan", "Other"]);
+    assert_eq!(check_rename("Fresh", "Plan", &sib), Ok(()));
+    assert_eq!(
+        check_rename("a/b", "Plan", &sib),
+        Err(RenameError::Invalid(TitleError::InvalidChar('/')))
+    );
+    assert_eq!(
+        check_rename("", "Plan", &sib),
+        Err(RenameError::Invalid(TitleError::Empty))
+    );
+    assert_eq!(check_rename("other", "Plan", &sib), Err(RenameError::Taken));
+    assert_eq!(check_rename("OTHER", "Plan", &sib), Err(RenameError::Taken));
+}
+
+#[test]
+fn check_rename_allows_a_case_only_rename_of_itself() {
+    let sib = s(&["Plan", "Other"]);
+    assert_eq!(check_rename("plan", "Plan", &sib), Ok(()));
+    assert_eq!(check_rename("Plan", "Plan", &sib), Ok(()));
+}
+
+#[test]
+fn forbidden_chars_are_refused_as_you_type() {
+    for c in [
+        '/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '^', '[', ']', '\n', '\u{7}',
+    ] {
+        assert!(is_forbidden_char(c), "{c:?}");
+    }
+    for c in ['a', ' ', '.', 'é', '日', '-', '_'] {
+        assert!(!is_forbidden_char(c), "{c:?}");
+    }
+}
+
+#[test]
+fn empty_notes_are_whitespace_only_without_front_matter() {
+    assert!(is_empty_note(""));
+    assert!(is_empty_note(" \n\t\r\n"));
+    assert!(is_empty_note("\u{feff}\n"));
+    assert!(!is_empty_note("x"));
+    assert!(!is_empty_note("---\na: b\n---\n"));
+    assert!(!is_empty_note("---\na: b\n---"));
+}

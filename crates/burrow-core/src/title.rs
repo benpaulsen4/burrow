@@ -4,6 +4,7 @@
 use crate::markdown::{BOM, Src, front_matter_close};
 use regex::Regex;
 use std::sync::LazyLock;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub const MAX_TITLE_CHARS: usize = 80;
 /// Derived titles also stay under this many bytes: `validate_title` allows
@@ -23,6 +24,9 @@ static BLOCK_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 static THEMATIC_BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$").unwrap()
 });
+/// A setext underline (`===`) with nothing above it: no text either.
+static SETEXT_UNDERLINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[ \t]*=+[ \t]*$").unwrap());
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\([^)]*\)").unwrap());
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\([^)]*\)").unwrap());
 static WIKI: LazyLock<Regex> =
@@ -53,7 +57,7 @@ pub fn derive_title(text: &str) -> String {
 
 /// The title text one line yields, or "" when it yields none.
 fn line_title(line: &str) -> String {
-    if THEMATIC_BREAK.is_match(line) {
+    if THEMATIC_BREAK.is_match(line) || SETEXT_UNDERLINE.is_match(line) {
         return String::new();
     }
     let s = BLOCK_PREFIX.replace(line, "");
@@ -102,18 +106,25 @@ fn trim_title(s: &str) -> &str {
 }
 
 /// Cut to at most `max_chars` characters and `max_bytes` bytes, at a word
-/// boundary when there is one (and always at a character boundary).
+/// boundary when there is one (and always at a grapheme boundary).
 fn truncate_words(s: &str, max_chars: usize, max_bytes: usize) -> &str {
     // The byte offset where character `max_chars` (the first excess one) starts.
     let mut cut = s.char_indices().nth(max_chars).map_or(s.len(), |(i, _)| i);
     if cut > max_bytes {
         cut = max_bytes;
-        while !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
     }
     if cut == s.len() {
         return s;
+    }
+    // Back up to the last grapheme boundary at or before `cut`.
+    cut = s
+        .grapheme_indices(true)
+        .map(|(i, _)| i)
+        .take_while(|&i| i <= cut)
+        .last()
+        .unwrap_or(0);
+    if cut == 0 {
+        return "";
     }
     let head = &s[..cut];
     if s[cut..].starts_with(' ') {
@@ -169,4 +180,61 @@ pub fn validate_title(title: &str) -> Result<(), TitleError> {
         return Err(TitleError::TooLong);
     }
     Ok(())
+}
+
+/// `title` plus the `.md` extension.
+pub fn file_name(title: &str) -> String {
+    format!("{title}.md")
+}
+
+/// Whether `name` is one of `siblings`, ignoring case and skipping `current`
+/// (a note never collides with itself).
+fn taken_by_sibling(name: &str, current: &str, siblings: &[String]) -> bool {
+    let lower = name.to_lowercase();
+    lower != current.to_lowercase() && siblings.iter().any(|s| s.to_lowercase() == lower)
+}
+
+/// The title an auto-titled note should have now: `derive_title(text)`, made
+/// unique among `siblings` (stems of the other notes in its folder, compared
+/// case-insensitively). `current` is the note's own stem and never counts as
+/// taken, so the result is stable: calling this again with its own result as
+/// `current` returns the same name.
+pub fn auto_title(text: &str, current: &str, siblings: &[String]) -> String {
+    let base = derive_title(text);
+    if base.to_lowercase() == current.to_lowercase() {
+        return base;
+    }
+    unique_name(&base, |n| taken_by_sibling(n, current, siblings))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenameError {
+    Invalid(TitleError),
+    Taken,
+}
+
+/// NOTE-04: validate `new_title`, then refuse a name taken by another note in
+/// the folder (case-insensitive). The note's own name, in any case, is
+/// allowed: a case-only rename is legal.
+pub fn check_rename(
+    new_title: &str,
+    current: &str,
+    siblings: &[String],
+) -> Result<(), RenameError> {
+    validate_title(new_title).map_err(RenameError::Invalid)?;
+    if taken_by_sibling(new_title, current, siblings) {
+        return Err(RenameError::Taken);
+    }
+    Ok(())
+}
+
+/// Characters the title field refuses as you type (NOTE-04).
+pub fn is_forbidden_char(c: char) -> bool {
+    FORBIDDEN.contains(&c) || c.is_control()
+}
+
+/// NOTE-03 empty notes: whitespace only, and no front matter.
+pub fn is_empty_note(text: &str) -> bool {
+    let text = text.strip_prefix(BOM).unwrap_or(text);
+    text.trim().is_empty() && front_matter_close(&Src::new(text)).is_none()
 }
