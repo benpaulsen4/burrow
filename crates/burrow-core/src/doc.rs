@@ -10,7 +10,7 @@ use crate::fs::{
 };
 
 /// Notes larger than this open read-only.
-pub const LARGE_NOTE_BYTES: u64 = 10 * 1024 * 1024;
+pub use crate::vault::LARGE_NOTE_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadOnly {
