@@ -136,7 +136,7 @@ pub fn line_signatures(m: &Model, line_count: i32) -> Vec<u64> {
                 each(at.line, at.line, &|h, _| (7u8, at.col, depth).hash(h))
             }
             Deco::Rule { line } => each(*line, *line, &|h, _| 8u8.hash(h)),
-            Deco::CodeLang { line, lang } => each(*line, *line, &|h, _| (9u8, lang).hash(h)),
+            Deco::CodeLang { line, lang, .. } => each(*line, *line, &|h, _| (9u8, lang).hash(h)),
         }
     }
     hs.into_iter().map(|h| h.finish()).collect()

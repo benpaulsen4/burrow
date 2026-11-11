@@ -1,13 +1,17 @@
 //! Write the editor fixtures: `cargo run -p burrow-core --example fixtures -- DIR`.
 //! Writes `r1.md`, `spacing.md`, `long-5000.md` and `big-1mb.md` into DIR (TEST-02, TEST-03).
 
-use burrow_core::fixture::{SPACING_NOTE, long_note, r1_note, sized_note};
+use burrow_core::fixture::{
+    EOF_CALLOUT_NOTE, EOF_QUOTE_NOTE, SPACING_NOTE, long_note, r1_note, sized_note,
+};
 
 fn main() -> std::io::Result<()> {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or("target/fixtures".into()));
     std::fs::create_dir_all(dir.join("attachments"))?;
     std::fs::write(dir.join("r1.md"), r1_note())?;
     std::fs::write(dir.join("spacing.md"), SPACING_NOTE)?;
+    std::fs::write(dir.join("eof-quote.md"), EOF_QUOTE_NOTE)?;
+    std::fs::write(dir.join("eof-callout.md"), EOF_CALLOUT_NOTE)?;
     std::fs::write(dir.join("long-5000.md"), long_note(5000))?;
     std::fs::write(dir.join("big-1mb.md"), sized_note(1 << 20))?;
     println!("wrote {}", dir.display());

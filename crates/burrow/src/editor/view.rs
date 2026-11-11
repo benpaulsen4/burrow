@@ -82,9 +82,6 @@ mod imp {
         /// Per block's first line: the pixels of space carried onto it from
         /// the line before (§6.1 G11), which the box starts below.
         pub block_skips: RefCell<std::collections::HashMap<i32, i32>>,
-        /// Whether the empty last line's space sits below the line before it
-        /// (§6.1 G14), so a box ending there has its bottom padding already.
-        pub tail_below: Cell<bool>,
         pub icons: RefCell<Vec<(Pos, CalloutKind)>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
@@ -175,15 +172,9 @@ impl LiveView {
         view
     }
 
-    pub fn set_decos(
-        &self,
-        decos: Vec<Deco>,
-        skips: std::collections::HashMap<i32, i32>,
-        tail_below: bool,
-    ) {
+    pub fn set_decos(&self, decos: Vec<Deco>, skips: std::collections::HashMap<i32, i32>) {
         *self.imp().decos.borrow_mut() = decos;
         *self.imp().block_skips.borrow_mut() = skips;
-        self.imp().tail_below.set(tail_below);
         self.queue_draw();
     }
 
@@ -337,14 +328,17 @@ impl LiveView {
     /// A block's box, as its top and bottom y. It starts below the space
     /// carried onto its first line, and ends with its bottom padding: space
     /// above the line after it (§6.1 G11), unless that line is the buffer's
-    /// empty last line, which can't carry it. Then the padding is below the
-    /// block's last line already, or dropped and drawn anyway (§6.1 G14).
+    /// empty last line, which can't carry it. Then the padding is either
+    /// below the block's last line already, or dropped because that line
+    /// holds hidden text (a quote); either way the box stops at the last
+    /// line's bottom (§6.1 G14).
     pub fn block_span(&self, first: i32, last: i32) -> (i32, i32) {
         let skip = self.imp().block_skips.borrow().get(&first).copied();
         let y1 = self.line_top(first).0 + skip.unwrap_or(0);
         let (y2, h2) = self.line_top(last);
-        let ends_before_bare_end = last + 2 == self.buffer().line_count();
-        let pad = if ends_before_bare_end && self.imp().tail_below.get() {
+        let b = self.buffer();
+        let ends_before_bare_end = last + 2 == b.line_count() && b.end_iter().line_offset() == 0;
+        let pad = if ends_before_bare_end {
             0
         } else {
             super::tags::BLOCK_SPACE
@@ -429,13 +423,9 @@ impl LiveView {
                     );
                     snapshot.append_color(&pal.border, &rect);
                 }
-                Deco::CodeLang { line, lang } => {
-                    // A fenced block's skip is keyed by its opening fence: the
-                    // line before the label's, or the label's own line when
-                    // the block is empty and the fence shows the label.
-                    let skips = self.imp().block_skips.borrow();
-                    let skip = skips.get(line).or_else(|| skips.get(&(line - 1))).copied();
-                    drop(skips);
+                Deco::CodeLang { line, fence, lang } => {
+                    // A block's skip is keyed by its opening fence.
+                    let skip = self.imp().block_skips.borrow().get(fence).copied();
                     let y = self.line_top(*line).0 + skip.unwrap_or(0);
                     let layout = self.create_pango_layout(Some(lang));
                     let mut font = pango::FontDescription::new();

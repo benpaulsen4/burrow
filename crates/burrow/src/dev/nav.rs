@@ -54,7 +54,10 @@ pub fn run(ed: &LiveEditor) {
             find(ElementKind::Inline),
             find(ElementKind::WikiLink),
             table,
-            find(ElementKind::CodeBlock),
+            m.elements
+                .iter()
+                .find(|e| e.kind.is_code_block())
+                .map(|e| e.range),
             table_end,
         )
     });

@@ -574,6 +574,7 @@ fn visit<'a>(
             if !lang.is_empty() {
                 m.decos.push(Deco::CodeLang {
                     line: if empty { first } else { inner_first },
+                    fence: first,
                     lang: lang.to_string(),
                 });
             }

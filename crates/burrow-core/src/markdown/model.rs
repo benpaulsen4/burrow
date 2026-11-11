@@ -76,6 +76,13 @@ pub enum ElementKind {
     FrontMatter,
 }
 
+impl ElementKind {
+    /// A fenced or indented code block, with or without code lines.
+    pub fn is_code_block(self) -> bool {
+        matches!(self, Self::CodeBlock | Self::EmptyCodeBlock)
+    }
+}
+
 /// Something whose syntax `markers` hide unless it is active (spec ED-03).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Element {
@@ -170,8 +177,10 @@ pub enum Deco {
     Bullet { at: Pos, depth: u8 },
     /// Horizontal rule drawn across line `line`.
     Rule { line: i32 },
-    /// Language label drawn at the top right of a code block.
-    CodeLang { line: i32, lang: String },
+    /// Language label drawn at the top right of a code block, on `line`
+    /// (the first code line, or the fence when the block has none). `fence`
+    /// is the block's opening fence line, which keys its box.
+    CodeLang { line: i32, fence: i32, lang: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

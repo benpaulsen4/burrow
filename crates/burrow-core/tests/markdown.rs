@@ -269,6 +269,7 @@ fn fenced_code_hides_whole_fence_lines_and_records_language() {
     );
     assert!(m.decos.contains(&Deco::CodeLang {
         line: 1,
+        fence: 0,
         lang: "bash".into()
     }));
     assert!(m.tags.is_empty());
@@ -1027,4 +1028,18 @@ fn a_fence_with_no_code_lines_is_an_empty_code_block() {
             .iter()
             .all(|e| e.kind != ElementKind::EmptyCodeBlock)
     );
+}
+
+#[test]
+fn is_code_block_covers_empty_blocks_too() {
+    assert!(ElementKind::CodeBlock.is_code_block());
+    assert!(ElementKind::EmptyCodeBlock.is_code_block());
+    assert!(!ElementKind::Quote.is_code_block());
+    // The language label of an empty block sits on its fence.
+    let m = parse("```sh\n```");
+    assert!(m.decos.contains(&Deco::CodeLang {
+        line: 0,
+        fence: 0,
+        lang: "sh".into()
+    }));
 }

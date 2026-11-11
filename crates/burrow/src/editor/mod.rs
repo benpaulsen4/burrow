@@ -24,6 +24,11 @@ use std::time::Instant;
 use tags::Tags;
 use view::LiveView;
 
+/// How far from the last line a line can be and still be the one that takes
+/// the empty last line's space (§6.1 G14): the only lines that are fully
+/// hidden between them are single closing fences.
+const TAIL_REACH: i32 = 2;
+
 /// How long the last re-parse and restyle took, in microseconds.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Timing {
@@ -682,20 +687,16 @@ impl LiveEditor {
         n
     }
 
-    /// For tests (ED-08, §6.1 G14): every code block's box as
-    /// (first line, last line, top y, bottom y), as it's drawn.
-    pub fn code_boxes(&self) -> Vec<(i32, i32, i32, i32)> {
-        use burrow_core::markdown::{BlockKind, Deco};
+    /// For tests (ED-08, §6.1 G14): every block's box (code, quote or
+    /// callout) as (first line, last line, top y, bottom y), as it's drawn.
+    pub fn block_boxes(&self) -> Vec<(i32, i32, i32, i32)> {
+        use burrow_core::markdown::Deco;
         let st = self.inner.state.borrow();
         st.model
             .decos
             .iter()
             .filter_map(|d| match d {
-                Deco::Block {
-                    kind: BlockKind::Code,
-                    first,
-                    last,
-                } => {
+                Deco::Block { first, last, .. } => {
                     let (top, bottom) = self.inner.view.block_span(*first, *last);
                     Some((*first, *last, top, bottom))
                 }
@@ -1081,7 +1082,13 @@ impl Inner {
     /// empty last line can't carry space, so its space moves to the line
     /// before it instead (§6.1 G14).
     pub(super) fn space_around(&self, st: &State, line: i32) -> (i32, i32) {
-        let end = self.bare_end();
+        // Only the last lines can be the empty last line or the line that
+        // takes its space, so the rest of a long note doesn't pay for it.
+        let end = if line + TAIL_REACH >= self.buffer.line_count() - 1 {
+            self.bare_end()
+        } else {
+            None
+        };
         if self.line_fully_hidden(st, line) || end == Some(line) {
             return (0, 0);
         }
@@ -1093,7 +1100,7 @@ impl Inner {
         }
         let mut below = self.rooms_on(st, line).1;
         // Only the last line that shows before the empty last line can be
-        // that line: everything between is hidden.
+        // that line: everything between is hidden (a closing fence).
         if let Some(end) = end
             && (line + 1 == end || self.line_fully_hidden(st, line + 1))
             && let Some((v, px)) = self.tail_space(st)
@@ -1102,12 +1109,6 @@ impl Inner {
             below += px;
         }
         (above, below)
-    }
-
-    /// Whether the empty last line's space sits below the last line that
-    /// shows, so a box ending there already has its bottom padding (G14).
-    fn tail_is_below(&self, st: &State) -> bool {
-        self.tail_space(st).is_some_and(|(_, px)| px > 0)
     }
 
     /// The space carried onto a block's first visible line from the line
@@ -1623,16 +1624,14 @@ impl Inner {
             for l in lines {
                 self.refresh_space_line(&st, l);
             }
-            decos_changed |= matches!(
-                el.kind,
-                ElementKind::ListItem
-                    | ElementKind::Rule
-                    | ElementKind::CodeBlock
-                    | ElementKind::EmptyCodeBlock
-                    | ElementKind::Quote
-                    | ElementKind::Callout
-                    | ElementKind::Table
-            );
+            decos_changed |= el.kind.is_code_block()
+                || matches!(
+                    el.kind,
+                    ElementKind::ListItem
+                        | ElementKind::Rule
+                        | ElementKind::Callout
+                        | ElementKind::Table
+                );
         }
         drop(st);
         self.sync_widgets_of(&changed);
@@ -1654,20 +1653,21 @@ impl Inner {
         let mut shown: HashSet<(ElementKind, i32, i32)> = HashSet::new();
         for (i, e) in st.model.elements.iter().enumerate() {
             if Self::shown(&st, i)
-                && matches!(
-                    e.kind,
-                    ElementKind::ListItem
-                        | ElementKind::Rule
-                        | ElementKind::CodeBlock
-                        | ElementKind::EmptyCodeBlock
-                )
+                && (matches!(e.kind, ElementKind::ListItem | ElementKind::Rule)
+                    || e.kind.is_code_block())
             {
                 let col = if e.kind == ElementKind::ListItem {
                     e.range.start.col
                 } else {
                     0
                 };
-                shown.insert((e.kind, e.range.start.line, col));
+                // Both kinds of code block are keyed as `CodeBlock`.
+                let kind = if e.kind.is_code_block() {
+                    ElementKind::CodeBlock
+                } else {
+                    e.kind
+                };
+                shown.insert((kind, e.range.start.line, col));
             }
         }
         let decos: Vec<Deco> = st
@@ -1679,11 +1679,8 @@ impl Inner {
                     !shown.contains(&(ElementKind::ListItem, at.line, at.col))
                 }
                 Deco::Rule { line } => !shown.contains(&(ElementKind::Rule, *line, 0)),
-                Deco::CodeLang { line, .. } => {
-                    // The label is on the first code line, or on the
-                    // fence itself when the block has no code lines.
-                    !shown.contains(&(ElementKind::CodeBlock, line - 1, 0))
-                        && !shown.contains(&(ElementKind::EmptyCodeBlock, *line, 0))
+                Deco::CodeLang { fence, .. } => {
+                    !shown.contains(&(ElementKind::CodeBlock, *fence, 0))
                 }
                 _ => true,
             })
@@ -1725,9 +1722,8 @@ impl Inner {
             })
             .filter(|(_, px)| *px > 0)
             .collect();
-        let tail = self.tail_is_below(&st);
         drop(st);
-        self.view.set_decos(decos, skips, tail);
+        self.view.set_decos(decos, skips);
         self.view.set_callout_icons(icons);
     }
 }

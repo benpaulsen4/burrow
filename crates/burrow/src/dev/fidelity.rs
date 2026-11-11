@@ -282,7 +282,7 @@ fn boxes_with_cursor(ed: &LiveEditor, at: Pos) -> Vec<(i32, i32, i32, i32)> {
     ed.view().scroll_to_pos(Pos::new(at.line, 0), 0.5);
     settle();
     ed.position_now();
-    ed.code_boxes()
+    ed.block_boxes()
 }
 
 /// ED-08, §6.1 G14: a code block's box has even padding when revealed, never
@@ -292,7 +292,7 @@ fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
     let lines = ed.buffer().line_count();
     let end_bare = ed.buffer().end_iter().line_offset() == 0;
     let blocks: Vec<(i32, i32)> = ed
-        .code_boxes()
+        .block_boxes()
         .iter()
         .filter(|(first, ..)| opens_fence(ed, *first))
         .map(|(first, last, ..)| (*first, *last))
@@ -319,10 +319,16 @@ fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
         || format!("(block, px above, px below): {uneven:?}"),
     );
     // (b) The box stops above the empty last line's text, so its cursor
-    // never overlaps the box.
+    // never overlaps the box: any block, a quote or callout too, whose last
+    // line holds hidden text and so can't take the space below it.
+    let all: Vec<(i32, i32)> = ed
+        .block_boxes()
+        .iter()
+        .map(|(first, last, ..)| (*first, *last))
+        .collect();
     let mut overlaps = Vec::new();
     if end_bare {
-        for &(first, last) in &blocks {
+        for &(first, last) in &all {
             if last + 2 != lines {
                 continue;
             }
@@ -337,7 +343,7 @@ fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
         }
     }
     r.check(
-        "a code block's box ends at or above the empty last line after it",
+        "a block's box ends at or above the empty last line after it",
         overlaps.is_empty(),
         || format!("(block, box bottom, last line's text top): {overlaps:?}"),
     );

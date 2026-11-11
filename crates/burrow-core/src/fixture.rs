@@ -122,6 +122,12 @@ echo last
 ```
 ";
 
+/// Notes ending in a quote and in a callout, then the empty last line: their
+/// last line holds hidden text, so the space after them can't go below it
+/// (§6.1 G11, G14).
+pub const EOF_QUOTE_NOTE: &str = "Intro paragraph.\n\n> quoted line\n> second line\n";
+pub const EOF_CALLOUT_NOTE: &str = "Intro paragraph.\n\n> [!note] Title\n> body text\n";
+
 /// The R1 reference note: front matter, then every R1 element once.
 pub fn r1_note() -> String {
     format!("{R1_FRONT_MATTER}{R1_BODY}")
