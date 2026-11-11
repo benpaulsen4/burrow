@@ -1,5 +1,7 @@
 //! The vault on disk: scanning, classification and natural sort (VLT-01, NAV-01).
 
+// Submodules (`pub mod state;`, `pub mod watch;`) are declared here.
+
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fs;
