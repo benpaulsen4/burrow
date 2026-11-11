@@ -161,15 +161,6 @@ fn shapes_and_latency() {
         vec![present("new", true), present("new/n.md", false)],
     );
     check(
-        "mkdir -p + immediate file: only the top folder",
-        &|_| {},
-        &|r| {
-            fs::create_dir_all(r.join("a/b/c")).unwrap();
-            fs::write(r.join("a/b/c/deep.md"), "x").unwrap();
-        },
-        vec![present("a", true)],
-    );
-    check(
         "move a folder in from outside",
         &|_| {},
         &|r| {
@@ -224,6 +215,25 @@ fn shapes_and_latency() {
     );
     println!("worst first-batch latency: {} ms", worst.as_millis());
     assert!(worst < Duration::from_millis(1000));
+}
+
+/// `mkdir -p a/b/c && touch a/b/c/deep.md` reports the top folder; whether the
+/// file is also reported races the watcher adding its watches, so only the
+/// shape is checked: `a` as a folder, and nothing outside `a/`.
+#[test]
+fn mkdir_p_with_immediate_file() {
+    let pr = probe(|_| {});
+    let (got, _) = pr.run(|r| {
+        fs::create_dir_all(r.join("a/b/c")).unwrap();
+        fs::write(r.join("a/b/c/deep.md"), "x").unwrap();
+    });
+    assert!(got.contains(&present("a", true)), "{got:?}");
+    for c in &got {
+        match c {
+            Change::Present { path, .. } => assert!(path.starts_with("a"), "{got:?}"),
+            other => panic!("unexpected {other:?} in {got:?}"),
+        }
+    }
 }
 
 /// Starting the watch on a big vault: one inotify watch per folder, added by

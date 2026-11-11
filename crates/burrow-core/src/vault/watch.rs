@@ -147,7 +147,8 @@ pub fn classify(root: &Path, events: &[DebouncedEvent]) -> Vec<Change> {
             }
         }
     }
-    // A batch can repeat a path (create, then modify): keep the first.
+    // A batch can repeat a path (create, then modify): drop adjacent repeats.
+    // Non-adjacent repeats are harmless, the consumer handles each idempotently.
     out.dedup();
     // Removed then present again in one batch: it was replaced, not removed.
     let present: Vec<PathBuf> = out
@@ -167,15 +168,26 @@ pub fn classify(root: &Path, events: &[DebouncedEvent]) -> Vec<Change> {
 /// the swap `a -> b, b -> a` sends a to b and b to a, and the pair
 /// `a -> b, b -> c` sends a to b and b to c. When several renames cover the
 /// path (a folder and a note inside it) the longest `from` wins.
+///
+/// Nested renames in one batch (`f -> g` with `f/a.md -> f/b.md`) lose their
+/// order in the debouncer, so no single substitution is right: the result is
+/// unspecified, though deterministic and independent of listing order.
+/// Callers must check that the remapped path exists and rescan when it
+/// doesn't.
 pub fn remap(path: &Path, renames: &[(PathBuf, PathBuf)]) -> PathBuf {
     renames
         .iter()
-        .filter(|(from, _)| path.starts_with(from))
-        .max_by_key(|(from, _)| from.components().count())
-        .map(|(from, to)| match path.strip_prefix(from) {
-            Ok(rest) if rest.as_os_str().is_empty() => to.clone(),
-            Ok(rest) => to.join(rest),
-            Err(_) => path.to_path_buf(),
+        .filter_map(|(from, to)| {
+            let rest = path.strip_prefix(from).ok()?;
+            Some((from.components().count(), to, rest))
+        })
+        .max_by_key(|(depth, _, _)| *depth)
+        .map(|(_, to, rest)| {
+            if rest.as_os_str().is_empty() {
+                to.clone()
+            } else {
+                to.join(rest)
+            }
         })
         .unwrap_or_else(|| path.to_path_buf())
 }
@@ -229,5 +241,8 @@ mod tests {
         let m = [r("f", "g"), r("f/a.md", "f/b.md")];
         assert_eq!(remap(Path::new("f/a.md"), &m), Path::new("f/b.md"));
         assert_eq!(remap(Path::new("f/c.md"), &m), Path::new("g/c.md"));
+        let reversed = [r("f/a.md", "f/b.md"), r("f", "g")];
+        assert_eq!(remap(Path::new("f/a.md"), &reversed), Path::new("f/b.md"));
+        assert_eq!(remap(Path::new("f/c.md"), &reversed), Path::new("g/c.md"));
     }
 }
