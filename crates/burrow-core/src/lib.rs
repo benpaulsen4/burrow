@@ -4,3 +4,4 @@ pub mod fixture;
 pub mod fs;
 pub mod markdown;
 pub mod title;
+pub mod vault;

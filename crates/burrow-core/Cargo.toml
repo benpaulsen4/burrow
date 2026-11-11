@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 comrak = { version = "0.59.0", default-features = false }
+notify = "8.2.2"
+notify-debouncer-full = "0.7.0"
 regex = "1"
 unicode-segmentation = "1"
 
