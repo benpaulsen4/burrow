@@ -111,8 +111,8 @@ fn temp_path_for(path: &Path) -> PathBuf {
 ///
 /// Caveats:
 /// - If `path` is a symlink, the link itself is replaced by a regular file.
-///   Milestone 3 must resolve symlinks first (FILE-02): write to the resolved
-///   target, with the temporary file in the target's folder.
+///   Notes are written with `write_note`, which resolves symlinks first
+///   (FILE-02) and calls this on the target.
 /// - Rename-based writes drop the original's owner/group and extended
 ///   attributes and break hard links. That is the accepted trade-off of
 ///   atomic writes.

@@ -135,6 +135,11 @@ impl NoteDoc {
         if self.read_only.is_some() {
             return SaveStep::ReadOnly;
         }
+        // An unedited buffer is never "changed", even if normalising its
+        // line endings (mixed CRLF/LF) would alter the bytes (FILE-03).
+        if content_hash(buffer_text.as_bytes()) == self.saved {
+            return SaveStep::Clean;
+        }
         let text = normalize_line_endings(buffer_text, self.ending).into_owned();
         let hash = content_hash(text.as_bytes());
         if hash == self.saved {
@@ -147,8 +152,10 @@ impl NoteDoc {
         }
     }
 
-    /// The write for "Keep Mine" (E1): skips the conflict and deleted checks.
-    /// Always `Write`, except `ReadOnly` for a read-only note.
+    /// The write for "Keep Mine" (E1) and for re-creating a deleted file:
+    /// skips the conflict, deleted and clean checks. Always `Write`, except
+    /// `ReadOnly` for a read-only note. Call it only after `prepare_save`
+    /// returned a real `Conflict` or `Deleted`.
     pub fn prepare_forced_save(&self, buffer_text: &str) -> SaveStep {
         if self.read_only.is_some() {
             return SaveStep::ReadOnly;
@@ -171,7 +178,8 @@ impl NoteDoc {
         self.failed = true;
     }
 
-    /// `prepare_save` said `Clean` (an edit was undone): nothing is unsaved.
+    /// Call this when `prepare_save` returns `Clean` on a dirty document (an
+    /// edit was undone): nothing is unsaved, and any earlier failure is moot.
     pub fn mark_clean(&mut self) {
         self.dirty = false;
         self.failed = false;
@@ -194,11 +202,5 @@ impl NoteDoc {
         self.read_only = opened.read_only;
         self.dirty = false;
         self.failed = false;
-    }
-
-    /// Keep Mine without writing yet: treat the file's current content as the
-    /// base, so the next `prepare_save` compares against it.
-    pub fn keep_mine(&mut self, disk: ContentHash) {
-        self.saved = disk;
     }
 }

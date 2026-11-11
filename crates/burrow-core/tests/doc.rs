@@ -179,28 +179,15 @@ fn write_round_trip_through_disk() {
 #[test]
 fn forced_save_skips_checks() {
     let (doc, _o) = doc_for("one\n");
-    assert_eq!(
-        doc.prepare_forced_save("one\n"),
-        SaveStep::Write {
-            text: "one\n".into(),
-            hash: content_hash(b"one\n")
-        }
-    );
-}
-
-#[test]
-fn keep_mine_rebases_on_the_disk_version() {
-    let (mut doc, _o) = doc_for("one\n");
-    doc.edited();
-    let disk = content_hash(b"theirs\n");
-    assert_eq!(doc.prepare_save("mine\n", Some(disk)), SaveStep::Conflict);
-    doc.keep_mine(disk);
-    assert!(matches!(
-        doc.prepare_save("mine\n", Some(disk)),
-        SaveStep::Write { .. }
-    ));
-    // Mine equal to theirs: nothing to write.
-    assert_eq!(doc.prepare_save("theirs\n", Some(disk)), SaveStep::Clean);
+    let elsewhere = Some(content_hash(b"elsewhere"));
+    let want = SaveStep::Write {
+        text: "two\n".into(),
+        hash: content_hash(b"two\n"),
+    };
+    assert_eq!(doc.prepare_save("two\n", elsewhere), SaveStep::Conflict);
+    assert_eq!(doc.prepare_forced_save("two\n"), want);
+    assert_eq!(doc.prepare_save("two\n", None), SaveStep::Deleted);
+    assert_eq!(doc.prepare_forced_save("two\n"), want);
 }
 
 #[test]
@@ -224,11 +211,13 @@ fn write_failure_without_edits_still_counts_as_dirty() {
 }
 
 #[test]
-fn mark_clean_clears_dirty() {
+fn mark_clean_clears_dirty_and_failed() {
     let (mut doc, _o) = doc_for("one\n");
     doc.edited();
+    doc.write_failed();
     doc.mark_clean();
     assert!(!doc.is_dirty());
+    assert!(!doc.save_failed());
 }
 
 #[test]
@@ -272,4 +261,26 @@ fn set_path_follows_a_rename() {
     let (mut doc, _o) = doc_for("x");
     doc.set_path(PathBuf::from("/v/Other.md"));
     assert_eq!(doc.path(), std::path::Path::new("/v/Other.md"));
+}
+
+#[test]
+fn unedited_mixed_line_endings_are_clean() {
+    // FILE-03: an unedited file is never "changed", even if normalising
+    // its line endings would change its bytes.
+    let (doc, o) = doc_for("a\r\nb\nc\n");
+    assert_eq!(doc.prepare_save(&o.text, Some(o.hash)), SaveStep::Clean);
+}
+
+#[test]
+fn edited_mixed_line_endings_are_normalised() {
+    let (mut doc, o) = doc_for("a\r\nb\nc\n");
+    doc.edited();
+    let want = "a\r\nb\r\nc\r\nd\r\n";
+    assert_eq!(
+        doc.prepare_save("a\r\nb\nc\nd\n", Some(o.hash)),
+        SaveStep::Write {
+            text: want.into(),
+            hash: content_hash(want.as_bytes())
+        }
+    );
 }
