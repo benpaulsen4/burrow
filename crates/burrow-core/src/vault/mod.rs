@@ -8,6 +8,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
 /// Notes bigger than this open read-only or not at all (`large`).
 pub const LARGE_NOTE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -106,12 +109,25 @@ fn walk(root: &Path, rel: &Path, out: &mut Vec<Entry>, top: bool) -> io::Result<
     Ok(())
 }
 
-/// Case-insensitive, digit runs compared as numbers (`note 2` < `note 10`).
-/// Names that differ only in case or leading zeros fall back to a byte
-/// comparison, so the order is total and stable.
+/// Case- and accent-insensitive, digit runs compared as numbers (`note 2` <
+/// `note 10`, `Äpfel` beside `apfel`). Names equal after folding order by
+/// shorter remainder, then lowercase text, then bytes, so the order is total
+/// and stable.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (la, lb) = (a.to_lowercase(), b.to_lowercase());
-    let (mut x, mut y) = (la.as_str(), lb.as_str());
+    natural_cmp_folded(&fold(a), &fold(b), a, b)
+}
+
+/// Decompose, drop combining marks, lowercase.
+fn fold(s: &str) -> String {
+    s.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// `natural_cmp` with the folds precomputed (`fa` of `a`, `fb` of `b`).
+fn natural_cmp_folded(fa: &str, fb: &str, a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (fa, fb);
     while let (Some(cx), Some(cy)) = (x.chars().next(), y.chars().next()) {
         if cx.is_ascii_digit() && cy.is_ascii_digit() {
             let (nx, rx) = split_digits(x);
@@ -129,7 +145,10 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             (x, y) = (&x[cx.len_utf8()..], &y[cy.len_utf8()..]);
         }
     }
-    x.len().cmp(&y.len()).then_with(|| a.cmp(b))
+    x.len()
+        .cmp(&y.len())
+        .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+        .then_with(|| a.cmp(b))
 }
 
 fn split_digits(s: &str) -> (&str, &str) {
@@ -140,9 +159,10 @@ fn split_digits(s: &str) -> (&str, &str) {
 /// Depth-first order: in each folder, subfolders first, then the rest, each
 /// group by `natural_cmp` on the name.
 pub fn sort_entries(entries: &mut [Entry]) {
-    /// (is not a folder, name) per path component; every parent component is
-    /// a folder, the last is as classified.
-    fn key(e: &Entry) -> Vec<(bool, String)> {
+    /// Per path component: (is not a folder, name, folded name). Every parent
+    /// component is a folder, the last is as classified.
+    type Key = Vec<(bool, String, String)>;
+    fn key(e: &Entry) -> Key {
         let names: Vec<String> = e
             .path
             .components()
@@ -153,14 +173,16 @@ pub fn sort_entries(entries: &mut [Entry]) {
         names
             .into_iter()
             .enumerate()
-            .map(|(i, n)| (i == last && leaf_is_file, n))
+            .map(|(i, n)| {
+                let folded = fold(&n);
+                (i == last && leaf_is_file, n, folded)
+            })
             .collect()
     }
-    let mut keyed: Vec<(Vec<(bool, String)>, Entry)> =
-        entries.iter().cloned().map(|e| (key(&e), e)).collect();
+    let mut keyed: Vec<(Key, Entry)> = entries.iter().cloned().map(|e| (key(&e), e)).collect();
     keyed.sort_by(|(a, _), (b, _)| {
-        for ((fa, na), (fb, nb)) in a.iter().zip(b) {
-            let ord = fa.cmp(fb).then_with(|| natural_cmp(na, nb));
+        for ((ta, na, fa), (tb, nb, fb)) in a.iter().zip(b) {
+            let ord = ta.cmp(tb).then_with(|| natural_cmp_folded(fa, fb, na, nb));
             if ord != Ordering::Equal {
                 return ord;
             }

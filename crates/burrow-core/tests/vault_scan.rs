@@ -44,11 +44,17 @@ fn natural_cmp_orders_digit_runs_numerically() {
 }
 
 #[test]
-fn natural_cmp_ignores_case_and_uses_lowercase_for_non_ascii() {
+fn natural_cmp_ignores_case() {
     assert_eq!(natural_cmp("a", "B"), Ordering::Less);
-    assert_eq!(natural_cmp("Ä", "b"), natural_cmp("ä", "b"));
-    // Lowercase code point order, not locale collation: `ä` follows `z`.
-    assert_eq!(natural_cmp("Ä", "z"), Ordering::Greater);
+    assert_eq!(natural_cmp("B", "a"), Ordering::Greater);
+}
+
+#[test]
+fn natural_cmp_folds_accents_so_equal_bases_sort_together() {
+    // The accent only breaks a tie between otherwise equal names.
+    assert_eq!(natural_cmp("Äpfel", "apfel"), Ordering::Greater);
+    assert_eq!(natural_cmp("Äpfel", "apfelz"), Ordering::Less);
+    assert_eq!(natural_cmp("Äpfel", "Zebra"), Ordering::Less);
 }
 
 #[test]

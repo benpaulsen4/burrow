@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 comrak = { version = "0.59.0", default-features = false }
 regex = "1"
+unicode-normalization = "0.1"
 unicode-segmentation = "1"
 
 [dev-dependencies]
