@@ -1,7 +1,9 @@
 //! Reading and writing notes safely (spec FILE-01, FILE-02).
 
 use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File, OpenOptions};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -22,6 +24,16 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
     match text.find('\n') {
         Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => LineEnding::CrLf,
         _ => LineEnding::Lf,
+    }
+}
+
+impl LineEnding {
+    /// The line break itself.
+    pub fn newline(self) -> &'static str {
+        match self {
+            LineEnding::Lf => "\n",
+            LineEnding::CrLf => "\r\n",
+        }
     }
 }
 
@@ -99,8 +111,8 @@ fn temp_path_for(path: &Path) -> PathBuf {
 ///
 /// Caveats:
 /// - If `path` is a symlink, the link itself is replaced by a regular file.
-///   Milestone 3 must resolve symlinks first (FILE-02): write to the resolved
-///   target, with the temporary file in the target's folder.
+///   Notes are written with `write_note`, which resolves symlinks first
+///   (FILE-02) and calls this on the target.
 /// - Rename-based writes drop the original's owner/group and extended
 ///   attributes and break hard links. That is the accepted trade-off of
 ///   atomic writes.
@@ -138,4 +150,28 @@ pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// A hash of a file's bytes, used to tell whether it changed (FILE-03,
+/// FILE-04). `DefaultHasher` is not stable across Rust releases, so these
+/// values are only ever compared within one process; never store them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ContentHash(pub u64);
+
+pub fn content_hash(bytes: &[u8]) -> ContentHash {
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    ContentHash(h.finish())
+}
+
+/// Write a note. If `path` is a symlink (or a chain of them), the write goes
+/// to the final target so the link survives (FILE-02). A path that does not
+/// exist yet is written as it is.
+pub fn write_note(path: &Path, contents: &str) -> io::Result<()> {
+    let target = match fs::canonicalize(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e),
+    };
+    write_atomic(&target, contents)
 }
