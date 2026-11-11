@@ -676,6 +676,9 @@ comment at each workaround that points at this section.
 | G12 | `GtkTextView`'s minimum width is `left_margin + right_margin` plus its overlay children's size requests. Centring the column through margins, or sizing overlays to the column, makes the minimum follow the last allocation up, so the window can't shrink again | `LiveView` overrides `measure` to report a small horizontal minimum (the narrow-mode margins). Wrapped text needs no width, and overlays are resized to the column on every allocation (ED-09) |
 | G13 | An unfocused `GtkText` keeps its selection and draws it as a grey box | The note title clears its selection (keeping the cursor) when focus leaves it (ED-24) |
 | G14 | The buffer's last line, when empty, has no character, so no tag reaches it | Its space above (a block's bottom padding, a heading's space below) goes below the last line that shows before it instead, but only when that line holds no hidden text (G11); otherwise it's dropped. A block's box ending right before the empty last line draws no bottom padding of its own (`LiveView::block_span`): it moved below the block's last line already, or it was dropped (a quote's or callout's last line holds hidden text), and the box stops at that line's bottom, so the cursor on the empty line never overlaps it. Only the last couple of lines compute this (`TAIL_REACH`). The incremental restyle also refreshes that line whenever a span reaches the last line |
+| G15 | Removing or moving a row in a `GListStore` under a `GtkTreeListModel` drops its `GtkTreeListRow`, so that folder and every folder under it collapse | Each sidebar keeps its own set of expanded folder paths and re-applies it after any structural change (NAV-01) |
+| G16 | Application accelerators run before the focused widget's key controllers, even capture-phase ones | A key that is both window-wide and widget-local (F2) is a bubble-phase `GtkShortcutController` on the window, never an app accelerator (NAV-03) |
+| G17 | A fresh `GtkTextView`'s first layout is slow when its buffer already holds long text (about 200 ms for 1 MB) | Attach the editor empty and load the note after the first `after-paint` (PERF-03) |
 
 ### 6.2 Performance (MUST)
 
@@ -1269,6 +1272,29 @@ with rabbit ears, in `design/icon/`).
   stays hidden, and revealing shows both fences as text. A fenced block's top
   padding now sits above its opening fence, so a revealed block has even
   padding.
+
+**Decided while planning milestone 3 (2026-11-11):**
+- **Controls for later milestones are left out until they're built** (Ben).
+  That covers the backlinks button, Insert…, Preferences, Keyboard
+  Shortcuts, Move to Trash, the context menus D1, D2 and D5, New Folder, and
+  the sidebar's Tags section. Milestone 3's main menu has New Window, Show
+  Markdown Syntax, Rename Note… and About Burrow.
+- **Show Markdown Syntax (Ctrl+M) is per window and isn't remembered** (Ben).
+  The `show-markdown-syntax` preference only sets what a new window starts
+  with.
+- **Ben checks milestone 3 on a generated test vault** with edge cases
+  (`cargo run -p burrow-core --example test_vault`).
+- **NOTE-03's "fixed when another note links to it" waits for the index** in
+  milestone 4, as does NAV-01's Tags section.
+- **F2 focuses the title field with its text selected.** In the sidebar tree,
+  F2 first opens the row's note.
+- **Content hashes are in-process only** (`DefaultHasher`), for own-write
+  recognition and the pre-write check.
+- **`state.json` holds:**
+  - the 50 most recently viewed notes
+  - the windows (note, size, sidebar shown)
+  - one vault-wide set of expanded folders, which new windows start from.
+- **Each note opens in a fresh editor,** loaded after the first frame (G17).
 
 ## 21. Revision history
 
