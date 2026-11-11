@@ -187,24 +187,23 @@ pub fn file_name(title: &str) -> String {
     format!("{title}.md")
 }
 
-/// Whether `name` is one of `siblings`, ignoring case and skipping `current`
-/// (a note never collides with itself).
-fn taken_by_sibling(name: &str, current: &str, siblings: &[String]) -> bool {
+/// Whether `name` is one of `siblings`, ignoring case. `siblings` are the
+/// *other* notes in the folder and never include the note itself (callers
+/// guarantee it), so a case-only rename of the note itself passes while a
+/// case-variant sibling still counts as taken.
+fn taken_by_sibling(name: &str, siblings: &[String]) -> bool {
     let lower = name.to_lowercase();
-    lower != current.to_lowercase() && siblings.iter().any(|s| s.to_lowercase() == lower)
+    siblings.iter().any(|s| s.to_lowercase() == lower)
 }
 
 /// The title an auto-titled note should have now: `derive_title(text)`, made
-/// unique among `siblings` (stems of the other notes in its folder, compared
-/// case-insensitively). `current` is the note's own stem and never counts as
-/// taken, so the result is stable: calling this again with its own result as
-/// `current` returns the same name.
-pub fn auto_title(text: &str, current: &str, siblings: &[String]) -> String {
-    let base = derive_title(text);
-    if base.to_lowercase() == current.to_lowercase() {
-        return base;
-    }
-    unique_name(&base, |n| taken_by_sibling(n, current, siblings))
+/// unique among `siblings` (stems of the *other* notes in its folder, never
+/// including the note itself, compared case-insensitively). Idempotent: the
+/// note's own stem is not in `siblings`, so a note already named correctly
+/// gets its own name back. `current` is kept for the caller's symmetry with
+/// [`check_rename`].
+pub fn auto_title(text: &str, _current: &str, siblings: &[String]) -> String {
+    unique_name(&derive_title(text), |n| taken_by_sibling(n, siblings))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,15 +213,15 @@ pub enum RenameError {
 }
 
 /// NOTE-04: validate `new_title`, then refuse a name taken by another note in
-/// the folder (case-insensitive). The note's own name, in any case, is
-/// allowed: a case-only rename is legal.
+/// the folder (case-insensitive). `siblings` excludes the note itself, so a
+/// case-only rename of the note is legal.
 pub fn check_rename(
     new_title: &str,
-    current: &str,
+    _current: &str,
     siblings: &[String],
 ) -> Result<(), RenameError> {
     validate_title(new_title).map_err(RenameError::Invalid)?;
-    if taken_by_sibling(new_title, current, siblings) {
+    if taken_by_sibling(new_title, siblings) {
         return Err(RenameError::Taken);
     }
     Ok(())

@@ -272,15 +272,24 @@ fn auto_title_is_unique_among_siblings() {
 
 #[test]
 fn auto_title_is_idempotent_and_ignores_itself() {
-    let sib = s(&["Plan", "Plan 2", "Other"]);
-    // Already named correctly: keeps its own name, even though it is "taken".
+    // `siblings` never includes the note itself.
+    let sib = s(&["Plan", "Other"]);
+    // Already named correctly: keeps its own name.
     assert_eq!(auto_title("Plan 2\nbody", "Plan 2", &sib), "Plan 2");
-    // Own name in a different case still counts as itself.
-    assert_eq!(auto_title("plan\nbody", "Plan", &sib), "plan");
     // Feeding the result back in changes nothing.
     let first = auto_title("Plan\nbody", "Plan 2", &sib);
     assert_eq!(first, "Plan 2");
     assert_eq!(auto_title("Plan\nbody", &first, &sib), first);
+    // A case-only change of its own name is fine.
+    let sib = s(&["Other"]);
+    assert_eq!(auto_title("plan\nbody", "Plan", &sib), "plan");
+}
+
+#[test]
+fn auto_title_avoids_a_case_variant_sibling() {
+    // "Plan" and "plan" can be two notes on a case-sensitive filesystem.
+    let sib = s(&["plan"]);
+    assert_eq!(auto_title("Plan\nbody", "Plan", &sib), "Plan 2");
 }
 
 #[test]
@@ -301,9 +310,17 @@ fn check_rename_validates_then_checks_siblings() {
 
 #[test]
 fn check_rename_allows_a_case_only_rename_of_itself() {
-    let sib = s(&["Plan", "Other"]);
+    let sib = s(&["Other"]);
     assert_eq!(check_rename("plan", "Plan", &sib), Ok(()));
     assert_eq!(check_rename("Plan", "Plan", &sib), Ok(()));
+}
+
+#[test]
+fn check_rename_refuses_a_case_variant_sibling() {
+    // Another note "plan" exists next to "Plan": renaming over it would
+    // overwrite it.
+    let sib = s(&["plan"]);
+    assert_eq!(check_rename("plan", "Plan", &sib), Err(RenameError::Taken));
 }
 
 #[test]
