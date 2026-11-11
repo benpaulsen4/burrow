@@ -40,7 +40,9 @@ pub enum Style {
     Callout(CalloutKind),
     CalloutTitle(CalloutKind),
     CodeBlock,
-    /// First content line of a boxed block (padding inside the box).
+    /// First line of a boxed block (padding inside the box): the opening
+    /// fence of a fenced one, which may be hidden (its space carries to the
+    /// next line that shows, §6.1 G11).
     BlockFirst,
     /// The line after a boxed block: the block's bottom padding is space
     /// above this line, never below the block's last line (§6.1 G11). Not
@@ -62,6 +64,10 @@ pub enum ElementKind {
     Quote,
     Callout,
     CodeBlock,
+    /// A fenced block with no code lines. Its first marker (the opening
+    /// fence) is drawn transparent, not hidden, so the block keeps one
+    /// code line's height as an empty box; the closing fence, if any, hides.
+    EmptyCodeBlock,
     ListItem,
     Task,
     Table,

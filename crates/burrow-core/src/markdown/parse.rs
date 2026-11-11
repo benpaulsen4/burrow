@@ -545,7 +545,13 @@ fn visit<'a>(
             }
             let inner_first = first + 1;
             let inner_last = if closed { last - 1 } else { last };
-            if inner_last >= inner_first {
+            let empty = inner_last < inner_first;
+            if empty {
+                // ED-08: no code lines, so the opening fence stays as one
+                // code line (the editor draws it transparent): an empty box,
+                // not a thin bar.
+                m.styles.push((Style::CodeBlock, src.text_range(first)));
+            } else {
                 m.styles.push((
                     Style::CodeBlock,
                     Range::new(
@@ -553,10 +559,12 @@ fn visit<'a>(
                         Pos::new(inner_last, src.len(inner_last)),
                     ),
                 ));
-                m.styles
-                    .push((Style::BlockFirst, src.text_range(inner_first)));
-                block_after(src, m, last);
             }
+            // The box's top padding is above the opening fence, hidden or
+            // not, so a revealed fence sits as far from the top as the
+            // closing one does from the bottom (ED-08).
+            m.styles.push((Style::BlockFirst, src.text_range(first)));
+            block_after(src, m, last);
             m.decos.push(Deco::Block {
                 kind: BlockKind::Code,
                 first,
@@ -565,11 +573,16 @@ fn visit<'a>(
             let lang = cb.info.split_whitespace().next().unwrap_or("");
             if !lang.is_empty() {
                 m.decos.push(Deco::CodeLang {
-                    line: inner_first.min(last),
+                    line: if empty { first } else { inner_first },
                     lang: lang.to_string(),
                 });
             }
-            let _ = element(src, m, parent, ElementKind::CodeBlock, whole, markers);
+            let kind = if empty {
+                ElementKind::EmptyCodeBlock
+            } else {
+                ElementKind::CodeBlock
+            };
+            let _ = element(src, m, parent, kind, whole, markers);
         }
         NodeValue::Item(list) => {
             let l = r.start.line;

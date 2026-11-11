@@ -350,6 +350,15 @@ impl Inner {
                     });
                 }
             }
+            // The empty last line's space is below the last line that shows
+            // before it (§6.1 G14), so a span reaching the last line, which
+            // may turn it empty or not, takes that line too, and the line
+            // before the span. They're found once the new model is in.
+            let reaches_end: Vec<i32> = spans
+                .iter()
+                .filter(|s| s.last >= lines - 1)
+                .map(|s| s.first - 1)
+                .collect();
             // A line's space depends on the line before it (carried heading
             // or block padding, a widget's room, a collapsed fence), and
             // signatures don't say so: always restyle the line after.
@@ -362,6 +371,17 @@ impl Inner {
             st.index = index;
             st.active = active;
             st.sigs = sigs;
+            // The new last line before the empty one, and the line before
+            // the edit, which may have held it until now.
+            for at in reaches_end.into_iter().chain([lines - 2]) {
+                let mut v = at.min(lines - 1);
+                while v > 0 && self.line_fully_hidden(&st, v) {
+                    v -= 1;
+                }
+                if v >= 0 {
+                    spans.push(LineSpan { first: v, last: v });
+                }
+            }
             let dirty = merge_spans(spans)
                 .into_iter()
                 .map(|s| LineSpan {

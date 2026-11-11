@@ -82,6 +82,10 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
     ed.load(original);
     gap_edits_restyle_neighbours(ed, original, &mut r);
     ed.load(original);
+    code_block_boxes(ed, &mut r);
+    ed.load(original);
+    typing_on_the_empty_last_line(ed, original, &mut r);
+    ed.load(original);
     edits_mid_chunk(ed, original, &mut r);
     g11_guard(ed, "after the edit checks", &mut r);
     ed.load(original);
@@ -258,6 +262,156 @@ fn gap_edits_restyle_neighbours(ed: &LiveEditor, original: &str, r: &mut Report)
             || format!("first differing character: {d:?}"),
         );
     }
+}
+
+/// The fence text opening a fenced code block at `line`, if it does.
+fn opens_fence(ed: &LiveEditor, line: i32) -> bool {
+    let b = ed.buffer();
+    let (s, e) = (
+        ed.view().iter_at(Pos::new(line, 0)),
+        ed.view().iter_at(Pos::new(line + 1, 0)),
+    );
+    let t = b.text(&s, &e, true);
+    t.starts_with("```") || t.starts_with("~~~")
+}
+
+/// Lay out with the cursor at `at`, then read every code block's box.
+fn boxes_with_cursor(ed: &LiveEditor, at: Pos) -> Vec<(i32, i32, i32, i32)> {
+    ed.place_cursor(at);
+    ed.drain_restyle();
+    ed.view().scroll_to_pos(Pos::new(at.line, 0), 0.5);
+    settle();
+    ed.position_now();
+    ed.code_boxes()
+}
+
+/// ED-08, §6.1 G14: a code block's box has even padding when revealed, never
+/// reaches the cursor's empty last line, and an empty block isn't a thin bar.
+fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
+    let off = ed.first_body_pos();
+    let lines = ed.buffer().line_count();
+    let end_bare = ed.buffer().end_iter().line_offset() == 0;
+    let blocks: Vec<(i32, i32)> = ed
+        .code_boxes()
+        .iter()
+        .filter(|(first, ..)| opens_fence(ed, *first))
+        .map(|(first, last, ..)| (*first, *last))
+        .collect();
+    // (a) A revealed block: the opening fence is as far below the box top
+    // as the closing fence (or last code line) is above its bottom. An
+    // empty block has no code to reveal, so its fences are what shows.
+    let mut uneven = Vec::new();
+    for &(first, last) in &blocks {
+        let boxes = boxes_with_cursor(ed, Pos::new(first, 0));
+        let Some(&(_, _, top, bottom)) = boxes.iter().find(|b| b.0 == first) else {
+            continue;
+        };
+        let (text_top, _) = ed.text_extent(first);
+        let (_, text_bottom) = ed.text_extent(last);
+        let (above, below) = (text_top - top, bottom - text_bottom);
+        if (above - below).abs() > 1 || above <= 0 {
+            uneven.push((first, above, below));
+        }
+    }
+    r.check(
+        "a revealed code block has even padding above its opening fence and below its closing one",
+        uneven.is_empty(),
+        || format!("(block, px above, px below): {uneven:?}"),
+    );
+    // (b) The box stops above the empty last line's text, so its cursor
+    // never overlaps the box.
+    let mut overlaps = Vec::new();
+    if end_bare {
+        for &(first, last) in &blocks {
+            if last + 2 != lines {
+                continue;
+            }
+            let boxes = boxes_with_cursor(ed, Pos::new(lines - 1, 0));
+            let Some(&(_, _, _, bottom)) = boxes.iter().find(|b| b.0 == first) else {
+                continue;
+            };
+            let (text_top, _) = ed.text_extent(lines - 1);
+            if bottom > text_top {
+                overlaps.push((first, bottom, text_top));
+            }
+        }
+    }
+    r.check(
+        "a code block's box ends at or above the empty last line after it",
+        overlaps.is_empty(),
+        || format!("(block, box bottom, last line's text top): {overlaps:?}"),
+    );
+    // (c) A block with no code lines, cursor elsewhere, is at least as tall
+    // as a one-line code block's box.
+    let boxes = boxes_with_cursor(ed, off);
+    let height = |first: i32| boxes.iter().find(|b| b.0 == first).map(|b| b.3 - b.2);
+    let empties: Vec<i32> = blocks
+        .iter()
+        .filter(|(first, last)| {
+            let (first, last) = (*first, *last);
+            (last == first || (last == first + 1 && opens_fence(ed, last)))
+                && !(first..=last).contains(&off.line)
+        })
+        .map(|b| b.0)
+        .collect();
+    let one_line = blocks
+        .iter()
+        .find(|(first, last)| *last == first + 2 && !(*first..=*last).contains(&off.line))
+        .and_then(|b| height(b.0));
+    let thin: Vec<(i32, Option<i32>)> = match one_line {
+        Some(want) => empties
+            .iter()
+            .map(|f| (*f, height(*f)))
+            .filter(|(_, h)| h.is_none_or(|h| h < want))
+            .collect(),
+        None => Vec::new(),
+    };
+    r.check(
+        "a code block with no code lines draws a box as tall as a one-line block's",
+        thin.is_empty(),
+        || format!("(block, height) against {one_line:?}: {thin:?}"),
+    );
+    ed.place_cursor(off);
+}
+
+/// §6.1 G14: typing on the empty last line (or removing it) changes where
+/// the space after a block goes, so the line before it restyles too: each
+/// incremental restyle matches a full one.
+fn typing_on_the_empty_last_line(ed: &LiveEditor, original: &str, r: &mut Report) {
+    let b = ed.buffer().clone();
+    if !original.ends_with('\n') {
+        return;
+    }
+    for (name, text) in [
+        ("typing on", "x"),
+        ("starting another line after", "\n"),
+        ("opening a fence on", "```"),
+    ] {
+        let mut it = b.end_iter();
+        b.begin_user_action();
+        b.insert(&mut it, text);
+        b.end_user_action();
+        ed.reparse_now();
+        let added = differs_from_full(ed);
+        let mut s = b.end_iter();
+        s.backward_chars(text.chars().count() as i32);
+        let mut e = b.end_iter();
+        b.begin_user_action();
+        b.delete(&mut s, &mut e);
+        b.end_user_action();
+        ed.reparse_now();
+        let removed = differs_from_full(ed);
+        r.check(
+            &format!("{name} the empty last line restyles like a full restyle"),
+            added.is_none() && removed.is_none(),
+            || format!("after adding: {added:?}, after removing: {removed:?}"),
+        );
+    }
+    r.check(
+        "typing on the empty last line leaves the text as it was",
+        ed.text() == original,
+        || "the buffer differs from the file".into(),
+    );
 }
 
 /// PERF-01: lines scrolled into view before the idle chunks reach them are

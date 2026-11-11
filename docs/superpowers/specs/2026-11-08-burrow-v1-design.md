@@ -675,6 +675,7 @@ comment at each workaround that points at this section.
 | G11 | A line with hidden text and a bottom margin aborts the process when a pixel in that margin is mapped to an iter. `gtk_text_layout_get_iter_at_position` passes the line's *raw* byte count to a function that counts only *visible* bytes, so the walk runs off the line (`Byte index 20 is off the end of the line`). Click press, drag-select, drag-and-drop, PageUp/PageDown, long-press and AT-SPI all go through it, so filtering pointer events can't fix it. The top margin is safe | Never set `pixels-below-lines` on a line that can hold hidden text; put the space above the next line instead. Burrow totals each line's space in `Inner::space_around` and `own_space` (heading, block padding, the line before's heading or block padding, an image's or table's room) and applies one shared `pixels-above-lines` tag. Exceptions: a revealed image whose line holds no hidden text keeps its room *below* the source (board R1); a fully hidden line (fence, front matter) has no height and GTK drops its space, so that space moves to the next line that shows; the model emits `Style::HeadingAfter` and `Style::BlockAfter` on the line after. The fidelity runner sweeps every pixel of the visible lines through `iter_at_location` |
 | G12 | `GtkTextView`'s minimum width is `left_margin + right_margin` plus its overlay children's size requests. Centring the column through margins, or sizing overlays to the column, makes the minimum follow the last allocation up, so the window can't shrink again | `LiveView` overrides `measure` to report a small horizontal minimum (the narrow-mode margins). Wrapped text needs no width, and overlays are resized to the column on every allocation (ED-09) |
 | G13 | An unfocused `GtkText` keeps its selection and draws it as a grey box | The note title clears its selection (keeping the cursor) when focus leaves it (ED-24) |
+| G14 | The buffer's last line, when empty, has no character, so no tag reaches it | Its space above (a block's bottom padding, a heading's space below) goes below the last line that shows before it instead, but only when that line holds no hidden text (G11); otherwise it's dropped. A block's box then draws its bottom padding only where the space exists: not again when it moved below the block's last line (`LiveView::block_span`), and as before when it was dropped. The incremental restyle also refreshes that line whenever a span reaches the last line |
 
 ### 6.2 Performance (MUST)
 
@@ -1263,6 +1264,11 @@ with rabbit ears, in `design/icon/`).
   neighbouring visible character, plus a first-line indent for pills at the
   start of a line. The buffer is never changed.
 - **Nested list items keep the top-level item gap.**
+- **An empty code block draws as a one-line empty code box,** its opening
+  fence kept as a transparent line (ED-08, §6.1 G14). The closing fence
+  stays hidden, and revealing shows both fences as text. A fenced block's top
+  padding now sits above its opening fence, so a revealed block has even
+  padding.
 
 ## 21. Revision history
 

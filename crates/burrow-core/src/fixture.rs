@@ -72,7 +72,9 @@ Updates deserve the same patience. Read the release notes before you apply anyth
 "#;
 
 /// Space around headings, blocks and widgets, including a fence directly
-/// after a heading or quote (§6.1 G11), and an image after a heading.
+/// after a heading or quote (§6.1 G11), and an image after a heading. It
+/// ends with a code block and the empty last line after it (§6.1 G14), and
+/// has an empty code block mid-note (ED-08).
 pub const SPACING_NOTE: &str = "Intro paragraph.
 
 ## Heading then fence
@@ -109,6 +111,15 @@ Punctuation: (`code`) and #tag, then `a`,`b` and (#tag).
 **b**`c` and `d`**e** and #t*f*
 
 > `code` first in a quote
+
+An empty code block:
+```
+```
+After the empty block.
+
+```sh
+echo last
+```
 ";
 
 /// The R1 reference note: front matter, then every R1 element once.

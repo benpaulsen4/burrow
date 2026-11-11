@@ -10549,6 +10549,7 @@ G11 to G13 added to §6.1.
 | 3 | Line height tightened to R1 (checklist item 5); heading and code block spacing; prose fixtures | `19b4b3d`, `0b70f17` |
 | 4 | The window couldn't shrink (G12, ED-09) | `c6bf169` |
 | 5 | Stale title selection drawn grey (G13, ED-24); the spike probe needs `--probe` | `45b100c` |
+| 7 | Code block follow-ups from Ben's re-check: even padding when a fenced block is revealed (`BlockFirst` moved to the opening fence), the cursor on the empty last line no longer overlaps a block's box (G14), and a block with no code lines is a one-line empty box (`ElementKind::EmptyCodeBlock`, its opening fence drawn with the `ghost` tag) | see Task 7 commits |
 
 The final review found that revealing syntax left pill room and indent
 stale (PERF-01); fixed, with a fidelity check against a full restyle. The

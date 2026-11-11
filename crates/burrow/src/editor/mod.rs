@@ -682,6 +682,42 @@ impl LiveEditor {
         n
     }
 
+    /// For tests (ED-08, §6.1 G14): every code block's box as
+    /// (first line, last line, top y, bottom y), as it's drawn.
+    pub fn code_boxes(&self) -> Vec<(i32, i32, i32, i32)> {
+        use burrow_core::markdown::{BlockKind, Deco};
+        let st = self.inner.state.borrow();
+        st.model
+            .decos
+            .iter()
+            .filter_map(|d| match d {
+                Deco::Block {
+                    kind: BlockKind::Code,
+                    first,
+                    last,
+                } => {
+                    let (top, bottom) = self.inner.view.block_span(*first, *last);
+                    Some((*first, *last, top, bottom))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// For tests: where `line`'s text really is, as (top y, bottom y): its
+    /// layout line less the space tags applied to it. Measured from the
+    /// tags, not the model, so it shows what GTK lays out.
+    pub fn text_extent(&self, line: i32) -> (i32, i32) {
+        let it = self.inner.view.iter_at(Pos::new(line, 0));
+        let (y, h) = self.inner.view.line_yrange(&it);
+        let (mut above, mut below) = (0, 0);
+        for t in it.tags() {
+            above = above.max(t.pixels_above_lines());
+            below = below.max(t.pixels_below_lines());
+        }
+        (y + above, y + h - below)
+    }
+
     /// For tests (§6.1 G11): lines where a character carrying the `hidden`
     /// tag shares its line with a tag that has `pixels-below-lines`, which
     /// makes GTK's layout crash on that line.
@@ -801,14 +837,28 @@ impl Inner {
         st.raw || st.active.get(i).copied().unwrap_or(false)
     }
 
-    /// The tag that hides element `i`'s markers. A bullet's `-` turns
-    /// transparent instead, so the drawn bullet takes its place (ED-07).
-    fn hiding_tag(&self, st: &State, i: usize) -> &gtk::TextTag {
-        if st.model.elements[i].kind == ElementKind::ListItem {
+    /// The tag that hides marker `k` of element `i`. A bullet's `-` turns
+    /// transparent instead, so the drawn bullet takes its place (ED-07); so
+    /// does an empty code block's opening fence, which stays as the box's
+    /// one line (ED-08, §6.1 G14).
+    fn hiding_tag(&self, st: &State, i: usize, k: usize) -> &gtk::TextTag {
+        if Self::ghosted(&st.model.elements[i], k) {
             &self.tags.ghost
         } else {
             &self.tags.hidden
         }
+    }
+
+    /// Whether marker `k` of `el` is drawn transparent while hidden, so its
+    /// line keeps its height and has no hidden text (G11).
+    fn ghosted(el: &burrow_core::markdown::Element, k: usize) -> bool {
+        el.kind == ElementKind::ListItem || (el.kind == ElementKind::EmptyCodeBlock && k == 0)
+    }
+
+    /// Whether the dim marker tag goes on marker `k` of `el`. A transparent
+    /// code fence is a code line, not a smaller marker, while it's hidden.
+    fn dimmed(el: &burrow_core::markdown::Element, k: usize, hide: bool) -> bool {
+        !(hide && el.kind == ElementKind::EmptyCodeBlock && k == 0)
     }
 
     /// Tags some elements need besides hiding their markers, each with the
@@ -848,8 +898,11 @@ impl Inner {
         st.index.elements(&st.model, line, line).any(|i| {
             let el = &st.model.elements[i];
             !Self::shown(st, i)
-                && el.kind != ElementKind::ListItem
-                && el.markers.iter().any(|m| m.start < bottom && m.end > top)
+                && el
+                    .markers
+                    .iter()
+                    .enumerate()
+                    .any(|(k, m)| !Self::ghosted(el, k) && m.start < bottom && m.end > top)
         })
     }
 
@@ -860,8 +913,11 @@ impl Inner {
         st.index.elements(&st.model, line, line).any(|i| {
             let el = &st.model.elements[i];
             !Self::shown(st, i)
-                && el.kind != ElementKind::ListItem
-                && el.markers.iter().any(|m| m.start <= top && m.end >= bottom)
+                && el
+                    .markers
+                    .iter()
+                    .enumerate()
+                    .any(|(k, m)| !Self::ghosted(el, k) && m.start <= top && m.end >= bottom)
         })
     }
 
@@ -990,13 +1046,43 @@ impl Inner {
         }
     }
 
+    /// The buffer's last line, when it's empty: it has no character, so no
+    /// tag reaches it (§6.1 G14).
+    fn bare_end(&self) -> Option<i32> {
+        let end = self.buffer.line_count() - 1;
+        (end > 0 && self.buffer.end_iter().line_offset() == 0).then_some(end)
+    }
+
+    /// §6.1 G14: the space that belongs above the empty last line, as (the
+    /// line below which it goes, its pixels). It goes below the last line
+    /// that shows before it, unless that line holds hidden text (G11), when
+    /// it's dropped (the pixels are 0, the line is still given).
+    fn tail_space(&self, st: &State) -> Option<(i32, i32)> {
+        let end = self.bare_end()?;
+        let mut above = self.own_space(st, end);
+        let mut v = end - 1;
+        while v > 0 && self.line_fully_hidden(st, v) {
+            above += self.own_space(st, v);
+            v -= 1;
+        }
+        let px = if self.line_has_hidden_text(st, v) {
+            0
+        } else {
+            above
+        };
+        Some((v, px))
+    }
+
     /// All the vertical space around `line`, as (above, below) pixels
     /// (§6.1 G11). A line that can hold hidden text never gets a below
     /// margin, so space that belongs below a line is above the line after
     /// it. A fully hidden line (a fence, front matter) has no height and
-    /// GTK drops its space too, so its space moves to the next line.
+    /// GTK drops its space too, so its space moves to the next line. The
+    /// empty last line can't carry space, so its space moves to the line
+    /// before it instead (§6.1 G14).
     pub(super) fn space_around(&self, st: &State, line: i32) -> (i32, i32) {
-        if self.line_fully_hidden(st, line) {
+        let end = self.bare_end();
+        if self.line_fully_hidden(st, line) || end == Some(line) {
             return (0, 0);
         }
         let mut above = self.own_space(st, line);
@@ -1005,23 +1091,45 @@ impl Inner {
             above += self.own_space(st, k);
             k -= 1;
         }
-        (above, self.rooms_on(st, line).1)
+        let mut below = self.rooms_on(st, line).1;
+        // Only the last line that shows before the empty last line can be
+        // that line: everything between is hidden.
+        if let Some(end) = end
+            && (line + 1 == end || self.line_fully_hidden(st, line + 1))
+            && let Some((v, px)) = self.tail_space(st)
+            && v == line
+        {
+            below += px;
+        }
+        (above, below)
+    }
+
+    /// Whether the empty last line's space sits below the last line that
+    /// shows, so a box ending there already has its bottom padding (G14).
+    fn tail_is_below(&self, st: &State) -> bool {
+        self.tail_space(st).is_some_and(|(_, px)| px > 0)
     }
 
     /// The space carried onto a block's first visible line from the line
     /// before it: the box starts below it, not at the line's top. Its first
-    /// line may be a hidden fence, so look for the first line that shows.
+    /// line may be a hidden fence, so look for the first line that shows;
+    /// the block's own top padding (`BlockFirst`, on the fence) is inside
+    /// the box, wherever it was carried to.
     fn block_skip(&self, st: &State, first: i32) -> i32 {
         use burrow_core::markdown::Style;
+        let padded = |l: i32| {
+            st.index
+                .styles(&st.model, l, l)
+                .any(|si| st.model.styles[si].0 == Style::BlockFirst)
+        };
         let mut n = first;
+        let mut pad = if padded(n) { tags::BLOCK_SPACE } else { 0 };
         while n + 1 < self.buffer.line_count() && self.line_fully_hidden(st, n) {
             n += 1;
+            if padded(n) {
+                pad = tags::BLOCK_SPACE;
+            }
         }
-        let padded = st
-            .index
-            .styles(&st.model, n, n)
-            .any(|si| st.model.styles[si].0 == Style::BlockFirst);
-        let pad = if padded { tags::BLOCK_SPACE } else { 0 };
         // A widget's room on that line is inside the box.
         (self.space_around(st, n).0 - pad - self.rooms_on(st, n).0).max(0)
     }
@@ -1079,9 +1187,9 @@ impl Inner {
             if Self::shown(&st, i) {
                 continue;
             }
-            let tag = self.hiding_tag(&st, i);
-            for m in el.markers.iter().filter_map(clip) {
-                if !at(m.start).has_tag(tag) {
+            for (k, m) in el.markers.iter().enumerate() {
+                let Some(m) = clip(m) else { continue };
+                if !at(m.start).has_tag(self.hiding_tag(&st, i, k)) {
                     bad += 1;
                 }
             }
@@ -1139,14 +1247,15 @@ impl Inner {
                 continue;
             }
             let hide = !Self::shown(&st, i);
-            for m in el.markers.iter().filter_map(clip) {
+            for (k, m) in el.markers.iter().enumerate() {
+                let Some(m) = clip(m) else { continue };
                 // A revealed table is body-coloured monospace (Ben, R1), not
                 // dim syntax, so it doesn't get the marker tag.
-                if hide || el.kind != ElementKind::Table {
+                if (hide || el.kind != ElementKind::Table) && Self::dimmed(el, k, hide) {
                     self.apply(&self.tags.marker, m);
                 }
                 if hide {
-                    self.apply(self.hiding_tag(&st, i), m);
+                    self.apply(self.hiding_tag(&st, i, k), m);
                 }
             }
             for (tag, r, wanted) in self.rooms(&st, i) {
@@ -1457,13 +1566,22 @@ impl Inner {
         let mut decos_changed = false;
         for &i in &changed {
             let el = &st.model.elements[i];
-            let tag = self.hiding_tag(&st, i);
             let shown = Self::shown(&st, i);
-            for m in &el.markers {
+            for (k, m) in el.markers.iter().enumerate() {
+                let tag = self.hiding_tag(&st, i, k);
                 if shown {
                     self.unapply(tag, *m);
                 } else {
                     self.apply(tag, *m);
+                }
+                if el.kind == ElementKind::EmptyCodeBlock && k == 0 {
+                    // The transparent fence takes the dim marker look only
+                    // while its text shows.
+                    if shown {
+                        self.apply(&self.tags.marker, *m);
+                    } else {
+                        self.unapply(&self.tags.marker, *m);
+                    }
                 }
             }
             if el.kind == ElementKind::Table {
@@ -1489,7 +1607,10 @@ impl Inner {
             // collapses (its space moves to the next line), and whether a
             // widget's line holds hidden text.
             let (top, bottom) = (el.range.start.line, el.range.end.line);
-            let mut lines = vec![top, top + 1, bottom, bottom + 1];
+            // The line before the end can be the last one that shows (a
+            // hidden closing fence), which takes the empty last line's
+            // space (§6.1 G14).
+            let mut lines = vec![top, top + 1, bottom - 1, bottom, bottom + 1];
             lines.extend(
                 st.index
                     .widgets_on(top, bottom)
@@ -1507,6 +1628,8 @@ impl Inner {
                 ElementKind::ListItem
                     | ElementKind::Rule
                     | ElementKind::CodeBlock
+                    | ElementKind::EmptyCodeBlock
+                    | ElementKind::Quote
                     | ElementKind::Callout
                     | ElementKind::Table
             );
@@ -1533,7 +1656,10 @@ impl Inner {
             if Self::shown(&st, i)
                 && matches!(
                     e.kind,
-                    ElementKind::ListItem | ElementKind::Rule | ElementKind::CodeBlock
+                    ElementKind::ListItem
+                        | ElementKind::Rule
+                        | ElementKind::CodeBlock
+                        | ElementKind::EmptyCodeBlock
                 )
             {
                 let col = if e.kind == ElementKind::ListItem {
@@ -1554,7 +1680,10 @@ impl Inner {
                 }
                 Deco::Rule { line } => !shown.contains(&(ElementKind::Rule, *line, 0)),
                 Deco::CodeLang { line, .. } => {
+                    // The label is on the first code line, or on the
+                    // fence itself when the block has no code lines.
                     !shown.contains(&(ElementKind::CodeBlock, line - 1, 0))
+                        && !shown.contains(&(ElementKind::EmptyCodeBlock, *line, 0))
                 }
                 _ => true,
             })
@@ -1596,8 +1725,9 @@ impl Inner {
             })
             .filter(|(_, px)| *px > 0)
             .collect();
+        let tail = self.tail_is_below(&st);
         drop(st);
-        self.view.set_decos(decos, skips);
+        self.view.set_decos(decos, skips, tail);
         self.view.set_callout_icons(icons);
     }
 }

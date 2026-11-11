@@ -972,3 +972,59 @@ fn highlight_gets_one_pill_per_line() {
         ]
     );
 }
+
+/// Lines carrying a `Style::BlockFirst`.
+fn block_first_lines(m: &Model) -> Vec<i32> {
+    m.styles
+        .iter()
+        .filter(|(s, _)| *s == Style::BlockFirst)
+        .map(|(_, r)| r.start.line)
+        .collect()
+}
+
+#[test]
+fn a_fenced_block_pads_from_its_opening_fence() {
+    // ED-08, §6.1 G11: the box's top padding is above the fence, so the
+    // revealed fence sits as far from the box top as the closing fence
+    // does from its bottom. A hidden fence's space carries to the next line.
+    assert_eq!(block_first_lines(&parse("```\ncode\n```\ntext")), [0]);
+    assert_eq!(block_first_lines(&parse("a\n\n```sh\ncode\nmore")), [2]);
+    // Quotes and indented code start at their first line, as before.
+    assert_eq!(block_first_lines(&parse("> a\n> b")), [0]);
+    assert_eq!(
+        block_first_lines(&parse("para\n\n    code\n")),
+        [] as [i32; 0]
+    );
+}
+
+#[test]
+fn a_fence_with_no_code_lines_is_an_empty_code_block() {
+    // ED-08: it keeps its opening fence as a one-line box (the editor draws
+    // that fence transparent), so it isn't a thin bar.
+    for s in ["```\n```\ntext", "```", "```\n", "```sh\n```"] {
+        let m = parse(s);
+        let e = find(&m, ElementKind::EmptyCodeBlock);
+        assert_eq!(e.markers[0].start, Pos::new(0, 0), "{s:?}");
+        assert!(
+            m.styles
+                .iter()
+                .any(|(st, r)| *st == Style::CodeBlock && r.start.line == 0),
+            "the fence line is styled as a code line: {s:?}"
+        );
+        assert_eq!(block_first_lines(&m), [0], "{s:?}");
+    }
+    assert_eq!(block_after_lines(&parse("```\n```\ntext")), [2]);
+    assert_eq!(block_after_lines(&parse("```\n")), [1]);
+    // Only a closed one has a closing fence to hide.
+    let closed = parse("```\n```");
+    assert_eq!(find(&closed, ElementKind::EmptyCodeBlock).markers.len(), 2);
+    let open = parse("```");
+    assert_eq!(find(&open, ElementKind::EmptyCodeBlock).markers.len(), 1);
+    // A block with code is not empty.
+    let full = parse("```\ncode\n```");
+    assert!(
+        full.elements
+            .iter()
+            .all(|e| e.kind != ElementKind::EmptyCodeBlock)
+    );
+}

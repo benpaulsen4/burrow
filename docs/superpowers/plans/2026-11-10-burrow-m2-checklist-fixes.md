@@ -340,7 +340,7 @@ causes were found before this task was written.
      (G7), and `parse.rs` emits no `BlockFirst` or `BlockAfter` when
      `inner_last < inner_first`.
 
-- [ ] **Step 1: Failing checks first.** Add fidelity checks, each shown RED
+- [x] **Step 1: Failing checks first.** Add fidelity checks, each shown RED
   before its fix:
   - (a) A revealed fenced block has equal space, ±1 px, from the box top to
     the opening fence's text top and from the closing fence's text bottom
@@ -352,7 +352,7 @@ causes were found before this task was written.
     as tall as a one-line code block's box. Use a burrow-core fixture
     (extend SPACING_NOTE or add one) so the checks run under `--fidelity`.
   - Add burrow-core unit tests for the style changes.
-- [ ] **Step 2: Fix 1.**
+- [x] **Step 2: Fix 1.**
   - Put `BlockFirst` on the opening fence line (`first`) of a fenced block.
     While the fence is hidden, `space_around` already carries a fully
     hidden line's space onto the next visible line, so the formatted
@@ -362,7 +362,7 @@ causes were found before this task was written.
     first visible line, not only on the first visible line.
   - Check every other reader of `BlockFirst` (code-lang label offset,
     restyle dirty spans).
-- [ ] **Step 3: Fix 2.** Add §6.1 G14 to the spec: "The buffer's last line,
+- [x] **Step 3: Fix 2.** Add §6.1 G14 to the spec: "The buffer's last line,
   when empty, has no character, so no tag reaches it". Its handling:
   - The empty last line's above-space goes below the previous visible line
     instead, but only when that line holds no hidden text (G11). Otherwise
@@ -379,7 +379,7 @@ causes were found before this task was written.
     whenever the buffer's last line changes between empty and non-empty,
     or a block's end moves. Add a gap/restyle fidelity check for typing on
     the empty last line.
-- [ ] **Step 4: Fix 3.**
+- [x] **Step 4: Fix 3.**
   - A fenced block with no code lines keeps its opening fence's height:
     draw that fence with the `ghost` tag (transparent, like a bullet's `-`)
     instead of hiding it, and style it as a one-line code line
@@ -390,14 +390,14 @@ causes were found before this task was written.
   - `line_fully_hidden` and `line_has_hidden_text` must treat a ghosted
     line as visible with no hidden text.
   - Revealing (cursor on the fence) shows the fence text as now.
-- [ ] **Step 5:** Run `cargo test --workspace`, clippy with
+- [x] **Step 5:** Run `cargo test --workspace`, clippy with
   `-D warnings` and `cargo fmt --check`. Run fidelity on r1, spacing,
   home-server and long-5000 with zero FAIL. Look at screenshots of
   `shots/code.md` and `shots/eof.md` with the cursor in each block, after
   each block, and elsewhere.
-- [ ] **Step 6:** Spec: add the G14 row. In §20, under the milestone-2
+- [x] **Step 6:** Spec: add the G14 row. In §20, under the milestone-2
   checklist group, record: "an empty code block draws as a one-line empty
   code box, its opening fence kept as a transparent line". In the base
   plan's As built, add Task 7 under "Checklist fixes".
-- [ ] **Step 7: Commit** `fix(editor): code block padding, last-line space,
+- [x] **Step 7: Commit** `fix(editor): code block padding, last-line space,
   empty block (ED-08, G14)`. Use more than one commit if that's clearer.
