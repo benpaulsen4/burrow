@@ -211,3 +211,29 @@ fn remove_path_is_component_wise() {
     assert_eq!(s.windows.len(), 1);
     assert_eq!(s.windows[0].note, None);
 }
+
+#[test]
+fn rename_path_dedupes_recent_keeping_first() {
+    let mut s = VaultState {
+        recent: vec![p("a.md"), p("b.md"), p("c.md")],
+        ..Default::default()
+    };
+    s.rename_path(Path::new("c.md"), Path::new("a.md"));
+    assert_eq!(s.recent, vec![p("a.md"), p("b.md")]);
+}
+
+#[test]
+fn load_state_dedupes_and_caps_recent() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = VaultState {
+        recent: vec![p("a.md"), p("b.md"), p("a.md")],
+        ..Default::default()
+    };
+    for i in 0..RECENT_CAP + 5 {
+        s.recent.push(p(&format!("n{i}.md")));
+    }
+    save_state(d.path(), &s).unwrap();
+    let loaded = load_state(d.path());
+    assert_eq!(&loaded.recent[..3], &[p("a.md"), p("b.md"), p("n0.md")]);
+    assert_eq!(loaded.recent.len(), RECENT_CAP);
+}

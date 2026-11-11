@@ -101,6 +101,7 @@ impl VaultState {
         self.auto_titled = self.auto_titled.iter().map(map).collect();
         self.expanded = self.expanded.iter().map(map).collect();
         self.recent = self.recent.iter().map(map).collect();
+        self.dedupe_recent();
         for w in &mut self.windows {
             if let Some(n) = &w.note {
                 w.note = Some(map(n));
@@ -122,11 +123,19 @@ impl VaultState {
         }
     }
 
-    /// Drop absolute or escaping paths read from disk.
+    /// Remove duplicates from `recent`, keeping the first occurrence.
+    fn dedupe_recent(&mut self) {
+        let mut seen = BTreeSet::new();
+        self.recent.retain(|p| seen.insert(p.clone()));
+    }
+
+    /// Drop absolute or escaping paths read from disk, and tidy `recent`.
     fn sanitize(&mut self) {
         self.auto_titled.retain(|p| is_safe(p));
         self.expanded.retain(|p| is_safe(p));
         self.recent.retain(|p| is_safe(p));
+        self.dedupe_recent();
+        self.recent.truncate(RECENT_CAP);
         for w in &mut self.windows {
             if w.note.as_ref().is_some_and(|p| !is_safe(p)) {
                 w.note = None;
