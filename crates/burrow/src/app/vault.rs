@@ -65,7 +65,7 @@ impl Claims {
     /// `from` (a note or a folder) is now `to`: claims at or under it follow.
     fn renamed(&mut self, from: &Path, to: &Path) {
         for n in self.0.values_mut() {
-            if let Some(p) = moved(n, from, to) {
+            if let Some(p) = vault::reprefix(n, from, to) {
                 *n = p;
             }
         }
@@ -75,16 +75,6 @@ impl Claims {
     fn removed(&mut self, note: &Path) {
         self.0.retain(|_, n| n != note);
     }
-}
-
-/// `p` re-prefixed if it is `from` or lies under it (component-wise).
-fn moved(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
-    let rest = p.strip_prefix(from).ok()?;
-    Some(if rest.as_os_str().is_empty() {
-        to.to_path_buf()
-    } else {
-        to.join(rest)
-    })
 }
 
 /// Why a rename was refused (NOTE-04).
@@ -108,17 +98,24 @@ impl From<RenameError> for RenameFailure {
     }
 }
 
-/// The stems of the notes in `dir`, except the file called `except`.
-fn stems_in(dir: &Path, except: Option<&OsStr>) -> Vec<String> {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    read.filter_map(Result::ok)
-        .filter(|e| Some(e.file_name().as_os_str()) != except)
-        .map(|e| e.path())
-        .filter(|p| vault::is_note_path(p))
-        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-        .collect()
+/// The stems of the notes in `dir`, except the file called `except`. An
+/// unreadable folder is an error: callers refuse rather than guess it is
+/// empty.
+fn stems_in(dir: &Path, except: Option<&OsStr>) -> io::Result<Vec<String>> {
+    let mut stems = Vec::new();
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if Some(e.file_name().as_os_str()) == except {
+            continue;
+        }
+        let p = e.path();
+        if vault::is_note_path(&p)
+            && let Some(stem) = p.file_stem()
+        {
+            stems.push(stem.to_string_lossy().into_owned());
+        }
+    }
+    Ok(stems)
 }
 
 struct WinEntry {
@@ -520,7 +517,7 @@ impl Vault {
 
     /// The stems of the other notes in `rel`'s folder, read from disk
     /// (NOTE-03's collision rule, NOTE-04).
-    pub fn siblings(&self, rel: &Path) -> Vec<String> {
+    pub fn siblings(&self, rel: &Path) -> io::Result<Vec<String>> {
         let dir = self
             .0
             .borrow()
@@ -541,18 +538,12 @@ impl Vault {
         }
     }
 
-    /// NOTE-04: whether `rel` could be called `new_title`.
-    pub fn check_title(&self, rel: &Path, new_title: &str) -> Result<(), RenameFailure> {
-        title::check_rename(new_title, &self.siblings(rel))?;
-        Ok(())
-    }
-
     /// NOTE-02: a new, empty `Untitled.md` (unique, NOTE-03) in `folder`
     /// (vault-relative; empty for the root), auto-titled. The file exists
     /// when this returns.
     pub fn new_note(&self, folder: &Path) -> io::Result<PathBuf> {
         let root = self.root();
-        let mut taken = stems_in(&root.join(folder), None);
+        let mut taken = stems_in(&root.join(folder), None)?;
         let rel = loop {
             let name = title::unique_name(title::UNTITLED, |n| {
                 taken.iter().any(|t| t.to_lowercase() == n.to_lowercase())
@@ -588,14 +579,21 @@ impl Vault {
     /// whole vault knows (`path_renamed`); the note stays auto-titled unless
     /// the caller `fix_title`s it. No links are rewritten (M4).
     pub fn rename_note(&self, from: &Path, new_title: &str) -> Result<PathBuf, RenameFailure> {
-        title::check_rename(new_title, &self.siblings(from))?;
+        title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
         let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
         let to = from.with_file_name(format!("{new_title}.{ext}"));
         if to == from {
             return Ok(to);
         }
         let root = self.root();
-        std::fs::rename(root.join(from), root.join(&to)).map_err(RenameFailure::Io)?;
+        // Never replaces: a note made since the sibling check is refused.
+        burrow_core::fs::rename_no_replace(&root.join(from), &root.join(&to)).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                RenameFailure::Taken
+            } else {
+                RenameFailure::Io(e)
+            }
+        })?;
         self.path_renamed(from, &to);
         Ok(to)
     }
@@ -622,7 +620,7 @@ impl Vault {
             let mut b = self.0.borrow_mut();
             b.state.rename_path(from, to);
             for e in &mut b.entries {
-                if let Some(p) = moved(&e.path, from, to) {
+                if let Some(p) = vault::reprefix(&e.path, from, to) {
                     e.path = p;
                 }
             }
@@ -630,7 +628,7 @@ impl Vault {
             let written = std::mem::take(&mut b.written);
             b.written = written
                 .into_iter()
-                .map(|(p, h)| (moved(&p, from, to).unwrap_or(p), h))
+                .map(|(p, h)| (vault::reprefix(&p, from, to).unwrap_or(p), h))
                 .collect();
         }
         for s in &sidebars {
@@ -672,6 +670,10 @@ impl Vault {
     pub fn delete_empty_note(&self, rel: &Path) -> bool {
         let root = self.root();
         let full = root.join(rel);
+        // Read and remove back to back. A write between the two (another
+        // program, since Burrow's own save is on this thread) could still
+        // be lost; the window is microseconds, and the file was empty a
+        // moment ago.
         match std::fs::read(&full) {
             Ok(bytes) => {
                 if !String::from_utf8(bytes).is_ok_and(|t| title::is_empty_note(&t)) {
@@ -886,10 +888,9 @@ mod tests {
         c.removed(Path::new("AB/y.md"));
         assert_eq!(c.owner(Path::new("AB/y.md")), None);
         assert_eq!(
-            moved(Path::new("a/b.md"), Path::new("a"), Path::new("c")),
+            vault::reprefix(Path::new("a/b.md"), Path::new("a"), Path::new("c")),
             Some(PathBuf::from("c/b.md"))
         );
-        assert_eq!(moved(Path::new("ab"), Path::new("a"), Path::new("c")), None);
     }
 
     #[test]
@@ -986,5 +987,46 @@ mod tests {
         assert!(!v.delete_empty_note(Path::new("full.md")));
         assert!(!v.delete_empty_note(Path::new("front.md")));
         assert!(dir.path().join("full.md").exists() && dir.path().join("front.md").exists());
+    }
+
+    #[test]
+    fn a_folder_rename_moves_every_set_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "A/B/n.md", "n");
+        write(dir.path(), "A/m.md", "m");
+        write(dir.path(), "AB/k.md", "k");
+        let v = vault_in(dir.path());
+        {
+            let mut b = v.0.borrow_mut();
+            b.state.expanded = ["A".into(), "A/B".into(), "AB".into()].into();
+            b.state.auto_titled = ["A/m.md".into(), "AB/k.md".into()].into();
+        }
+        v.note_viewed(Path::new("A/B/n.md"));
+        v.claim(WinId(1), Path::new("A/B/n.md")).unwrap();
+        std::fs::rename(dir.path().join("A"), dir.path().join("Z")).unwrap();
+        v.path_renamed(Path::new("A"), Path::new("Z"));
+        let st = state::load_state(dir.path());
+        let want = |l: &[&str]| l.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
+        assert_eq!(st.expanded, want(&["Z", "Z/B", "AB"]));
+        assert_eq!(st.auto_titled, want(&["Z/m.md", "AB/k.md"]));
+        assert_eq!(st.recent, [PathBuf::from("Z/B/n.md")]);
+        assert_eq!(
+            v.0.borrow().claims.owner(Path::new("Z/B/n.md")),
+            Some(WinId(1))
+        );
+        assert!(v.tree().contains(Path::new("Z/B/n.md")));
+        assert!(!v.tree().contains(Path::new("A/m.md")));
+        assert!(v.notes().contains(&PathBuf::from("Z/m.md")));
+    }
+
+    #[test]
+    fn an_unreadable_folder_refuses_instead_of_guessing() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        assert!(v.siblings(Path::new("Gone/x.md")).is_err());
+        assert!(matches!(
+            v.rename_note(Path::new("Gone/x.md"), "y"),
+            Err(RenameFailure::Io(_))
+        ));
     }
 }

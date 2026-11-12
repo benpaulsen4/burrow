@@ -1344,7 +1344,15 @@ with rabbit ears, in `design/icon/`).
     the note, closing, quitting) and never when nothing was written.
   - **An empty note is deleted only if the file on disk is empty too,** so a
     failed save can't take content with it.
-  - **A refused character's tooltip stays until the next edit.**
+  - **A refused character's tooltip stays until the next edit,** and a
+    short toast says the same thing (“/” can't be used in a note title), for
+    keyboard and screen-reader users. A new toast replaces the last.
+  - **The taken-name error state is also exposed to assistive technology**
+    (invalid, described as "A note with this name already exists").
+  - **A rename never overwrites:** it uses `renameat2(RENAME_NOREPLACE)`, and
+    a name that appeared since the check counts as taken. A folder that
+    can't be read refuses the rename. Surrounding whitespace is trimmed from
+    a committed title. Auto-titling follows the text last written to disk.
 
 ## 21. Revision history
 

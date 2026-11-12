@@ -73,6 +73,11 @@ impl HeaderBox {
 /// What the title field asks for (NOTE-01).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TitleEvent {
+    /// The field took focus: the window reads the folder's names once for
+    /// the session.
+    Entered,
+    /// Characters were refused (NOTE-04): the window shows a toast too.
+    Refused(String),
     /// The text changed: the window checks it against the folder's notes.
     Typing(String),
     /// Enter (`explicit`), or focus leaving the field.
@@ -96,21 +101,21 @@ pub fn strip_forbidden(text: &str) -> (String, Vec<char>) {
     (clean, refused)
 }
 
-/// The tooltip for refused characters (NOTE-04).
-fn refused_tooltip(refused: &[char]) -> String {
+/// The message for refused characters (NOTE-04): the tooltip and the toast.
+fn refused_message(refused: &[char]) -> String {
     let names: Vec<String> = refused
         .iter()
         .map(|c| {
             if c.is_control() {
-                gettext("line breaks")
+                gettext("line break")
             } else {
-                format!("“{c}”")
+                c.to_string()
             }
         })
         .collect();
     gettext_f(
-        "{chars} can't be used in a note title",
-        &[("chars", &names.join(" "))],
+        "“{char}” can't be used in a note title",
+        &[("char", &names.join(" "))],
     )
 }
 
@@ -151,7 +156,20 @@ fn revert(title: &gtk::Entry, st: &TitleState) {
     if st.error.get() {
         title.remove_css_class("error");
         st.error.set(false);
+        mark_invalid(title, None);
     }
+}
+
+/// The error state for assistive technology: invalid, with the reason as
+/// its description (NOTE-04). `None` clears both.
+fn mark_invalid(title: &gtk::Entry, reason: Option<&str>) {
+    let state = if reason.is_some() {
+        gtk::AccessibleInvalidState::True
+    } else {
+        gtk::AccessibleInvalidState::False
+    };
+    title.update_state(&[gtk::accessible::State::Invalid(state)]);
+    title.update_property(&[gtk::accessible::Property::Description(reason.unwrap_or(""))]);
 }
 
 /// The overlay holding the scrolled editor and the header above it.
@@ -193,7 +211,10 @@ impl NoteHeader {
         // Weak: the controller belongs to the title (M3 spike findings §6).
         let t = title.downgrade();
         let st = state.clone();
-        focus.connect_enter(move |_| st.editing.set(true));
+        focus.connect_enter(move |_| {
+            st.editing.set(true);
+            st.emit(TitleEvent::Entered);
+        });
         let st = state.clone();
         focus.connect_leave(move |_| {
             st.editing.set(false);
@@ -232,11 +253,15 @@ impl NoteHeader {
                     st.keep_tooltip.set(true);
                     ed.insert_text(&clean, pos);
                 }
+                let msg = refused_message(&refused);
+                // The toast is for keyboard and screen-reader users, so it
+                // shows even where the tooltip can't (error state).
+                st.emit(TitleEvent::Refused(msg.clone()));
                 let Some(t) = t.upgrade() else { return };
                 if st.error.get() {
                     return;
                 }
-                t.set_tooltip_text(Some(&refused_tooltip(&refused)));
+                t.set_tooltip_text(Some(&msg));
                 t.trigger_tooltip_query();
             });
         }
@@ -347,11 +372,13 @@ impl NoteHeader {
                 self.title.add_css_class("error");
                 self.title.set_tooltip_text(Some(m));
                 self.state.error.set(true);
+                mark_invalid(&self.title, Some(m));
             }
             None if self.state.error.get() => {
                 self.title.remove_css_class("error");
                 self.title.set_tooltip_text(None);
                 self.state.error.set(false);
+                mark_invalid(&self.title, None);
             }
             None => {}
         }

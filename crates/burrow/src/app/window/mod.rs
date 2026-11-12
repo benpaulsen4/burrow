@@ -13,6 +13,7 @@ use super::vault::{RenameFailure, Vault, WinId, restored_size};
 use crate::i18n::{gettext, gettext_f};
 use crate::note_header::TitleEvent;
 use burrow_core::title;
+use burrow_core::vault::reprefix;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use pane::{Pane, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
@@ -108,6 +109,20 @@ pub struct NoteWindow {
     closed: bool,
     /// Counts the panes this window has made, to tell their messages apart.
     serial: u32,
+    /// The other notes' names in the shown note's folder, read when the
+    /// title field takes focus and used while it is typed in.
+    siblings: Option<(PathBuf, Vec<String>)>,
+    /// The "can't be used" toast while it is up: a new one replaces it.
+    char_toast: Option<adw::Toast>,
+}
+
+/// `list` with every path at or under `from` moved under `to`.
+fn remap_history(list: &mut [PathBuf], from: &Path, to: &Path) {
+    for p in list.iter_mut() {
+        if let Some(n) = reprefix(p, from, to) {
+            *p = n;
+        }
+    }
 }
 
 /// The note's name: its file name without `.md`.
@@ -413,6 +428,8 @@ impl Component for NoteWindow {
             forward: Vec::new(),
             closed: false,
             serial: 0,
+            siblings: None,
+            char_toast: None,
         };
         if !init.state.sidebar_shown {
             model.set_sidebar_shown(false);
@@ -630,19 +647,21 @@ impl NoteWindow {
     /// its first line. Silent: no toast, no links to rewrite. Never touches
     /// a fixed note, and does nothing unless a save wrote the file.
     fn retitle(&mut self) {
+        // From the text the save wrote, never the buffer: a later save that
+        // failed leaves text on screen that isn't on disk.
         let (rel, text) = {
             let mut shown = self.shown.borrow_mut();
             let Some(p) = shown.as_mut() else { return };
-            if !p.take_retitle() {
-                return;
-            }
-            let Some(text) = p.text() else { return };
+            let Some(text) = p.take_retitle() else { return };
             (p.rel().to_path_buf(), text)
         };
         if !self.vault.is_auto_titled(&rel) {
             return;
         }
-        let want = title::auto_title(&text, &self.vault.siblings(&rel));
+        let Ok(siblings) = self.vault.siblings(&rel) else {
+            return;
+        };
+        let want = title::auto_title(&text, &siblings);
         if want == stem(&rel) {
             return;
         }
@@ -663,27 +682,12 @@ impl NoteWindow {
     /// `from` is now `to` (the vault has moved everything else): this
     /// window's note and history follow. Safe to run twice.
     fn apply_renamed(&mut self, from: &Path, to: &Path) {
-        let remap = |list: &mut Vec<PathBuf>| {
-            for p in list.iter_mut() {
-                if let Ok(rest) = p.strip_prefix(from) {
-                    *p = if rest.as_os_str().is_empty() {
-                        to.to_path_buf()
-                    } else {
-                        to.join(rest)
-                    };
-                }
-            }
-        };
-        remap(&mut self.back);
-        remap(&mut self.forward);
+        remap_history(&mut self.back, from, to);
+        remap_history(&mut self.forward, from, to);
+        self.siblings = None;
         if let Some(cur) = self.shown_rel()
-            && let Ok(rest) = cur.strip_prefix(from)
+            && let Some(new) = reprefix(&cur, from, to)
         {
-            let new = if rest.as_os_str().is_empty() {
-                to.to_path_buf()
-            } else {
-                to.join(rest)
-            };
             if let Some(p) = self.shown.borrow_mut().as_mut() {
                 p.set_rel(&self.vault, &new);
             }
@@ -731,11 +735,31 @@ impl NoteWindow {
         };
         let taken = gettext("A note with this name already exists");
         match ev {
-            TitleEvent::Typing(text) => match self.vault.check_title(&rel, &text) {
-                Err(RenameFailure::Taken) => header.set_error(Some(&taken)),
-                _ => header.set_error(None),
-            },
+            TitleEvent::Entered => {
+                self.siblings = self.vault.siblings(&rel).ok().map(|s| (rel, s));
+            }
+            TitleEvent::Refused(msg) => {
+                // Replaces the last one, so holding a key doesn't stack them.
+                if let Some(t) = self.char_toast.take() {
+                    t.dismiss();
+                }
+                let t = adw::Toast::builder().title(msg).use_markup(false).build();
+                self.toasts.add_toast(t.clone());
+                self.char_toast = Some(t);
+            }
+            TitleEvent::Typing(text) => {
+                if !matches!(&self.siblings, Some((r, _)) if *r == rel) {
+                    self.siblings = self.vault.siblings(&rel).ok().map(|s| (rel.clone(), s));
+                }
+                let names = self.siblings.as_ref().map_or(&[][..], |(_, s)| &s[..]);
+                match title::check_rename(&text, names) {
+                    Err(title::RenameError::Taken) => header.set_error(Some(&taken)),
+                    _ => header.set_error(None),
+                }
+            }
             TitleEvent::Commit { text, explicit } => {
+                // Surrounding space isn't part of a title.
+                let text = text.trim().to_string();
                 let body = |w: &Self| {
                     if let Some(p) = w.shown.borrow().as_ref() {
                         p.grab_focus();
@@ -992,5 +1016,12 @@ mod tests {
         assert_eq!(tilde(Path::new("/home/ben"), home), "~");
         assert_eq!(tilde(Path::new("/home/bennett/x"), home), "/home/bennett/x");
         assert_eq!(tilde(Path::new("/srv/notes"), home), "/srv/notes");
+    }
+
+    #[test]
+    fn history_follows_a_rename() {
+        let mut h: Vec<PathBuf> = ["A/x.md", "AB/y.md", "A"].map(PathBuf::from).into();
+        remap_history(&mut h, Path::new("A"), Path::new("Z/Q"));
+        assert_eq!(h, ["Z/Q/x.md", "AB/y.md", "Z/Q"].map(PathBuf::from));
     }
 }

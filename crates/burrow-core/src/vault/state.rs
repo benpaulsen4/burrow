@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::reprefix;
 use crate::fs::write_atomic;
 
 /// Maximum number of entries kept in `VaultState::recent`.
@@ -66,16 +67,6 @@ pub struct VaultState {
     pub windows: Vec<WindowState>,
     pub expanded: BTreeSet<PathBuf>,
     pub recent: Vec<PathBuf>,
-}
-
-/// Re-prefix `p` if it is `from` or lies under it (component-wise).
-fn reprefix(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
-    let rest = p.strip_prefix(from).ok()?;
-    Some(if rest.as_os_str().is_empty() {
-        to.to_path_buf()
-    } else {
-        to.join(rest)
-    })
 }
 
 /// A stored path must be relative and free of `..` and root components.

@@ -298,8 +298,8 @@ fn remap_paths(set: &mut BTreeSet<PathBuf>, from: &Path, to: &Path) {
         .collect();
     for p in moved {
         set.remove(&p);
-        if let Ok(rest) = p.strip_prefix(from) {
-            set.insert(to.join(rest));
+        if let Some(n) = vault::reprefix(&p, from, to) {
+            set.insert(n);
         }
     }
 }

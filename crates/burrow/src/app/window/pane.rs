@@ -94,9 +94,10 @@ pub struct Pane {
     /// couldn't be saved, but it won't be written. Cleared when the pane is
     /// replaced (it drops) or reloaded from disk.
     discarded: bool,
-    /// A save wrote the file since the window last looked at its auto-title
-    /// (NOTE-03): the title may need to follow the first line.
-    retitle: bool,
+    /// The text of the last save that wrote the file, until the window has
+    /// looked at the auto-title (NOTE-03): the title follows what is on disk,
+    /// never a buffer that failed to save.
+    retitle: Option<String>,
     hooks: Rc<RefCell<LoadHooks>>,
 }
 
@@ -232,7 +233,7 @@ impl Pane {
             raw,
             stuck: false,
             discarded: false,
-            retitle: false,
+            retitle: None,
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
         };
         pane.defer_load(opened, t0);
@@ -339,9 +340,9 @@ impl Pane {
         }
     }
 
-    /// Whether a save wrote the file since this was last asked (NOTE-03).
-    pub fn take_retitle(&mut self) -> bool {
-        std::mem::take(&mut self.retitle)
+    /// What a save wrote since this was last asked (NOTE-03).
+    pub fn take_retitle(&mut self) -> Option<String> {
+        self.retitle.take()
     }
 
     /// NOTE-03: the buffer holds nothing (whitespace, no front matter), the
@@ -493,7 +494,7 @@ impl Pane {
                 // Before the watcher can see the write (VLT-08).
                 vault.note_written(&self.rel, hash);
                 self.stuck = false;
-                self.retitle = true;
+                self.retitle = Some(text.to_string());
                 SaveOutcome::Saved
             }
             Err(e) => {

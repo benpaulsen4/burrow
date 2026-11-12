@@ -228,3 +228,34 @@ fn write_note_creates_a_missing_file() {
     write_note(&path, "hi").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
 }
+
+#[test]
+fn rename_no_replace_moves_and_refuses_to_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    std::fs::write(&a, "A").unwrap();
+    rename_no_replace(&a, &b).unwrap();
+    assert!(!a.exists());
+    assert_eq!(std::fs::read(&b).unwrap(), b"A");
+    // A target that appeared after any earlier check: refused, both intact.
+    std::fs::write(&a, "new").unwrap();
+    let err = rename_no_replace(&a, &b).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&a).unwrap(), b"new");
+    assert_eq!(std::fs::read(&b).unwrap(), b"A");
+    // A dangling symlink at the target counts as taken too.
+    let l = dir.path().join("l.md");
+    std::os::unix::fs::symlink("nowhere", &l).unwrap();
+    assert!(rename_no_replace(&a, &l).is_err());
+    assert_eq!(std::fs::read(&a).unwrap(), b"new");
+}
+
+#[test]
+fn rename_no_replace_allows_a_case_only_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("plan.md"), dir.path().join("Plan.md"));
+    std::fs::write(&a, "x").unwrap();
+    rename_no_replace(&a, &b).unwrap();
+    assert_eq!(std::fs::read(&b).unwrap(), b"x");
+    assert!(!a.exists());
+}

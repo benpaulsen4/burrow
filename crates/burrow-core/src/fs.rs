@@ -175,3 +175,49 @@ pub fn write_note(path: &Path, contents: &str) -> io::Result<()> {
     };
     write_atomic(&target, contents)
 }
+
+/// Rename `from` to `to` without ever replacing something already at `to`
+/// (NOTE-04). `ErrorKind::AlreadyExists` if `to` is taken. A rename that
+/// only changes the case of the name (`from` and `to` equal ignoring case)
+/// is a plain `rename`: `RENAME_NOREPLACE` would refuse it on a
+/// case-folding filesystem, where `to` is `from` itself.
+///
+/// Uses `renameat2(RENAME_NOREPLACE)`, which is atomic. Where the kernel or
+/// the filesystem lacks it (`EINVAL`, `ENOSYS`) it falls back to checking
+/// `to` first, which leaves a small window.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let case_only = from.parent() == to.parent()
+        && from.file_name().map(|n| n.to_string_lossy().to_lowercase())
+            == to.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    if case_only {
+        return fs::rename(from, to);
+    }
+    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
+    let (cf, ct) = (c(from)?, c(to)?);
+    // SAFETY: both are valid NUL-terminated paths that outlive the call.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            cf.as_ptr(),
+            libc::AT_FDCWD,
+            ct.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EEXIST) => Err(io::ErrorKind::AlreadyExists.into()),
+        Some(libc::EINVAL | libc::ENOSYS) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(from, to)
+        }
+        _ => Err(err),
+    }
+}

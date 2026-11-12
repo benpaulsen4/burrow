@@ -42,6 +42,17 @@ fn has_extension(p: &Path, matches: impl Fn(&str) -> bool) -> bool {
 }
 
 /// Extension exactly `md`, in any case (`.MD` counts, `.markdown` doesn't).
+/// `p` re-prefixed from `from` onto `to` if it is `from` or lies under it
+/// (component-wise: "ab" is not under "a").
+pub fn reprefix(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = p.strip_prefix(from).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        to.to_path_buf()
+    } else {
+        to.join(rest)
+    })
+}
+
 pub fn is_note_path(p: &Path) -> bool {
     has_extension(p, |e| e.eq_ignore_ascii_case("md"))
 }
