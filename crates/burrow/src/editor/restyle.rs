@@ -288,7 +288,7 @@ impl Inner {
         let lines = self.buffer.line_count();
         let sigs = line_signatures(&model, lines);
         let index = LineIndex::build(&model, lines);
-        let active = active_elements(&model, self.cursor());
+        let revealed = active_elements(&model, self.cursor());
         let (dirty, full) = {
             let mut st = self.state.borrow_mut();
             let edit = st.pending_edit.take().unwrap_or(Edit {
@@ -296,6 +296,37 @@ impl Inner {
                 last: lines - 1,
                 delta: 0,
             });
+            // ED-04: with a button down the held-back cursor reveals
+            // nothing yet. Keep what was revealed (matched by its range
+            // moved past the edit), and reveal the rest on release.
+            let active = if st.pointer_down {
+                st.deferred = true;
+                let held: Vec<burrow_core::markdown::Range> = st
+                    .active
+                    .iter()
+                    .zip(&st.model.elements)
+                    .filter(|(on, _)| **on)
+                    .map(|(_, e)| {
+                        burrow_core::markdown::Range::new(
+                            burrow_core::markdown::Pos::new(
+                                edit.map_line(e.range.start.line),
+                                e.range.start.col,
+                            ),
+                            burrow_core::markdown::Pos::new(
+                                edit.map_line(e.range.end.line),
+                                e.range.end.col,
+                            ),
+                        )
+                    })
+                    .collect();
+                model
+                    .elements
+                    .iter()
+                    .map(|e| held.contains(&e.range))
+                    .collect()
+            } else {
+                revealed
+            };
             // A full restyle when asked, on the first parse, or when the
             // edit's line count doesn't add up (an inserted `\n` that joined
             // a `\r` before it into one `\r\n`, say).

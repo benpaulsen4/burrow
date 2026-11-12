@@ -680,6 +680,11 @@ impl Inner {
                             s.grid.set_size_request(column, -1);
                         }
                         let key = (hash_rows(rows), column);
+                        // A cache keyed by width grows with every width a
+                        // window drag passes through: start again past 256.
+                        if self.table_heights.borrow().len() > 256 {
+                            self.table_heights.borrow_mut().clear();
+                        }
                         if !self.table_heights.borrow().contains_key(&key) {
                             // A hidden widget measures as 0: show it first. It
                             // isn't placed, so the pass below positions it

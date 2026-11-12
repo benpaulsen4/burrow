@@ -86,6 +86,14 @@ pub enum TitleEvent {
 
 /// `text` without the characters a title can't hold, and those characters
 /// (each once, in the order they appear).
+/// The width the header gets: the view's width less its margins, or `None`
+/// while the view has none (an unallocated view is 0 wide, and measuring the
+/// header at 1 px wraps it to a huge height).
+fn header_width(view: i32, left: i32, right: i32) -> Option<i32> {
+    let w = view - left - right;
+    (w > 0).then_some(w)
+}
+
 pub fn strip_forbidden(text: &str) -> (String, Vec<char>) {
     let mut refused = Vec::new();
     let clean = text
@@ -310,10 +318,13 @@ impl NoteHeader {
         let (v, a, r) = (view.clone(), adj.clone(), reserved.clone());
         overlay.connect_get_child_position(move |_, child| {
             let x = v.left_margin();
-            let width = (v.width() - x - v.right_margin()).max(1);
-            let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, width);
+            let avail = header_width(v.width(), x, v.right_margin());
+            let width = avail.unwrap_or(1);
+            // Before the view has a width the header can't be measured at
+            // one: measure it unconstrained, and don't reserve room yet.
+            let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, avail.unwrap_or(-1));
             let want = HEADER_TOP + height + HEADER_GAP;
-            if r.get() != want {
+            if avail.is_some() && r.get() != want {
                 r.set(want);
                 // Changing the margin re-lays out the view; never do that from
                 // inside an allocation.
@@ -412,6 +423,14 @@ impl NoteHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_header_width_before_the_view_has_one() {
+        assert_eq!(header_width(0, 0, 0), None);
+        assert_eq!(header_width(0, 48, 48), None);
+        assert_eq!(header_width(96, 48, 48), None);
+        assert_eq!(header_width(500, 48, 48), Some(404));
+    }
 
     #[test]
     fn forbidden_characters_are_stripped_and_named_once() {

@@ -90,7 +90,9 @@ mod imp {
         pub width: Cell<i32>,
         pub on_width: RefCell<Option<MarginCallback>>,
         /// Callout icons by kind and scale: looked up once, not per draw.
-        pub icon_cache: RefCell<Vec<(CalloutKind, i32, gtk::IconPaintable)>>,
+        pub icon_cache: RefCell<Vec<(CalloutKind, i32, i32, gtk::IconPaintable)>>,
+        /// The icon theme the cache was filled from; a different one empties it.
+        pub icon_theme: RefCell<String>,
     }
 
     #[glib::object_subclass]
@@ -285,14 +287,33 @@ impl LiveView {
         (top.line(), bottom.line())
     }
 
+    /// The intrinsic widths of one callout icon fetched at two sizes (a
+    /// check that the cache keys on size).
+    pub fn callout_icon_sizes(&self, a: i32, b: i32) -> (i32, i32) {
+        let kind = CalloutKind::Note;
+        let a = self.callout_paintable(kind, a).intrinsic_width();
+        let b = self.callout_paintable(kind, b).intrinsic_width();
+        (a, b)
+    }
+
     /// The icon for a callout kind, from the cache or the icon theme.
     fn callout_paintable(&self, kind: CalloutKind, size: i32) -> gtk::IconPaintable {
         let scale = self.scale_factor();
+        let theme = gtk::IconTheme::for_display(&self.display());
         let mut cache = self.imp().icon_cache.borrow_mut();
-        if let Some((_, _, p)) = cache.iter().find(|(k, s, _)| *k == kind && *s == scale) {
+        // The cache follows the icon theme, the scale and the size.
+        let name = theme.theme_name().to_string();
+        if *self.imp().icon_theme.borrow() != name {
+            cache.clear();
+            *self.imp().icon_theme.borrow_mut() = name;
+        }
+        if let Some((.., p)) = cache
+            .iter()
+            .find(|(k, sc, sz, _)| *k == kind && *sc == scale && *sz == size)
+        {
             return p.clone();
         }
-        let p = gtk::IconTheme::for_display(&self.display()).lookup_icon(
+        let p = theme.lookup_icon(
             callout_icon(kind),
             &[],
             size,
@@ -300,7 +321,7 @@ impl LiveView {
             gtk::TextDirection::None,
             gtk::IconLookupFlags::empty(),
         );
-        cache.push((kind, scale, p.clone()));
+        cache.push((kind, scale, size, p.clone()));
         p
     }
 

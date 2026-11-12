@@ -97,21 +97,27 @@ impl SimpleComponent for DevWindow {
 /// results, and quit.
 fn run_mode(args: &DevArgs, editor: &LiveEditor, text: &str) {
     let (ed, text, mode) = (editor.clone(), text.to_string(), args.mode);
+    // The reference note has every element: a check with nothing to look
+    // at must fail there, not skip.
+    let strict = args.file.file_name().is_some_and(|n| n == "r1.md");
     if mode == Mode::Open {
         return;
     }
     gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
         let code = match mode {
             Mode::Fidelity => {
-                if super::fidelity::run(&ed, &text).ok() {
+                if super::fidelity::run(&ed, &text, strict).ok() {
                     0
                 } else {
                     1
                 }
             }
             Mode::Nav => {
-                super::nav::run(&ed);
-                0
+                if super::nav::run(&ed) {
+                    0
+                } else {
+                    1
+                }
             }
             Mode::Bench => {
                 if super::bench::run(&ed, &text) {

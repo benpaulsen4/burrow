@@ -430,6 +430,14 @@ impl LiveEditor {
             });
             inner.style_handlers.borrow_mut().push(h);
         }
+        // THEME-03: the system monospace font changed.
+        let w = Rc::downgrade(&inner);
+        let h = sm.connect_notify_local(Some("monospace-font-name"), move |_, _| {
+            if let Some(i) = w.upgrade() {
+                i.tags.set_monospace(&tags::monospace_family());
+            }
+        });
+        inner.style_handlers.borrow_mut().push(h);
         Self { inner }
     }
 
@@ -736,6 +744,28 @@ impl LiveEditor {
     pub fn visible_style_mismatches(&self) -> usize {
         let (first, last) = self.inner.first_screen();
         self.inner.style_mismatches(first, last)
+    }
+
+    /// `visible_style_mismatches` over the whole note (a check, not the bench).
+    pub fn style_mismatches_all(&self) -> usize {
+        self.inner
+            .style_mismatches(0, self.inner.buffer.line_count() - 1)
+    }
+
+    /// Remove every pill room and indent tag, as a check's way of breaking
+    /// the styling. Returns how many characters had one.
+    pub fn strip_pill_tags(&self) -> usize {
+        let b = &self.inner.buffer;
+        let mut n = 0;
+        let mut it = b.start_iter();
+        while !it.is_end() {
+            n += self.inner.tags.pill_tags().any(|t| it.has_tag(t)) as usize;
+            it.forward_char();
+        }
+        for t in self.inner.tags.pill_tags() {
+            b.remove_tag(t, &b.start_iter(), &b.end_iter());
+        }
+        n
     }
 
     /// Each image widget's displayed size, and whether its picture (rather
@@ -1336,6 +1366,11 @@ impl Inner {
                 }
             }
         }
+        for (tag, from, _) in self.pill_plan(&st, first, last.min(self.buffer.line_count() - 1)) {
+            if !from.has_tag(&tag) {
+                bad += 1;
+            }
+        }
         bad
     }
 
@@ -1429,6 +1464,21 @@ impl Inner {
         for t in self.tags.pill_tags() {
             self.buffer.remove_tag(t, &s, &e);
         }
+        for (tag, from, to) in self.pill_plan(st, first, last) {
+            self.buffer.apply_tag(&tag, &from, &to);
+        }
+    }
+
+    /// The pill room and indent tags lines `first..=last` should carry, as
+    /// (tag, from, to). `restyle_pills` applies them; the bench's mismatch
+    /// count checks them.
+    fn pill_plan(
+        &self,
+        st: &State,
+        first: i32,
+        last: i32,
+    ) -> Vec<(gtk::TextTag, gtk::TextIter, gtk::TextIter)> {
+        let mut plan = Vec::new();
         let mut pills = Vec::new();
         for si in st.index.styles(&st.model, first, last + 1) {
             let (style, r) = &st.model.styles[si];
@@ -1443,6 +1493,10 @@ impl Inner {
                 pills.push((kind, *r));
             }
         }
+        if pills.is_empty() {
+            return plan;
+        }
+        let space = self.space_width();
         // A pill's horizontal padding and the gap between pills are letter
         // spacing on the space beside it (the buffer text stays as is,
         // ED-01). A space between two pills serves both.
@@ -1455,7 +1509,7 @@ impl Inner {
                 .then_some((
                     it.line(),
                     it.line_index(),
-                    if c == ' ' { view::SPACE_WIDTH } else { 0.0 },
+                    if c == ' ' { space } else { 0.0 },
                 ))
         };
         for (kind, r) in pills {
@@ -1472,7 +1526,7 @@ impl Inner {
                 // Flush with the text column, as on R1.
                 if let Some(tag) = self.tags.pill_indent(kind) {
                     let from = self.iter(Pos::new(r.start.line, 0));
-                    self.buffer.apply_tag(tag, &from, &self.iter(r.end));
+                    plan.push((tag.clone(), from, self.iter(r.end)));
                 }
             } else if before.backward_char()
                 && let Some((l, c, base)) = beside(&before, r.start.line)
@@ -1492,9 +1546,18 @@ impl Inner {
             next.forward_char();
             // Where the character is already wide enough, nothing is added.
             if let Some(tag) = self.tags.pill_room(want - base) {
-                self.buffer.apply_tag(tag, &it, &next);
+                plan.push((tag.clone(), it, next));
             }
         }
+        plan
+    }
+
+    /// Width of a space in the body font, in px (the pill gap builds on it).
+    /// Measured, so a different font or text size gives the right room.
+    fn space_width(&self) -> f32 {
+        let layout = self.view.create_pango_layout(Some(" "));
+        let w = layout.pixel_size().0 as f32;
+        if w >= 1.0 { w } else { view::SPACE_WIDTH }
     }
 
     fn set_pointer_down(&self, down: bool) {
