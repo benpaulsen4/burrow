@@ -1390,6 +1390,16 @@ with rabbit ears, in `design/icon/`).
   - **The banner is its own widget** (an `AdwBanner` holds one button): the
     same error tint as the welcome window's, 60 px high, Reload in solid
     destructive red.
+- **History and syntax (Task 12, milestone 3).** NAV-07 and ED-06:
+  - **Back and Forward skip what can't show.** A note that no longer exists
+    is dropped from the history. A note open in another window is skipped
+    without presenting that window (WIN-01's "focus the other window" is for
+    opening, not for stepping), and stays in the history, in order, for when
+    that window lets go of it. Alt+Left and Alt+Right claim their keys in the
+    capture phase, ahead of GtkSourceView's `move-words`.
+  - **Show Markdown Syntax is per window.** Ctrl+M and the checkmark in the
+    main menu follow the window's own state. The `show-markdown-syntax`
+    setting only seeds a new window and is never written back.
 
 ## 21. Revision history
 

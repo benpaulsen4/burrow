@@ -365,6 +365,16 @@ impl Vault {
         self.0.borrow_mut().claims.claim(win, note)
     }
 
+    /// Whether a window other than `win` has `note` (WIN-01). Unlike `claim`,
+    /// it takes nothing.
+    pub fn open_elsewhere(&self, win: WinId, note: &Path) -> bool {
+        self.0
+            .borrow()
+            .claims
+            .owner(note)
+            .is_some_and(|owner| owner != win)
+    }
+
     /// The window's note is no longer open there.
     pub fn release(&self, win: WinId) {
         self.0.borrow_mut().claims.release(win);

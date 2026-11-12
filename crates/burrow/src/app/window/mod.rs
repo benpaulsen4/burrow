@@ -13,6 +13,7 @@ use super::switcher::switcher_button;
 use super::vault::{RenameFailure, Vault, WinId, restored_size};
 use crate::i18n::{gettext, gettext_f};
 use crate::note_header::TitleEvent;
+use burrow_core::history::{History, Step};
 use burrow_core::title;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
@@ -115,8 +116,7 @@ pub struct NoteWindow {
     sidebar_button: gtk::Button,
     sidebar_shown: bool,
     raw: gio::SimpleAction,
-    back: Vec<PathBuf>,
-    forward: Vec<PathBuf>,
+    history: History,
     closed: bool,
     /// Counts the panes this window has made, to tell their messages apart.
     serial: u32,
@@ -125,13 +125,6 @@ pub struct NoteWindow {
     siblings: Option<(PathBuf, Vec<String>)>,
     /// The "can't be used" toast while it is up: a new one replaces it.
     char_toast: Option<adw::Toast>,
-}
-
-/// `list` with every path at or under `from` moved under `to`.
-fn remap_history(list: &mut [PathBuf], renames: &[(PathBuf, PathBuf)]) {
-    for p in list.iter_mut() {
-        *p = remap(p, renames);
-    }
 }
 
 /// The note's name: its file name without `.md`.
@@ -377,6 +370,23 @@ impl Component for NoteWindow {
             Some(gtk::NamedAction::new("win.rename-note")),
         ));
         root.add_controller(f2);
+        // Alt+Left and Alt+Right (NAV-07) are also GtkSourceView's
+        // `move-words`: the focused view would take them. A capture-phase
+        // window shortcut sees them first (not an app accelerator, which
+        // §6.1 G16 keeps for keys the widgets don't want) and the editor
+        // never moves the cursor (docs/editor-notes.md, binding audit).
+        let nav = gtk::ShortcutController::new();
+        nav.set_propagation_phase(gtk::PropagationPhase::Capture);
+        for (keys, action) in [
+            ("<Alt>Left|<Alt>KP_Left", "win.back"),
+            ("<Alt>Right|<Alt>KP_Right", "win.forward"),
+        ] {
+            nav.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(keys),
+                Some(gtk::NamedAction::new(action)),
+            ));
+        }
+        root.add_controller(nav);
         let new_window = gio::SimpleAction::new("new-window", None);
         let v = init.vault.clone();
         new_window.connect_activate(move |_, _| {
@@ -433,8 +443,7 @@ impl Component for NoteWindow {
             sidebar_button,
             sidebar_shown: true,
             raw,
-            back: Vec::new(),
-            forward: Vec::new(),
+            history: History::default(),
             closed: false,
             serial: 0,
             siblings: None,
@@ -488,36 +497,13 @@ impl Component for NoteWindow {
             WinMsg::PathRenamed { from, to } => self.apply_renamed(&[(from, to)]),
             WinMsg::PathsRenamed(pairs) => self.apply_renamed(&pairs),
             WinMsg::PathRemoved(gone) => {
-                self.back.retain(|p| *p != gone);
-                self.forward.retain(|p| *p != gone);
+                self.history.remove(&gone);
             }
             WinMsg::NewNote => self.new_note(&sender),
             WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev),
             WinMsg::Title(..) => {}
-            WinMsg::Back => {
-                // Pop only once the note shows: if another window has it,
-                // the entry stays.
-                if let Some(prev) = self.back.last().cloned()
-                    && self.leave_ok(&sender, || WinMsg::Back)
-                {
-                    let cur = self.shown_rel();
-                    if self.show(prev, &sender) {
-                        self.back.pop();
-                        self.forward.extend(cur);
-                    }
-                }
-            }
-            WinMsg::Forward => {
-                if let Some(next) = self.forward.last().cloned()
-                    && self.leave_ok(&sender, || WinMsg::Forward)
-                {
-                    let cur = self.shown_rel();
-                    if self.show(next, &sender) {
-                        self.forward.pop();
-                        self.back.extend(cur);
-                    }
-                }
-            }
+            WinMsg::Back => self.step_history(true, &sender),
+            WinMsg::Forward => self.step_history(false, &sender),
             WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown),
             WinMsg::Edited => self.restart_autosave(&sender),
             WinMsg::Autosave => self.save_current(),
@@ -601,11 +587,40 @@ impl NoteWindow {
             return false;
         }
         if self.show(rel, sender) {
-            self.back.extend(cur);
-            self.forward.clear();
+            self.history.visit(cur.as_deref());
             return true;
         }
         false
+    }
+
+    /// NAV-07: Back (`back`) or Forward to the nearest note that can show.
+    /// Notes that are gone are dropped from the history; notes another
+    /// window has are skipped and stay in it, without bringing that window
+    /// forward (§20). The note that shows is popped only once it does.
+    fn step_history(&mut self, back: bool, sender: &ComponentSender<Self>) {
+        let redo = if back { WinMsg::Back } else { WinMsg::Forward };
+        if !self.leave_ok(sender, || redo) {
+            return;
+        }
+        let cur = self.shown_rel();
+        let mut history = std::mem::take(&mut self.history);
+        let try_show = |rel: &Path| {
+            if !self.vault.root().join(rel).exists() {
+                Step::Gone
+            } else if self.vault.open_elsewhere(self.id, rel)
+                || !self.show(rel.to_path_buf(), sender)
+            {
+                Step::Skip
+            } else {
+                Step::Shown
+            }
+        };
+        if back {
+            history.back(cur.as_deref(), try_show);
+        } else {
+            history.forward(cur.as_deref(), try_show);
+        }
+        self.history = history;
     }
 
     /// FILE-02: opening another note saves this one first. True when the
@@ -792,8 +807,7 @@ impl NoteWindow {
     /// `from` is now `to` (the vault has moved everything else): this
     /// window's note and history follow. Safe to run twice.
     fn apply_renamed(&mut self, renames: &[(PathBuf, PathBuf)]) {
-        remap_history(&mut self.back, renames);
-        remap_history(&mut self.forward, renames);
+        self.history.rename(renames);
         self.siblings = None;
         if let Some(cur) = self.shown_rel()
             && let new = remap(&cur, renames)
@@ -819,8 +833,7 @@ impl NoteWindow {
         match self.vault.new_note(&folder) {
             Ok(rel) => {
                 if self.show(rel.clone(), sender) {
-                    self.back.extend(cur);
-                    self.forward.clear();
+                    self.history.visit(cur.as_deref());
                 } else {
                     self.vault.delete_empty_note(&rel);
                 }
@@ -1131,22 +1144,5 @@ mod tests {
         assert_eq!(tilde(Path::new("/home/ben"), home), "~");
         assert_eq!(tilde(Path::new("/home/bennett/x"), home), "/home/bennett/x");
         assert_eq!(tilde(Path::new("/srv/notes"), home), "/srv/notes");
-    }
-
-    #[test]
-    fn history_follows_a_rename() {
-        let mut h: Vec<PathBuf> = ["A/x.md", "AB/y.md", "A"].map(PathBuf::from).into();
-        remap_history(&mut h, &[("A".into(), "Z/Q".into())]);
-        assert_eq!(h, ["Z/Q/x.md", "AB/y.md", "Z/Q"].map(PathBuf::from));
-    }
-    #[test]
-    fn history_follows_a_swap_simultaneously() {
-        let mut h: Vec<PathBuf> = ["a.md", "b.md", "c.md"].map(PathBuf::from).into();
-        let swap = [
-            ("a.md".into(), "b.md".into()),
-            ("b.md".into(), "a.md".into()),
-        ];
-        remap_history(&mut h, &swap);
-        assert_eq!(h, ["b.md", "a.md", "c.md"].map(PathBuf::from));
     }
 }

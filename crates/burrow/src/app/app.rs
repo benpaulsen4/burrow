@@ -245,8 +245,6 @@ pub fn run() -> gtk::glib::ExitCode {
             ("win.new-note", &["<Control>n"]),
             ("win.show-syntax", &["<Control>m"]),
             ("win.toggle-sidebar", &["F9"]),
-            ("win.back", &["<Alt>Left"]),
-            ("win.forward", &["<Alt>Right"]),
             ("window.close", &["<Control>w"]),
         ] {
             app.set_accels_for_action(action, accels);
