@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-12 20:14+1000\n"
+"POT-Creation-Date: 2026-11-12 20:30+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,114 +17,139 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: crates/burrow/src/app/app.rs:119 crates/burrow/src/app/welcome.rs:105
-#: crates/burrow/src/app/window/mod.rs:207
-#: crates/burrow/src/app/window/mod.rs:280
-#: crates/burrow/src/app/window/mod.rs:510
+#: crates/burrow/src/app/app.rs:162
+msgid "Close"
+msgstr ""
+
+#: crates/burrow/src/app/app.rs:169 crates/burrow/src/app/welcome.rs:116
+#: crates/burrow/src/app/window/mod.rs:212
+#: crates/burrow/src/app/window/mod.rs:290
+#: crates/burrow/src/app/window/mod.rs:553
 msgid "Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/app.rs:126
+#: crates/burrow/src/app/app.rs:176
 msgid "A native GNOME notes app for plain Markdown vaults"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:53 crates/burrow/src/app/welcome.rs:115
+#: crates/burrow/src/app/welcome.rs:57 crates/burrow/src/app/welcome.rs:126
 msgid "Create a Vault"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:54
+#: crates/burrow/src/app/welcome.rs:58
 msgid "Create"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:56
+#: crates/burrow/src/app/welcome.rs:60
 msgid "Notes"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:58 crates/burrow/src/app/welcome.rs:119
+#: crates/burrow/src/app/welcome.rs:62 crates/burrow/src/app/welcome.rs:130
 msgid "Open Existing Folder…"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:69
+#: crates/burrow/src/app/welcome.rs:71
 msgid "Couldn't open the folder chooser."
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:78
+#: crates/burrow/src/app/welcome.rs:79
 #, rust-format
 msgid "Couldn't create the folder at {path}."
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:141
+#: crates/burrow/src/app/welcome.rs:152
 msgid "Welcome to Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:147
+#: crates/burrow/src/app/welcome.rs:158
 msgid ""
 "Plain Markdown notes in a folder you own. Start a new vault, or open an "
 "existing one, even from Obsidian."
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:208
+#: crates/burrow/src/app/welcome.rs:219
 #, rust-format
 msgid "The vault at {path} couldn't be found."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:130
+#: crates/burrow/src/app/window/mod.rs:133
 #, rust-format
 msgid "Notes are plain Markdown files in {path}."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:137
+#: crates/burrow/src/app/window/mod.rs:140
+#: crates/burrow/src/app/window/mod.rs:238
 msgid "New Note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:148
+#: crates/burrow/src/app/window/mod.rs:151
 msgid "or press"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:149
+#: crates/burrow/src/app/window/mod.rs:152
 msgid "Ctrl"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:164
+#: crates/burrow/src/app/window/mod.rs:167
 msgid "No Note Open"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:166
+#: crates/burrow/src/app/window/mod.rs:169
 msgid "No Notes Yet"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:171
+#: crates/burrow/src/app/window/mod.rs:174
 msgid "Choose a note in the sidebar, or create a new one."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:182
+#: crates/burrow/src/app/window/mod.rs:185
 msgid "New Window"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:184
+#: crates/burrow/src/app/window/mod.rs:187
 msgid "Show Markdown Syntax"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:189
+#: crates/burrow/src/app/window/mod.rs:192
 msgid "Rename Note…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:192
+#: crates/burrow/src/app/window/mod.rs:197
 msgid "About Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:228
+#: crates/burrow/src/app/window/mod.rs:233
 msgid "Hide Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:256
+#: crates/burrow/src/app/window/mod.rs:266
 msgid "Show Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:271
+#: crates/burrow/src/app/window/mod.rs:281
 msgid "Main Menu"
 msgstr ""
 
-#: crates/burrow/src/app/sidebar.rs:56
+#: crates/burrow/src/app/sidebar.rs:516
 msgid "No notes yet"
+msgstr ""
+
+#: crates/burrow/src/app/switcher.rs:114
+msgid "Vaults"
+msgstr ""
+
+#: crates/burrow/src/app/switcher.rs:128
+msgid "Open Folder as Vault…"
+msgstr ""
+
+#: crates/burrow/src/app/switcher.rs:133
+msgid "New Vault…"
+msgstr ""
+
+#: crates/burrow/src/app/switcher.rs:139
+msgid "Show in Files"
+msgstr ""
+
+#: crates/burrow/src/app/switcher.rs:157
+msgid "Switch Vault"
 msgstr ""

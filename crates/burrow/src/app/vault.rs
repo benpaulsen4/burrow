@@ -11,6 +11,7 @@
 //! queued, so sending is always safe, and always `.send(..).ok()`: `emit`
 //! panics once the window has shut down.
 
+use super::sidebar::TreeStore;
 use super::window::{NoteWindow, WinInit, WinMsg};
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
 use burrow_core::vault::{self, Entry, EntryKind};
@@ -18,7 +19,7 @@ use relm4::adw;
 use relm4::gtk::{gio, glib, prelude::*};
 use relm4::prelude::*;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -71,8 +72,10 @@ struct Inner {
     app_settings: gio::Settings,
     settings: VaultSettings,
     state: VaultState,
-    /// The scan at open. The sidebar tree (Task 8) is built from it.
+    /// The scan at open, kept current by the tasks that watch the vault.
     entries: Vec<Entry>,
+    /// The sidebar tree, shared by every window (NAV-01).
+    tree: TreeStore,
     windows: BTreeMap<WinId, WinEntry>,
     claims: Claims,
     next_id: u32,
@@ -103,12 +106,14 @@ impl Vault {
     /// watcher (Task 11).
     pub fn open(root: PathBuf, settings: gio::Settings) -> io::Result<Vault> {
         let entries = vault::scan(&root)?;
+        let tree = TreeStore::new(&entries);
         Ok(Vault(Rc::new(RefCell::new(Inner {
             settings: state::load_settings(&root),
             state: state::load_state(&root),
             root,
             app_settings: settings,
             entries,
+            tree,
             windows: BTreeMap::new(),
             claims: Claims::default(),
             next_id: 1,
@@ -161,6 +166,24 @@ impl Vault {
             .entries
             .iter()
             .any(|e| matches!(e.kind, EntryKind::Note { .. }))
+    }
+
+    /// The sidebar tree, one for the vault: every window's sidebar is a view
+    /// of it.
+    pub fn tree(&self) -> TreeStore {
+        self.0.borrow().tree.clone()
+    }
+
+    /// The folders open in the sidebar (NAV-01): what a new window starts
+    /// with.
+    pub fn expanded(&self) -> BTreeSet<PathBuf> {
+        self.0.borrow().state.expanded.clone()
+    }
+
+    /// A window's sidebar opened or closed a folder: its set is now the
+    /// vault's, and goes to `state.json` with the next save.
+    pub fn set_expanded(&self, expanded: BTreeSet<PathBuf>) {
+        self.0.borrow_mut().state.expanded = expanded;
     }
 
     fn note_exists(&self, rel: &Path) -> bool {

@@ -66,3 +66,6 @@ label.keycap {
   font-size: 12px;
   font-weight: 600;
 }
+
+/* The vault switcher's action rows (D3) are plain text, not headings. */
+button.flat > label.vault-action { font-weight: normal; }

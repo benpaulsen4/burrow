@@ -2,10 +2,10 @@
 //! which window shows when.
 
 use super::vault::Vault;
-use super::welcome::{Welcome, WelcomeMsg};
+use super::welcome::{Welcome, WelcomeMsg, pick_folder};
 use crate::i18n::gettext;
 use relm4::adw::prelude::*;
-use relm4::gtk::gio;
+use relm4::gtk::{gio, glib};
 use relm4::prelude::*;
 use relm4::{adw, gtk};
 use std::cell::RefCell;
@@ -91,6 +91,11 @@ impl App {
         }
     }
 
+    /// The open vault's folder, if one is open.
+    pub fn vault_root(&self) -> Option<PathBuf> {
+        self.vault.as_ref().map(Vault::root)
+    }
+
     /// The welcome window with the "couldn't be found" banner.
     fn show_missing(&mut self, root: PathBuf) {
         match &self.welcome {
@@ -111,6 +116,51 @@ impl App {
             vault.close_all();
         }
     }
+}
+
+/// VLT-05: the vault switcher's actions. `open_vault` opens the new vault's
+/// windows and then closes the old vault's (each saves first), so the switch
+/// is "close everything, open the new vault's restored windows" (ruling,
+/// Task 8). It runs from an idle: it closes the window that asked.
+fn switch_to(path: PathBuf) {
+    glib::idle_add_local_once(move || with_app(|a| a.open_vault(path)));
+}
+
+fn vault_actions(app: &adw::Application) {
+    let switch = gio::SimpleAction::new("switch-vault", Some(glib::VariantTy::STRING));
+    switch.connect_activate(|_, target| {
+        if let Some(p) = target.and_then(|t| t.get::<String>()) {
+            switch_to(PathBuf::from(p));
+        }
+    });
+    app.add_action(&switch);
+    for (name, create) in [("open-folder", false), ("new-vault", true)] {
+        let act = gio::SimpleAction::new(name, None);
+        act.connect_activate(move |_, _| pick_folder(create, switch_to, |text| alert(&text)));
+        app.add_action(&act);
+    }
+    let files = gio::SimpleAction::new("show-in-files", None);
+    files.connect_activate(|_, _| {
+        if let Some(root) = with_app(|a| a.vault_root()) {
+            gtk::FileLauncher::new(Some(&gio::File::for_path(root))).launch(
+                relm4::main_application().active_window().as_ref(),
+                None::<&gio::Cancellable>,
+                |r| {
+                    if let Err(e) = r {
+                        eprintln!("burrow: can't show the vault in Files: {e}");
+                    }
+                },
+            );
+        }
+    });
+    app.add_action(&files);
+}
+
+/// An error with nowhere else to show: a small dialog over the active window.
+fn alert(text: &str) {
+    let dialog = adw::AlertDialog::builder().heading(text).build();
+    dialog.add_response("close", &gettext("Close"));
+    dialog.present(relm4::main_application().active_window().as_ref());
 }
 
 /// The About dialog (spec §15), over the active window.
@@ -147,6 +197,7 @@ pub fn run() -> gtk::glib::ExitCode {
         let about = gio::SimpleAction::new("about", None);
         about.connect_activate(|_, _| show_about());
         app.add_action(&about);
+        vault_actions(app);
         // Window actions (spec §14); each window defines them.
         for (action, accels) in [
             ("app.quit", &["<Control>q"][..]),

@@ -4,12 +4,14 @@
 # fresh HOME and XDG_CONFIG_HOME under /tmp in the container, GSettings on the
 # keyfile backend there, and a copy of the vault you name. Never Ben's.
 #
-# Usage: tools/xvfb/app.sh NAME "ACTION; ACTION; ..." [VAULT-DIR]
+# Usage: tools/xvfb/app.sh NAME "ACTION; ACTION; ..." [VAULT-DIR [OTHER-VAULT-DIR...]]
 #   VAULT-DIR  a folder in the repository checkout to copy as the vault (its
 #              .burrow/state.json, if any, is restored). Without it there is
 #              no last vault, so the welcome window shows (VLT-03).
+#   OTHER-VAULT-DIR  more folders, copied the same way and listed after it in
+#              the recent vaults (the vault switcher, VLT-05).
 # Actions (as drive.sh, plus several windows):
-#   click X,Y | rclick X,Y | move X,Y | key KEYS... | type TEXT | wait SECONDS
+#   click X,Y | ctrlclick X,Y | rclick X,Y | move X,Y | key KEYS... | type TEXT | wait SECONDS
 #   size W,H      resize the current window
 #   win N         make window N (1 = oldest) the current one; the others keep
 #                 running. Keys and clicks go to the current window.
@@ -21,12 +23,12 @@
 # The app's own output goes to shots/NAME.log. The app keeps running unless
 # the actions quit it (key ctrl+q); it is stopped at the end.
 . "$(dirname "$0")/common.sh"
-NAME=$1; ACTIONS=$2; SRC=${3:-}
+NAME=$1; ACTIONS=$2; SRC=${3:-}; if [ $# -ge 3 ]; then shift 3; else shift $#; fi; OTHERS="$*"
 up
 build
 podman exec "$C" sh -c 'pkill -x burrow || true'
 H=/tmp/app-$NAME
-podman exec -e H="$H" -e SRC="$SRC" "$C" sh -c '
+podman exec -e H="$H" -e SRC="$SRC" -e OTHERS="$OTHERS" "$C" sh -c '
 set -e
 rm -rf "$H"; mkdir -p "$H/config/glib-2.0/settings" "$H/config/gtk-4.0"
 printf "[Settings]\ngtk-decoration-layout=:close\n" > "$H/config/gtk-4.0/settings.ini"
@@ -34,7 +36,9 @@ if [ -n "$SRC" ]; then
   # The vault keeps its folder name: it is the name on screen.
   V="$H/$(basename "$SRC")"
   cp -r "/src/$SRC" "$V"
-  printf "[tech/benpaulsen/Burrow]\nlast-vault=%s\n" "'"'"'$V'"'"'" > "$H/config/glib-2.0/settings/keyfile"
+  RECENT="'"'"'$V'"'"'"
+  for o in $OTHERS; do cp -r "/src/$o" "$H/$(basename "$o")"; RECENT="$RECENT, '"'"'$H/$(basename "$o")'"'"'"; done
+  printf "[tech/benpaulsen/Burrow]\nlast-vault=%s\nrecent-vaults=[%s]\n" "'"'"'$V'"'"'" "$RECENT" > "$H/config/glib-2.0/settings/keyfile"
 fi'
 podman exec -d "$C" sh -c "cd /src && $RUN_ENV HOME=$H XDG_CONFIG_HOME=$H/config XDG_DATA_HOME=$H/data GSETTINGS_BACKEND=keyfile dbus-run-session -- ./target-container/debug/burrow > /src/shots/$NAME.log 2>&1"
 podman exec -e ACTIONS="$ACTIONS" -e NAME="$NAME" -e H="$H" "$C" sh -c '
@@ -46,6 +50,7 @@ W=$(wins | head -1)
 echo "$ACTIONS" | tr ";" "\n" | while read -r verb rest; do
   case "$verb" in
     click) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 1 ;;
+    ctrlclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" keydown ctrl click 1 keyup ctrl ;;
     rclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 3 ;;
     move) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" ;;
     type) xdotool windowfocus --sync "$W"; xdotool type --delay 40 "$rest" ;;

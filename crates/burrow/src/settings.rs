@@ -45,7 +45,6 @@ pub fn last_vault(s: &gio::Settings) -> Option<PathBuf> {
 }
 
 /// Vaults, most recently opened first.
-#[allow(dead_code)] // the vault switcher (VLT-05) reads it
 pub fn recent_vaults(s: &gio::Settings) -> Vec<PathBuf> {
     s.strv("recent-vaults")
         .iter()

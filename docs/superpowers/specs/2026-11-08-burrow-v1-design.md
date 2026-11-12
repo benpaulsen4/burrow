@@ -1305,6 +1305,16 @@ with rabbit ears, in `design/icon/`).
   "Choose a note in the sidebar, or create a new one." with the **New Note**
   button and no Ctrl+N hint. E5 ("No Notes Yet") is only for a vault with no
   notes (Ben, 2026-11-12).
+- **The sidebar tree:** a note shows by its stem, and rows sort by what they
+  show (folders first, then natural order). A folder remembers what was open
+  under it when it closes. The vault-wide expanded set is replaced by the
+  window that changed it (last change wins), saved with `state.json`.
+- **Switching vaults** opens the chosen vault's own restored windows and
+  closes every window of the old vault (each saves first), rather than
+  re-using the current window. The switcher lists recent vaults whose folder
+  still exists, and the open one.
+- **F2 and Rename Note…** are live from milestone 3 (they focus the title
+  field); renaming itself arrives with Task 10. The menu item shows "F2".
 
 ## 21. Revision history
 

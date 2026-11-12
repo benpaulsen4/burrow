@@ -40,14 +40,18 @@ fn documents_dir() -> PathBuf {
         .unwrap_or_else(gtk::glib::home_dir)
 }
 
-/// Ask for a folder, then send `Chosen`. A dismissed dialog stays silent;
-/// any other failure says so in the banner.
+/// Ask for a folder and hand it to `on_chosen`. A dismissed dialog stays
+/// silent; any other failure goes to `on_error` with the text to show.
 ///
 /// `create` is the "Create a Vault" flavour: a save dialog that starts in
 /// `~/Documents` suggesting a new `Notes` folder (a folder chooser can't offer
 /// one, and would let Create turn `~/Documents` itself into the vault). The
-/// chosen name is made as a folder.
-fn choose_folder(sender: &ComponentSender<Welcome>, create: bool) {
+/// chosen name is made as a folder. The vault switcher (VLT-05) uses it too.
+pub fn pick_folder(
+    create: bool,
+    on_chosen: impl FnOnce(PathBuf) + 'static,
+    on_error: impl FnOnce(String) + 'static,
+) {
     let dialog = gtk::FileDialog::builder().modal(true).build();
     if create {
         dialog.set_title(&gettext("Create a Vault"));
@@ -58,35 +62,42 @@ fn choose_folder(sender: &ComponentSender<Welcome>, create: bool) {
         dialog.set_title(&gettext("Open Existing Folder…"));
     }
     let window = relm4::main_application().active_window();
-    let s = sender.clone();
     let done = move |r: Result<gtk::gio::File, gtk::glib::Error>| {
         let file = match r {
             Ok(f) => f,
             Err(e) if e.matches(gtk::DialogError::Dismissed) => return,
             Err(e) => {
                 eprintln!("burrow: folder chooser failed: {e}");
-                s.input(WelcomeMsg::Error(gettext(
-                    "Couldn't open the folder chooser.",
-                )));
+                on_error(gettext("Couldn't open the folder chooser."));
                 return;
             }
         };
         let Some(path) = file.path() else { return };
         if create && let Err(e) = std::fs::create_dir_all(&path) {
             eprintln!("burrow: can't create {}: {e}", path.display());
-            s.input(WelcomeMsg::Error(gettext_f(
+            on_error(gettext_f(
                 "Couldn't create the folder at {path}.",
                 &[("path", &path.to_string_lossy())],
-            )));
+            ));
             return;
         }
-        s.input(WelcomeMsg::Chosen(path));
+        on_chosen(path);
     };
     if create {
         dialog.save(window.as_ref(), None::<&gtk::gio::Cancellable>, done);
     } else {
         dialog.select_folder(window.as_ref(), None::<&gtk::gio::Cancellable>, done);
     }
+}
+
+/// Ask for a folder, then send `Chosen`; failures show in the banner.
+fn choose_folder(sender: &ComponentSender<Welcome>, create: bool) {
+    let (s, e) = (sender.clone(), sender.clone());
+    pick_folder(
+        create,
+        move |p| s.input(WelcomeMsg::Chosen(p)),
+        move |text| e.input(WelcomeMsg::Error(text)),
+    );
 }
 
 impl SimpleComponent for Welcome {

@@ -2,10 +2,11 @@
 //! bar with its folder breadcrumb and the main menu, and one note, or the
 //! empty state.
 //!
-//! Until Task 8 the sidebar is a flat stand-in, and until Task 9 the note is
-//! the developer editor: it loads the file and never saves.
+//! Until Task 9 the note is the developer editor: it loads the file and
+//! never saves.
 
-use super::sidebar::{SidebarEvent, StubSidebar};
+use super::sidebar::{Sidebar, SidebarEvent};
+use super::switcher::switcher_button;
 use super::vault::{Vault, WinId, restored_size};
 use crate::editor::LiveEditor;
 use crate::i18n::{gettext, gettext_f};
@@ -50,13 +51,14 @@ pub enum WinMsg {
     ToggleSidebar,
     /// Ctrl+M (ED-06), for this window only.
     SetRaw(bool),
-    /// Task 10: Rename Note… (F2).
+    /// Rename Note… and F2: the title field takes focus (Task 10 renames).
     RenameNote,
     /// Task 9: the autosave timer.
     Autosave,
     /// close-request, Ctrl+W, or the vault closing every window.
     Close,
-    /// Task 8: the vault's tree changed.
+    /// The vault's tree changed (renamed, moved, a folder appeared): the
+    /// sidebar re-opens its folders and finds the open note again.
     TreeChanged,
 }
 
@@ -73,7 +75,8 @@ pub struct NoteWindow {
     id: WinId,
     vault: Vault,
     shown: Option<Shown>,
-    sidebar: StubSidebar,
+    sidebar: Sidebar,
+    rename: gio::SimpleAction,
     split: adw::NavigationSplitView,
     content_page: adw::NavigationPage,
     content_toolbar: adw::ToolbarView,
@@ -103,7 +106,7 @@ fn breadcrumb_for(rel: Option<&Path>, vault_name: &str) -> String {
 }
 
 /// A path for display, with the home folder as `~`.
-fn tilde(path: &Path, home: &Path) -> String {
+pub(crate) fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
@@ -186,7 +189,9 @@ fn main_menu() -> gio::Menu {
     );
     menu.append_section(None, &windows);
     let note = gio::Menu::new();
-    note.append(Some(&gettext("Rename Note…")), Some("win.rename-note"));
+    let rename = gio::MenuItem::new(Some(&gettext("Rename Note…")), Some("win.rename-note"));
+    rename.set_attribute_value("accel", Some(&"F2".to_variant()));
+    note.append_item(&rename);
     menu.append_section(None, &note);
     let app = gio::Menu::new();
     app.append(Some(&gettext("About Burrow")), Some("app.about"));
@@ -217,10 +222,10 @@ impl Component for NoteWindow {
         root.set_default_size(width, height);
         let vault_name = init.vault.name();
 
-        // The sidebar page (A1): the toggle, the vault name (the switcher,
-        // Task 8, takes its place), and the notes.
+        // The sidebar page (A1): the toggle, the vault switcher (D3) and New
+        // Note, then the tree. The search toggle is M6's.
         let s = sender.clone();
-        let sidebar = StubSidebar::new(&init.vault.notes(), move |ev| {
+        let sidebar = Sidebar::new(&init.vault.tree(), &init.vault.expanded(), move |ev| {
             s.input_sender().send(WinMsg::Sidebar(ev)).ok();
         });
         let toggle = gtk::Button::builder()
@@ -228,14 +233,19 @@ impl Component for NoteWindow {
             .tooltip_text(gettext("Hide Sidebar"))
             .action_name("win.toggle-sidebar")
             .build();
+        let new_note = gtk::Button::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text(gettext("New Note"))
+            .action_name("win.new-note")
+            .build();
         let side_header = adw::HeaderBar::new();
         side_header.pack_start(&toggle);
-        side_header.set_title_widget(Some(
-            &gtk::Label::builder()
-                .label(&vault_name)
-                .css_classes(["heading"])
-                .build(),
-        ));
+        side_header.pack_end(&new_note);
+        side_header.set_title_widget(Some(&switcher_button(
+            &vault_name,
+            &init.vault.root(),
+            &crate::settings::recent_vaults(&init.vault.app_settings()),
+        )));
         let side_toolbar = adw::ToolbarView::new();
         side_toolbar.add_top_bar(&side_header);
         side_toolbar.set_content(Some(sidebar.widget()));
@@ -305,8 +315,20 @@ impl Component for NoteWindow {
         action("back", || WinMsg::Back);
         action("forward", || WinMsg::Forward);
         action("new-note", || WinMsg::NewNote);
-        // Task 10 builds rename; until then the menu item is greyed out.
-        action("rename-note", || WinMsg::RenameNote).set_enabled(false);
+        // On while a note shows.
+        let rename = action("rename-note", || WinMsg::RenameNote);
+        rename.set_enabled(false);
+        // F2 is window-wide, and also the tree's own key (NAV-03), so it is
+        // a bubble-phase shortcut: the focused tree sees it first and
+        // handles it, where an application accelerator would run before it
+        // (§6.1 G16).
+        let f2 = gtk::ShortcutController::new();
+        f2.set_propagation_phase(gtk::PropagationPhase::Bubble);
+        f2.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("F2"),
+            Some(gtk::NamedAction::new("win.rename-note")),
+        ));
+        root.add_controller(f2);
         let new_window = gio::SimpleAction::new("new-window", None);
         let v = init.vault.clone();
         new_window.connect_activate(move |_, _| {
@@ -342,6 +364,7 @@ impl Component for NoteWindow {
             vault: init.vault,
             shown: None,
             sidebar,
+            rename,
             split,
             content_page,
             content_toolbar,
@@ -370,6 +393,21 @@ impl Component for NoteWindow {
         }
         match msg {
             WinMsg::Open(rel) | WinMsg::Sidebar(SidebarEvent::Open(rel)) => self.open(rel),
+            // F2 on a note in the tree: open it (unless it is open), then
+            // the title.
+            WinMsg::Sidebar(SidebarEvent::Rename(rel)) => {
+                self.open(rel);
+                self.focus_title();
+            }
+            WinMsg::RenameNote => self.focus_title(),
+            WinMsg::Sidebar(SidebarEvent::ExpandedChanged) => {
+                self.vault.set_expanded(self.sidebar.expanded());
+            }
+            WinMsg::TreeChanged => {
+                self.sidebar.reapply_expanded();
+                self.sidebar
+                    .select(self.shown.as_ref().map(|s| s.rel.as_path()));
+            }
             WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
                 self.vault.new_window(Some(rel));
             }
@@ -418,13 +456,7 @@ impl Component for NoteWindow {
                 self.vault.window_closed(self.id);
             }
             // Handled by the tasks that send them.
-            WinMsg::NewNote
-            | WinMsg::RenameNote
-            | WinMsg::ChangedOnDisk
-            | WinMsg::DeletedOnDisk
-            | WinMsg::Autosave
-            | WinMsg::TreeChanged
-            | WinMsg::Sidebar(SidebarEvent::Rename(_) | SidebarEvent::ExpandedChanged) => {}
+            WinMsg::NewNote | WinMsg::ChangedOnDisk | WinMsg::DeletedOnDisk | WinMsg::Autosave => {}
         }
     }
 }
@@ -481,6 +513,7 @@ impl NoteWindow {
         self.vault.note_viewed(&rel);
         self.show_names(Some(&rel));
         self.sidebar.select(Some(&rel));
+        self.rename.set_enabled(true);
         view.grab_focus();
         // The previous note's editor drops here.
         self.shown = Some(Shown {
@@ -489,6 +522,15 @@ impl NoteWindow {
             _header: header,
         });
         true
+    }
+
+    /// F2 and Rename Note…: the note's title field takes focus with its text
+    /// selected.
+    fn focus_title(&self) {
+        if let Some(s) = &self.shown {
+            s._header.title().grab_focus();
+            s._header.title().select_region(0, -1);
+        }
     }
 
     /// WIN-05: no note, so the empty state.
@@ -501,6 +543,7 @@ impl NoteWindow {
         )));
         self.show_names(None);
         self.sidebar.select(None);
+        self.rename.set_enabled(false);
     }
 
     /// The breadcrumb (WIN-02), the page title and the window title.
