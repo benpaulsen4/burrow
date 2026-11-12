@@ -86,6 +86,7 @@ dependencies = [
  "gettext-rs",
  "relm4",
  "sourceview5",
+ "tempfile",
 ]
 
 [[package]]

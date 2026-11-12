@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-11 23:56+1000\n"
+"POT-Creation-Date: 2026-11-12 20:08+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,17 +17,14 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: crates/burrow/src/app/app.rs:108
-#, rust-format
-msgid "Vault “{name}”"
-msgstr ""
-
-#: crates/burrow/src/app/app.rs:117 crates/burrow/src/app/app.rs:125
-#: crates/burrow/src/app/welcome.rs:80
+#: crates/burrow/src/app/app.rs:114 crates/burrow/src/app/welcome.rs:80
+#: crates/burrow/src/app/window/mod.rs:195
+#: crates/burrow/src/app/window/mod.rs:268
+#: crates/burrow/src/app/window/mod.rs:490
 msgid "Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/app.rs:132
+#: crates/burrow/src/app/app.rs:121
 msgid "A native GNOME notes app for plain Markdown vaults"
 msgstr ""
 
@@ -56,4 +53,57 @@ msgstr ""
 #: crates/burrow/src/app/welcome.rs:182
 #, rust-format
 msgid "The vault at {path} couldn't be found."
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:128
+#, rust-format
+msgid "Notes are plain Markdown files in {path}."
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:135
+msgid "New Note"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:145
+msgid "or press"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:146
+msgid "Ctrl"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:159
+msgid "No Notes Yet"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:170
+msgid "New Window"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:172
+msgid "Show Markdown Syntax"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:177
+msgid "Rename Note…"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:180
+msgid "About Burrow"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:216
+msgid "Hide Sidebar"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:244
+msgid "Show Sidebar"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:259
+msgid "Main Menu"
+msgstr ""
+
+#: crates/burrow/src/app/sidebar.rs:56
+msgid "No notes yet"
 msgstr ""

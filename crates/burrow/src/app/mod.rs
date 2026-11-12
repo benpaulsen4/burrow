@@ -3,7 +3,10 @@
 
 #[allow(clippy::module_inception)] // the brief's layout: app/app.rs holds App
 mod app;
+pub mod sidebar;
+pub mod vault;
 pub mod welcome;
+pub mod window;
 
-#[allow(unused_imports)] // Task 7 names `App`
+#[allow(unused_imports)] // later tasks name `App`
 pub use app::{App, run, with_app};

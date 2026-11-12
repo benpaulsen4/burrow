@@ -1,24 +1,23 @@
 //! Application lifecycle (VLT-03, VLT-04): startup, activation, quit, and
 //! which window shows when.
 
-use super::welcome::Welcome;
-use crate::i18n::{gettext, gettext_f};
+use super::vault::Vault;
+use super::welcome::{Welcome, WelcomeMsg};
+use crate::i18n::gettext;
 use relm4::adw::prelude::*;
 use relm4::gtk::gio;
 use relm4::prelude::*;
 use relm4::{adw, gtk};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The app's state: settings and whichever window is up. Reached from
 /// anywhere on the main thread through [`with_app`].
 pub struct App {
     pub settings: gio::Settings,
     welcome: Option<Controller<Welcome>>,
-    /// The open vault's folder. Task 7 replaces this and `placeholder` with
-    /// the vault service and its note windows.
-    vault_root: Option<PathBuf>,
-    placeholder: Option<adw::ApplicationWindow>,
+    /// The open vault; its windows hold the app open.
+    vault: Option<Vault>,
 }
 
 thread_local! {
@@ -42,8 +41,7 @@ impl App {
         App {
             settings,
             welcome: None,
-            vault_root: None,
-            placeholder: None,
+            vault: None,
         }
     }
 
@@ -65,58 +63,49 @@ impl App {
         window.present();
     }
 
-    /// Open `root` as the vault and remember it. The new window appears
-    /// before the welcome window goes, so the app never has no window (it
+    /// Open `root` as the vault and remember it (VLT-04): its windows
+    /// restore, and then the welcome window, or the previous vault's windows,
+    /// go. The new window appears first, so the app never has no window (it
     /// would quit).
-    ///
-    /// Until Task 7 the "vault window" is a placeholder.
     pub fn open_vault(&mut self, root: PathBuf) {
+        let vault = match Vault::open(root.clone(), self.settings.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("burrow: can't open {}: {e}", root.display());
+                self.show_missing(root);
+                return;
+            }
+        };
         crate::settings::remember_vault(&self.settings, &root);
-        let window = placeholder_window(&root);
-        relm4::main_application().add_window(&window);
-        window.present();
-        self.vault_root = Some(root);
-        if let Some(old) = self.placeholder.replace(window) {
-            old.destroy();
+        vault.restore_windows();
+        if let Some(old) = self.vault.replace(vault) {
+            old.close_all();
         }
         if let Some(ctl) = self.welcome.take() {
             ctl.widget().destroy();
         }
     }
 
-    /// Close every window; the application exits with the last one.
+    /// The welcome window with the "couldn't be found" banner.
+    fn show_missing(&mut self, root: PathBuf) {
+        match &self.welcome {
+            Some(ctl) => {
+                ctl.sender().send(WelcomeMsg::Missing(root)).ok();
+            }
+            None => self.show_welcome(Some(root)),
+        }
+    }
+
+    /// Every window saves and closes; the application exits with the last
+    /// one (so each window's save and `state.json` come first, VLT-04).
     pub fn quit(&mut self) {
         if let Some(ctl) = self.welcome.take() {
             ctl.widget().destroy();
         }
-        if let Some(w) = self.placeholder.take() {
-            w.destroy();
+        if let Some(vault) = self.vault.take() {
+            vault.close_all();
         }
-        self.vault_root = None;
-        relm4::main_application().quit();
     }
-}
-
-/// Stand-in for the note window until Task 7: names the vault.
-fn placeholder_window(root: &Path) -> adw::ApplicationWindow {
-    let name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let page = adw::StatusPage::builder()
-        .icon_name("folder-documents-symbolic")
-        .title(gettext_f("Vault “{name}”", &[("name", &name)]))
-        .description(root.to_string_lossy())
-        .build();
-    let tv = adw::ToolbarView::new();
-    tv.add_top_bar(&adw::HeaderBar::new());
-    tv.set_content(Some(&page));
-    adw::ApplicationWindow::builder()
-        .default_width(900)
-        .default_height(640)
-        .title(gettext("Burrow"))
-        .content(&tv)
-        .build()
 }
 
 /// The About dialog (spec §15), over the active window.
@@ -153,7 +142,19 @@ pub fn run() -> gtk::glib::ExitCode {
         let about = gio::SimpleAction::new("about", None);
         about.connect_activate(|_, _| show_about());
         app.add_action(&about);
-        app.set_accels_for_action("app.quit", &["<Control>q"]);
+        // Window actions (spec §14); each window defines them.
+        for (action, accels) in [
+            ("app.quit", &["<Control>q"][..]),
+            ("win.new-window", &["<Control><Shift>n"]),
+            ("win.new-note", &["<Control>n"]),
+            ("win.show-syntax", &["<Control>m"]),
+            ("win.toggle-sidebar", &["F9"]),
+            ("win.back", &["<Alt>Left"]),
+            ("win.forward", &["<Alt>Right"]),
+            ("window.close", &["<Control>w"]),
+        ] {
+            app.set_accels_for_action(action, accels);
+        }
     });
     // activate: the first launch, and every later `burrow` while this one
     // runs (GApplication forwards it over D-Bus; there is one instance).

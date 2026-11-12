@@ -1,0 +1,473 @@
+//! The vault service (VLT-02, VLT-04, WIN-01): one per open vault, main
+//! thread only, shared by every note window through a cloned handle.
+//!
+//! It owns the window registry (a `Controller` per `WinId`), which note each
+//! window has (WIN-01), and `.burrow/state.json` (recent notes, windows).
+//!
+//! Borrow discipline (spike findings §1): a method never holds its borrow
+//! across a call that can run window code. `launch` runs a component's
+//! `init` at once and `present`/`destroy` can emit signals synchronously, so
+//! those calls come after the borrow is dropped. Messages to windows are
+//! queued, so sending is always safe, and always `.send(..).ok()`: `emit`
+//! panics once the window has shut down.
+
+use super::window::{NoteWindow, WinInit, WinMsg};
+use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
+use burrow_core::vault::{self, Entry, EntryKind};
+use relm4::adw;
+use relm4::gtk::{gio, glib, prelude::*};
+use relm4::prelude::*;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// The smallest window Burrow restores (WIN-04's minimum size). A stored
+/// size below it (an edited file, a bug) would give an unusable window.
+pub const MIN_WINDOW: i32 = 360;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WinId(pub u32);
+
+/// Which window has which note (WIN-01): a note is open in one window only.
+#[derive(Default)]
+struct Claims(HashMap<WinId, PathBuf>);
+
+impl Claims {
+    fn owner(&self, note: &Path) -> Option<WinId> {
+        self.0
+            .iter()
+            .find(|(_, n)| n.as_path() == note)
+            .map(|(w, _)| *w)
+    }
+
+    fn claim(&mut self, win: WinId, note: &Path) -> Result<(), WinId> {
+        match self.owner(note) {
+            Some(other) if other != win => Err(other),
+            _ => {
+                self.0.insert(win, note.to_path_buf());
+                Ok(())
+            }
+        }
+    }
+
+    fn release(&mut self, win: WinId) {
+        self.0.remove(&win);
+    }
+}
+
+struct WinEntry {
+    ctl: Controller<NoteWindow>,
+    /// Kept up to date by the window (`set_window_geometry`): read when the
+    /// window has gone, and for the sidebar flag, which only the window knows.
+    size: (i32, i32),
+    sidebar_shown: bool,
+}
+
+struct Inner {
+    root: PathBuf,
+    /// App-wide settings (GSettings), for the windows to read.
+    app_settings: gio::Settings,
+    settings: VaultSettings,
+    state: VaultState,
+    /// The scan at open. The sidebar tree (Task 8) is built from it.
+    entries: Vec<Entry>,
+    windows: BTreeMap<WinId, WinEntry>,
+    claims: Claims,
+    next_id: u32,
+    /// Set by `close_all`: windows that go from now on are part of the
+    /// session `state.json` restores.
+    quitting: bool,
+    /// Windows that closed while quitting, or the last one to close: their
+    /// state goes into `state.json` with the windows still open.
+    departed: Vec<(WinId, WindowState)>,
+}
+
+#[derive(Clone)]
+pub struct Vault(Rc<RefCell<Inner>>);
+
+/// The size to open a stored window at (never below `MIN_WINDOW`).
+pub fn restored_size(ws: &WindowState) -> (i32, i32) {
+    (ws.width.max(MIN_WINDOW), ws.height.max(MIN_WINDOW))
+}
+
+/// A window's size as it is now. GTK keeps the default size current as the
+/// user resizes, which is the pattern libadwaita documents for saving it.
+fn live_size(w: &adw::ApplicationWindow) -> (i32, i32) {
+    w.default_size()
+}
+
+impl Vault {
+    /// Scan the vault and load `.burrow/`. Starts nothing: no window, no
+    /// watcher (Task 11).
+    pub fn open(root: PathBuf, settings: gio::Settings) -> io::Result<Vault> {
+        let entries = vault::scan(&root)?;
+        Ok(Vault(Rc::new(RefCell::new(Inner {
+            settings: state::load_settings(&root),
+            state: state::load_state(&root),
+            root,
+            app_settings: settings,
+            entries,
+            windows: BTreeMap::new(),
+            claims: Claims::default(),
+            next_id: 1,
+            quitting: false,
+            departed: Vec::new(),
+        }))))
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.0.borrow().root.clone()
+    }
+
+    pub fn name(&self) -> String {
+        self.0
+            .borrow()
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// The vault's own preferences (`.burrow/settings.json`).
+    #[allow(dead_code)] // read by the settings tasks
+    pub fn settings(&self) -> VaultSettings {
+        self.0.borrow().settings.clone()
+    }
+
+    /// App-wide settings, so a window never needs `with_app` (that is
+    /// borrowed while `open_vault` launches the first window).
+    pub fn app_settings(&self) -> gio::Settings {
+        self.0.borrow().app_settings.clone()
+    }
+
+    /// The vault's notes at open, vault-relative, in tree order.
+    pub fn notes(&self) -> Vec<PathBuf> {
+        self.0
+            .borrow()
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    fn note_exists(&self, rel: &Path) -> bool {
+        self.0.borrow().root.join(rel).is_file()
+    }
+
+    /// The most recently viewed note that still exists and isn't open in a
+    /// window (WIN-01 New Window).
+    fn recent_unopened(&self) -> Option<PathBuf> {
+        let b = self.0.borrow();
+        b.state
+            .most_recent_except(&|p| b.claims.owner(p).is_some() || !b.root.join(p).is_file())
+            .map(Path::to_path_buf)
+    }
+
+    /// VLT-04: the windows of the last session, from `state.json`; or one
+    /// window on the most recent note. A vault never viewed has no recent
+    /// list, so its first note stands in.
+    pub fn restore_windows(&self) {
+        let saved = self.0.borrow().state.windows.clone();
+        if saved.is_empty() {
+            let note = self
+                .recent_unopened()
+                .or_else(|| self.notes().into_iter().next());
+            self.open_window(note, WindowState::default());
+            return;
+        }
+        for ws in saved {
+            // A note that's gone, or already restored in another window (a
+            // note is open in one window only), leaves the window empty.
+            let note = ws
+                .note
+                .clone()
+                .filter(|n| self.note_exists(n) && self.0.borrow().claims.owner(n).is_none());
+            self.open_window(note, ws);
+        }
+    }
+
+    /// WIN-01: a window on `note`, or on the empty state. A note already open
+    /// is presented instead of opened twice.
+    pub fn new_window(&self, note: Option<PathBuf>) -> WinId {
+        if let Some(id) = note
+            .as_deref()
+            .and_then(|n| self.0.borrow().claims.owner(n))
+        {
+            self.present(id);
+            return id;
+        }
+        self.open_window(note, WindowState::default())
+    }
+
+    /// New Window (Ctrl+Shift+N, WIN-01): on the most recently viewed note
+    /// that isn't open, or on the empty state.
+    pub fn new_window_on_recent(&self) -> WinId {
+        self.new_window(self.recent_unopened())
+    }
+
+    fn open_window(&self, note: Option<PathBuf>, ws: WindowState) -> WinId {
+        let id = {
+            let mut b = self.0.borrow_mut();
+            let id = WinId(b.next_id);
+            b.next_id += 1;
+            id
+        };
+        let state = WindowState { note, ..ws.clone() };
+        let init = WinInit {
+            vault: self.clone(),
+            id,
+            note: state.note.clone(),
+            state,
+        };
+        // No borrow held: `init` runs now and calls back into the vault.
+        let ctl = NoteWindow::builder().launch(init).detach();
+        let window = ctl.widget().clone();
+        relm4::main_application().add_window(&window);
+        self.0.borrow_mut().windows.insert(
+            id,
+            WinEntry {
+                ctl,
+                size: restored_size(&ws),
+                sidebar_shown: ws.sidebar_shown,
+            },
+        );
+        window.present();
+        id
+    }
+
+    /// WIN-01: the window `win` takes `note`. `Err(owner)` if another window
+    /// has it; that window should be presented instead.
+    pub fn claim(&self, win: WinId, note: &Path) -> Result<(), WinId> {
+        self.0.borrow_mut().claims.claim(win, note)
+    }
+
+    /// The window's note is no longer open there.
+    pub fn release(&self, win: WinId) {
+        self.0.borrow_mut().claims.release(win);
+    }
+
+    /// Bring a window to the front.
+    pub fn present(&self, win: WinId) {
+        let w = self
+            .0
+            .borrow()
+            .windows
+            .get(&win)
+            .map(|e| e.ctl.widget().clone());
+        if let Some(w) = w {
+            w.present(); // after the borrow is dropped
+        }
+    }
+
+    /// Message a window.
+    pub fn send(&self, win: WinId, msg: WinMsg) {
+        if let Some(e) = self.0.borrow().windows.get(&win) {
+            e.ctl.sender().send(msg).ok();
+        }
+    }
+
+    /// A window tells the vault its size and sidebar flag, for `state.json`.
+    pub fn set_window_geometry(&self, win: WinId, size: (i32, i32), sidebar_shown: bool) {
+        if let Some(e) = self.0.borrow_mut().windows.get_mut(&win) {
+            e.size = size;
+            e.sidebar_shown = sidebar_shown;
+        }
+    }
+
+    /// The window has been destroyed: forget it. Its controller is dropped
+    /// from an idle, because this runs inside that component's own `update`.
+    pub fn window_closed(&self, win: WinId) {
+        let (entry, last) = {
+            let mut b = self.0.borrow_mut();
+            let note = b.claims.0.get(&win).cloned();
+            b.claims.release(win);
+            let Some(e) = b.windows.remove(&win) else {
+                return;
+            };
+            let last = b.windows.is_empty();
+            if b.quitting || last {
+                let ws = WindowState {
+                    note,
+                    width: e.size.0,
+                    height: e.size.1,
+                    sidebar_shown: e.sidebar_shown,
+                };
+                b.departed.push((win, ws));
+            }
+            (e, last)
+        };
+        // Quitting writes once, when the last window is gone. Closing one of
+        // several writes now, so a crash keeps the others.
+        if last || !self.0.borrow().quitting {
+            self.save_state();
+        }
+        glib::idle_add_local_once(move || drop(entry));
+    }
+
+    /// Quit or switch vault: every window saves and closes itself (Task 9
+    /// adds the save). The state of the whole session goes to `state.json`
+    /// when the last one has gone.
+    pub fn close_all(&self) {
+        let ids: Vec<WinId> = {
+            let mut b = self.0.borrow_mut();
+            b.quitting = true;
+            b.windows.keys().copied().collect()
+        };
+        for id in ids {
+            self.send(id, WinMsg::Close);
+        }
+    }
+
+    /// A note was shown in a window (the recent list, VLT-04's "most recent
+    /// note").
+    pub fn note_viewed(&self, note: &Path) {
+        self.0.borrow_mut().state.touch_recent(note);
+    }
+
+    /// Write `.burrow/state.json` now: the windows open and the ones that
+    /// closed during this quit.
+    pub fn save_state(&self) {
+        // Widgets first, with no borrow held.
+        let live: Vec<(WinId, adw::ApplicationWindow)> = self
+            .0
+            .borrow()
+            .windows
+            .iter()
+            .map(|(id, e)| (*id, e.ctl.widget().clone()))
+            .collect();
+        let sizes: HashMap<WinId, (i32, i32)> =
+            live.iter().map(|(id, w)| (*id, live_size(w))).collect();
+        let mut b = self.0.borrow_mut();
+        let mut windows: Vec<(WinId, WindowState)> = b
+            .windows
+            .iter()
+            .map(|(id, e)| {
+                let size = sizes.get(id).copied().unwrap_or(e.size);
+                let ws = WindowState {
+                    note: b.claims.0.get(id).cloned(),
+                    width: size.0,
+                    height: size.1,
+                    sidebar_shown: e.sidebar_shown,
+                };
+                (*id, ws)
+            })
+            .collect();
+        windows.extend(b.departed.iter().cloned());
+        windows.sort_by_key(|(id, _)| *id);
+        b.state.windows = windows.into_iter().map(|(_, ws)| ws).collect();
+        if let Err(e) = state::save_state(&b.root, &b.state) {
+            eprintln!(
+                "burrow: can't write {}/.burrow/state.json: {e}",
+                b.root.display()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vault_in(dir: &Path) -> Vault {
+        Vault::open(dir.to_path_buf(), crate::settings::in_memory()).unwrap()
+    }
+
+    #[test]
+    fn claims_are_one_per_note() {
+        let mut c = Claims::default();
+        let (a, b) = (WinId(1), WinId(2));
+        assert_eq!(c.claim(a, Path::new("x.md")), Ok(()));
+        // The owner can claim again; another window is told who has it.
+        assert_eq!(c.claim(a, Path::new("x.md")), Ok(()));
+        assert_eq!(c.claim(b, Path::new("x.md")), Err(a));
+        assert_eq!(c.claim(b, Path::new("y.md")), Ok(()));
+        // A window holds one note: claiming another gives up the first.
+        assert_eq!(c.claim(a, Path::new("z.md")), Ok(()));
+        assert_eq!(c.owner(Path::new("x.md")), None);
+        c.release(a);
+        assert_eq!(c.owner(Path::new("z.md")), None);
+        assert_eq!(c.claim(b, Path::new("z.md")), Ok(()));
+    }
+
+    #[test]
+    fn stored_sizes_are_clamped() {
+        let small = WindowState {
+            width: 10,
+            height: -5,
+            ..WindowState::default()
+        };
+        assert_eq!(restored_size(&small), (360, 360));
+        let ok = WindowState {
+            width: 1000,
+            height: 400,
+            ..WindowState::default()
+        };
+        assert_eq!(restored_size(&ok), (1000, 400));
+    }
+
+    #[test]
+    fn opens_and_names_a_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Sub")).unwrap();
+        std::fs::write(dir.path().join("Sub/b.md"), "b").unwrap();
+        std::fs::write(dir.path().join("a.md"), "a").unwrap();
+        std::fs::write(dir.path().join("pic.png"), "x").unwrap();
+        let v = vault_in(dir.path());
+        assert_eq!(v.root(), dir.path());
+        assert_eq!(v.name(), dir.path().file_name().unwrap().to_string_lossy());
+        let mut notes = v.notes();
+        notes.sort();
+        assert_eq!(notes, [PathBuf::from("Sub/b.md"), PathBuf::from("a.md")]);
+        assert!(Vault::open(dir.path().join("missing"), crate::settings::in_memory()).is_err());
+    }
+
+    #[test]
+    fn new_window_note_is_the_latest_viewed_one_that_isnt_open() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in ["a.md", "b.md", "c.md"] {
+            std::fs::write(dir.path().join(n), n).unwrap();
+        }
+        let v = vault_in(dir.path());
+        assert_eq!(v.recent_unopened(), None);
+        for n in ["a.md", "b.md", "c.md", "gone.md"] {
+            v.note_viewed(Path::new(n));
+        }
+        // gone.md is newest but missing from disk.
+        assert_eq!(v.recent_unopened(), Some(PathBuf::from("c.md")));
+        v.claim(WinId(1), Path::new("c.md")).unwrap();
+        assert_eq!(v.recent_unopened(), Some(PathBuf::from("b.md")));
+        v.claim(WinId(2), Path::new("b.md")).unwrap();
+        v.claim(WinId(3), Path::new("a.md")).unwrap();
+        assert_eq!(v.recent_unopened(), None);
+        v.release(WinId(1));
+        assert_eq!(v.recent_unopened(), Some(PathBuf::from("c.md")));
+    }
+
+    #[test]
+    fn state_json_holds_open_and_departed_windows_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        v.note_viewed(Path::new("a.md"));
+        {
+            let mut b = v.0.borrow_mut();
+            let ws = |n: &str, w| WindowState {
+                note: Some(PathBuf::from(n)),
+                width: w,
+                height: 500,
+                sidebar_shown: w != 700,
+            };
+            b.departed.push((WinId(2), ws("b.md", 700)));
+            b.departed.push((WinId(1), ws("a.md", 900)));
+        }
+        v.save_state();
+        let s = state::load_state(dir.path());
+        assert_eq!(s.windows.len(), 2);
+        assert_eq!(s.windows[0].note, Some(PathBuf::from("a.md")));
+        assert_eq!(s.windows[1].width, 700);
+        assert!(!s.windows[1].sidebar_shown);
+        assert_eq!(s.recent, [PathBuf::from("a.md")]);
+    }
+}
