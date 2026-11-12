@@ -119,8 +119,10 @@ fn keycap(text: &str) -> gtk::Label {
         .build()
 }
 
-/// WIN-05, board E5: the empty state.
-fn empty_page(root: &Path) -> adw::StatusPage {
+/// WIN-05, board E5: the empty state of an empty vault. A vault with notes,
+/// in a window with none open, gets "No Note Open" and no Ctrl+N hint (Ben,
+/// 2026-11-12).
+fn empty_page(root: &Path, vault_has_notes: bool) -> adw::StatusPage {
     let path = tilde(root, &glib::home_dir());
     // The path is set in monospace, so the sentence is markup. Markup in a
     // translation is a risk, so only the path (escaped) carries any.
@@ -141,25 +143,35 @@ fn empty_page(root: &Path) -> adw::StatusPage {
     let hint = gtk::Box::builder()
         .spacing(6)
         .halign(gtk::Align::Center)
+        .css_classes(["dim-label"])
         .build();
     hint.append(&gtk::Label::new(Some(&gettext("or press"))));
     hint.append(&keycap(&gettext("Ctrl")));
     hint.append(&gtk::Label::new(Some("+")));
     hint.append(&keycap("N"));
-    hint.add_css_class("dim-label");
     let below = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(18)
         .build();
     below.append(&new_note);
-    below.append(&hint);
+    if !vault_has_notes {
+        below.append(&hint);
+    }
     let page = adw::StatusPage::builder()
         .icon_name("text-x-generic-symbolic")
         .css_classes(["compact"])
-        .title(gettext("No Notes Yet"))
+        .title(if vault_has_notes {
+            gettext("No Note Open")
+        } else {
+            gettext("No Notes Yet")
+        })
         .child(&below)
         .build();
-    page.set_description(Some(&description));
+    page.set_description(Some(&if vault_has_notes {
+        gettext("Choose a note in the sidebar, or create a new one.")
+    } else {
+        description
+    }));
     page
 }
 
@@ -209,7 +221,7 @@ impl Component for NoteWindow {
         // Task 8, takes its place), and the notes.
         let s = sender.clone();
         let sidebar = StubSidebar::new(&init.vault.notes(), move |ev| {
-            s.input(WinMsg::Sidebar(ev));
+            s.input_sender().send(WinMsg::Sidebar(ev)).ok();
         });
         let toggle = gtk::Button::builder()
             .icon_name("sidebar-show-symbolic")
@@ -283,7 +295,9 @@ impl Component for NoteWindow {
         let action = |name: &str, msg: fn() -> WinMsg| {
             let act = gio::SimpleAction::new(name, None);
             let s = sender.clone();
-            act.connect_activate(move |_, _| s.input(msg()));
+            act.connect_activate(move |_, _| {
+                s.input_sender().send(msg()).ok();
+            });
             root.add_action(&act);
             act
         };
@@ -314,12 +328,12 @@ impl Component for NoteWindow {
         raw.connect_activate(move |a, _| {
             let on = !a.state().and_then(|v| v.get::<bool>()).unwrap_or(false);
             a.set_state(&on.to_variant());
-            s.input(WinMsg::SetRaw(on));
+            s.input_sender().send(WinMsg::SetRaw(on)).ok();
         });
         root.add_action(&raw);
         let s = sender.clone();
         root.connect_close_request(move |_| {
-            s.input(WinMsg::Close);
+            s.input_sender().send(WinMsg::Close).ok();
             glib::Propagation::Stop
         });
 
@@ -374,17 +388,21 @@ impl Component for NoteWindow {
                 }
             }
             WinMsg::Back => {
-                if let Some(prev) = self.back.pop() {
+                // Pop only once the note shows: if another window has it,
+                // the entry stays.
+                if let Some(prev) = self.back.last().cloned() {
                     let cur = self.shown.as_ref().map(|s| s.rel.clone());
                     if self.show(prev) {
+                        self.back.pop();
                         self.forward.extend(cur);
                     }
                 }
             }
             WinMsg::Forward => {
-                if let Some(next) = self.forward.pop() {
+                if let Some(next) = self.forward.last().cloned() {
                     let cur = self.shown.as_ref().map(|s| s.rel.clone());
                     if self.show(next) {
+                        self.forward.pop();
                         self.back.extend(cur);
                     }
                 }
@@ -477,8 +495,10 @@ impl NoteWindow {
     fn show_empty(&mut self) {
         self.vault.release(self.id);
         self.shown = None;
-        self.content_toolbar
-            .set_content(Some(&empty_page(&self.vault.root())));
+        self.content_toolbar.set_content(Some(&empty_page(
+            &self.vault.root(),
+            self.vault.has_notes(),
+        )));
         self.show_names(None);
         self.sidebar.select(None);
     }

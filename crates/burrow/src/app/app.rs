@@ -68,6 +68,11 @@ impl App {
     /// go. The new window appears first, so the app never has no window (it
     /// would quit).
     pub fn open_vault(&mut self, root: PathBuf) {
+        // Already open: reopening would replace its live state with a stale
+        // scan and close its windows.
+        if self.vault.as_ref().is_some_and(|v| v.root() == root) {
+            return;
+        }
         let vault = match Vault::open(root.clone(), self.settings.clone()) {
             Ok(v) => v,
             Err(e) => {

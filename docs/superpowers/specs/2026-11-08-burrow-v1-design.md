@@ -1300,6 +1300,11 @@ with rabbit ears, in `design/icon/`).
   "Couldn't create the folder at {path}." If the chooser itself fails (not
   merely dismissed), it says "Couldn't open the folder chooser." A dismissed
   dialog is silent. Neither reuses the missing-vault message.
+- **A window with no note, in a vault that has notes** (New Window with every
+  note open, or a note closed) shows a status page "No Note Open" /
+  "Choose a note in the sidebar, or create a new one." with the **New Note**
+  button and no Ctrl+N hint. E5 ("No Notes Yet") is only for a vault with no
+  notes (Ben, 2026-11-12).
 
 ## 21. Revision history
 

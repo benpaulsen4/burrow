@@ -153,6 +153,16 @@ impl Vault {
             .collect()
     }
 
+    /// Whether the vault has any note. Reads `entries`, which the tasks that
+    /// watch the vault keep current, so it is not just the open-time scan.
+    pub fn has_notes(&self) -> bool {
+        self.0
+            .borrow()
+            .entries
+            .iter()
+            .any(|e| matches!(e.kind, EntryKind::Note { .. }))
+    }
+
     fn note_exists(&self, rel: &Path) -> bool {
         self.0.borrow().root.join(rel).is_file()
     }
