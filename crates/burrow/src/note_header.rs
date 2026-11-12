@@ -102,8 +102,10 @@ impl NoteHeader {
         // or the unfocused GtkText draws it as a grey box. Shift+Tab into
         // the title selects all of it, so this is easy to hit (ED-24).
         let focus = gtk::EventControllerFocus::new();
-        let t = title.clone();
+        // Weak: the controller belongs to the title (M3 spike findings §6).
+        let t = title.downgrade();
         focus.connect_leave(move |_| {
+            let Some(t) = t.upgrade() else { return };
             let pos = t.position();
             t.select_region(pos, pos);
         });
@@ -130,8 +132,15 @@ impl NoteHeader {
             let y = HEADER_TOP - a.value().round() as i32;
             Some(gtk::gdk::Rectangle::new(x, y, width, height))
         });
-        let o = overlay.clone();
-        adj.connect_value_changed(move |_| o.queue_allocate());
+        // Weak: the adjustment belongs to the scroller inside the overlay,
+        // so a strong capture is a cycle GTK never breaks, and every note
+        // switched away from would stay alive (M3 spike findings §6).
+        let o = overlay.downgrade();
+        adj.connect_value_changed(move |_| {
+            if let Some(o) = o.upgrade() {
+                o.queue_allocate();
+            }
+        });
         Self {
             overlay,
             header,

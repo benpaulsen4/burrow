@@ -3,6 +3,8 @@ crates/burrow/src/main.rs
 crates/burrow/src/app/mod.rs
 crates/burrow/src/app/app.rs
 crates/burrow/src/app/welcome.rs
+crates/burrow/src/app/dialogs.rs
 crates/burrow/src/app/window/mod.rs
+crates/burrow/src/app/window/pane.rs
 crates/burrow/src/app/sidebar.rs
 crates/burrow/src/app/switcher.rs

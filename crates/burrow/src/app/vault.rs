@@ -11,8 +11,11 @@
 //! queued, so sending is always safe, and always `.send(..).ok()`: `emit`
 //! panics once the window has shut down.
 
+use super::dialogs::{UnsavedChoice, unsaved_changes};
 use super::sidebar::TreeStore;
+use super::window::pane::{Pane, PaneSlot};
 use super::window::{NoteWindow, WinInit, WinMsg};
+use burrow_core::fs::ContentHash;
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
 use burrow_core::vault::{self, Entry, EntryKind};
 use relm4::adw;
@@ -60,6 +63,8 @@ impl Claims {
 
 struct WinEntry {
     ctl: Controller<NoteWindow>,
+    /// The window's note, shared so `confirm_leave` can save it (FILE-04).
+    slot: PaneSlot,
     /// Kept up to date by the window (`set_window_geometry`): read when the
     /// window has gone, and for the sidebar flag, which only the window knows.
     size: (i32, i32),
@@ -85,6 +90,11 @@ struct Inner {
     /// Windows that closed while quitting, or the last one to close: their
     /// state goes into `state.json` with the windows still open.
     departed: Vec<(WinId, WindowState)>,
+    /// What each note's file held when Burrow last wrote it (VLT-08: the
+    /// watcher ignores events that match).
+    written: HashMap<PathBuf, ContentHash>,
+    /// A leave confirmation (`confirm_leave`) is running.
+    confirming: bool,
 }
 
 #[derive(Clone)]
@@ -119,6 +129,8 @@ impl Vault {
             next_id: 1,
             quitting: false,
             departed: Vec::new(),
+            written: HashMap::new(),
+            confirming: false,
         }))))
     }
 
@@ -249,9 +261,11 @@ impl Vault {
             id
         };
         let state = WindowState { note, ..ws.clone() };
+        let slot: PaneSlot = Rc::default();
         let init = WinInit {
             vault: self.clone(),
             id,
+            slot: slot.clone(),
             note: state.note.clone(),
             state,
         };
@@ -263,6 +277,7 @@ impl Vault {
             id,
             WinEntry {
                 ctl,
+                slot,
                 size: restored_size(&ws),
                 sidebar_shown: ws.sidebar_shown,
             },
@@ -340,8 +355,9 @@ impl Vault {
         glib::idle_add_local_once(move || drop(entry));
     }
 
-    /// Quit or switch vault: every window saves and closes itself (Task 9
-    /// adds the save). The state of the whole session goes to `state.json`
+    /// Quit or switch vault: every window saves and closes itself. Call
+    /// `confirm_leave(None)` first, so a failed save is asked about while
+    /// the window can still stay. The state of the whole session goes to `state.json`
     /// when the last one has gone.
     pub fn close_all(&self) {
         let ids: Vec<WinId> = {
@@ -352,6 +368,73 @@ impl Vault {
         for id in ids {
             self.send(id, WinMsg::Close);
         }
+    }
+
+    /// Burrow wrote `rel` and the file now hashes to `hash` (VLT-08).
+    pub fn note_written(&self, rel: &Path, hash: ContentHash) {
+        self.0.borrow_mut().written.insert(rel.to_path_buf(), hash);
+    }
+
+    /// The hash of what Burrow last wrote to `rel`, if it has.
+    #[allow(dead_code)] // Task 11's watcher
+    pub fn last_written(&self, rel: &Path) -> Option<ContentHash> {
+        self.0.borrow().written.get(rel).copied()
+    }
+
+    /// FILE-04: save the notes of `wins` (every window if `None`) and, for any
+    /// that can't be saved, ask whether to leave anyway. `true` means go
+    /// ahead: everything is saved, or the user discarded what couldn't be.
+    /// `false` means stay: the user cancelled, or another confirmation is
+    /// already open. Nothing is discarded unless every question was answered
+    /// without a Cancel.
+    pub async fn confirm_leave(&self, wins: Option<&[WinId]>) -> bool {
+        if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
+            return false;
+        }
+        let ok = self.confirm_leave_inner(wins).await;
+        self.0.borrow_mut().confirming = false;
+        ok
+    }
+
+    async fn confirm_leave_inner(&self, wins: Option<&[WinId]>) -> bool {
+        let targets: Vec<(WinId, PaneSlot, adw::ApplicationWindow)> = self
+            .0
+            .borrow()
+            .windows
+            .iter()
+            .filter(|(id, _)| wins.is_none_or(|w| w.contains(id)))
+            .map(|(id, e)| (*id, e.slot.clone(), e.ctl.widget().clone()))
+            .collect();
+        let mut discards: Vec<PaneSlot> = Vec::new();
+        for (win, slot, window) in targets {
+            loop {
+                // No borrow across the await.
+                let name = {
+                    let mut s = slot.borrow_mut();
+                    let Some(pane) = s.as_mut() else { break };
+                    pane.save(self);
+                    if !pane.needs_decision() {
+                        break;
+                    }
+                    pane.name()
+                };
+                self.present(win);
+                match unsaved_changes(&window, &name).await {
+                    UnsavedChoice::Cancel => return false,
+                    UnsavedChoice::Discard => {
+                        discards.push(slot.clone());
+                        break;
+                    }
+                    UnsavedChoice::TryAgain => {}
+                }
+            }
+        }
+        for slot in discards {
+            if let Some(pane) = slot.borrow_mut().as_mut() {
+                Pane::discard(pane);
+            }
+        }
+        true
     }
 
     /// A note was shown in a window (the recent list, VLT-04's "most recent
@@ -477,6 +560,20 @@ mod tests {
         assert_eq!(v.recent_unopened(), None);
         v.release(WinId(1));
         assert_eq!(v.recent_unopened(), Some(PathBuf::from("c.md")));
+    }
+
+    #[test]
+    fn written_hashes_are_remembered_per_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        let h = burrow_core::fs::content_hash(b"x");
+        assert_eq!(v.last_written(Path::new("a.md")), None);
+        v.note_written(Path::new("a.md"), h);
+        assert_eq!(v.last_written(Path::new("a.md")), Some(h));
+        assert_eq!(v.last_written(Path::new("b.md")), None);
+        let h2 = burrow_core::fs::content_hash(b"y");
+        v.note_written(Path::new("a.md"), h2);
+        assert_eq!(v.last_written(Path::new("a.md")), Some(h2));
     }
 
     #[test]

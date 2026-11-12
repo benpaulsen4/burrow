@@ -10,6 +10,7 @@ mod restyle;
 pub mod tags;
 pub mod view;
 
+use burrow_core::fs::{LineEnding, normalize_line_endings};
 use burrow_core::markdown::{
     BlockKind, Caret, Cursor, Deco, Edit, ElementKind, LineSpan, Model, PillKind, Pos, Range,
     Style, Widget, active_elements,
@@ -99,6 +100,47 @@ struct Inner {
     /// Overlays moved or newly placed so far (bench: PERF-02).
     moved: Cell<usize>,
     me: RefCell<Weak<Inner>>,
+    /// Handlers on the app-wide `adw::StyleManager`, which outlives every
+    /// editor: disconnected on drop, or each note switch leaks two (spike
+    /// findings §6).
+    style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// The `value-changed` and `changed` handlers on the scroller's
+    /// vertical adjustment, which the editor does not own: disconnected on
+    /// drop and when the adjustment is replaced (spike findings §6).
+    adj_handlers: RefCell<Vec<(glib::WeakRef<gtk::Adjustment>, glib::SignalHandlerId)>>,
+    /// FILE-01: the line ending that typed and pasted text is converted to.
+    /// `None` leaves text as it comes (a load, and the developer modes).
+    ending: Cell<Option<LineEnding>>,
+}
+
+impl Inner {
+    fn disconnect_adjustment(&self) {
+        for (adj, id) in self.adj_handlers.take() {
+            if let Some(adj) = adj.upgrade() {
+                adj.disconnect(id);
+            }
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let sm = adw::StyleManager::default();
+        for h in self.style_handlers.take() {
+            sm.disconnect(h);
+        }
+        self.disconnect_adjustment();
+    }
+}
+
+/// A non-owning handle on an editor, for callbacks that outlive it.
+#[derive(Clone)]
+pub struct WeakEditor(Weak<Inner>);
+
+impl WeakEditor {
+    pub fn upgrade(&self) -> Option<LiveEditor> {
+        self.0.upgrade().map(|inner| LiveEditor { inner })
+    }
 }
 
 /// The editor controller. Cheap to clone; clones share one editor.
@@ -135,6 +177,9 @@ impl LiveEditor {
             chunks_pending: Cell::new(false),
             moved: Cell::new(0),
             me: RefCell::default(),
+            style_handlers: RefCell::default(),
+            adj_handlers: RefCell::default(),
+            ending: Cell::new(None),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.apply_palette();
@@ -214,21 +259,29 @@ impl LiveEditor {
             .view
             .connect_notify_local(Some("vadjustment"), move |v, _| {
                 let Some(adj) = v.vadjustment() else { return };
+                if let Some(i) = w.upgrade() {
+                    i.disconnect_adjustment();
+                }
                 // value-changed: scrolling. changed: the text's height
                 // changed, which is how GTK's lazy line validation (or a
                 // restyle) shows that lines above may have moved.
                 let w2 = w.clone();
-                adj.connect_value_changed(move |_| {
+                let a = adj.connect_value_changed(move |_| {
                     if let Some(i) = w2.upgrade() {
                         i.schedule_position();
                     }
                 });
                 let w2 = w.clone();
-                adj.connect_changed(move |_| {
+                let b = adj.connect_changed(move |_| {
                     if let Some(i) = w2.upgrade() {
                         i.schedule_position();
                     }
                 });
+                if let Some(i) = w.upgrade() {
+                    let mut hs = i.adj_handlers.borrow_mut();
+                    hs.push((adj.downgrade(), a));
+                    hs.push((adj.downgrade(), b));
+                }
             });
 
         let w = Rc::downgrade(&inner);
@@ -340,6 +393,20 @@ impl LiveEditor {
                 i.note_edit(Edit::delete(a, b));
             }
         });
+        // FILE-01: typed and pasted line breaks take the file's ending. This
+        // is connected before the edit recorder below, so the original
+        // insertion (stopped here) is never recorded, only the converted one.
+        // The converted text goes in as one insertion inside the user's
+        // action, so undo stays a single step.
+        let w = Rc::downgrade(&inner);
+        inner.buffer.connect_insert_text(move |b, at, text| {
+            let Some(i) = w.upgrade() else { return };
+            let Some(ending) = i.ending.get() else { return };
+            if let std::borrow::Cow::Owned(converted) = normalize_line_endings(text, ending) {
+                b.insert(at, &converted);
+                b.stop_signal_emission_by_name("insert-text");
+            }
+        });
         let w = Rc::downgrade(&inner);
         inner.buffer.connect_insert_text(move |_, at, text| {
             if let Some(i) = w.upgrade() {
@@ -356,13 +423,30 @@ impl LiveEditor {
         let sm = adw::StyleManager::default();
         for prop in ["dark", "accent-color"] {
             let w = Rc::downgrade(&inner);
-            sm.connect_notify_local(Some(prop), move |_, _| {
+            let h = sm.connect_notify_local(Some(prop), move |_, _| {
                 if let Some(i) = w.upgrade() {
                     i.apply_palette();
                 }
             });
+            inner.style_handlers.borrow_mut().push(h);
         }
         Self { inner }
+    }
+
+    pub fn downgrade(&self) -> WeakEditor {
+        WeakEditor(Rc::downgrade(&self.inner))
+    }
+
+    /// FILE-01: from now on typed and pasted line breaks become `nl` (`"\n"`
+    /// or `"\r\n"`), as one undo step with the text they come with. Call it
+    /// after `load`, with the note's own ending.
+    pub fn set_newline(&self, nl: &'static str) {
+        let ending = if nl == "\r\n" {
+            LineEnding::CrLf
+        } else {
+            LineEnding::Lf
+        };
+        self.inner.ending.set(Some(ending));
     }
 
     pub fn view(&self) -> &LiveView {

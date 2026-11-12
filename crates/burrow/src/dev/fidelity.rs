@@ -39,6 +39,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> Report {
         ed.text() == original,
         || "the buffer differs from the file".into(),
     );
+    file_line_endings(&mut r);
     pointer_sweep(ed, &mut r);
     ed.load(original);
     reveal_sweep(ed, original, &mut r);
@@ -1202,6 +1203,51 @@ fn type_then_undo(ed: &LiveEditor, original: &str, r: &mut Report) {
         "typing then undoing restores the text",
         ed.text() == original,
         || format!("after {undos} undos the text differs"),
+    );
+}
+
+/// FILE-01: in a CRLF file typed and pasted line breaks are inserted as
+/// `\r\n`, in an LF file pasted `\r\n` becomes `\n`, and each is one undo
+/// step. Uses an editor of its own, so the one under test keeps loading text
+/// verbatim.
+fn file_line_endings(r: &mut Report) {
+    let run = |text: &str, nl: &'static str, insert: &dyn Fn(&LiveEditor)| -> (String, String) {
+        let ed = LiveEditor::new(std::path::PathBuf::new());
+        ed.load(text);
+        ed.set_newline(nl);
+        let b = ed.buffer().clone();
+        b.set_enable_undo(true);
+        b.place_cursor(&b.end_iter());
+        insert(&ed);
+        let after = ed.text();
+        b.undo();
+        (after, ed.text())
+    };
+    // Enter: GtkTextView inserts "\n" at the cursor.
+    let (after, undone) = run("one\r\ntwo\r\n", "\r\n", &|ed| {
+        ed.view().emit_by_name::<()>("insert-at-cursor", &[&"\n"]);
+    });
+    r.check(
+        "Enter in a CRLF file inserts \\r\\n, as one undo step",
+        after == "one\r\ntwo\r\n\r\n" && undone == "one\r\ntwo\r\n",
+        || format!("after {after:?}, undone {undone:?}"),
+    );
+    // A paste: several lines at once, some already CRLF.
+    let (after, undone) = run("one\r\n", "\r\n", &|ed| {
+        ed.buffer().insert_interactive_at_cursor("a\nb\r\nc", true);
+    });
+    r.check(
+        "pasted line breaks in a CRLF file become \\r\\n, as one undo step",
+        after == "one\r\na\r\nb\r\nc" && undone == "one\r\n",
+        || format!("after {after:?}, undone {undone:?}"),
+    );
+    let (after, undone) = run("one\ntwo\n", "\n", &|ed| {
+        ed.buffer().insert_interactive_at_cursor("a\r\nb\nc", true);
+    });
+    r.check(
+        "pasted CRLF in an LF file becomes \\n, as one undo step",
+        after == "one\ntwo\na\nb\nc" && undone == "one\ntwo\n",
+        || format!("after {after:?}, undone {undone:?}"),
     );
 }
 

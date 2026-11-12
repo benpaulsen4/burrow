@@ -1315,6 +1315,22 @@ with rabbit ears, in `design/icon/`).
   still exists, and the open one.
 - **F2 and Rename Note…** are live from milestone 3 (they focus the title
   field); renaming itself arrives with Task 10. The menu item shows "F2".
+- **Notes in windows (Task 9, milestone 3).** Choices where §5 and §11 are
+  silent:
+  - **Leaving a note whose save failed.** Opening another note in the same
+    window (the tree, Back or Forward) counts as leaving: it saves first,
+    and if that fails it asks the same Unsaved Changes question as closing
+    (FILE-04), so a failed save never loses text by a plain click.
+  - **Conflict or deleted before Task 11's banners.** A save that finds the
+    file changed or gone doesn't write and logs. Leaving then asks the
+    Unsaved Changes question too, since the edits aren't on disk.
+  - **A note over 10 MB** (VLT-01) opens in a plain monospace read-only text
+    view under the info banner. It is never parsed or styled.
+  - **Switching vault or quitting asks per note,** each note that couldn't be
+    saved in turn. Nothing is discarded unless every question was answered
+    without Cancel. Cancel keeps the old vault and all its windows.
+  - **New copy:** a note that can't be read shows a toast "Couldn't open
+    “Name”", and the window keeps its current note.
 
 ## 21. Revision history
 

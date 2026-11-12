@@ -43,13 +43,17 @@ textview.burrow-editor > text > selection {
 .md-table label.cell { border-top: 1px solid alpha(@view_fg_color, 0.09); }
 
 /* AdwBanner has no error style in libadwaita 1.10: the welcome window's
-   missing-vault banner (VLT-04) and later error banners use this. */
+   missing-vault banner (VLT-04) and the note banners (FILE-01, VLT-08) use
+   this, drawn as in board E1: a pale error tint with error-coloured text. */
 banner.error > revealer > widget {
-  background-color: @error_bg_color;
-  color: @error_fg_color;
+  background-color: alpha(@error_bg_color, 0.14);
+  color: @error_color;
+}
+banner.error > revealer > widget label.title {
+  color: @error_color;
 }
 banner.error > revealer > widget button {
-  color: @error_fg_color;
+  color: @error_color;
 }
 
 /* The welcome window's description (F3). */

@@ -67,6 +67,13 @@ impl App {
     /// restore, and then the welcome window, or the previous vault's windows,
     /// go. The new window appears first, so the app never has no window (it
     /// would quit).
+    ///
+    /// Leaving a vault saves every note first and asks about any that can't
+    /// be saved (VLT-05, FILE-04), before the new vault opens: on Cancel the
+    /// old vault stays as it was. That question is async, so a switch
+    /// finishes later, from `switch_vault`. The new vault is scanned before
+    /// the question, so a folder that can't be opened never costs the user
+    /// an answer.
     pub fn open_vault(&mut self, root: PathBuf) {
         // Already open: reopening would replace its live state with a stale
         // scan and close its windows.
@@ -81,8 +88,24 @@ impl App {
                 return;
             }
         };
-        crate::settings::remember_vault(&self.settings, &root);
+        let Some(old) = self.vault.clone() else {
+            self.switch_vault(vault);
+            return;
+        };
+        glib::spawn_future_local(async move {
+            if old.confirm_leave(None).await {
+                with_app(|a| a.switch_vault(vault));
+            }
+        });
+    }
+
+    /// The switch itself, once the old vault (if any) has been settled.
+    fn switch_vault(&mut self, vault: Vault) {
+        crate::settings::remember_vault(&self.settings, &vault.root());
         vault.restore_windows();
+        if let Some(n) = super::probe::requested() {
+            super::probe::run(&vault, n);
+        }
         if let Some(old) = self.vault.replace(vault) {
             old.close_all();
         }
@@ -107,8 +130,22 @@ impl App {
     }
 
     /// Every window saves and closes; the application exits with the last
-    /// one (so each window's save and `state.json` come first, VLT-04).
+    /// one (so each window's save and `state.json` come first, VLT-04). A
+    /// failed save is asked about first (FILE-04): Cancel keeps everything
+    /// open.
     pub fn quit(&mut self) {
+        let Some(vault) = self.vault.clone() else {
+            self.finish_quit();
+            return;
+        };
+        glib::spawn_future_local(async move {
+            if vault.confirm_leave(None).await {
+                with_app(|a| a.finish_quit());
+            }
+        });
+    }
+
+    fn finish_quit(&mut self) {
         if let Some(ctl) = self.welcome.take() {
             ctl.widget().destroy();
         }

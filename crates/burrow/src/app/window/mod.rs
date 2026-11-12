@@ -2,21 +2,25 @@
 //! bar with its folder breadcrumb and the main menu, and one note, or the
 //! empty state.
 //!
-//! Until Task 9 the note is the developer editor: it loads the file and
-//! never saves.
+//! The note is a `pane::Pane`: it loads after its first frame, autosaves
+//! (FILE-02) and is saved before the window or the note goes (FILE-04).
+
+pub mod pane;
 
 use super::sidebar::{Sidebar, SidebarEvent};
 use super::switcher::switcher_button;
 use super::vault::{Vault, WinId, restored_size};
-use crate::editor::LiveEditor;
 use crate::i18n::{gettext, gettext_f};
-use crate::note_header::NoteHeader;
 use burrow_core::vault::state::WindowState;
+use pane::{Pane, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
 use relm4::prelude::*;
 use relm4::{adw, gtk};
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
 
 /// NAV-01: the sidebar is 272 px wide.
 const SIDEBAR_WIDTH: f64 = 272.0;
@@ -24,6 +28,8 @@ const SIDEBAR_WIDTH: f64 = 272.0;
 pub struct WinInit {
     pub vault: Vault,
     pub id: WinId,
+    /// The vault also holds this, to save the note without a message.
+    pub slot: PaneSlot,
     pub note: Option<PathBuf>,
     pub state: WindowState,
 }
@@ -53,8 +59,12 @@ pub enum WinMsg {
     SetRaw(bool),
     /// Rename Note… and F2: the title field takes focus (Task 10 renames).
     RenameNote,
-    /// Task 9: the autosave timer.
+    /// FILE-02: the autosave timer ran out.
     Autosave,
+    /// The note was edited: the autosave timer restarts.
+    Edited,
+    /// FILE-04: the failed-save toast's Retry.
+    RetrySave,
     /// close-request, Ctrl+W, or the vault closing every window.
     Close,
     /// The vault's tree changed (renamed, moved, a folder appeared): the
@@ -62,19 +72,16 @@ pub enum WinMsg {
     TreeChanged,
 }
 
-/// The note on show: a fresh editor and header per note (M2: reloading a
-/// shown editor is slow). Task 9 replaces this with `pane::Pane`.
-struct Shown {
-    rel: PathBuf,
-    // Held so the view and buffer live as long as the note is shown.
-    _editor: LiveEditor,
-    _header: NoteHeader,
-}
-
 pub struct NoteWindow {
     id: WinId,
     vault: Vault,
-    shown: Option<Shown>,
+    shown: PaneSlot,
+    toasts: adw::ToastOverlay,
+    /// FILE-04: the persistent "Couldn't save" toast while it is showing.
+    save_toast: Rc<RefCell<Option<adw::Toast>>>,
+    /// FILE-02: the pending autosave timeout. The timeout clears this itself
+    /// when it runs, so a stale id is never removed.
+    autosave: Rc<Cell<Option<glib::SourceId>>>,
     sidebar: Sidebar,
     rename: gio::SimpleAction,
     split: adw::NavigationSplitView,
@@ -298,7 +305,9 @@ impl Component for NoteWindow {
             .max_sidebar_width(SIDEBAR_WIDTH)
             .show_content(true)
             .build();
-        root.set_content(Some(&split));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&split));
+        root.set_content(Some(&toasts));
 
         // Window actions. Their accelerators are set once, app-wide
         // (`app::run`).
@@ -315,6 +324,7 @@ impl Component for NoteWindow {
         action("back", || WinMsg::Back);
         action("forward", || WinMsg::Forward);
         action("new-note", || WinMsg::NewNote);
+        action("retry-save", || WinMsg::RetrySave);
         // On while a note shows.
         let rename = action("rename-note", || WinMsg::RenameNote);
         rename.set_enabled(false);
@@ -354,15 +364,26 @@ impl Component for NoteWindow {
         });
         root.add_action(&raw);
         let s = sender.clone();
+        let (v, id) = (init.vault.clone(), init.id);
         root.connect_close_request(move |_| {
-            s.input_sender().send(WinMsg::Close).ok();
+            // FILE-04: save first, and ask if that fails. The window closes
+            // from `Close` once that is settled.
+            let (s, v) = (s.clone(), v.clone());
+            glib::spawn_future_local(async move {
+                if v.confirm_leave(Some(&[id])).await {
+                    s.input_sender().send(WinMsg::Close).ok();
+                }
+            });
             glib::Propagation::Stop
         });
 
         let mut model = NoteWindow {
             id: init.id,
             vault: init.vault,
-            shown: None,
+            shown: init.slot,
+            toasts,
+            save_toast: Rc::default(),
+            autosave: Rc::default(),
             sidebar,
             rename,
             split,
@@ -381,23 +402,26 @@ impl Component for NoteWindow {
             model.set_sidebar_shown(false);
         }
         match init.note {
-            Some(rel) if model.show(rel.clone()) => {}
+            Some(rel) if model.show(rel.clone(), &sender) => {}
             _ => model.show_empty(),
         }
         ComponentParts { model, widgets: () }
     }
 
-    fn update(&mut self, msg: WinMsg, _sender: ComponentSender<Self>, root: &Self::Root) {
+    fn update(&mut self, msg: WinMsg, sender: ComponentSender<Self>, root: &Self::Root) {
         if self.closed {
             return;
         }
         match msg {
-            WinMsg::Open(rel) | WinMsg::Sidebar(SidebarEvent::Open(rel)) => self.open(rel),
+            WinMsg::Open(rel) | WinMsg::Sidebar(SidebarEvent::Open(rel)) => {
+                self.open(rel, &sender);
+            }
             // F2 on a note in the tree: open it (unless it is open), then
             // the title.
             WinMsg::Sidebar(SidebarEvent::Rename(rel)) => {
-                self.open(rel);
-                self.focus_title();
+                if self.open(rel, &sender) {
+                    self.focus_title();
+                }
             }
             WinMsg::RenameNote => self.focus_title(),
             WinMsg::Sidebar(SidebarEvent::ExpandedChanged) => {
@@ -405,138 +429,258 @@ impl Component for NoteWindow {
             }
             WinMsg::TreeChanged => {
                 self.sidebar.reapply_expanded();
-                self.sidebar
-                    .select(self.shown.as_ref().map(|s| s.rel.as_path()));
+                self.sidebar.select(self.shown_rel().as_deref());
             }
             WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
                 self.vault.new_window(Some(rel));
             }
             WinMsg::SetRaw(on) => {
-                if let Some(s) = &self.shown {
-                    s._editor.set_raw(on);
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.set_raw(on);
                 }
             }
             WinMsg::Renamed(new) => {
-                if let Some(s) = &mut self.shown {
-                    s.rel = new.clone();
-                    s._header.title().set_text(&stem(&new));
-                    self.show_names(Some(&new));
-                    // The vault's claim table follows the note.
-                    self.vault.claim(self.id, &new).ok();
+                if let Some(p) = self.shown.borrow_mut().as_mut() {
+                    p.set_rel(&self.vault, &new);
                 }
+                self.show_names(Some(&new));
+                // The vault's claim table follows the note.
+                self.vault.claim(self.id, &new).ok();
             }
             WinMsg::Back => {
                 // Pop only once the note shows: if another window has it,
                 // the entry stays.
-                if let Some(prev) = self.back.last().cloned() {
-                    let cur = self.shown.as_ref().map(|s| s.rel.clone());
-                    if self.show(prev) {
+                if let Some(prev) = self.back.last().cloned()
+                    && self.leave_ok(&sender, || WinMsg::Back)
+                {
+                    let cur = self.shown_rel();
+                    if self.show(prev, &sender) {
                         self.back.pop();
                         self.forward.extend(cur);
                     }
                 }
             }
             WinMsg::Forward => {
-                if let Some(next) = self.forward.last().cloned() {
-                    let cur = self.shown.as_ref().map(|s| s.rel.clone());
-                    if self.show(next) {
+                if let Some(next) = self.forward.last().cloned()
+                    && self.leave_ok(&sender, || WinMsg::Forward)
+                {
+                    let cur = self.shown_rel();
+                    if self.show(next, &sender) {
                         self.forward.pop();
                         self.back.extend(cur);
                     }
                 }
             }
             WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown),
+            WinMsg::Edited => self.restart_autosave(&sender),
+            WinMsg::Autosave => self.save_current(),
+            WinMsg::RetrySave => self.save_current(),
             WinMsg::Close => {
-                // Task 9 saves the note here (FILE-02), and a failed save
-                // keeps the window open (FILE-04).
+                // Everything was settled before this message (the close
+                // request and `Vault::confirm_leave` ask about failed
+                // saves), so this save is the last, quiet one.
                 self.closed = true;
+                if let Some(id) = self.autosave.take() {
+                    id.remove();
+                }
+                if let Some(p) = self.shown.borrow_mut().as_mut()
+                    && p.save(&self.vault) != SaveOutcome::Saved
+                    && p.needs_decision()
+                {
+                    eprintln!("burrow: closing {} with unsaved changes", p.rel().display());
+                }
+                *self.shown.borrow_mut() = None;
                 self.vault
                     .set_window_geometry(self.id, root.default_size(), self.sidebar_shown);
                 root.destroy();
                 self.vault.window_closed(self.id);
             }
             // Handled by the tasks that send them.
-            WinMsg::NewNote | WinMsg::ChangedOnDisk | WinMsg::DeletedOnDisk | WinMsg::Autosave => {}
+            WinMsg::NewNote | WinMsg::ChangedOnDisk | WinMsg::DeletedOnDisk => {}
         }
     }
 }
 
 impl NoteWindow {
-    /// Open `rel` in this window, as a step in its history (NAV-07).
-    fn open(&mut self, rel: PathBuf) {
-        if self.shown.as_ref().is_some_and(|s| s.rel == rel) {
-            return;
+    fn shown_rel(&self) -> Option<PathBuf> {
+        self.shown.borrow().as_ref().map(|p| p.rel().to_path_buf())
+    }
+
+    /// Open `rel` in this window, as a step in its history (NAV-07). False if
+    /// it didn't open (already shown, blocked, or open in another window).
+    fn open(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) -> bool {
+        let cur = self.shown_rel();
+        if cur.as_ref() == Some(&rel) {
+            return false;
         }
-        let cur = self.shown.as_ref().map(|s| s.rel.clone());
-        if self.show(rel) {
+        let again = rel.clone();
+        if !self.leave_ok(sender, move || WinMsg::Open(again)) {
+            // The sidebar already moved its selection to the row clicked.
+            self.sidebar.select(cur.as_deref());
+            return false;
+        }
+        if self.show(rel, sender) {
             self.back.extend(cur);
             self.forward.clear();
+            return true;
+        }
+        false
+    }
+
+    /// FILE-02: opening another note saves this one first. True when the
+    /// pane can be replaced: it's saved, clean, or absent. False when it has
+    /// changes that couldn't be written (a failed save, FILE-04): the
+    /// Unsaved Changes dialog is then up, and `redo()` is sent when the user
+    /// has settled it with Discard or a successful Try Again.
+    fn leave_ok(&mut self, sender: &ComponentSender<Self>, redo: impl FnOnce() -> WinMsg) -> bool {
+        self.save_current();
+        let stuck = self
+            .shown
+            .borrow()
+            .as_ref()
+            .is_some_and(Pane::needs_decision);
+        if !stuck {
+            return true;
+        }
+        let (vault, id, msg) = (self.vault.clone(), self.id, redo());
+        let s = sender.input_sender().clone();
+        glib::spawn_future_local(async move {
+            if vault.confirm_leave(Some(&[id])).await {
+                s.send(msg).ok();
+            }
+        });
+        false
+    }
+
+    /// FILE-02: save the shown note now, and show or clear the failed-save
+    /// toast (FILE-04).
+    fn save_current(&mut self) {
+        // The timer is spent or no longer needed.
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        let outcome = self
+            .shown
+            .borrow_mut()
+            .as_mut()
+            .map(|p| (p.name(), p.save(&self.vault)));
+        match outcome {
+            Some((name, SaveOutcome::Failed)) => self.show_save_failed(&name),
+            Some((_, SaveOutcome::Saved | SaveOutcome::Clean)) => {
+                // Taken first: `dismiss` runs the toast's own handler, which
+                // borrows the slot too.
+                let toast = self.save_toast.borrow_mut().take();
+                if let Some(t) = toast {
+                    t.dismiss();
+                }
+            }
+            // Task 11 shows the banners for these.
+            _ => {}
         }
     }
 
-    /// Show `rel` in a fresh editor. False if another window has the note
-    /// (WIN-01): that window comes to the front and this one stays as it was.
-    fn show(&mut self, rel: PathBuf) -> bool {
+    /// FILE-04: a persistent toast with Retry. One at a time.
+    fn show_save_failed(&self, name: &str) {
+        if self.save_toast.borrow().is_some() {
+            return;
+        }
+        let toast = adw::Toast::builder()
+            .title(gettext_f("Couldn't save “{name}”", &[("name", name)]))
+            .use_markup(false)
+            .button_label(gettext("Retry"))
+            .action_name("win.retry-save")
+            .timeout(0)
+            .build();
+        let slot = self.save_toast.clone();
+        toast.connect_dismissed(move |_| {
+            slot.borrow_mut().take();
+        });
+        self.toasts.add_toast(toast.clone());
+        *self.save_toast.borrow_mut() = Some(toast);
+    }
+
+    /// FILE-02: one second after the last edit.
+    fn restart_autosave(&mut self, sender: &ComponentSender<Self>) {
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        let (slot, s) = (self.autosave.clone(), sender.input_sender().clone());
+        let id = glib::timeout_add_local_once(Duration::from_secs(1), move || {
+            // Gone from the slot before the message is handled, so no later
+            // restart removes a source that has already run.
+            slot.take();
+            s.send(WinMsg::Autosave).ok();
+        });
+        self.autosave.set(Some(id));
+    }
+
+    /// Show `rel` in a fresh pane (the caller saved the old one). False if
+    /// another window has the note (WIN-01), or the file can't be read: the
+    /// window then stays as it was.
+    fn show(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) -> bool {
+        let before = self.shown_rel();
         if let Err(owner) = self.vault.claim(self.id, &rel) {
             self.vault.present(owner);
-            self.sidebar
-                .select(self.shown.as_ref().map(|s| s.rel.as_path()));
+            self.sidebar.select(before.as_deref());
             return false;
         }
-        // Dev editor: load-only. Invalid UTF-8 is Task 9's (read-only).
-        let full = self.vault.root().join(&rel);
-        let text = match std::fs::read(&full) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(e) => {
-                eprintln!("burrow: can't read {}: {e}", full.display());
-                String::new()
-            }
-        };
-        let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
-        editor.load(&text);
         let on = self
             .raw
             .state()
             .and_then(|v| v.get::<bool>())
             .unwrap_or(false);
-        if on {
-            editor.set_raw(true);
-        }
-        let view = editor.view().clone();
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&view)
-            .build();
-        let header = NoteHeader::new(&scroller, &view);
-        header.title().set_text(&stem(&rel));
-        self.content_toolbar.set_content(Some(header.widget()));
+        let s = sender.input_sender().clone();
+        let pane = match Pane::open(&self.vault, &rel, on, move || {
+            s.send(WinMsg::Edited).ok();
+        }) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("burrow: can't read {}: {e}", rel.display());
+                // The claim was taken for a note that never showed: give
+                // the window back the one it still has.
+                match &before {
+                    Some(b) => {
+                        self.vault.claim(self.id, b).ok();
+                    }
+                    None => self.vault.release(self.id),
+                }
+                self.sidebar.select(before.as_deref());
+                self.toasts.add_toast(
+                    adw::Toast::builder()
+                        .title(gettext_f(
+                            "Couldn't open “{name}”",
+                            &[("name", &stem(&rel))],
+                        ))
+                        .use_markup(false)
+                        .build(),
+                );
+                return false;
+            }
+        };
+        self.content_toolbar.set_content(Some(pane.widget()));
         self.vault.note_viewed(&rel);
         self.show_names(Some(&rel));
         self.sidebar.select(Some(&rel));
         self.rename.set_enabled(true);
-        view.grab_focus();
-        // The previous note's editor drops here.
-        self.shown = Some(Shown {
-            rel,
-            _editor: editor,
-            _header: header,
-        });
+        pane.grab_focus();
+        // The previous note's pane drops here, with its editor.
+        *self.shown.borrow_mut() = Some(pane);
         true
     }
 
     /// F2 and Rename Note…: the note's title field takes focus with its text
     /// selected.
     fn focus_title(&self) {
-        if let Some(s) = &self.shown {
-            s._header.title().grab_focus();
-            s._header.title().select_region(0, -1);
+        if let Some(p) = self.shown.borrow().as_ref() {
+            p.header().title().grab_focus();
+            p.header().title().select_region(0, -1);
         }
     }
 
     /// WIN-05: no note, so the empty state.
     fn show_empty(&mut self) {
         self.vault.release(self.id);
-        self.shown = None;
+        *self.shown.borrow_mut() = None;
         self.content_toolbar.set_content(Some(&empty_page(
             &self.vault.root(),
             self.vault.has_notes(),
