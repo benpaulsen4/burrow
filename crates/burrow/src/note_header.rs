@@ -84,8 +84,6 @@ pub enum TitleEvent {
     Commit { text: String, explicit: bool },
 }
 
-/// `text` without the characters a title can't hold, and those characters
-/// (each once, in the order they appear).
 /// The width the header gets: the view's width less its margins, or `None`
 /// while the view has none (an unallocated view is 0 wide, and measuring the
 /// header at 1 px wraps it to a huge height).
@@ -94,6 +92,8 @@ fn header_width(view: i32, left: i32, right: i32) -> Option<i32> {
     (w > 0).then_some(w)
 }
 
+/// `text` without the characters a title can't hold, and those characters
+/// (each once, in the order they appear).
 pub fn strip_forbidden(text: &str) -> (String, Vec<char>) {
     let mut refused = Vec::new();
     let clean = text

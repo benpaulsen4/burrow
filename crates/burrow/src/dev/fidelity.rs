@@ -1075,6 +1075,7 @@ fn deferred_reveal(ed: &LiveEditor, r: &mut Report) {
         !held_after_parse,
         || "the re-parse revealed the element under the held-back cursor".into(),
     );
+    keep_revealed_through_reparse(ed, r);
 }
 
 /// §6.1 G11: every pixel of every line on screen maps to an iter without
@@ -1534,5 +1535,35 @@ fn icon_cache(ed: &LiveEditor, r: &mut Report) {
         "callout icons are cached per size",
         small > 0 && large > small,
         || format!("a 16 px icon measures {small}, a 32 px icon {large}"),
+    );
+}
+
+/// ED-04: what was revealed before the button went down stays revealed
+/// through a re-parse that inserts a line above it (the held ranges move
+/// past the edit).
+fn keep_revealed_through_reparse(ed: &LiveEditor, r: &mut Report) {
+    let Some(range) = ed.with_model(|m| {
+        m.elements
+            .iter()
+            .find(|e| e.kind == ElementKind::Inline)
+            .map(|e| e.range)
+    }) else {
+        return; // the caller already skipped for this note
+    };
+    ed.place_cursor(Pos::new(range.start.line, range.start.col + 3));
+    let before = ed.active().iter().filter(|a| **a).count();
+    ed.set_pointer_down(true);
+    let b = ed.buffer().clone();
+    let at = ed.first_body_pos();
+    b.begin_user_action();
+    b.insert(&mut ed.view().iter_at(Pos::new(at.line, 0)), "\n");
+    b.end_user_action();
+    ed.reparse_now();
+    let kept = ed.active().iter().filter(|a| **a).count();
+    ed.set_pointer_down(false);
+    r.check(
+        "a revealed element stays revealed through a re-parse that adds a line above",
+        before > 0 && kept == before,
+        || format!("{before} revealed before, {kept} after the re-parse"),
     );
 }

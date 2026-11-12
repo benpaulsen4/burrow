@@ -93,6 +93,9 @@ struct Inner {
     space_tags: RefCell<std::collections::HashMap<(bool, i32), gtk::TextTag>>,
     /// Measured table grid heights, by (rows hash, column width).
     table_heights: RefCell<std::collections::HashMap<(u64, i32), i32>>,
+    /// Width of a space in the body font, with the font and scale it was
+    /// measured at; remeasured when either changes (or the monospace font does).
+    space_width: RefCell<Option<(String, f32)>>,
     /// An idle overlay-positioning pass is queued.
     position_pending: Cell<bool>,
     /// An idle restyle-chunk handler is queued.
@@ -173,6 +176,7 @@ impl LiveEditor {
             textures: RefCell::default(),
             space_tags: RefCell::default(),
             table_heights: RefCell::default(),
+            space_width: RefCell::new(None),
             position_pending: Cell::new(false),
             chunks_pending: Cell::new(false),
             moved: Cell::new(0),
@@ -435,6 +439,7 @@ impl LiveEditor {
         let h = sm.connect_notify_local(Some("monospace-font-name"), move |_, _| {
             if let Some(i) = w.upgrade() {
                 i.tags.set_monospace(&tags::monospace_family());
+                *i.space_width.borrow_mut() = None;
             }
         });
         inner.style_handlers.borrow_mut().push(h);
@@ -1555,9 +1560,23 @@ impl Inner {
     /// Width of a space in the body font, in px (the pill gap builds on it).
     /// Measured, so a different font or text size gives the right room.
     fn space_width(&self) -> f32 {
+        let font = self
+            .view
+            .pango_context()
+            .font_description()
+            .map(|d| d.to_string())
+            .unwrap_or_default();
+        let key = format!("{font}@{}", self.view.scale_factor());
+        if let Some((k, w)) = &*self.space_width.borrow()
+            && *k == key
+        {
+            return *w;
+        }
         let layout = self.view.create_pango_layout(Some(" "));
         let w = layout.pixel_size().0 as f32;
-        if w >= 1.0 { w } else { view::SPACE_WIDTH }
+        let w = if w >= 1.0 { w } else { view::SPACE_WIDTH };
+        *self.space_width.borrow_mut() = Some((key, w));
+        w
     }
 
     fn set_pointer_down(&self, down: bool) {
