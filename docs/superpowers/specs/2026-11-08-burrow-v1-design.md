@@ -1295,6 +1295,117 @@ with rabbit ears, in `design/icon/`).
   - the windows (note, size, sidebar shown)
   - one vault-wide set of expanded folders, which new windows start from.
 - **Each note opens in a fresh editor,** loaded after the first frame (G17).
+- **Welcome window errors:** "Create a Vault" is a save dialog suggesting
+  `Notes` in `~/Documents`. If the folder can't be made, the banner says
+  "Couldn't create the folder at {path}." If the chooser itself fails (not
+  merely dismissed), it says "Couldn't open the folder chooser." A dismissed
+  dialog is silent. Neither reuses the missing-vault message.
+- **A window with no note, in a vault that has notes** (New Window with every
+  note open, or a note closed) shows a status page "No Note Open" /
+  "Choose a note in the sidebar, or create a new one." with the **New Note**
+  button and no Ctrl+N hint. E5 ("No Notes Yet") is only for a vault with no
+  notes (Ben, 2026-11-12).
+- **The sidebar tree:** a note shows by its stem, and rows sort by what they
+  show (folders first, then natural order). A folder remembers what was open
+  under it when it closes. The vault-wide expanded set is replaced by the
+  window that changed it (last change wins), saved with `state.json`.
+- **Switching vaults** opens the chosen vault's own restored windows and
+  closes every window of the old vault (each saves first), rather than
+  re-using the current window. The switcher lists recent vaults whose folder
+  still exists, and the open one.
+- **F2 and Rename Note…** are live from milestone 3 (they focus the title
+  field) and rename, from Task 10. The menu item shows "F2". F2 with a
+  folder row selected does nothing (renaming folders is M4's).
+- **Notes in windows (Task 9, milestone 3).** Choices where §5 and §11 are
+  silent:
+  - **Leaving a note whose save failed.** Opening another note in the same
+    window (the tree, Back or Forward) counts as leaving: it saves first,
+    and if that fails it asks the same Unsaved Changes question as closing
+    (FILE-04), so a failed save never loses text by a plain click.
+  - **Conflict or deleted before Task 11's banners.** A save that finds the
+    file changed or gone doesn't write and logs. Leaving then asks the
+    Unsaved Changes question too, since the edits aren't on disk.
+  - **A note over 10 MB** (VLT-01) opens in a plain monospace read-only text
+    view under the info banner. It is never parsed or styled.
+  - **Switching vault or quitting asks per note,** each note that couldn't be
+    saved in turn. Nothing is discarded unless every question was answered
+    without Cancel. Cancel keeps the old vault and all its windows.
+  - **New copy:** a note that can't be read shows a toast "Couldn't open
+    “Name”", and the window keeps its current note.
+- **Titles (Task 10, milestone 3).** Choices where NOTE-01 to NOTE-04 are
+  silent:
+  - **Taken names are flagged as you type** (error state and tooltip), not
+    only on Enter. Enter on a taken name stays in the field; focus leaving
+    with a taken or invalid name reverts it. Enter on an invalid name
+    reverts it.
+  - **Enter on a title that hasn't changed fixes it** (an explicit
+    commit); focus leaving without a change doesn't.
+  - **Auto-title runs after any save that wrote the file** (autosave, leaving
+    the note, closing, quitting) and never when nothing was written.
+  - **An empty note is deleted only if the file on disk is empty too,** so a
+    failed save can't take content with it.
+  - **A refused character's tooltip stays until the next edit,** and a
+    short toast says the same thing (“/” can't be used in a note title), for
+    keyboard and screen-reader users. A new toast replaces the last.
+  - **The taken-name error state is also exposed to assistive technology**
+    (invalid, described as "A note with this name already exists").
+  - **A rename never overwrites:** it uses `renameat2(RENAME_NOREPLACE)`, and
+    a name that appeared since the check counts as taken. A folder that
+    can't be read refuses the rename. Surrounding whitespace is trimmed from
+    a committed title. Auto-titling follows the text last written to disk.
+
+- **Outside changes (Task 11, milestone 3).** Choices where VLT-08 and FILE-04
+  are silent:
+  - **Leaving with an unresolved conflict asks.** A note with unsaved edits
+    behind the changed-on-disk or deleted banner counts as unsaved: closing,
+    switching note or vault, and quitting show Unsaved Changes ("“Name”
+    couldn't be saved."), because the user's text isn't on disk. Try Again
+    can't help there (saving again hits the same banner), so it keeps the
+    window open with the banner showing, as Cancel does. A deleted note
+    nobody edited leaves silently.
+  - **Own writes are recognised by hash alone.** The record of what Burrow
+    last wrote is dropped once an outside change is passed on, so a later
+    outside change back to that text is still noticed.
+  - **A note deleted outside Burrow keeps its window's claim** until that
+    window closes it (Close Note, or opening another note), so no second
+    window can open the missing path. It leaves the tree, the recent list
+    and every window's history at once. Keep Mine re-creates it, and the
+    watcher puts it back in the tree.
+  - **Keep Mine on the deleted banner writes even a note nobody edited,**
+    since the user asked for the file back. It is not offered for a note
+    Burrow can't write (not UTF-8, or too large).
+  - **Close Note** shows the most recent note that exists and isn't open in
+    another window, or the empty state.
+  - **A rename over another note** (`mv a b`, b exists) isn't followed: the
+    window on `a` gets the deleted banner and the window on `b` the changed
+    one. Several renames in one batch move through temporary names, so a swap
+    works. Nested renames in one batch (a folder and a note inside it) have
+    no single answer; if that leaves an open note missing, the vault is
+    rescanned, and the note then shows the deleted banner.
+  - **Reload (E1) is one undo step,** so Ctrl+Z brings the replaced text
+    back; the note is clean against the disk after Reload, and dirty again
+    after the undo. A silent reload drops the undo history instead.
+    Known limit: if the disk version's line ending differs from the
+    buffer's, Ctrl+Z restores the text converted to the disk's ending.
+  - **The banner is its own widget** (an `AdwBanner` holds one button): the
+    same error tint as the welcome window's, 60 px high, Reload in solid
+    destructive red.
+- **History and syntax (Task 12, milestone 3).** NAV-07 and ED-06:
+  - **Back and Forward skip what can't show.** A note that no longer exists
+    is dropped from the history. A note open in another window is skipped
+    without presenting that window (WIN-01's "focus the other window" is for
+    opening, not for stepping), and stays in the history, in order, for when
+    that window lets go of it. Alt+Left and Alt+Right claim their keys in the
+    capture phase, ahead of GtkSourceView's `move-words`.
+  - **An unreadable note stays in the history** as skipped, and its
+    "Couldn't open" toast shows each time Back or Forward reaches it, since
+    it may become readable again.
+  - **Nothing to go to, nothing happens.** With no existing, free note in
+    that direction (or while a leave confirmation is open) Back and Forward
+    do nothing: the note isn't saved and no Unsaved Changes dialog appears.
+  - **Show Markdown Syntax is per window.** Ctrl+M and the checkmark in the
+    main menu follow the window's own state. The `show-markdown-syntax`
+    setting only seeds a new window and is never written back.
 
 ## 21. Revision history
 

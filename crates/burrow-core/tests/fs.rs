@@ -181,3 +181,95 @@ fn atomic_write_keeps_a_private_note_private() {
         0o600
     );
 }
+
+#[test]
+fn newline_strings() {
+    assert_eq!(LineEnding::Lf.newline(), "\n");
+    assert_eq!(LineEnding::CrLf.newline(), "\r\n");
+}
+
+#[test]
+fn content_hash_distinguishes_bytes() {
+    assert_eq!(content_hash(b"abc"), content_hash(b"abc"));
+    assert_ne!(content_hash(b"abc"), content_hash(b"abd"));
+}
+
+#[test]
+fn write_note_keeps_a_symlink_and_writes_the_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.md");
+    let mid = dir.path().join("mid.md");
+    let link = dir.path().join("link.md");
+    std::fs::write(&real, "old").unwrap();
+    std::os::unix::fs::symlink(&real, &mid).unwrap();
+    std::os::unix::fs::symlink(&mid, &link).unwrap();
+
+    write_note(&link, "new").unwrap();
+
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(std::fs::symlink_metadata(&mid).unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+}
+
+#[test]
+fn write_note_replaces_a_read_only_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ro.md");
+    std::fs::write(&path, "old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    write_note(&path, "new").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+}
+
+#[test]
+fn write_note_creates_a_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fresh.md");
+    write_note(&path, "hi").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
+}
+
+#[test]
+fn rename_no_replace_moves_and_refuses_to_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    std::fs::write(&a, "A").unwrap();
+    rename_no_replace(&a, &b).unwrap();
+    assert!(!a.exists());
+    assert_eq!(std::fs::read(&b).unwrap(), b"A");
+    // A target that appeared after any earlier check: refused, both intact.
+    std::fs::write(&a, "new").unwrap();
+    let err = rename_no_replace(&a, &b).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&a).unwrap(), b"new");
+    assert_eq!(std::fs::read(&b).unwrap(), b"A");
+    // A dangling symlink at the target counts as taken too.
+    let l = dir.path().join("l.md");
+    std::os::unix::fs::symlink("nowhere", &l).unwrap();
+    assert!(rename_no_replace(&a, &l).is_err());
+    assert_eq!(std::fs::read(&a).unwrap(), b"new");
+}
+
+#[test]
+fn rename_no_replace_allows_a_case_only_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("plan.md"), dir.path().join("Plan.md"));
+    std::fs::write(&a, "x").unwrap();
+    rename_no_replace(&a, &b).unwrap();
+    assert_eq!(std::fs::read(&b).unwrap(), b"x");
+    assert!(!a.exists());
+}
+
+#[test]
+fn rename_no_replace_refuses_a_case_variant_that_is_another_file() {
+    // On a case-sensitive filesystem `plan.md` and `Plan.md` can be two
+    // different notes: a case-only rename must not overwrite the other one.
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("plan.md"), dir.path().join("Plan.md"));
+    std::fs::write(&a, "mine").unwrap();
+    std::fs::write(&b, "theirs").unwrap();
+    let err = rename_no_replace(&a, &b).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&a).unwrap(), b"mine");
+    assert_eq!(std::fs::read(&b).unwrap(), b"theirs");
+}

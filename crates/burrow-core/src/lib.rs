@@ -1,6 +1,9 @@
 //! Burrow's GTK-free core (spec §16).
 
+pub mod doc;
 pub mod fixture;
 pub mod fs;
+pub mod history;
 pub mod markdown;
 pub mod title;
+pub mod vault;

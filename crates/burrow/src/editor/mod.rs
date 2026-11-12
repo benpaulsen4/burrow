@@ -10,6 +10,7 @@ mod restyle;
 pub mod tags;
 pub mod view;
 
+use burrow_core::fs::{LineEnding, normalize_line_endings};
 use burrow_core::markdown::{
     BlockKind, Caret, Cursor, Deco, Edit, ElementKind, LineSpan, Model, PillKind, Pos, Range,
     Style, Widget, active_elements,
@@ -92,6 +93,9 @@ struct Inner {
     space_tags: RefCell<std::collections::HashMap<(bool, i32), gtk::TextTag>>,
     /// Measured table grid heights, by (rows hash, column width).
     table_heights: RefCell<std::collections::HashMap<(u64, i32), i32>>,
+    /// Width of a space in the body font, with the font and scale it was
+    /// measured at; remeasured when either changes (or the monospace font does).
+    space_width: RefCell<Option<(String, f32)>>,
     /// An idle overlay-positioning pass is queued.
     position_pending: Cell<bool>,
     /// An idle restyle-chunk handler is queued.
@@ -99,6 +103,47 @@ struct Inner {
     /// Overlays moved or newly placed so far (bench: PERF-02).
     moved: Cell<usize>,
     me: RefCell<Weak<Inner>>,
+    /// Handlers on the app-wide `adw::StyleManager`, which outlives every
+    /// editor: disconnected on drop, or each note switch leaks two (spike
+    /// findings §6).
+    style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// The `value-changed` and `changed` handlers on the scroller's
+    /// vertical adjustment, which the editor does not own: disconnected on
+    /// drop and when the adjustment is replaced (spike findings §6).
+    adj_handlers: RefCell<Vec<(glib::WeakRef<gtk::Adjustment>, glib::SignalHandlerId)>>,
+    /// FILE-01: the line ending that typed and pasted text is converted to.
+    /// `None` leaves text as it comes (a load, and the developer modes).
+    ending: Cell<Option<LineEnding>>,
+}
+
+impl Inner {
+    fn disconnect_adjustment(&self) {
+        for (adj, id) in self.adj_handlers.take() {
+            if let Some(adj) = adj.upgrade() {
+                adj.disconnect(id);
+            }
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let sm = adw::StyleManager::default();
+        for h in self.style_handlers.take() {
+            sm.disconnect(h);
+        }
+        self.disconnect_adjustment();
+    }
+}
+
+/// A non-owning handle on an editor, for callbacks that outlive it.
+#[derive(Clone)]
+pub struct WeakEditor(Weak<Inner>);
+
+impl WeakEditor {
+    pub fn upgrade(&self) -> Option<LiveEditor> {
+        self.0.upgrade().map(|inner| LiveEditor { inner })
+    }
 }
 
 /// The editor controller. Cheap to clone; clones share one editor.
@@ -131,10 +176,14 @@ impl LiveEditor {
             textures: RefCell::default(),
             space_tags: RefCell::default(),
             table_heights: RefCell::default(),
+            space_width: RefCell::new(None),
             position_pending: Cell::new(false),
             chunks_pending: Cell::new(false),
             moved: Cell::new(0),
             me: RefCell::default(),
+            style_handlers: RefCell::default(),
+            adj_handlers: RefCell::default(),
+            ending: Cell::new(None),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.apply_palette();
@@ -214,21 +263,29 @@ impl LiveEditor {
             .view
             .connect_notify_local(Some("vadjustment"), move |v, _| {
                 let Some(adj) = v.vadjustment() else { return };
+                if let Some(i) = w.upgrade() {
+                    i.disconnect_adjustment();
+                }
                 // value-changed: scrolling. changed: the text's height
                 // changed, which is how GTK's lazy line validation (or a
                 // restyle) shows that lines above may have moved.
                 let w2 = w.clone();
-                adj.connect_value_changed(move |_| {
+                let a = adj.connect_value_changed(move |_| {
                     if let Some(i) = w2.upgrade() {
                         i.schedule_position();
                     }
                 });
                 let w2 = w.clone();
-                adj.connect_changed(move |_| {
+                let b = adj.connect_changed(move |_| {
                     if let Some(i) = w2.upgrade() {
                         i.schedule_position();
                     }
                 });
+                if let Some(i) = w.upgrade() {
+                    let mut hs = i.adj_handlers.borrow_mut();
+                    hs.push((adj.downgrade(), a));
+                    hs.push((adj.downgrade(), b));
+                }
             });
 
         let w = Rc::downgrade(&inner);
@@ -340,6 +397,20 @@ impl LiveEditor {
                 i.note_edit(Edit::delete(a, b));
             }
         });
+        // FILE-01: typed and pasted line breaks take the file's ending. This
+        // is connected before the edit recorder below, so the original
+        // insertion (stopped here) is never recorded, only the converted one.
+        // The converted text goes in as one insertion inside the user's
+        // action, so undo stays a single step.
+        let w = Rc::downgrade(&inner);
+        inner.buffer.connect_insert_text(move |b, at, text| {
+            let Some(i) = w.upgrade() else { return };
+            let Some(ending) = i.ending.get() else { return };
+            if let std::borrow::Cow::Owned(converted) = normalize_line_endings(text, ending) {
+                b.insert(at, &converted);
+                b.stop_signal_emission_by_name("insert-text");
+            }
+        });
         let w = Rc::downgrade(&inner);
         inner.buffer.connect_insert_text(move |_, at, text| {
             if let Some(i) = w.upgrade() {
@@ -356,13 +427,39 @@ impl LiveEditor {
         let sm = adw::StyleManager::default();
         for prop in ["dark", "accent-color"] {
             let w = Rc::downgrade(&inner);
-            sm.connect_notify_local(Some(prop), move |_, _| {
+            let h = sm.connect_notify_local(Some(prop), move |_, _| {
                 if let Some(i) = w.upgrade() {
                     i.apply_palette();
                 }
             });
+            inner.style_handlers.borrow_mut().push(h);
         }
+        // THEME-03: the system monospace font changed.
+        let w = Rc::downgrade(&inner);
+        let h = sm.connect_notify_local(Some("monospace-font-name"), move |_, _| {
+            if let Some(i) = w.upgrade() {
+                i.tags.set_monospace(&tags::monospace_family());
+                *i.space_width.borrow_mut() = None;
+            }
+        });
+        inner.style_handlers.borrow_mut().push(h);
         Self { inner }
+    }
+
+    pub fn downgrade(&self) -> WeakEditor {
+        WeakEditor(Rc::downgrade(&self.inner))
+    }
+
+    /// FILE-01: from now on typed and pasted line breaks become `nl` (`"\n"`
+    /// or `"\r\n"`), as one undo step with the text they come with. Call it
+    /// after `load`, with the note's own ending.
+    pub fn set_newline(&self, nl: &'static str) {
+        let ending = if nl == "\r\n" {
+            LineEnding::CrLf
+        } else {
+            LineEnding::Lf
+        };
+        self.inner.ending.set(Some(ending));
     }
 
     pub fn view(&self) -> &LiveView {
@@ -382,6 +479,9 @@ impl LiveEditor {
     pub fn load(&self, text: &str) {
         let t = Instant::now();
         let b = &self.inner.buffer;
+        // Loading is verbatim (ED-01): no conversion, whatever `set_newline`
+        // said for the text before. The caller sets it again afterwards.
+        self.inner.ending.set(None);
         self.inner.state.borrow_mut().full_restyle = true;
         // §6.1 G8: replacing tagged text is pathologically slow in GTK (17 s
         // for a fully styled 1 MB note, measured for the plan); clearing the
@@ -399,6 +499,60 @@ impl LiveEditor {
         let first = self.first_body_pos();
         self.place_cursor(first);
         self.inner.state.borrow_mut().load_us = t.elapsed().as_micros();
+    }
+
+    /// VLT-08: the note changed on disk and the buffer has no edits: show
+    /// `text` instead, silently. It isn't an edit and isn't undoable (the
+    /// history is dropped, so no undo can land in text that is no longer
+    /// there). The cursor stays where it was, clamped to the new text, and so
+    /// does the scroll position (by line). Loading is verbatim like `load`:
+    /// the caller sets the line ending again afterwards.
+    pub fn reload_keeping_position(&self, text: &str) {
+        self.replace_keeping_position(text, false);
+    }
+
+    /// VLT-08, Reload on the conflict banner: the same, but one undo step,
+    /// so Ctrl+Z brings the text that was replaced back. Not a `load`: the
+    /// history is kept.
+    pub fn replace_text(&self, text: &str) {
+        self.replace_keeping_position(text, true);
+    }
+
+    fn replace_keeping_position(&self, text: &str, undoable: bool) {
+        let b = &self.inner.buffer;
+        let cursor = self.cursor_pos();
+        // `visible_lines` takes no x position, so it is safe on hidden text
+        // (§6.1 G2).
+        let top = self.inner.view.visible_lines().0;
+        self.inner.ending.set(None);
+        self.inner.state.borrow_mut().full_restyle = true;
+        // §6.1 G8: replacing tagged text is slow, so clear the tags first.
+        b.remove_all_tags(&b.start_iter(), &b.end_iter());
+        if undoable {
+            // One user action: a single undo. Deleting everything is allowed
+            // through the front-matter guard (ED-05), which only refuses
+            // deletions that reach into part of it.
+            b.begin_user_action();
+            let (mut s, mut e) = b.bounds();
+            b.delete(&mut s, &mut e);
+            let mut at = b.start_iter();
+            b.insert(&mut at, text);
+            b.end_user_action();
+        } else {
+            b.begin_irreversible_action();
+            b.set_text(text);
+            b.end_irreversible_action();
+        }
+        self.inner.reparse_now();
+        // §6.1 G3: `iter_at` clamps the old position to the new text.
+        self.place_cursor(cursor);
+        self.inner.leave_front_matter();
+        if top > 0 {
+            // §6.1 G10: scrolls once the lines are measured.
+            self.inner.view.scroll_to_pos(Pos::new(top, 0), 0.0);
+        } else if let Some(adj) = self.inner.view.vadjustment() {
+            adj.set_value(0.0);
+        }
     }
 
     /// How long the last `load` took, in µs (PERF-03).
@@ -595,6 +749,28 @@ impl LiveEditor {
     pub fn visible_style_mismatches(&self) -> usize {
         let (first, last) = self.inner.first_screen();
         self.inner.style_mismatches(first, last)
+    }
+
+    /// `visible_style_mismatches` over the whole note (a check, not the bench).
+    pub fn style_mismatches_all(&self) -> usize {
+        self.inner
+            .style_mismatches(0, self.inner.buffer.line_count() - 1)
+    }
+
+    /// Remove every pill room and indent tag, as a check's way of breaking
+    /// the styling. Returns how many characters had one.
+    pub fn strip_pill_tags(&self) -> usize {
+        let b = &self.inner.buffer;
+        let mut n = 0;
+        let mut it = b.start_iter();
+        while !it.is_end() {
+            n += self.inner.tags.pill_tags().any(|t| it.has_tag(t)) as usize;
+            it.forward_char();
+        }
+        for t in self.inner.tags.pill_tags() {
+            b.remove_tag(t, &b.start_iter(), &b.end_iter());
+        }
+        n
     }
 
     /// Each image widget's displayed size, and whether its picture (rather
@@ -1195,6 +1371,11 @@ impl Inner {
                 }
             }
         }
+        for (tag, from, _) in self.pill_plan(&st, first, last.min(self.buffer.line_count() - 1)) {
+            if !from.has_tag(&tag) {
+                bad += 1;
+            }
+        }
         bad
     }
 
@@ -1288,6 +1469,21 @@ impl Inner {
         for t in self.tags.pill_tags() {
             self.buffer.remove_tag(t, &s, &e);
         }
+        for (tag, from, to) in self.pill_plan(st, first, last) {
+            self.buffer.apply_tag(&tag, &from, &to);
+        }
+    }
+
+    /// The pill room and indent tags lines `first..=last` should carry, as
+    /// (tag, from, to). `restyle_pills` applies them; the bench's mismatch
+    /// count checks them.
+    fn pill_plan(
+        &self,
+        st: &State,
+        first: i32,
+        last: i32,
+    ) -> Vec<(gtk::TextTag, gtk::TextIter, gtk::TextIter)> {
+        let mut plan = Vec::new();
         let mut pills = Vec::new();
         for si in st.index.styles(&st.model, first, last + 1) {
             let (style, r) = &st.model.styles[si];
@@ -1302,6 +1498,10 @@ impl Inner {
                 pills.push((kind, *r));
             }
         }
+        if pills.is_empty() {
+            return plan;
+        }
+        let space = self.space_width();
         // A pill's horizontal padding and the gap between pills are letter
         // spacing on the space beside it (the buffer text stays as is,
         // ED-01). A space between two pills serves both.
@@ -1314,7 +1514,7 @@ impl Inner {
                 .then_some((
                     it.line(),
                     it.line_index(),
-                    if c == ' ' { view::SPACE_WIDTH } else { 0.0 },
+                    if c == ' ' { space } else { 0.0 },
                 ))
         };
         for (kind, r) in pills {
@@ -1331,7 +1531,7 @@ impl Inner {
                 // Flush with the text column, as on R1.
                 if let Some(tag) = self.tags.pill_indent(kind) {
                     let from = self.iter(Pos::new(r.start.line, 0));
-                    self.buffer.apply_tag(tag, &from, &self.iter(r.end));
+                    plan.push((tag.clone(), from, self.iter(r.end)));
                 }
             } else if before.backward_char()
                 && let Some((l, c, base)) = beside(&before, r.start.line)
@@ -1351,9 +1551,32 @@ impl Inner {
             next.forward_char();
             // Where the character is already wide enough, nothing is added.
             if let Some(tag) = self.tags.pill_room(want - base) {
-                self.buffer.apply_tag(tag, &it, &next);
+                plan.push((tag.clone(), it, next));
             }
         }
+        plan
+    }
+
+    /// Width of a space in the body font, in px (the pill gap builds on it).
+    /// Measured, so a different font or text size gives the right room.
+    fn space_width(&self) -> f32 {
+        let font = self
+            .view
+            .pango_context()
+            .font_description()
+            .map(|d| d.to_string())
+            .unwrap_or_default();
+        let key = format!("{font}@{}", self.view.scale_factor());
+        if let Some((k, w)) = &*self.space_width.borrow()
+            && *k == key
+        {
+            return *w;
+        }
+        let layout = self.view.create_pango_layout(Some(" "));
+        let w = layout.pixel_size().0 as f32;
+        let w = if w >= 1.0 { w } else { view::SPACE_WIDTH };
+        *self.space_width.borrow_mut() = Some((key, w));
+        w
     }
 
     fn set_pointer_down(&self, down: bool) {

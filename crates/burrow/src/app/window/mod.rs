@@ -1,0 +1,1156 @@
+//! A note window (WIN-01, WIN-02, WIN-03, WIN-05): the sidebar, the header
+//! bar with its folder breadcrumb and the main menu, and one note, or the
+//! empty state.
+//!
+//! The note is a `pane::Pane`: it loads after its first frame, autosaves
+//! (FILE-02) and is saved before the window or the note goes (FILE-04).
+
+pub mod notice;
+pub mod pane;
+
+use super::sidebar::{Sidebar, SidebarEvent};
+use super::switcher::switcher_button;
+use super::vault::{RenameFailure, Vault, WinId, restored_size};
+use crate::i18n::{gettext, gettext_f};
+use crate::note_header::TitleEvent;
+use burrow_core::history::{History, Step};
+use burrow_core::title;
+use burrow_core::vault::state::{NewNotesIn, WindowState};
+use burrow_core::vault::watch::remap;
+use notice::{NoticeAction, NoticeKind};
+use pane::{DiskOutcome, Pane, PaneSlot, SaveOutcome};
+use relm4::adw::prelude::*;
+use relm4::gtk::{gio, glib};
+use relm4::prelude::*;
+use relm4::{adw, gtk};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// NAV-01: the sidebar is 272 px wide.
+const SIDEBAR_WIDTH: f64 = 272.0;
+
+pub struct WinInit {
+    pub vault: Vault,
+    pub id: WinId,
+    /// The vault also holds this, to save the note without a message.
+    pub slot: PaneSlot,
+    pub note: Option<PathBuf>,
+    pub state: WindowState,
+}
+
+/// What a window can be asked to do. Variants marked with a task are sent
+/// from code that task adds.
+#[allow(dead_code)] // the later tasks construct the rest
+#[derive(Debug)]
+pub enum WinMsg {
+    /// Show this note here.
+    Open(PathBuf),
+    OpenInNewWindow(PathBuf),
+    /// NOTE-02: New Note (Ctrl+N, the buttons).
+    NewNote,
+    /// The vault renamed or moved a note or a folder (`Vault::path_renamed`):
+    /// this window's note and history follow.
+    PathRenamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Several renames at once (VLT-08), applied simultaneously.
+    PathsRenamed(Vec<(PathBuf, PathBuf)>),
+    /// The vault deleted an empty note: it leaves this window's history.
+    PathRemoved(PathBuf),
+    /// The title field of the pane with this serial (a message from a pane
+    /// that has since been replaced is ignored).
+    Title(u32, TitleEvent),
+    /// VLT-08: the file of this note changed on disk (and isn't what Burrow
+    /// wrote), or is gone. Ignored if the window shows another note by now.
+    ChangedOnDisk(PathBuf),
+    DeletedOnDisk(PathBuf),
+    /// `ChangedOnDisk` again, for a pane that hadn't loaded yet (the count
+    /// of tries so far).
+    DiskRetry(PathBuf, u32),
+    /// A button of the pane with this serial's disk banner (VLT-08).
+    Notice(u32, NoticeAction),
+    Sidebar(SidebarEvent),
+    /// NAV-07: Alt+Left and Alt+Right.
+    Back,
+    Forward,
+    /// F9.
+    ToggleSidebar,
+    /// Ctrl+M (ED-06), for this window only.
+    SetRaw(bool),
+    /// Rename Note… and F2: the title field takes focus.
+    RenameNote,
+    /// FILE-02: the autosave timer ran out.
+    Autosave,
+    /// The note was edited: the autosave timer restarts.
+    Edited,
+    /// FILE-04: the failed-save toast's Retry.
+    RetrySave,
+    /// close-request, Ctrl+W, or the vault closing every window.
+    Close,
+    /// The vault's tree changed (renamed, moved, notes or folders appeared
+    /// or went): the sidebar re-opens its folders and finds the open note
+    /// again, and the empty state says whether the vault has notes.
+    TreeChanged,
+}
+
+pub struct NoteWindow {
+    id: WinId,
+    vault: Vault,
+    shown: PaneSlot,
+    toasts: adw::ToastOverlay,
+    /// FILE-04: the persistent "Couldn't save" toast while it is showing.
+    save_toast: Rc<RefCell<Option<adw::Toast>>>,
+    /// FILE-02: the pending autosave timeout. The timeout clears this itself
+    /// when it runs, so a stale id is never removed.
+    autosave: Rc<Cell<Option<glib::SourceId>>>,
+    sidebar: Sidebar,
+    rename: gio::SimpleAction,
+    split: adw::NavigationSplitView,
+    content_page: adw::NavigationPage,
+    content_toolbar: adw::ToolbarView,
+    content_header: adw::HeaderBar,
+    breadcrumb: gtk::Label,
+    sidebar_button: gtk::Button,
+    sidebar_shown: bool,
+    raw: gio::SimpleAction,
+    history: History,
+    closed: bool,
+    /// Counts the panes this window has made, to tell their messages apart.
+    serial: u32,
+    /// The other notes' names in the shown note's folder, read when the
+    /// title field takes focus and used while it is typed in.
+    siblings: Option<(PathBuf, Vec<String>)>,
+    /// The "can't be used" toast while it is up: a new one replaces it.
+    char_toast: Option<adw::Toast>,
+}
+
+/// The note's name: its file name without `.md`.
+fn stem(rel: &Path) -> String {
+    rel.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// WIN-02: the name of the note's folder, or the vault's for a root note.
+fn breadcrumb_for(rel: Option<&Path>, vault_name: &str) -> String {
+    rel.and_then(Path::parent)
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| vault_name.to_owned())
+}
+
+/// A path for display, with the home folder as `~`.
+pub(crate) fn tilde(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// A key cap in the "or press Ctrl + N" hint (E5).
+fn keycap(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .css_classes(["keycap"])
+        .build()
+}
+
+/// WIN-05, board E5: the empty state of an empty vault. A vault with notes,
+/// in a window with none open, gets "No Note Open" and no Ctrl+N hint (Ben,
+/// 2026-11-12).
+fn empty_page(root: &Path, vault_has_notes: bool) -> adw::StatusPage {
+    let path = tilde(root, &glib::home_dir());
+    // The path is set in monospace, so the sentence is markup. Markup in a
+    // translation is a risk, so only the path (escaped) carries any.
+    let description = gettext_f(
+        "Notes are plain Markdown files in {path}.",
+        &[(
+            "path",
+            &format!("<tt>{}</tt>", glib::markup_escape_text(&path)),
+        )],
+    );
+    let new_note = gtk::Button::builder()
+        .label(gettext("New Note"))
+        .action_name("win.new-note")
+        .css_classes(["pill", "suggested-action"])
+        .halign(gtk::Align::Center)
+        .width_request(220)
+        .build();
+    let hint = gtk::Box::builder()
+        .spacing(6)
+        .halign(gtk::Align::Center)
+        .css_classes(["dim-label"])
+        .build();
+    hint.append(&gtk::Label::new(Some(&gettext("or press"))));
+    hint.append(&keycap(&gettext("Ctrl")));
+    hint.append(&gtk::Label::new(Some("+")));
+    hint.append(&keycap("N"));
+    let below = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .build();
+    below.append(&new_note);
+    if !vault_has_notes {
+        below.append(&hint);
+    }
+    let page = adw::StatusPage::builder()
+        .icon_name("text-x-generic-symbolic")
+        .css_classes(["compact"])
+        .title(if vault_has_notes {
+            gettext("No Note Open")
+        } else {
+            gettext("No Notes Yet")
+        })
+        .child(&below)
+        .build();
+    page.set_description(Some(&if vault_has_notes {
+        gettext("Choose a note in the sidebar, or create a new one.")
+    } else {
+        description
+    }));
+    page
+}
+
+/// WIN-03, board D4. Only what milestone 3 builds.
+fn main_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    let windows = gio::Menu::new();
+    windows.append(Some(&gettext("New Window")), Some("win.new-window"));
+    windows.append(
+        Some(&gettext("Show Markdown Syntax")),
+        Some("win.show-syntax"),
+    );
+    menu.append_section(None, &windows);
+    let note = gio::Menu::new();
+    let rename = gio::MenuItem::new(Some(&gettext("Rename Note…")), Some("win.rename-note"));
+    rename.set_attribute_value("accel", Some(&"F2".to_variant()));
+    note.append_item(&rename);
+    menu.append_section(None, &note);
+    let app = gio::Menu::new();
+    app.append(Some(&gettext("About Burrow")), Some("app.about"));
+    menu.append_section(None, &app);
+    menu
+}
+
+impl Component for NoteWindow {
+    type Init = WinInit;
+    type Input = WinMsg;
+    type Output = ();
+    type CommandOutput = ();
+    type Root = adw::ApplicationWindow;
+    type Widgets = ();
+
+    fn init_root() -> Self::Root {
+        adw::ApplicationWindow::builder()
+            .title(gettext("Burrow"))
+            .build()
+    }
+
+    fn init(
+        init: WinInit,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let (width, height) = restored_size(&init.state);
+        root.set_default_size(width, height);
+        let vault_name = init.vault.name();
+
+        // The sidebar page (A1): the toggle, the vault switcher (D3) and New
+        // Note, then the tree. The search toggle is M6's.
+        let s = sender.clone();
+        let sidebar = Sidebar::new(&init.vault.tree(), &init.vault.expanded(), move |ev| {
+            s.input_sender().send(WinMsg::Sidebar(ev)).ok();
+        });
+        init.vault.register_sidebar(init.id, sidebar.clone());
+        let toggle = gtk::Button::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text(gettext("Hide Sidebar"))
+            .action_name("win.toggle-sidebar")
+            .build();
+        let new_note = gtk::Button::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text(gettext("New Note"))
+            .action_name("win.new-note")
+            .build();
+        let side_header = adw::HeaderBar::new();
+        side_header.pack_start(&toggle);
+        side_header.pack_end(&new_note);
+        side_header.set_title_widget(Some(&switcher_button(
+            &vault_name,
+            &init.vault.root(),
+            &crate::settings::recent_vaults(&init.vault.app_settings()),
+        )));
+        let side_toolbar = adw::ToolbarView::new();
+        side_toolbar.add_top_bar(&side_header);
+        side_toolbar.set_content(Some(sidebar.widget()));
+        let side_page = adw::NavigationPage::builder()
+            .title(&vault_name)
+            .tag("sidebar")
+            .child(&side_toolbar)
+            .build();
+
+        // The note page (WIN-02): the breadcrumb at the start, the menu at
+        // the end.
+        let breadcrumb = gtk::Label::builder()
+            .css_classes(["dim-label"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let sidebar_button = gtk::Button::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text(gettext("Show Sidebar"))
+            .action_name("win.toggle-sidebar")
+            .visible(false)
+            .build();
+        // A1 and E5 draw the note page's header on the page's own white.
+        let content_header = adw::HeaderBar::builder()
+            .show_title(false)
+            .css_classes(["flat"])
+            .build();
+        content_header.pack_start(&sidebar_button);
+        content_header.pack_start(&breadcrumb);
+        content_header.pack_end(
+            &gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .menu_model(&main_menu())
+                .tooltip_text(gettext("Main Menu"))
+                .primary(true)
+                .build(),
+        );
+        let content_toolbar = adw::ToolbarView::new();
+        content_toolbar.add_css_class("view");
+        content_toolbar.add_top_bar(&content_header);
+        // AdwNavigationPage wants a title; the note's replaces this.
+        let content_page = adw::NavigationPage::builder()
+            .title(gettext("Burrow"))
+            .tag("content")
+            .child(&content_toolbar)
+            .build();
+        let split = adw::NavigationSplitView::builder()
+            .sidebar(&side_page)
+            .content(&content_page)
+            .min_sidebar_width(SIDEBAR_WIDTH)
+            .max_sidebar_width(SIDEBAR_WIDTH)
+            .show_content(true)
+            .build();
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&split));
+        root.set_content(Some(&toasts));
+
+        // Window actions. Their accelerators are set once, app-wide
+        // (`app::run`).
+        let action = |name: &str, msg: fn() -> WinMsg| {
+            let act = gio::SimpleAction::new(name, None);
+            let s = sender.clone();
+            act.connect_activate(move |_, _| {
+                s.input_sender().send(msg()).ok();
+            });
+            root.add_action(&act);
+            act
+        };
+        action("toggle-sidebar", || WinMsg::ToggleSidebar);
+        action("back", || WinMsg::Back);
+        action("forward", || WinMsg::Forward);
+        action("new-note", || WinMsg::NewNote);
+        action("retry-save", || WinMsg::RetrySave);
+        // On while a note shows.
+        let rename = action("rename-note", || WinMsg::RenameNote);
+        rename.set_enabled(false);
+        // F2 is window-wide, and also the tree's own key (NAV-03), so it is
+        // a bubble-phase shortcut: the focused tree sees it first and
+        // handles it, where an application accelerator would run before it
+        // (§6.1 G16).
+        let f2 = gtk::ShortcutController::new();
+        f2.set_propagation_phase(gtk::PropagationPhase::Bubble);
+        f2.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("F2"),
+            Some(gtk::NamedAction::new("win.rename-note")),
+        ));
+        root.add_controller(f2);
+        // Alt+Left and Alt+Right (NAV-07) are also GtkSourceView's
+        // `move-words`: the focused view would take them. A capture-phase
+        // window shortcut sees them first (not an app accelerator, which
+        // §6.1 G16 keeps for keys the widgets don't want) and the editor
+        // never moves the cursor (docs/editor-notes.md, binding audit).
+        let nav = gtk::ShortcutController::new();
+        nav.set_propagation_phase(gtk::PropagationPhase::Capture);
+        for (keys, action) in [
+            ("<Alt>Left|<Alt>KP_Left", "win.back"),
+            ("<Alt>Right|<Alt>KP_Right", "win.forward"),
+        ] {
+            nav.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(keys),
+                Some(gtk::NamedAction::new(action)),
+            ));
+        }
+        root.add_controller(nav);
+        let new_window = gio::SimpleAction::new("new-window", None);
+        let v = init.vault.clone();
+        new_window.connect_activate(move |_, _| {
+            v.new_window_on_recent();
+        });
+        root.add_action(&new_window);
+        // Ctrl+M is per window; the setting only says what a window starts
+        // with (Ben, 2026-11-11).
+        let raw = gio::SimpleAction::new_stateful(
+            "show-syntax",
+            None,
+            &init
+                .vault
+                .app_settings()
+                .boolean("show-markdown-syntax")
+                .to_variant(),
+        );
+        let s = sender.clone();
+        raw.connect_activate(move |a, _| {
+            let on = !a.state().and_then(|v| v.get::<bool>()).unwrap_or(false);
+            a.set_state(&on.to_variant());
+            s.input_sender().send(WinMsg::SetRaw(on)).ok();
+        });
+        root.add_action(&raw);
+        let s = sender.clone();
+        let (v, id) = (init.vault.clone(), init.id);
+        root.connect_close_request(move |_| {
+            // FILE-04: save first, and ask if that fails. The window closes
+            // from `Close` once that is settled.
+            let (s, v) = (s.clone(), v.clone());
+            glib::spawn_future_local(async move {
+                // `false` is Cancel, or another confirmation is already open.
+                if v.confirm_leave(Some(&[id])).await {
+                    s.input_sender().send(WinMsg::Close).ok();
+                }
+            });
+            glib::Propagation::Stop
+        });
+
+        let mut model = NoteWindow {
+            id: init.id,
+            vault: init.vault,
+            shown: init.slot,
+            toasts,
+            save_toast: Rc::default(),
+            autosave: Rc::default(),
+            sidebar,
+            rename,
+            split,
+            content_page,
+            content_toolbar,
+            content_header,
+            breadcrumb,
+            sidebar_button,
+            sidebar_shown: true,
+            raw,
+            history: History::default(),
+            closed: false,
+            serial: 0,
+            siblings: None,
+            char_toast: None,
+        };
+        if !init.state.sidebar_shown {
+            model.set_sidebar_shown(false);
+        }
+        match init.note {
+            Some(rel) if model.show(rel.clone(), &sender) => {}
+            _ => model.show_empty(),
+        }
+        ComponentParts { model, widgets: () }
+    }
+
+    fn update(&mut self, msg: WinMsg, sender: ComponentSender<Self>, root: &Self::Root) {
+        if self.closed {
+            return;
+        }
+        match msg {
+            WinMsg::Open(rel) | WinMsg::Sidebar(SidebarEvent::Open(rel)) => {
+                self.open(rel, &sender);
+            }
+            // F2 on a note in the tree: open it (unless it is open), then
+            // the title.
+            WinMsg::Sidebar(SidebarEvent::Rename(rel)) => {
+                if self.open(rel, &sender) {
+                    self.focus_title();
+                }
+            }
+            WinMsg::RenameNote => self.focus_title(),
+            WinMsg::Sidebar(SidebarEvent::ExpandedChanged) => {
+                self.vault.set_expanded(self.sidebar.expanded());
+            }
+            WinMsg::TreeChanged => {
+                self.sidebar.reapply_expanded();
+                self.sidebar.select(self.shown_rel().as_deref());
+                // WIN-05: "No Notes Yet" is only true while the vault is empty.
+                if self.shown.borrow().is_none() {
+                    self.show_empty();
+                }
+            }
+            WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
+                self.vault.new_window(Some(rel));
+            }
+            WinMsg::SetRaw(on) => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.set_raw(on);
+                }
+            }
+            WinMsg::PathRenamed { from, to } => self.apply_renamed(&[(from, to)]),
+            WinMsg::PathsRenamed(pairs) => self.apply_renamed(&pairs),
+            WinMsg::PathRemoved(gone) => {
+                self.history.remove(&gone);
+            }
+            WinMsg::NewNote => self.new_note(&sender),
+            WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev),
+            WinMsg::Title(..) => {}
+            WinMsg::Back => self.step_history(true, &sender),
+            WinMsg::Forward => self.step_history(false, &sender),
+            WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown),
+            WinMsg::Edited => self.restart_autosave(&sender),
+            WinMsg::Autosave => self.save_current(),
+            WinMsg::RetrySave => {
+                // The toast is being dismissed by its own button: drop it
+                // here, so a second failure always shows a fresh one.
+                let toast = self.save_toast.borrow_mut().take();
+                if let Some(t) = toast {
+                    t.dismiss();
+                }
+                self.save_current();
+            }
+            WinMsg::Close => {
+                // Everything was settled before this message (the close
+                // request and `Vault::confirm_leave` ask about failed
+                // saves), so this save is the last, quiet one.
+                if let Some(id) = self.autosave.take() {
+                    id.remove();
+                }
+                let unsaved = self.shown.borrow_mut().as_mut().is_some_and(|p| {
+                    p.save(&self.vault);
+                    p.needs_decision()
+                });
+                if !unsaved {
+                    // NOTE-03: the title follows the last edit.
+                    self.retitle();
+                }
+                if unsaved {
+                    // The final save failed (after the question, or with none
+                    // asked): never close silently. Ask again; the window
+                    // closes when that is settled.
+                    let (vault, id) = (self.vault.clone(), self.id);
+                    let s = sender.input_sender().clone();
+                    glib::spawn_future_local(async move {
+                        // `false` is Cancel, or another confirmation is open.
+                        if vault.confirm_leave(Some(&[id])).await {
+                            s.send(WinMsg::Close).ok();
+                        }
+                    });
+                    return;
+                }
+                self.closed = true;
+                // NOTE-03: an empty note doesn't outlive its window.
+                let blank = self.blank_current();
+                *self.shown.borrow_mut() = None;
+                if let Some(rel) = blank {
+                    self.vault.delete_empty_note(&rel);
+                }
+                self.vault
+                    .set_window_geometry(self.id, root.default_size(), self.sidebar_shown);
+                root.destroy();
+                self.vault.window_closed(self.id);
+            }
+            WinMsg::ChangedOnDisk(rel) => self.disk_changed(rel, 0, &sender),
+            WinMsg::DiskRetry(rel, tries) => self.disk_changed(rel, tries, &sender),
+            WinMsg::DeletedOnDisk(rel) => self.disk_deleted(rel),
+            WinMsg::Notice(serial, action) if serial == self.serial => {
+                self.notice_action(action, &sender);
+            }
+            WinMsg::Notice(..) => {}
+        }
+    }
+}
+
+impl NoteWindow {
+    fn shown_rel(&self) -> Option<PathBuf> {
+        self.shown.borrow().as_ref().map(|p| p.rel().to_path_buf())
+    }
+
+    /// Open `rel` in this window, as a step in its history (NAV-07). False if
+    /// it didn't open (already shown, blocked, or open in another window).
+    fn open(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) -> bool {
+        let cur = self.shown_rel();
+        if cur.as_ref() == Some(&rel) {
+            return false;
+        }
+        let again = rel.clone();
+        if !self.leave_ok(sender, move || WinMsg::Open(again)) {
+            // The sidebar already moved its selection to the row clicked.
+            self.sidebar.select(cur.as_deref());
+            return false;
+        }
+        if self.show(rel, sender) {
+            self.history.visit(cur.as_deref());
+            return true;
+        }
+        false
+    }
+
+    /// NAV-07: Back (`back`) or Forward to the nearest note that can show.
+    /// Notes that are gone are dropped from the history; notes another
+    /// window has are skipped and stay in it, without bringing that window
+    /// forward (§20). The note that shows is popped only once it does.
+    fn step_history(&mut self, back: bool, sender: &ComponentSender<Self>) {
+        // Not behind an open Unsaved Changes dialog, and not for nothing:
+        // with no note to go to, the note isn't saved or asked about.
+        let reachable = |rel: &Path| {
+            self.vault.root().join(rel).exists() && !self.vault.open_elsewhere(self.id, rel)
+        };
+        if self.vault.is_confirming() || !self.history.target(back, reachable) {
+            return;
+        }
+        let redo = if back { WinMsg::Back } else { WinMsg::Forward };
+        if !self.leave_ok(sender, || redo) {
+            return;
+        }
+        let cur = self.shown_rel();
+        let mut history = std::mem::take(&mut self.history);
+        let try_show = |rel: &Path| {
+            if !self.vault.root().join(rel).exists() {
+                Step::Gone
+            } else if self.vault.open_elsewhere(self.id, rel)
+                || !self.show(rel.to_path_buf(), sender)
+            {
+                Step::Skip
+            } else {
+                Step::Shown
+            }
+        };
+        if back {
+            history.back(cur.as_deref(), try_show);
+        } else {
+            history.forward(cur.as_deref(), try_show);
+        }
+        self.history = history;
+    }
+
+    /// FILE-02: opening another note saves this one first. True when the
+    /// pane can be replaced: it's saved, clean, or absent. False when it has
+    /// changes that couldn't be written (a failed save, FILE-04): the
+    /// Unsaved Changes dialog is then up, and `redo()` is sent when the user
+    /// has settled it with Discard or a successful Try Again.
+    fn leave_ok(&mut self, sender: &ComponentSender<Self>, redo: impl FnOnce() -> WinMsg) -> bool {
+        self.save_current();
+        let stuck = self
+            .shown
+            .borrow()
+            .as_ref()
+            .is_some_and(Pane::needs_decision);
+        if !stuck {
+            return true;
+        }
+        let (vault, id, msg) = (self.vault.clone(), self.id, redo());
+        let s = sender.input_sender().clone();
+        glib::spawn_future_local(async move {
+            // `false` is Cancel, or another confirmation is already open.
+            if vault.confirm_leave(Some(&[id])).await {
+                s.send(msg).ok();
+            }
+        });
+        false
+    }
+
+    /// FILE-02: save the shown note now, and show or clear the failed-save
+    /// toast (FILE-04).
+    fn save_current(&mut self) {
+        // The timer is spent or no longer needed.
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        let outcome = self
+            .shown
+            .borrow_mut()
+            .as_mut()
+            .map(|p| (p.name(), p.save(&self.vault)));
+        match outcome {
+            Some((name, SaveOutcome::Failed)) => self.show_save_failed(&name),
+            Some((_, SaveOutcome::Saved | SaveOutcome::Clean)) => self.clear_save_toast(),
+            // The pane has put up its disk banner (VLT-08).
+            _ => {}
+        }
+        self.retitle();
+    }
+
+    /// Dismiss the failed-save toast, if it is up.
+    fn clear_save_toast(&self) {
+        // Taken first: `dismiss` runs the toast's own handler, which borrows
+        // the slot too.
+        let toast = self.save_toast.borrow_mut().take();
+        if let Some(t) = toast {
+            t.dismiss();
+        }
+    }
+
+    /// VLT-08: the shown note's file changed. With no unsaved edits the
+    /// pane reloads silently; with edits it puts up the conflict banner.
+    fn disk_changed(&mut self, rel: PathBuf, tries: u32, sender: &ComponentSender<Self>) {
+        if self.shown_rel().as_ref() != Some(&rel) {
+            return;
+        }
+        let outcome = self.shown.borrow_mut().as_mut().map(Pane::disk_changed);
+        // At most 50 tries (5 s): a pane that never loads isn't chased for ever.
+        if outcome == Some(DiskOutcome::NotReady) && tries < 50 {
+            let s = sender.input_sender().clone();
+            glib::timeout_add_local_once(Duration::from_millis(100), move || {
+                s.send(WinMsg::DiskRetry(rel, tries + 1)).ok();
+            });
+        }
+    }
+
+    /// VLT-08: the shown note's file is gone.
+    fn disk_deleted(&mut self, rel: PathBuf) {
+        if self.shown_rel().as_ref() != Some(&rel) {
+            return;
+        }
+        if let Some(p) = self.shown.borrow_mut().as_mut()
+            && p.notice_kind() != Some(NoticeKind::Deleted)
+        {
+            p.disk_deleted();
+        }
+    }
+
+    /// VLT-08: a button of the disk banner.
+    fn notice_action(&mut self, action: NoticeAction, sender: &ComponentSender<Self>) {
+        match action {
+            NoticeAction::KeepMine => self.keep_mine(),
+            NoticeAction::Reload => {
+                // The buffer is replaced as one undo step (E1).
+                let ok = self
+                    .shown
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(Pane::reload_undoable);
+                if ok && let Some(p) = self.shown.borrow().as_ref() {
+                    p.grab_focus();
+                }
+            }
+            NoticeAction::CloseNote => self.close_note(sender),
+        }
+    }
+
+    /// Keep Mine (both banners): the buffer goes to disk now, over whatever
+    /// is there or re-creating the file.
+    fn keep_mine(&mut self) {
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        let outcome = self
+            .shown
+            .borrow_mut()
+            .as_mut()
+            .map(|p| (p.name(), p.rel().to_path_buf(), p.save_forced(&self.vault)));
+        match outcome {
+            Some((_, rel, SaveOutcome::Saved)) => {
+                self.clear_save_toast();
+                // A deleted note left the recent list.
+                self.vault.note_viewed(&rel);
+                self.retitle();
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.grab_focus();
+                }
+            }
+            Some((name, _, SaveOutcome::Failed)) => self.show_save_failed(&name),
+            _ => {}
+        }
+    }
+
+    /// Close Note on the deleted banner: the most recent note that isn't open
+    /// elsewhere, or the empty state. The buffer's text is given up.
+    fn close_note(&mut self, sender: &ComponentSender<Self>) {
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        self.clear_save_toast();
+        if let Some(next) = self.vault.recent_unopened()
+            && self.show(next, sender)
+        {
+            return;
+        }
+        self.show_empty();
+    }
+
+    /// NOTE-03: the note was written, so an auto-titled note's name follows
+    /// its first line. Silent: no toast, no links to rewrite. Never touches
+    /// a fixed note, and does nothing unless a save wrote the file.
+    fn retitle(&mut self) {
+        // From the text the save wrote, never the buffer: a later save that
+        // failed leaves text on screen that isn't on disk.
+        let (rel, text) = {
+            let mut shown = self.shown.borrow_mut();
+            let Some(p) = shown.as_mut() else { return };
+            let Some(text) = p.take_retitle() else { return };
+            (p.rel().to_path_buf(), text)
+        };
+        if !self.vault.is_auto_titled(&rel) {
+            return;
+        }
+        let Ok(siblings) = self.vault.siblings(&rel) else {
+            return;
+        };
+        let want = title::auto_title(&text, &siblings);
+        if want == stem(&rel) {
+            return;
+        }
+        match self.vault.rename_note(&rel, &want) {
+            Ok(to) => self.apply_renamed(&[(rel, to)]),
+            Err(e) => eprintln!("burrow: can't retitle {}: {e:?}", rel.display()),
+        }
+    }
+
+    /// The shown note when it is an auto-titled one with nothing in it
+    /// (NOTE-03): the one to delete when it goes.
+    fn blank_current(&self) -> Option<PathBuf> {
+        let shown = self.shown.borrow();
+        let p = shown.as_ref()?;
+        (p.is_blank() && self.vault.is_auto_titled(p.rel())).then(|| p.rel().to_path_buf())
+    }
+
+    /// `from` is now `to` (the vault has moved everything else): this
+    /// window's note and history follow. Safe to run twice.
+    fn apply_renamed(&mut self, renames: &[(PathBuf, PathBuf)]) {
+        self.history.rename(renames);
+        self.siblings = None;
+        if let Some(cur) = self.shown_rel()
+            && let new = remap(&cur, renames)
+            && new != cur
+        {
+            if let Some(p) = self.shown.borrow_mut().as_mut() {
+                p.set_rel(&self.vault, &new);
+            }
+            self.show_names(Some(&new));
+        }
+    }
+
+    /// NOTE-02: a new note in the sidebar's folder, here.
+    fn new_note(&mut self, sender: &ComponentSender<Self>) {
+        if !self.leave_ok(sender, || WinMsg::NewNote) {
+            return;
+        }
+        let folder = match self.vault.settings().new_notes_in {
+            NewNotesIn::VaultRoot => PathBuf::new(),
+            NewNotesIn::CurrentFolder => self.sidebar.selected_folder().unwrap_or_default(),
+        };
+        let cur = self.shown_rel();
+        match self.vault.new_note(&folder) {
+            Ok(rel) => {
+                if self.show(rel.clone(), sender) {
+                    self.history.visit(cur.as_deref());
+                } else {
+                    self.vault.delete_empty_note(&rel);
+                }
+            }
+            Err(e) => {
+                eprintln!("burrow: can't create a note in {}: {e}", folder.display());
+                self.toasts.add_toast(
+                    adw::Toast::builder()
+                        .title(gettext("Couldn't create a note"))
+                        .use_markup(false)
+                        .build(),
+                );
+            }
+        }
+    }
+
+    /// NOTE-01, NOTE-04: what the title field asks for.
+    fn title_event(&mut self, ev: TitleEvent) {
+        let Some(rel) = self.shown_rel() else { return };
+        let header = match self.shown.borrow().as_ref() {
+            Some(p) => p.header().clone(),
+            None => return,
+        };
+        let taken = gettext("A note with this name already exists");
+        match ev {
+            TitleEvent::Entered => {
+                self.siblings = self.vault.siblings(&rel).ok().map(|s| (rel, s));
+            }
+            TitleEvent::Refused(msg) => {
+                // Replaces the last one, so holding a key doesn't stack them.
+                if let Some(t) = self.char_toast.take() {
+                    t.dismiss();
+                }
+                let t = adw::Toast::builder().title(msg).use_markup(false).build();
+                self.toasts.add_toast(t.clone());
+                self.char_toast = Some(t);
+            }
+            TitleEvent::Typing(text) => {
+                if !matches!(&self.siblings, Some((r, _)) if *r == rel) {
+                    self.siblings = self.vault.siblings(&rel).ok().map(|s| (rel.clone(), s));
+                }
+                let names = self.siblings.as_ref().map_or(&[][..], |(_, s)| &s[..]);
+                match title::check_rename(&text, names) {
+                    Err(title::RenameError::Taken) => header.set_error(Some(&taken)),
+                    _ => header.set_error(None),
+                }
+            }
+            TitleEvent::Commit { text, explicit } => {
+                // Surrounding space isn't part of a title.
+                let text = text.trim().to_string();
+                let body = |w: &Self| {
+                    if let Some(p) = w.shown.borrow().as_ref() {
+                        p.grab_focus();
+                    }
+                };
+                if text == stem(&rel) {
+                    // Enter on the title as it is keeps it for good.
+                    if explicit {
+                        self.vault.fix_title(&rel);
+                        if let Some(p) = self.shown.borrow().as_ref() {
+                            header.set_title(&p.name(), false);
+                        }
+                        body(self);
+                    }
+                    return;
+                }
+                match self.vault.rename_note(&rel, &text) {
+                    Ok(to) => {
+                        self.vault.fix_title(&to);
+                        self.apply_renamed(&[(rel.clone(), to)]);
+                        if explicit {
+                            body(self);
+                        }
+                    }
+                    // Enter on a taken name stays in the field to be fixed;
+                    // leaving it reverts.
+                    Err(RenameFailure::Taken) if explicit => header.set_error(Some(&taken)),
+                    Err(e) => {
+                        header.revert();
+                        if let RenameFailure::Io(e) = &e {
+                            eprintln!("burrow: can't rename {}: {e}", rel.display());
+                            self.toasts.add_toast(
+                                adw::Toast::builder()
+                                    .title(gettext_f(
+                                        "Couldn't rename “{name}”",
+                                        &[("name", &stem(&rel))],
+                                    ))
+                                    .use_markup(false)
+                                    .build(),
+                            );
+                        }
+                        if explicit {
+                            body(self);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// FILE-04: a persistent toast with Retry. One at a time.
+    fn show_save_failed(&self, name: &str) {
+        if self.save_toast.borrow().is_some() {
+            return;
+        }
+        let toast = adw::Toast::builder()
+            .title(gettext_f("Couldn't save “{name}”", &[("name", name)]))
+            .use_markup(false)
+            .button_label(gettext("Retry"))
+            .action_name("win.retry-save")
+            .timeout(0)
+            .build();
+        let slot = self.save_toast.clone();
+        toast.connect_dismissed(move |_| {
+            slot.borrow_mut().take();
+        });
+        self.toasts.add_toast(toast.clone());
+        *self.save_toast.borrow_mut() = Some(toast);
+    }
+
+    /// FILE-02: one second after the last edit.
+    fn restart_autosave(&mut self, sender: &ComponentSender<Self>) {
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        let (slot, s) = (self.autosave.clone(), sender.input_sender().clone());
+        let id = glib::timeout_add_local_once(Duration::from_secs(1), move || {
+            // Gone from the slot before the message is handled, so no later
+            // restart removes a source that has already run.
+            slot.take();
+            s.send(WinMsg::Autosave).ok();
+        });
+        self.autosave.set(Some(id));
+    }
+
+    /// The open that followed a Discard didn't happen: the pane stays, so it
+    /// goes back to what is on disk instead of holding text that was given up
+    /// (the next keystroke would save it).
+    fn keep_current(&self) {
+        if let Some(p) = self.shown.borrow_mut().as_mut()
+            && p.is_discarded()
+        {
+            p.reload_from_disk();
+        }
+    }
+
+    /// Show `rel` in a fresh pane (the caller saved the old one). False if
+    /// another window has the note (WIN-01), or the file can't be read: the
+    /// window then stays as it was.
+    fn show(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) -> bool {
+        let before = self.shown_rel();
+        if let Err(owner) = self.vault.claim(self.id, &rel) {
+            self.vault.present(owner);
+            self.sidebar.select(before.as_deref());
+            self.keep_current();
+            return false;
+        }
+        let on = self
+            .raw
+            .state()
+            .and_then(|v| v.get::<bool>())
+            .unwrap_or(false);
+        let s = sender.input_sender().clone();
+        let s2 = s.clone();
+        let s3 = s.clone();
+        let serial = self.serial.wrapping_add(1);
+        let pane = match Pane::open(
+            &self.vault,
+            &rel,
+            on,
+            move || {
+                s.send(WinMsg::Edited).ok();
+            },
+            move |ev| {
+                s2.send(WinMsg::Title(serial, ev)).ok();
+            },
+            move |a| {
+                s3.send(WinMsg::Notice(serial, a)).ok();
+            },
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("burrow: can't read {}: {e}", rel.display());
+                // The claim was taken for a note that never showed: give
+                // the window back the one it still has.
+                match &before {
+                    Some(b) => {
+                        self.vault.claim(self.id, b).ok();
+                    }
+                    None => self.vault.release(self.id),
+                }
+                self.sidebar.select(before.as_deref());
+                self.keep_current();
+                self.toasts.add_toast(
+                    adw::Toast::builder()
+                        .title(gettext_f(
+                            "Couldn't open “{name}”",
+                            &[("name", &stem(&rel))],
+                        ))
+                        .use_markup(false)
+                        .build(),
+                );
+                return false;
+            }
+        };
+        // NOTE-03: the note being left, if it is empty, goes once the new
+        // one shows (a failed open leaves it in place).
+        let blank = self.blank_current();
+        self.serial = serial;
+        self.content_toolbar.set_content(Some(pane.widget()));
+        self.vault.note_viewed(&rel);
+        self.show_names(Some(&rel));
+        self.sidebar.select(Some(&rel));
+        self.rename.set_enabled(true);
+        pane.grab_focus();
+        // The previous note's pane drops here, with its editor.
+        *self.shown.borrow_mut() = Some(pane);
+        if let Some(old) = blank {
+            self.vault.delete_empty_note(&old);
+        }
+        true
+    }
+
+    /// F2 and Rename Note…: the note's title field takes focus with its text
+    /// selected.
+    fn focus_title(&self) {
+        if let Some(p) = self.shown.borrow().as_ref() {
+            p.header().title().grab_focus();
+            p.header().title().select_region(0, -1);
+        }
+    }
+
+    /// WIN-05: no note, so the empty state.
+    fn show_empty(&mut self) {
+        self.vault.release(self.id);
+        *self.shown.borrow_mut() = None;
+        self.content_toolbar.set_content(Some(&empty_page(
+            &self.vault.root(),
+            self.vault.has_notes(),
+        )));
+        self.show_names(None);
+        self.sidebar.select(None);
+        self.rename.set_enabled(false);
+    }
+
+    /// The breadcrumb (WIN-02), the page title and the window title.
+    fn show_names(&self, rel: Option<&Path>) {
+        self.breadcrumb
+            .set_label(&breadcrumb_for(rel, &self.vault.name()));
+        let title = rel.map(stem).unwrap_or_else(|| gettext("Burrow"));
+        self.content_page.set_title(&title);
+        if let Some(w) = self.split.root().and_downcast::<gtk::Window>() {
+            w.set_title(Some(&title));
+        }
+    }
+
+    /// F9. NavigationSplitView can't hide its sidebar while it is expanded;
+    /// collapsing it and showing the content page does. A back button would
+    /// open the sidebar full-width (the narrow layout, WIN-04), so the toggle
+    /// stands in for it.
+    fn set_sidebar_shown(&mut self, shown: bool) {
+        self.sidebar_shown = shown;
+        self.split.set_collapsed(!shown);
+        self.split.set_show_content(true);
+        self.content_header.set_show_back_button(shown);
+        self.sidebar_button.set_visible(!shown);
+        if let Some(w) = self.split.root().and_downcast::<gtk::Window>() {
+            self.vault
+                .set_window_geometry(self.id, w.default_size(), shown);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breadcrumb_is_the_folder_or_the_vault() {
+        assert_eq!(breadcrumb_for(Some(Path::new("a.md")), "Notes"), "Notes");
+        assert_eq!(
+            breadcrumb_for(Some(Path::new("Homelab/NAS.md")), "Notes"),
+            "Homelab"
+        );
+        assert_eq!(
+            breadcrumb_for(Some(Path::new("Work/2026/q1.md")), "Notes"),
+            "2026"
+        );
+        assert_eq!(breadcrumb_for(None, "Notes"), "Notes");
+    }
+
+    #[test]
+    fn stems_drop_the_extension() {
+        assert_eq!(
+            stem(Path::new("Homelab/Home server setup.md")),
+            "Home server setup"
+        );
+        assert_eq!(stem(Path::new("v1.2 plan.MD")), "v1.2 plan");
+    }
+
+    #[test]
+    fn home_becomes_a_tilde() {
+        let home = Path::new("/home/ben");
+        assert_eq!(
+            tilde(Path::new("/home/ben/Documents/Notes"), home),
+            "~/Documents/Notes"
+        );
+        assert_eq!(tilde(Path::new("/home/ben"), home), "~");
+        assert_eq!(tilde(Path::new("/home/bennett/x"), home), "/home/bennett/x");
+        assert_eq!(tilde(Path::new("/srv/notes"), home), "/srv/notes");
+    }
+}

@@ -9,6 +9,8 @@
 //! - The text view stays the `ScrolledWindow`'s direct child, so large notes
 //!   stay virtualised (PERF-03).
 
+use crate::i18n::{gettext, gettext_f};
+use burrow_core::title::is_forbidden_char;
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -68,12 +70,123 @@ impl HeaderBox {
     }
 }
 
+/// What the title field asks for (NOTE-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TitleEvent {
+    /// The field took focus: the window reads the folder's names once for
+    /// the session.
+    Entered,
+    /// Characters were refused (NOTE-04): the window shows a toast too.
+    Refused(String),
+    /// The text changed: the window checks it against the folder's notes.
+    Typing(String),
+    /// Enter (`explicit`), or focus leaving the field.
+    Commit { text: String, explicit: bool },
+}
+
+/// The width the header gets: the view's width less its margins, or `None`
+/// while the view has none (an unallocated view is 0 wide, and measuring the
+/// header at 1 px wraps it to a huge height).
+fn header_width(view: i32, left: i32, right: i32) -> Option<i32> {
+    let w = view - left - right;
+    (w > 0).then_some(w)
+}
+
+/// `text` without the characters a title can't hold, and those characters
+/// (each once, in the order they appear).
+pub fn strip_forbidden(text: &str) -> (String, Vec<char>) {
+    let mut refused = Vec::new();
+    let clean = text
+        .chars()
+        .filter(|&c| {
+            let bad = is_forbidden_char(c);
+            if bad && !refused.contains(&c) {
+                refused.push(c);
+            }
+            !bad
+        })
+        .collect();
+    (clean, refused)
+}
+
+/// The message for refused characters (NOTE-04): the tooltip and the toast.
+fn refused_message(refused: &[char]) -> String {
+    let names: Vec<String> = refused
+        .iter()
+        .map(|c| {
+            if c.is_control() {
+                gettext("line break")
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    gettext_f(
+        "“{char}” can't be used in a note title",
+        &[("char", &names.join(" "))],
+    )
+}
+
+type TitleHandler = Rc<dyn Fn(TitleEvent)>;
+
+/// The title field's own state.
+#[derive(Default)]
+struct TitleState {
+    /// The stem the file has now: Esc and a refused commit go back to it.
+    shown: RefCell<String>,
+    /// The text is being set by the program, not typed.
+    programmatic: Cell<bool>,
+    /// The field has focus, so the user may be mid-edit.
+    editing: Cell<bool>,
+    /// A refused paste is being inserted without its bad characters: the
+    /// tooltip that explains it stays.
+    keep_tooltip: Cell<bool>,
+    /// The field is in its error state, with the tooltip.
+    error: Cell<bool>,
+    on_event: RefCell<Option<TitleHandler>>,
+}
+
+impl TitleState {
+    fn emit(&self, ev: TitleEvent) {
+        let f = self.on_event.borrow().clone();
+        if let Some(f) = f {
+            f(ev);
+        }
+    }
+}
+
+/// Put the field back to the stem the file has, without a `Typing` event.
+fn revert(title: &gtk::Entry, st: &TitleState) {
+    st.programmatic.set(true);
+    title.set_text(&st.shown.borrow());
+    st.programmatic.set(false);
+    title.set_tooltip_text(None);
+    if st.error.get() {
+        title.remove_css_class("error");
+        st.error.set(false);
+        mark_invalid(title, None);
+    }
+}
+
+/// The error state for assistive technology: invalid, with the reason as
+/// its description (NOTE-04). `None` clears both.
+fn mark_invalid(title: &gtk::Entry, reason: Option<&str>) {
+    let state = if reason.is_some() {
+        gtk::AccessibleInvalidState::True
+    } else {
+        gtk::AccessibleInvalidState::False
+    };
+    title.update_state(&[gtk::accessible::State::Invalid(state)]);
+    title.update_property(&[gtk::accessible::Property::Description(reason.unwrap_or(""))]);
+}
+
 /// The overlay holding the scrolled editor and the header above it.
 #[derive(Clone)]
 pub struct NoteHeader {
     overlay: gtk::Overlay,
     header: HeaderBox,
     title: gtk::Entry,
+    state: Rc<TitleState>,
 }
 
 impl NoteHeader {
@@ -98,16 +211,104 @@ impl NoteHeader {
             .has_frame(false)
             .css_classes(["note-title"])
             .build();
+        let state = Rc::new(TitleState::default());
         // §6.1 G13: focus leaving the title drops its selection (keeping the cursor),
         // or the unfocused GtkText draws it as a grey box. Shift+Tab into
         // the title selects all of it, so this is easy to hit (ED-24).
         let focus = gtk::EventControllerFocus::new();
-        let t = title.clone();
+        // Weak: the controller belongs to the title (M3 spike findings §6).
+        let t = title.downgrade();
+        let st = state.clone();
+        focus.connect_enter(move |_| {
+            st.editing.set(true);
+            st.emit(TitleEvent::Entered);
+        });
+        let st = state.clone();
         focus.connect_leave(move |_| {
+            st.editing.set(false);
+            let Some(t) = t.upgrade() else { return };
             let pos = t.position();
             t.select_region(pos, pos);
+            if !st.error.get() {
+                t.set_tooltip_text(None);
+            }
+            // NOTE-01: focus leaving commits.
+            let text = t.text().to_string();
+            if text != *st.shown.borrow() {
+                st.emit(TitleEvent::Commit {
+                    text,
+                    explicit: false,
+                });
+            }
         });
         title.add_controller(focus);
+
+        // NOTE-04: forbidden characters are refused as you type. GtkEntry
+        // delegates to a GtkText, which is where the signal runs.
+        if let Some(delegate) = title.delegate() {
+            let (t, st) = (title.downgrade(), state.clone());
+            delegate.connect_insert_text(move |ed, text, pos| {
+                if st.programmatic.get() {
+                    return;
+                }
+                let (clean, refused) = strip_forbidden(text);
+                if refused.is_empty() {
+                    return;
+                }
+                ed.stop_signal_emission_by_name("insert-text");
+                if !clean.is_empty() {
+                    // The `changed` this causes isn't the user moving on.
+                    st.keep_tooltip.set(true);
+                    ed.insert_text(&clean, pos);
+                }
+                let msg = refused_message(&refused);
+                // The toast is for keyboard and screen-reader users, so it
+                // shows even where the tooltip can't (error state).
+                st.emit(TitleEvent::Refused(msg.clone()));
+                let Some(t) = t.upgrade() else { return };
+                if st.error.get() {
+                    return;
+                }
+                t.set_tooltip_text(Some(&msg));
+                t.trigger_tooltip_query();
+            });
+        }
+        let st = state.clone();
+        title.connect_changed(move |t| {
+            if st.programmatic.get() {
+                return;
+            }
+            // A refusal's tooltip stays until the next edit.
+            if !st.keep_tooltip.take() && !st.error.get() {
+                t.set_tooltip_text(None);
+            }
+            st.emit(TitleEvent::Typing(t.text().to_string()));
+        });
+        // Enter commits.
+        let st = state.clone();
+        title.connect_activate(move |t| {
+            st.emit(TitleEvent::Commit {
+                text: t.text().to_string(),
+                explicit: true,
+            });
+        });
+        // Esc reverts and hands the focus to the body.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (st, t, body) = (state.clone(), title.downgrade(), view.downgrade());
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if key != gtk::gdk::Key::Escape || !mods.is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(t) = t.upgrade() {
+                revert(&t, &st);
+            }
+            if let Some(b) = body.upgrade() {
+                b.grab_focus();
+            }
+            glib::Propagation::Stop
+        });
+        title.add_controller(keys);
         header.append(&title);
         header.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         overlay.add_overlay(&header);
@@ -117,10 +318,13 @@ impl NoteHeader {
         let (v, a, r) = (view.clone(), adj.clone(), reserved.clone());
         overlay.connect_get_child_position(move |_, child| {
             let x = v.left_margin();
-            let width = (v.width() - x - v.right_margin()).max(1);
-            let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, width);
+            let avail = header_width(v.width(), x, v.right_margin());
+            let width = avail.unwrap_or(1);
+            // Before the view has a width the header can't be measured at
+            // one: measure it unconstrained, and don't reserve room yet.
+            let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, avail.unwrap_or(-1));
             let want = HEADER_TOP + height + HEADER_GAP;
-            if r.get() != want {
+            if avail.is_some() && r.get() != want {
                 r.set(want);
                 // Changing the margin re-lays out the view; never do that from
                 // inside an allocation.
@@ -130,13 +334,70 @@ impl NoteHeader {
             let y = HEADER_TOP - a.value().round() as i32;
             Some(gtk::gdk::Rectangle::new(x, y, width, height))
         });
-        let o = overlay.clone();
-        adj.connect_value_changed(move |_| o.queue_allocate());
+        // Weak: the adjustment belongs to the scroller inside the overlay,
+        // so a strong capture is a cycle GTK never breaks, and every note
+        // switched away from would stay alive (M3 spike findings §6).
+        let o = overlay.downgrade();
+        adj.connect_value_changed(move |_| {
+            if let Some(o) = o.upgrade() {
+                o.queue_allocate();
+            }
+        });
         Self {
             overlay,
             header,
             title,
+            state,
         }
+    }
+
+    /// Where `TitleEvent`s go (one handler).
+    pub fn connect_title(&self, f: impl Fn(TitleEvent) + 'static) {
+        *self.state.on_event.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Show `stem` as the note's title (NOTE-01); `auto` while it follows
+    /// the first line, in the faint colour (NOTE-03, board A3). A field the
+    /// user is typing in keeps their text, but its revert target moves.
+    pub fn set_title(&self, stem: &str, auto: bool) {
+        *self.state.shown.borrow_mut() = stem.to_string();
+        if auto {
+            self.title.add_css_class("dim-label");
+        } else {
+            self.title.remove_css_class("dim-label");
+        }
+        if self.state.editing.get() && self.title.text() != stem {
+            return;
+        }
+        self.state.programmatic.set(true);
+        self.title.set_text(stem);
+        self.state.programmatic.set(false);
+        self.set_error(None);
+        self.title.set_tooltip_text(None);
+    }
+
+    /// NOTE-04: the error state with its tooltip, or back to normal.
+    pub fn set_error(&self, message: Option<&str>) {
+        match message {
+            Some(m) => {
+                self.title.add_css_class("error");
+                self.title.set_tooltip_text(Some(m));
+                self.state.error.set(true);
+                mark_invalid(&self.title, Some(m));
+            }
+            None if self.state.error.get() => {
+                self.title.remove_css_class("error");
+                self.title.set_tooltip_text(None);
+                self.state.error.set(false);
+                mark_invalid(&self.title, None);
+            }
+            None => {}
+        }
+    }
+
+    /// Put the field back to the note's title.
+    pub fn revert(&self) {
+        revert(&self.title, &self.state);
     }
 
     pub fn widget(&self) -> &gtk::Overlay {
@@ -156,5 +417,30 @@ impl NoteHeader {
             }
             None => self.header.append(row),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_header_width_before_the_view_has_one() {
+        assert_eq!(header_width(0, 0, 0), None);
+        assert_eq!(header_width(0, 48, 48), None);
+        assert_eq!(header_width(96, 48, 48), None);
+        assert_eq!(header_width(500, 48, 48), Some(404));
+    }
+
+    #[test]
+    fn forbidden_characters_are_stripped_and_named_once() {
+        let (clean, refused) = strip_forbidden("a/b:c/d");
+        assert_eq!(clean, "abcd");
+        assert_eq!(refused, ['/', ':']);
+        let (clean, refused) = strip_forbidden("Plain title");
+        assert_eq!(clean, "Plain title");
+        assert!(refused.is_empty());
+        // Line breaks (a paste) go too.
+        assert_eq!(strip_forbidden("one\ntwo"), ("onetwo".into(), vec!['\n']));
     }
 }

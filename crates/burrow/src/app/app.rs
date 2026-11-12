@@ -1,0 +1,266 @@
+//! Application lifecycle (VLT-03, VLT-04): startup, activation, quit, and
+//! which window shows when.
+
+use super::vault::Vault;
+use super::welcome::{Welcome, WelcomeMsg, pick_folder};
+use crate::i18n::gettext;
+use relm4::adw::prelude::*;
+use relm4::gtk::{gio, glib};
+use relm4::prelude::*;
+use relm4::{adw, gtk};
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+/// The app's state: settings and whichever window is up. Reached from
+/// anywhere on the main thread through [`with_app`].
+pub struct App {
+    pub settings: gio::Settings,
+    welcome: Option<Controller<Welcome>>,
+    /// The open vault; its windows hold the app open.
+    vault: Option<Vault>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Run `f` on the app state. Don't nest calls (a `BorrowMutError`): widget
+/// callbacks are fine, since they run from the main loop.
+///
+/// Panics before `startup` has installed the state.
+pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
+    APP.with(|a| {
+        f(a.borrow_mut()
+            .as_mut()
+            .expect("App not installed (before startup)"))
+    })
+}
+
+impl App {
+    fn new(settings: gio::Settings) -> Self {
+        App {
+            settings,
+            welcome: None,
+            vault: None,
+        }
+    }
+
+    /// VLT-03/04: open the last vault, or the welcome window (with an error
+    /// banner when the last vault's folder is gone).
+    pub fn start(&mut self) {
+        match crate::settings::last_vault(&self.settings) {
+            Some(root) if root.is_dir() => self.open_vault(root),
+            Some(root) => self.show_welcome(Some(root)),
+            None => self.show_welcome(None),
+        }
+    }
+
+    fn show_welcome(&mut self, missing: Option<PathBuf>) {
+        let ctl = Welcome::builder().launch(missing).detach();
+        let window = ctl.widget().clone();
+        relm4::main_application().add_window(&window);
+        self.welcome = Some(ctl);
+        window.present();
+    }
+
+    /// Open `root` as the vault and remember it (VLT-04): its windows
+    /// restore, and then the welcome window, or the previous vault's windows,
+    /// go. The new window appears first, so the app never has no window (it
+    /// would quit).
+    ///
+    /// Leaving a vault saves every note first and asks about any that can't
+    /// be saved (VLT-05, FILE-04), before the new vault opens: on Cancel the
+    /// old vault stays as it was. That question is async, so a switch
+    /// finishes later, from `switch_vault`. The new vault is scanned before
+    /// the question, so a folder that can't be opened never costs the user
+    /// an answer.
+    pub fn open_vault(&mut self, root: PathBuf) {
+        // Already open: reopening would replace its live state with a stale
+        // scan and close its windows.
+        if self.vault.as_ref().is_some_and(|v| v.root() == root) {
+            return;
+        }
+        let vault = match Vault::open(root.clone(), self.settings.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("burrow: can't open {}: {e}", root.display());
+                self.show_missing(root);
+                return;
+            }
+        };
+        let Some(old) = self.vault.clone() else {
+            self.switch_vault(vault);
+            return;
+        };
+        glib::spawn_future_local(async move {
+            // `false` is Cancel, or another confirmation is already open.
+            if old.confirm_leave(None).await {
+                with_app(|a| a.switch_vault(vault));
+            }
+        });
+    }
+
+    /// The switch itself, once the old vault (if any) has been settled.
+    fn switch_vault(&mut self, vault: Vault) {
+        crate::settings::remember_vault(&self.settings, &vault.root());
+        vault.restore_windows();
+        vault.start_watching();
+        if let Some(n) = super::probe::requested() {
+            super::probe::run(&vault, n);
+        }
+        if let Some(old) = self.vault.replace(vault) {
+            old.close_all();
+        }
+        if let Some(ctl) = self.welcome.take() {
+            ctl.widget().destroy();
+        }
+    }
+
+    /// The open vault's folder, if one is open.
+    pub fn vault_root(&self) -> Option<PathBuf> {
+        self.vault.as_ref().map(Vault::root)
+    }
+
+    /// The welcome window with the "couldn't be found" banner.
+    fn show_missing(&mut self, root: PathBuf) {
+        match &self.welcome {
+            Some(ctl) => {
+                ctl.sender().send(WelcomeMsg::Missing(root)).ok();
+            }
+            None => self.show_welcome(Some(root)),
+        }
+    }
+
+    /// Every window saves and closes; the application exits with the last
+    /// one (so each window's save and `state.json` come first, VLT-04). A
+    /// failed save is asked about first (FILE-04): Cancel keeps everything
+    /// open.
+    pub fn quit(&mut self) {
+        let Some(vault) = self.vault.clone() else {
+            self.finish_quit();
+            return;
+        };
+        glib::spawn_future_local(async move {
+            // `false` is Cancel, or another confirmation is already open.
+            if vault.confirm_leave(None).await {
+                with_app(|a| a.finish_quit());
+            }
+        });
+    }
+
+    fn finish_quit(&mut self) {
+        if let Some(ctl) = self.welcome.take() {
+            ctl.widget().destroy();
+        }
+        if let Some(vault) = self.vault.take() {
+            vault.close_all();
+        }
+    }
+}
+
+/// VLT-05: the vault switcher's actions. `open_vault` opens the new vault's
+/// windows and then closes the old vault's (each saves first), so the switch
+/// is "close everything, open the new vault's restored windows" (ruling,
+/// Task 8). It runs from an idle: it closes the window that asked.
+fn switch_to(path: PathBuf) {
+    glib::idle_add_local_once(move || with_app(|a| a.open_vault(path)));
+}
+
+fn vault_actions(app: &adw::Application) {
+    let switch = gio::SimpleAction::new("switch-vault", Some(glib::VariantTy::STRING));
+    switch.connect_activate(|_, target| {
+        if let Some(p) = target.and_then(|t| t.get::<String>()) {
+            switch_to(PathBuf::from(p));
+        }
+    });
+    app.add_action(&switch);
+    for (name, create) in [("open-folder", false), ("new-vault", true)] {
+        let act = gio::SimpleAction::new(name, None);
+        act.connect_activate(move |_, _| pick_folder(create, switch_to, |text| alert(&text)));
+        app.add_action(&act);
+    }
+    let files = gio::SimpleAction::new("show-in-files", None);
+    files.connect_activate(|_, _| {
+        if let Some(root) = with_app(|a| a.vault_root()) {
+            gtk::FileLauncher::new(Some(&gio::File::for_path(root))).launch(
+                relm4::main_application().active_window().as_ref(),
+                None::<&gio::Cancellable>,
+                |r| {
+                    if let Err(e) = r {
+                        eprintln!("burrow: can't show the vault in Files: {e}");
+                    }
+                },
+            );
+        }
+    });
+    app.add_action(&files);
+}
+
+/// An error with nowhere else to show: a small dialog over the active window.
+fn alert(text: &str) {
+    let dialog = adw::AlertDialog::builder().heading(text).build();
+    dialog.add_response("close", &gettext("Close"));
+    dialog.present(relm4::main_application().active_window().as_ref());
+}
+
+/// The About dialog (spec §15), over the active window.
+fn show_about() {
+    let dialog = adw::AboutDialog::builder()
+        .application_name(gettext("Burrow"))
+        .application_icon(crate::APP_ID)
+        .developer_name("Ben Paulsen")
+        .developers(["Ben Paulsen"])
+        .version(env!("CARGO_PKG_VERSION"))
+        .license_type(gtk::License::Gpl30)
+        .comments(gettext(
+            "A native GNOME notes app for plain Markdown vaults",
+        ))
+        .build();
+    dialog.present(relm4::main_application().active_window().as_ref());
+}
+
+/// Run the app (`burrow` with no arguments).
+pub fn run() -> gtk::glib::ExitCode {
+    let app = relm4::main_adw_application();
+    app.set_application_id(Some(crate::APP_ID));
+    app.connect_startup(|app| {
+        relm4::set_global_css(include_str!("../style.css"));
+        // Dev builds: the icon sits in the source tree until it is installed.
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::IconTheme::for_display(&display)
+                .add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons"));
+        }
+        APP.with(|a| *a.borrow_mut() = Some(App::new(crate::settings::settings())));
+        let quit = gio::SimpleAction::new("quit", None);
+        quit.connect_activate(|_, _| with_app(|a| a.quit()));
+        app.add_action(&quit);
+        let about = gio::SimpleAction::new("about", None);
+        about.connect_activate(|_, _| show_about());
+        app.add_action(&about);
+        vault_actions(app);
+        // Window actions (spec §14); each window defines them.
+        for (action, accels) in [
+            ("app.quit", &["<Control>q"][..]),
+            ("win.new-window", &["<Control><Shift>n"]),
+            ("win.new-note", &["<Control>n"]),
+            ("win.show-syntax", &["<Control>m"]),
+            ("win.toggle-sidebar", &["F9"]),
+            ("window.close", &["<Control>w"]),
+        ] {
+            app.set_accels_for_action(action, accels);
+        }
+    });
+    // activate: the first launch, and every later `burrow` while this one
+    // runs (GApplication forwards it over D-Bus; there is one instance).
+    app.connect_activate(|app| {
+        // The first window, not the active one: none may be active yet.
+        if let Some(w) = app.windows().first() {
+            w.present();
+        } else {
+            with_app(|a| a.start());
+        }
+    });
+    // Only argv[0]: GApplication must not parse Burrow's own options.
+    let argv0: Vec<String> = std::env::args().take(1).collect();
+    app.run_with_args(&argv0)
+}

@@ -2,6 +2,9 @@
 //! (spec §6.2, TEST-02, TEST-03). The 5,000-note vault generator is
 //! milestone 4's.
 
+use std::path::Path;
+use std::{fs, io};
+
 /// Front matter, as on board R1.
 pub const R1_FRONT_MATTER: &str =
     "---\nstatus: In progress\ntags: [homelab, linux]\ndue: 2026-11-14\nordered parts: true\n---\n";
@@ -163,4 +166,75 @@ fn build(done: impl Fn(&str, usize) -> bool) -> String {
         s.push_str(line);
     }
     s
+}
+
+/// A valid 1x1 PNG (for the test vault's `attachments/pic.png`).
+const PIXEL_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xFF, 0xFF, 0x3F,
+    0x00, 0x05, 0xFE, 0x02, 0xFE, 0xA7, 0x35, 0x81, 0x84, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// Write Ben's checklist vault into `dir` (M3 manual checks): folders, natural
+/// sort names, the R1 and long notes, awkward encodings, a note over the
+/// large-note limit, symlinks and hidden entries. Deterministic.
+pub fn write_test_vault(dir: &Path) -> io::Result<()> {
+    let w = |rel: &str, body: &[u8]| -> io::Result<()> {
+        let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(p, body)
+    };
+    fs::create_dir_all(dir.join("Empty folder"))?;
+    w(
+        "Projects/Plan.md",
+        b"# Plan\n\nSee [[Network]] and [[Pancakes]].\n",
+    )?;
+    w(
+        "Projects/Homelab/Network.md",
+        b"# Network\n\n- router\n- switch\n",
+    )?;
+    w(
+        "Recipes/Pancakes.md",
+        b"# Pancakes\n\n- [ ] flour\n- [ ] eggs\n",
+    )?;
+    for name in ["Note 1", "Note 2", "Note 10", "apple", "Banana"] {
+        w(&format!("{name}.md"), format!("# {name}\n").as_bytes())?;
+    }
+    w("R1 reference.md", r1_note().as_bytes())?;
+    w("Long note.md", long_note(5000).as_bytes())?;
+    w("CRLF.md", b"# CRLF\r\n\r\nSecond line.\r\n")?;
+    w(
+        "BOM.md",
+        b"\xEF\xBB\xBF# BOM\n\nStarts with a byte order mark.\n",
+    )?;
+    w(
+        "No trailing newline.md",
+        b"# No trailing newline\n\nLast line",
+    )?;
+    w("Not UTF-8.md", &[0xFF, 0xFE])?;
+    w(
+        "Unicode \u{2014} \u{2713} caf\u{e9}.md",
+        "# Caf\u{e9} \u{2713}\n".as_bytes(),
+    )?;
+    w(".obsidian/app.json", b"{}\n")?;
+    w("attachments/pic.png", PIXEL_PNG)?;
+
+    // Huge.md: one byte over the large-note limit, of generated text.
+    let want = 10 * 1024 * 1024 + 1;
+    let line = "Huge note, generated filler text.\n";
+    let mut huge = line.repeat(want / line.len() + 1).into_bytes();
+    huge.truncate(want);
+    w("Huge.md", &huge)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink("Projects/Plan.md", dir.join("Plan link.md"))?;
+        symlink("Recipes", dir.join("Recipes link"))?;
+    }
+    Ok(())
 }

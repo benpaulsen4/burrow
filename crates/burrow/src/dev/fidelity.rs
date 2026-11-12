@@ -8,11 +8,26 @@ use relm4::gtk::{self, prelude::*};
 
 pub struct Report {
     failed: usize,
+    /// The note is the full element reference (`r1.md`): it holds every
+    /// element a check looks for, so a check that finds none has failed
+    /// to run, not been skipped.
+    strict: bool,
 }
 
 impl Report {
-    pub fn new() -> Self {
-        Self { failed: 0 }
+    pub fn new(strict: bool) -> Self {
+        Self { failed: 0, strict }
+    }
+
+    /// A check that has nothing to look at in this note. Fails on the
+    /// reference note, which has everything (TEST-02).
+    pub fn skip(&mut self, name: &str, why: &str) {
+        if self.strict {
+            self.failed += 1;
+            println!("FAIL {name}: nothing to check ({why}), but this note has every element");
+        } else {
+            println!("SKIP {name}: {why}");
+        }
     }
 
     pub fn check(&mut self, name: &str, ok: bool, why: impl FnOnce() -> String) {
@@ -31,20 +46,24 @@ impl Report {
 
 /// Run every check against a freshly loaded `original`. Leaves the editor
 /// holding `original` again.
-pub fn run(ed: &LiveEditor, original: &str) -> Report {
-    let mut r = Report::new();
+pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
+    let mut r = Report::new(strict);
     ed.load(original);
     r.check(
         "open keeps the text byte-identical",
         ed.text() == original,
         || "the buffer differs from the file".into(),
     );
+    file_line_endings(&mut r);
     pointer_sweep(ed, &mut r);
     ed.load(original);
     reveal_sweep(ed, original, &mut r);
     g11_guard(ed, "after the reveal sweep", &mut r);
     reveal_pills_match_full(ed, &mut r);
     type_then_undo(ed, original, &mut r);
+    save_round_trip(ed, original, &mut r);
+    pill_mismatches(ed, original, &mut r);
+    icon_cache(ed, &mut r);
     copy_rendered_line(ed, original, &mut r);
     ed.load(original);
     copy_hidden_markers(ed, original, &mut r);
@@ -632,7 +651,7 @@ fn tables(ed: &LiveEditor, original: &str, r: &mut Report) {
         })
     });
     let Some((first, last)) = table else {
-        println!("SKIP tables: no table in this note");
+        r.skip("tables", "no table in this note");
         return;
     };
     let start = Pos::new((first - 2).max(0), 0);
@@ -670,7 +689,7 @@ fn images(ed: &LiveEditor, r: &mut Report) {
     pump(1000);
     let states = ed.image_states();
     if states.is_empty() {
-        println!("SKIP images: no images in this note");
+        r.skip("images", "no images in this note");
         return;
     }
     for (i, (size, picture)) in states.iter().enumerate() {
@@ -714,7 +733,7 @@ fn images(ed: &LiveEditor, r: &mut Report) {
 /// restores it.
 fn checkbox_toggle(ed: &LiveEditor, r: &mut Report) {
     if ed.task_count() == 0 {
-        println!("SKIP checkbox: no tasks in this note");
+        r.skip("checkbox", "no tasks in this note");
         return;
     }
     // A pointer can only click what's on screen.
@@ -887,14 +906,27 @@ fn far_task_overlays(ed: &LiveEditor, r: &mut Report) {
 /// the first body character can't delete into it.
 fn front_matter_guard(ed: &LiveEditor, original: &str, r: &mut Report) {
     let Some(fm) = ed.with_model(|m| m.front_matter) else {
-        println!("SKIP front matter: this note has none");
+        r.skip("front matter", "this note has none");
         return;
     };
     let body = ed.first_body_pos();
+    // Worked out from the text, not the model the editor placed it from:
+    // the line after the closing `---`.
+    let after_fence = original
+        .split_inclusive('\n')
+        .enumerate()
+        .skip(1)
+        .find(|(_, l)| l.trim_end() == "---")
+        .map(|(i, _)| Pos::new(i as i32 + 1, 0));
     r.check(
         "opening puts the cursor at the first body position",
-        ed.cursor_pos() == body,
-        || format!("cursor at {:?}, body starts at {body:?}", ed.cursor_pos()),
+        ed.cursor_pos() == body && after_fence == Some(body),
+        || {
+            format!(
+                "cursor at {:?}, model says the body starts at {body:?}, the text says {after_fence:?}",
+                ed.cursor_pos()
+            )
+        },
     );
     let inside = (fm.start.line..fm.end.line).all(|l| {
         ed.place_cursor(Pos::new(l, 1));
@@ -929,7 +961,7 @@ fn front_matter_guard(ed: &LiveEditor, original: &str, r: &mut Report) {
 /// second must not join the body to the closing fence.
 fn front_matter_guard_pending(ed: &LiveEditor, original: &str, r: &mut Report) {
     if ed.with_model(|m| m.front_matter).is_none() {
-        println!("SKIP front matter while pending: this note has none");
+        r.skip("front matter while pending", "this note has none");
         return;
     }
     let b = ed.buffer().clone();
@@ -956,7 +988,7 @@ fn front_matter_guard_pending(ed: &LiveEditor, original: &str, r: &mut Report) {
 /// raw off, then undo: the buffer must return to the original.
 fn undo_front_matter_edit(ed: &LiveEditor, original: &str, r: &mut Report) {
     let Some(fm) = ed.with_model(|m| m.front_matter) else {
-        println!("SKIP undo in front matter: this note has none");
+        r.skip("undo in front matter", "this note has none");
         return;
     };
     let b = ed.buffer().clone();
@@ -1020,13 +1052,17 @@ fn deferred_reveal(ed: &LiveEditor, r: &mut Report) {
             .map(|i| (i, m.elements[i].range))
     });
     let Some((i, range)) = target else {
-        println!("SKIP deferred reveal: no inline style in this note");
+        r.skip("deferred reveal", "no inline style in this note");
         return;
     };
     ed.place_cursor(Pos::new(range.start.line + 1, 0));
     ed.set_pointer_down(true);
     ed.place_cursor(Pos::new(range.start.line, range.start.col + 3));
     let held = ed.active()[i];
+    // A re-parse with the button down (an edit elsewhere) mustn't reveal
+    // what the held-back cursor sits in either.
+    ed.reparse_now();
+    let held_after_parse = ed.active()[i];
     ed.set_pointer_down(false);
     let released = ed.active()[i];
     r.check(
@@ -1034,6 +1070,12 @@ fn deferred_reveal(ed: &LiveEditor, r: &mut Report) {
         !held && released,
         || format!("active while held {held}, after release {released}"),
     );
+    r.check(
+        "a re-parse with the button down reveals nothing either",
+        !held_after_parse,
+        || "the re-parse revealed the element under the held-back cursor".into(),
+    );
+    keep_revealed_through_reparse(ed, r);
 }
 
 /// §6.1 G11: every pixel of every line on screen maps to an iter without
@@ -1148,15 +1190,23 @@ fn reveal_pills_match_full(ed: &LiveEditor, r: &mut Report) {
 /// FILE-03: revealing and hiding never change the text.
 fn reveal_sweep(ed: &LiveEditor, original: &str, r: &mut Report) {
     let b = ed.buffer().clone();
+    let mut ever_active = 0usize;
     for line in 0..b.line_count() {
         for col in [0, 1, 2, 5, 9, 1000] {
             ed.place_cursor(Pos::new(line, col));
+            ever_active += ed.active().iter().filter(|a| **a).count();
         }
         // Select the whole line, as a triple-click does.
         let s = ed.view().iter_at(Pos::new(line, 0));
         let e = ed.view().iter_at(Pos::new(line + 1, 0));
         b.select_range(&s, &e);
     }
+    let elements = ed.with_model(|m| m.elements.len());
+    r.check(
+        "the reveal sweep revealed elements, and hid them again",
+        elements == 0 || (ever_active > 0 && ed.active().iter().filter(|a| **a).count() <= 1),
+        || format!("{ever_active} reveals over {elements} elements"),
+    );
     ed.set_raw(true);
     g11_guard(ed, "in raw mode", r);
     ed.set_raw(false);
@@ -1205,6 +1255,65 @@ fn type_then_undo(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
 }
 
+/// FILE-01: in a CRLF file typed and pasted line breaks are inserted as
+/// `\r\n`, in an LF file pasted `\r\n` becomes `\n`, and each is one undo
+/// step. Uses an editor of its own, so the one under test keeps loading text
+/// verbatim.
+fn file_line_endings(r: &mut Report) {
+    let run = |text: &str, nl: &'static str, insert: &dyn Fn(&LiveEditor)| -> (String, String) {
+        let ed = LiveEditor::new(std::path::PathBuf::new());
+        ed.load(text);
+        ed.set_newline(nl);
+        let b = ed.buffer().clone();
+        b.set_enable_undo(true);
+        b.place_cursor(&b.end_iter());
+        insert(&ed);
+        let after = ed.text();
+        b.undo();
+        (after, ed.text())
+    };
+    // A load is verbatim whatever the last `set_newline` said (ED-01), so
+    // a reload can't rewrite a mixed-ending note.
+    {
+        let ed = LiveEditor::new(std::path::PathBuf::new());
+        ed.load("one\r\n");
+        ed.set_newline("\r\n");
+        let mixed = "a\r\nb\nc\r\n";
+        ed.load(mixed);
+        r.check(
+            "a load after set_newline(CRLF) keeps mixed endings byte for byte",
+            ed.text() == mixed,
+            || format!("buffer {:?}", ed.text()),
+        );
+    }
+    // Enter: GtkTextView inserts "\n" at the cursor.
+    let (after, undone) = run("one\r\ntwo\r\n", "\r\n", &|ed| {
+        ed.view().emit_by_name::<()>("insert-at-cursor", &[&"\n"]);
+    });
+    r.check(
+        "Enter in a CRLF file inserts \\r\\n, as one undo step",
+        after == "one\r\ntwo\r\n\r\n" && undone == "one\r\ntwo\r\n",
+        || format!("after {after:?}, undone {undone:?}"),
+    );
+    // A paste: several lines at once, some already CRLF.
+    let (after, undone) = run("one\r\n", "\r\n", &|ed| {
+        ed.buffer().insert_interactive_at_cursor("a\nb\r\nc", true);
+    });
+    r.check(
+        "pasted line breaks in a CRLF file become \\r\\n, as one undo step",
+        after == "one\r\na\r\nb\r\nc" && undone == "one\r\n",
+        || format!("after {after:?}, undone {undone:?}"),
+    );
+    let (after, undone) = run("one\ntwo\n", "\n", &|ed| {
+        ed.buffer().insert_interactive_at_cursor("a\r\nb\nc", true);
+    });
+    r.check(
+        "pasted CRLF in an LF file becomes \\n, as one undo step",
+        after == "one\ntwo\na\nb\nc" && undone == "one\ntwo\n",
+        || format!("after {after:?}, undone {undone:?}"),
+    );
+}
+
 /// Line `line` of `original`, without its delimiter.
 fn original_line(original: &str, line: i32) -> String {
     let l = original.split('\n').nth(line as usize).unwrap_or("");
@@ -1247,7 +1356,7 @@ fn rendered_line(ed: &LiveEditor, not: i32) -> Option<i32> {
 /// from the file, on the clipboard.
 fn copy_rendered_line(ed: &LiveEditor, original: &str, r: &mut Report) {
     let Some(line) = rendered_line(ed, -1) else {
-        println!("SKIP copy: no wikilink or inline style in this note");
+        r.skip("copy", "no wikilink or inline style in this note");
         return;
     };
     let b = ed.buffer().clone();
@@ -1270,7 +1379,10 @@ fn copy_rendered_line(ed: &LiveEditor, original: &str, r: &mut Report) {
 fn copy_hidden_markers(ed: &LiveEditor, original: &str, r: &mut Report) {
     let last = ed.buffer().line_count() - 1;
     let Some(line) = rendered_line(ed, last) else {
-        println!("SKIP copy with hidden markers: no wikilink or inline style in this note");
+        r.skip(
+            "copy with hidden markers",
+            "no wikilink or inline style in this note",
+        );
         return;
     };
     let b = ed.buffer().clone();
@@ -1361,5 +1473,97 @@ fn placeholders(ed: &LiveEditor, r: &mut Report) {
         "an image on the last line, with no trailing newline, fits its space",
         fits.len() == 4 && fits.iter().all(|f| *f),
         || format!("{fits:?}"),
+    );
+}
+
+/// FILE-01, VLT-08: what autosave writes is `text()`, hidden syntax and
+/// all, and reading the file back gives the same bytes, after typing too.
+fn save_round_trip(ed: &LiveEditor, original: &str, r: &mut Report) {
+    ed.load(original);
+    let path = std::env::temp_dir().join(format!("burrow-fidelity-{}.md", std::process::id()));
+    let saved = ed.text();
+    let ok = burrow_core::fs::write_note(&path, &saved)
+        .and_then(|_| std::fs::read(&path))
+        .map(|bytes| bytes == original.as_bytes())
+        .unwrap_or(false);
+    r.check(
+        "saving an untouched note writes the file byte for byte",
+        ok,
+        || "the file read back differs from the original".into(),
+    );
+    // An edit at the end, then the same trip: only that edit differs.
+    let b = ed.buffer().clone();
+    b.begin_user_action();
+    b.insert(&mut b.end_iter(), "x");
+    b.end_user_action();
+    ed.reparse_now();
+    let typed = ed.text();
+    let ok = burrow_core::fs::write_note(&path, &typed)
+        .and_then(|_| std::fs::read_to_string(&path))
+        .map(|t| t == format!("{original}x"))
+        .unwrap_or(false);
+    let _ = std::fs::remove_file(&path);
+    r.check(
+        "saving after typing writes the original plus the edit",
+        ok,
+        || "the file read back is not the original plus the typed character".into(),
+    );
+    ed.load(original);
+}
+
+/// PERF-01: the bench's mismatch count sees a missing pill room or indent
+/// tag, not only body, style and hiding tags.
+fn pill_mismatches(ed: &LiveEditor, original: &str, r: &mut Report) {
+    ed.load("a `code` b #tag c\n#tag first, `code` `more`\n");
+    ed.reparse_now();
+    ed.drain_restyle();
+    let before = ed.style_mismatches_all();
+    let broke = ed.strip_pill_tags();
+    let after = ed.style_mismatches_all();
+    r.check(
+        "style mismatches notice missing pill room and indent tags",
+        broke > 0 && before == 0 && after > 0,
+        || format!("{broke} tags stripped, mismatches {before} then {after}"),
+    );
+    ed.load(original);
+}
+
+/// The callout icon cache keys on size as well as scale and kind.
+fn icon_cache(ed: &LiveEditor, r: &mut Report) {
+    let (small, large) = ed.view().callout_icon_sizes(16, 32);
+    r.check(
+        "callout icons are cached per size",
+        small > 0 && large > small,
+        || format!("a 16 px icon measures {small}, a 32 px icon {large}"),
+    );
+}
+
+/// ED-04: what was revealed before the button went down stays revealed
+/// through a re-parse that inserts a line above it (the held ranges move
+/// past the edit).
+fn keep_revealed_through_reparse(ed: &LiveEditor, r: &mut Report) {
+    let Some(range) = ed.with_model(|m| {
+        m.elements
+            .iter()
+            .find(|e| e.kind == ElementKind::Inline)
+            .map(|e| e.range)
+    }) else {
+        return; // the caller already skipped for this note
+    };
+    ed.place_cursor(Pos::new(range.start.line, range.start.col + 3));
+    let before = ed.active().iter().filter(|a| **a).count();
+    ed.set_pointer_down(true);
+    let b = ed.buffer().clone();
+    let at = ed.first_body_pos();
+    b.begin_user_action();
+    b.insert(&mut ed.view().iter_at(Pos::new(at.line, 0)), "\n");
+    b.end_user_action();
+    ed.reparse_now();
+    let kept = ed.active().iter().filter(|a| **a).count();
+    ed.set_pointer_down(false);
+    r.check(
+        "a revealed element stays revealed through a re-parse that adds a line above",
+        before > 0 && kept == before,
+        || format!("{before} revealed before, {kept} after the re-parse"),
     );
 }

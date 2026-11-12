@@ -661,6 +661,11 @@ impl Inner {
         // or an image whose size changed, needs its space re-reserved before
         // anything is positioned against it.
         let mut resized = Vec::new();
+        // A cache keyed by width grows with every width a window drag passes
+        // through: start again past 256, once per pass.
+        if self.table_heights.borrow().len() > 256 {
+            self.table_heights.borrow_mut().clear();
+        }
         {
             let st = self.state.borrow();
             let mut pools = self.overlays.borrow_mut();

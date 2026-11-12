@@ -7,6 +7,8 @@ C=${BURROW_XVFB_CONTAINER:-burrow-xvfb}
 IMAGE=${BURROW_XVFB_IMAGE:-localhost/burrow-spike-run}
 PROFILE=debug
 CARGO_FLAG=""
+# BURROW_PROFILE=release runs the release build (timings, PERF-03).
+if [ "${BURROW_PROFILE:-}" = release ]; then PROFILE=release; CARGO_FLAG="--release"; fi
 mkdir -p shots
 
 up() {
