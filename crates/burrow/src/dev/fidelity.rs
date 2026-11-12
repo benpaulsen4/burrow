@@ -1223,6 +1223,20 @@ fn file_line_endings(r: &mut Report) {
         b.undo();
         (after, ed.text())
     };
+    // A load is verbatim whatever the last `set_newline` said (ED-01), so
+    // a reload can't rewrite a mixed-ending note.
+    {
+        let ed = LiveEditor::new(std::path::PathBuf::new());
+        ed.load("one\r\n");
+        ed.set_newline("\r\n");
+        let mixed = "a\r\nb\nc\r\n";
+        ed.load(mixed);
+        r.check(
+            "a load after set_newline(CRLF) keeps mixed endings byte for byte",
+            ed.text() == mixed,
+            || format!("buffer {:?}", ed.text()),
+        );
+    }
     // Enter: GtkTextView inserts "\n" at the cursor.
     let (after, undone) = run("one\r\ntwo\r\n", "\r\n", &|ed| {
         ed.view().emit_by_name::<()>("insert-at-cursor", &[&"\n"]);

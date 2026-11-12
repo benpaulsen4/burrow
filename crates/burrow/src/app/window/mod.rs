@@ -370,6 +370,7 @@ impl Component for NoteWindow {
             // from `Close` once that is settled.
             let (s, v) = (s.clone(), v.clone());
             glib::spawn_future_local(async move {
+                // `false` is Cancel, or another confirmation is already open.
                 if v.confirm_leave(Some(&[id])).await {
                     s.input_sender().send(WinMsg::Close).ok();
                 }
@@ -474,21 +475,41 @@ impl Component for NoteWindow {
             WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown),
             WinMsg::Edited => self.restart_autosave(&sender),
             WinMsg::Autosave => self.save_current(),
-            WinMsg::RetrySave => self.save_current(),
+            WinMsg::RetrySave => {
+                // The toast is being dismissed by its own button: drop it
+                // here, so a second failure always shows a fresh one.
+                let toast = self.save_toast.borrow_mut().take();
+                if let Some(t) = toast {
+                    t.dismiss();
+                }
+                self.save_current();
+            }
             WinMsg::Close => {
                 // Everything was settled before this message (the close
                 // request and `Vault::confirm_leave` ask about failed
                 // saves), so this save is the last, quiet one.
-                self.closed = true;
                 if let Some(id) = self.autosave.take() {
                     id.remove();
                 }
-                if let Some(p) = self.shown.borrow_mut().as_mut()
-                    && p.save(&self.vault) != SaveOutcome::Saved
-                    && p.needs_decision()
-                {
-                    eprintln!("burrow: closing {} with unsaved changes", p.rel().display());
+                let unsaved = self.shown.borrow_mut().as_mut().is_some_and(|p| {
+                    p.save(&self.vault);
+                    p.needs_decision()
+                });
+                if unsaved {
+                    // The final save failed (after the question, or with none
+                    // asked): never close silently. Ask again; the window
+                    // closes when that is settled.
+                    let (vault, id) = (self.vault.clone(), self.id);
+                    let s = sender.input_sender().clone();
+                    glib::spawn_future_local(async move {
+                        // `false` is Cancel, or another confirmation is open.
+                        if vault.confirm_leave(Some(&[id])).await {
+                            s.send(WinMsg::Close).ok();
+                        }
+                    });
+                    return;
                 }
+                self.closed = true;
                 *self.shown.borrow_mut() = None;
                 self.vault
                     .set_window_geometry(self.id, root.default_size(), self.sidebar_shown);
@@ -545,6 +566,7 @@ impl NoteWindow {
         let (vault, id, msg) = (self.vault.clone(), self.id, redo());
         let s = sender.input_sender().clone();
         glib::spawn_future_local(async move {
+            // `false` is Cancel, or another confirmation is already open.
             if vault.confirm_leave(Some(&[id])).await {
                 s.send(msg).ok();
             }
@@ -614,6 +636,17 @@ impl NoteWindow {
         self.autosave.set(Some(id));
     }
 
+    /// The open that followed a Discard didn't happen: the pane stays, so it
+    /// goes back to what is on disk instead of holding text that was given up
+    /// (the next keystroke would save it).
+    fn keep_current(&self) {
+        if let Some(p) = self.shown.borrow_mut().as_mut()
+            && p.is_discarded()
+        {
+            p.reload_from_disk();
+        }
+    }
+
     /// Show `rel` in a fresh pane (the caller saved the old one). False if
     /// another window has the note (WIN-01), or the file can't be read: the
     /// window then stays as it was.
@@ -622,6 +655,7 @@ impl NoteWindow {
         if let Err(owner) = self.vault.claim(self.id, &rel) {
             self.vault.present(owner);
             self.sidebar.select(before.as_deref());
+            self.keep_current();
             return false;
         }
         let on = self
@@ -645,6 +679,7 @@ impl NoteWindow {
                     None => self.vault.release(self.id),
                 }
                 self.sidebar.select(before.as_deref());
+                self.keep_current();
                 self.toasts.add_toast(
                     adw::Toast::builder()
                         .title(gettext_f(

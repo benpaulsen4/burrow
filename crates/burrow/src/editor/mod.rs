@@ -466,6 +466,9 @@ impl LiveEditor {
     pub fn load(&self, text: &str) {
         let t = Instant::now();
         let b = &self.inner.buffer;
+        // Loading is verbatim (ED-01): no conversion, whatever `set_newline`
+        // said for the text before. The caller sets it again afterwards.
+        self.inner.ending.set(None);
         self.inner.state.borrow_mut().full_restyle = true;
         // §6.1 G8: replacing tagged text is pathologically slow in GTK (17 s
         // for a fully styled 1 MB note, measured for the plan); clearing the

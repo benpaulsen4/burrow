@@ -89,6 +89,10 @@ pub struct Pane {
     /// The last save was a `Conflict` or `Deleted`: the edits aren't on disk
     /// and nothing has decided what to do about it yet (Task 11).
     stuck: bool,
+    /// The user chose Discard (FILE-04): the pane still holds the text that
+    /// couldn't be saved, but it won't be written. Cleared when the pane is
+    /// replaced (it drops) or reloaded from disk.
+    discarded: bool,
     hooks: Rc<RefCell<LoadHooks>>,
 }
 
@@ -153,9 +157,7 @@ impl Pane {
                 editor.buffer().connect_changed(move |_| {
                     // The load's own `set_text` is not an edit.
                     if l.get() {
-                        if let Ok(mut d) = d.try_borrow_mut() {
-                            d.edited();
-                        }
+                        d.borrow_mut().edited();
                         on_edit();
                     }
                 });
@@ -222,6 +224,7 @@ impl Pane {
             loaded,
             raw,
             stuck: false,
+            discarded: false,
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
         };
         pane.defer_load(opened, t0);
@@ -334,19 +337,62 @@ impl Pane {
     /// replaces that with the banners).
     pub fn needs_decision(&self) -> bool {
         let d = self.doc.borrow();
-        d.is_dirty() && (d.save_failed() || self.stuck)
+        !self.discarded && d.is_dirty() && (d.save_failed() || self.stuck)
     }
 
-    /// The user gave up the unsaved changes (FILE-04 Discard).
+    /// The user gave up the unsaved changes (FILE-04 Discard). The pane isn't
+    /// made clean, because it may stay on show (the open that follows can
+    /// fail): it just won't write. Whoever keeps the pane calls
+    /// `reload_from_disk`.
     pub fn discard(&mut self) {
-        self.doc.borrow_mut().mark_clean();
+        self.discarded = true;
+    }
+
+    pub fn is_discarded(&self) -> bool {
+        self.discarded
+    }
+
+    /// Replace the text with what is on disk, for a pane that stays on show
+    /// after a Discard. If the file can't be read the discard is withdrawn,
+    /// so the unsaved changes are asked about again.
+    pub fn reload_from_disk(&mut self) {
+        match open_note(&self.full) {
+            Ok(opened) => self.reload(opened),
+            Err(e) => {
+                eprintln!("burrow: can't reload {}: {e}", self.full.display());
+                self.discarded = false;
+            }
+        }
+    }
+
+    /// Put `opened` (the file, re-read) in the editor. It isn't an edit: the
+    /// document takes the new hash and ending and is clean (Task 11's
+    /// Reload uses this too).
+    pub fn reload(&mut self, opened: Opened) {
+        self.loaded.set(false);
+        match &self.body {
+            Body::Live(e) => {
+                e.load(&opened.text);
+                e.set_newline(opened.ending.newline());
+                if self.raw.get() {
+                    e.set_raw(true);
+                }
+            }
+            Body::Plain(v) => v.buffer().set_text(&opened.text),
+        }
+        self.doc.borrow_mut().reloaded(&opened);
         self.stuck = false;
+        self.discarded = false;
+        self.loaded.set(true);
     }
 
     /// FILE-02: save if the note changed. Checks the file against the last
     /// version this pane read or wrote immediately before writing, and never
     /// writes an unchanged note (FILE-03).
     pub fn save(&mut self, vault: &Vault) -> SaveOutcome {
+        if self.discarded {
+            return SaveOutcome::Clean;
+        }
         let Some(text) = self.text_to_save() else {
             return SaveOutcome::Clean;
         };

@@ -357,8 +357,8 @@ impl Vault {
 
     /// Quit or switch vault: every window saves and closes itself. Call
     /// `confirm_leave(None)` first, so a failed save is asked about while
-    /// the window can still stay. The state of the whole session goes to `state.json`
-    /// when the last one has gone.
+    /// the window can still stay. The state of the whole session goes to
+    /// `state.json` when the last one has gone.
     pub fn close_all(&self) {
         let ids: Vec<WinId> = {
             let mut b = self.0.borrow_mut();
@@ -386,7 +386,9 @@ impl Vault {
     /// ahead: everything is saved, or the user discarded what couldn't be.
     /// `false` means stay: the user cancelled, or another confirmation is
     /// already open. Nothing is discarded unless every question was answered
-    /// without a Cancel.
+    /// without a Cancel (a discard only marks the pane; whoever keeps it
+    /// reloads it). It repeats until a whole pass asks nothing new, so edits
+    /// made while a dialog was open are asked about too.
     pub async fn confirm_leave(&self, wins: Option<&[WinId]>) -> bool {
         if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
             return false;
@@ -406,27 +408,37 @@ impl Vault {
             .map(|(id, e)| (*id, e.slot.clone(), e.ctl.widget().clone()))
             .collect();
         let mut discards: Vec<PaneSlot> = Vec::new();
-        for (win, slot, window) in targets {
-            loop {
-                // No borrow across the await.
-                let name = {
-                    let mut s = slot.borrow_mut();
-                    let Some(pane) = s.as_mut() else { break };
-                    pane.save(self);
-                    if !pane.needs_decision() {
-                        break;
-                    }
-                    pane.name()
-                };
-                self.present(win);
-                match unsaved_changes(&window, &name).await {
-                    UnsavedChoice::Cancel => return false,
-                    UnsavedChoice::Discard => {
-                        discards.push(slot.clone());
-                        break;
-                    }
-                    UnsavedChoice::TryAgain => {}
+        loop {
+            let mut asked = false;
+            for (win, slot, window) in &targets {
+                if discards.iter().any(|d| Rc::ptr_eq(d, slot)) {
+                    continue;
                 }
+                loop {
+                    // No borrow across the await.
+                    let name = {
+                        let mut s = slot.borrow_mut();
+                        let Some(pane) = s.as_mut() else { break };
+                        pane.save(self);
+                        if !pane.needs_decision() {
+                            break;
+                        }
+                        pane.name()
+                    };
+                    asked = true;
+                    self.present(*win);
+                    match unsaved_changes(window, &name).await {
+                        UnsavedChoice::Cancel => return false,
+                        UnsavedChoice::Discard => {
+                            discards.push(slot.clone());
+                            break;
+                        }
+                        UnsavedChoice::TryAgain => {}
+                    }
+                }
+            }
+            if !asked {
+                break;
             }
         }
         for slot in discards {

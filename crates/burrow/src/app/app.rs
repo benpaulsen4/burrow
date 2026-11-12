@@ -93,6 +93,7 @@ impl App {
             return;
         };
         glib::spawn_future_local(async move {
+            // `false` is Cancel, or another confirmation is already open.
             if old.confirm_leave(None).await {
                 with_app(|a| a.switch_vault(vault));
             }
@@ -139,6 +140,7 @@ impl App {
             return;
         };
         glib::spawn_future_local(async move {
+            // `false` is Cancel, or another confirmation is already open.
             if vault.confirm_leave(None).await {
                 with_app(|a| a.finish_quit());
             }
