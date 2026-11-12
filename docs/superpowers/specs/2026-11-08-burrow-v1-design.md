@@ -1385,6 +1385,8 @@ with rabbit ears, in `design/icon/`).
   - **Reload (E1) is one undo step,** so Ctrl+Z brings the replaced text
     back; the note is clean against the disk after Reload, and dirty again
     after the undo. A silent reload drops the undo history instead.
+    Known limit: if the disk version's line ending differs from the
+    buffer's, Ctrl+Z restores the text converted to the disk's ending.
   - **The banner is its own widget** (an `AdwBanner` holds one button): the
     same error tint as the welcome window's, 60 px high, Reload in solid
     destructive red.

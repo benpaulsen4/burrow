@@ -589,6 +589,13 @@ impl Pane {
                 // An edit that was undone: nothing is unsaved.
                 self.doc.borrow_mut().mark_clean();
                 self.stuck = false;
+                // A banner for edits that are no longer there (all undone):
+                // Keep Mine would put the old text over the outside change.
+                // Judge the file again, now that nothing is unsaved: it
+                // reloads, or the banner goes.
+                if self.notice.kind().is_some() {
+                    self.disk_changed();
+                }
                 SaveOutcome::Clean
             }
             SaveStep::Write { text, hash } => self.write(vault, &text, hash),

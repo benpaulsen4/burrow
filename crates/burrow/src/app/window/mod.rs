@@ -14,8 +14,8 @@ use super::vault::{RenameFailure, Vault, WinId, restored_size};
 use crate::i18n::{gettext, gettext_f};
 use crate::note_header::TitleEvent;
 use burrow_core::title;
-use burrow_core::vault::reprefix;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
+use burrow_core::vault::watch::remap;
 use notice::{NoticeAction, NoticeKind};
 use pane::{DiskOutcome, Pane, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
@@ -55,6 +55,8 @@ pub enum WinMsg {
         from: PathBuf,
         to: PathBuf,
     },
+    /// Several renames at once (VLT-08), applied simultaneously.
+    PathsRenamed(Vec<(PathBuf, PathBuf)>),
     /// The vault deleted an empty note: it leaves this window's history.
     PathRemoved(PathBuf),
     /// The title field of the pane with this serial (a message from a pane
@@ -64,6 +66,9 @@ pub enum WinMsg {
     /// wrote), or is gone. Ignored if the window shows another note by now.
     ChangedOnDisk(PathBuf),
     DeletedOnDisk(PathBuf),
+    /// `ChangedOnDisk` again, for a pane that hadn't loaded yet (the count
+    /// of tries so far).
+    DiskRetry(PathBuf, u32),
     /// A button of the pane with this serial's disk banner (VLT-08).
     Notice(u32, NoticeAction),
     Sidebar(SidebarEvent),
@@ -123,11 +128,9 @@ pub struct NoteWindow {
 }
 
 /// `list` with every path at or under `from` moved under `to`.
-fn remap_history(list: &mut [PathBuf], from: &Path, to: &Path) {
+fn remap_history(list: &mut [PathBuf], renames: &[(PathBuf, PathBuf)]) {
     for p in list.iter_mut() {
-        if let Some(n) = reprefix(p, from, to) {
-            *p = n;
-        }
+        *p = remap(p, renames);
     }
 }
 
@@ -482,7 +485,8 @@ impl Component for NoteWindow {
                     p.set_raw(on);
                 }
             }
-            WinMsg::PathRenamed { from, to } => self.apply_renamed(&from, &to),
+            WinMsg::PathRenamed { from, to } => self.apply_renamed(&[(from, to)]),
+            WinMsg::PathsRenamed(pairs) => self.apply_renamed(&pairs),
             WinMsg::PathRemoved(gone) => {
                 self.back.retain(|p| *p != gone);
                 self.forward.retain(|p| *p != gone);
@@ -567,7 +571,8 @@ impl Component for NoteWindow {
                 root.destroy();
                 self.vault.window_closed(self.id);
             }
-            WinMsg::ChangedOnDisk(rel) => self.disk_changed(rel, &sender),
+            WinMsg::ChangedOnDisk(rel) => self.disk_changed(rel, 0, &sender),
+            WinMsg::DiskRetry(rel, tries) => self.disk_changed(rel, tries, &sender),
             WinMsg::DeletedOnDisk(rel) => self.disk_deleted(rel),
             WinMsg::Notice(serial, action) if serial == self.serial => {
                 self.notice_action(action, &sender);
@@ -662,15 +667,16 @@ impl NoteWindow {
 
     /// VLT-08: the shown note's file changed. With no unsaved edits the
     /// pane reloads silently; with edits it puts up the conflict banner.
-    fn disk_changed(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+    fn disk_changed(&mut self, rel: PathBuf, tries: u32, sender: &ComponentSender<Self>) {
         if self.shown_rel().as_ref() != Some(&rel) {
             return;
         }
         let outcome = self.shown.borrow_mut().as_mut().map(Pane::disk_changed);
-        if outcome == Some(DiskOutcome::NotReady) {
+        // At most 50 tries (5 s): a pane that never loads isn't chased for ever.
+        if outcome == Some(DiskOutcome::NotReady) && tries < 50 {
             let s = sender.input_sender().clone();
             glib::timeout_add_local_once(Duration::from_millis(100), move || {
-                s.send(WinMsg::ChangedOnDisk(rel)).ok();
+                s.send(WinMsg::DiskRetry(rel, tries + 1)).ok();
             });
         }
     }
@@ -770,7 +776,7 @@ impl NoteWindow {
             return;
         }
         match self.vault.rename_note(&rel, &want) {
-            Ok(to) => self.apply_renamed(&rel, &to),
+            Ok(to) => self.apply_renamed(&[(rel, to)]),
             Err(e) => eprintln!("burrow: can't retitle {}: {e:?}", rel.display()),
         }
     }
@@ -785,12 +791,13 @@ impl NoteWindow {
 
     /// `from` is now `to` (the vault has moved everything else): this
     /// window's note and history follow. Safe to run twice.
-    fn apply_renamed(&mut self, from: &Path, to: &Path) {
-        remap_history(&mut self.back, from, to);
-        remap_history(&mut self.forward, from, to);
+    fn apply_renamed(&mut self, renames: &[(PathBuf, PathBuf)]) {
+        remap_history(&mut self.back, renames);
+        remap_history(&mut self.forward, renames);
         self.siblings = None;
         if let Some(cur) = self.shown_rel()
-            && let Some(new) = reprefix(&cur, from, to)
+            && let new = remap(&cur, renames)
+            && new != cur
         {
             if let Some(p) = self.shown.borrow_mut().as_mut() {
                 p.set_rel(&self.vault, &new);
@@ -883,7 +890,7 @@ impl NoteWindow {
                 match self.vault.rename_note(&rel, &text) {
                     Ok(to) => {
                         self.vault.fix_title(&to);
-                        self.apply_renamed(&rel, &to);
+                        self.apply_renamed(&[(rel.clone(), to)]);
                         if explicit {
                             body(self);
                         }
@@ -1129,7 +1136,17 @@ mod tests {
     #[test]
     fn history_follows_a_rename() {
         let mut h: Vec<PathBuf> = ["A/x.md", "AB/y.md", "A"].map(PathBuf::from).into();
-        remap_history(&mut h, Path::new("A"), Path::new("Z/Q"));
+        remap_history(&mut h, &[("A".into(), "Z/Q".into())]);
         assert_eq!(h, ["Z/Q/x.md", "AB/y.md", "Z/Q"].map(PathBuf::from));
+    }
+    #[test]
+    fn history_follows_a_swap_simultaneously() {
+        let mut h: Vec<PathBuf> = ["a.md", "b.md", "c.md"].map(PathBuf::from).into();
+        let swap = [
+            ("a.md".into(), "b.md".into()),
+            ("b.md".into(), "a.md".into()),
+        ];
+        remap_history(&mut h, &swap);
+        assert_eq!(h, ["b.md", "a.md", "c.md"].map(PathBuf::from));
     }
 }

@@ -162,6 +162,9 @@ struct Inner {
     sidebars: BTreeMap<WinId, Sidebar>,
     /// Dropping it stops the watch (VLT-08).
     watcher: Option<VaultWatcher>,
+    /// Tests: every message `send` was asked to deliver, as `Debug` text.
+    #[cfg(test)]
+    sent: Vec<(WinId, String)>,
 }
 
 #[derive(Clone)]
@@ -200,6 +203,8 @@ impl Vault {
             confirming: false,
             sidebars: BTreeMap::new(),
             watcher: None,
+            #[cfg(test)]
+            sent: Vec::new(),
         }))))
     }
 
@@ -380,6 +385,8 @@ impl Vault {
 
     /// Message a window.
     pub fn send(&self, win: WinId, msg: WinMsg) {
+        #[cfg(test)]
+        self.0.borrow_mut().sent.push((win, format!("{msg:?}")));
         if let Some(e) = self.0.borrow().windows.get(&win) {
             e.ctl.sender().send(msg).ok();
         }
@@ -506,7 +513,10 @@ impl Vault {
                 Change::Removed(path) => paths.push(path),
             }
         }
+        let before = paths.len();
         rescan |= self.apply_renames(&renames, &mut paths);
+        // What a rename landed on (a note it replaced) changed content too.
+        present_files.extend(paths[before..].iter().cloned());
         let mut changed = false;
         if rescan {
             changed |= self.sync_subtree(Path::new(""));
@@ -522,7 +532,7 @@ impl Vault {
         // one batch have no single answer, watch::remap): look at the whole
         // vault before calling it deleted.
         let claims = self.claimed();
-        if !rescan && claims.iter().any(|(_, n)| !root.join(n).is_file()) {
+        if !rescan && !renames.is_empty() && claims.iter().any(|(_, n)| !root.join(n).is_file()) {
             changed |= self.sync_subtree(Path::new(""));
         }
         for (win, note) in claims {
@@ -601,15 +611,11 @@ impl Vault {
             [] => {}
             [(from, to)] => self.path_renamed(from, to),
             _ => {
-                // Simultaneous, as watch::remap says: every `from` leaves
-                // first, so a swap or a chain can't step on itself.
-                let tmp = |i: usize| PathBuf::from(format!(".burrow-moving-{i}"));
-                for (i, (from, _)) in live.iter().enumerate() {
-                    self.path_renamed(from, &tmp(i));
-                }
-                for (i, (_, to)) in live.iter().enumerate() {
-                    self.path_renamed(&tmp(i), to);
-                }
+                let pairs: Vec<(PathBuf, PathBuf)> = live
+                    .iter()
+                    .map(|(f, t)| ((*f).clone(), (*t).clone()))
+                    .collect();
+                self.path_renamed_all(&pairs);
             }
         }
         rescan
@@ -898,6 +904,39 @@ impl Vault {
     /// folders follow it (G15), as do `state.json`, the claims and the
     /// scan; every window is told, to move its note and its history.
     pub fn path_renamed(&self, from: &Path, to: &Path) {
+        self.move_paths(from, to);
+        self.send_all(|| WinMsg::PathRenamed {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+        });
+        self.save_state();
+    }
+
+    /// Several renames that happened at once (a swap, a chain): every `from`
+    /// leaves first, through a temporary name, so none steps on another. The
+    /// windows get the final mapping once, to apply simultaneously
+    /// (`watch::remap`), so none ever sees a temporary name.
+    fn path_renamed_all(&self, pairs: &[(PathBuf, PathBuf)]) {
+        let tmp = |i: usize| PathBuf::from(format!(".burrow-moving-{i}"));
+        for (i, (from, _)) in pairs.iter().enumerate() {
+            self.move_paths(from, &tmp(i));
+        }
+        for (i, (_, to)) in pairs.iter().enumerate() {
+            self.move_paths(&tmp(i), to);
+        }
+        self.send_all(|| WinMsg::PathsRenamed(pairs.to_vec()));
+        self.save_state();
+    }
+
+    fn send_all(&self, msg: impl Fn() -> WinMsg) {
+        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        for id in ids {
+            self.send(id, msg());
+        }
+    }
+
+    /// `path_renamed` without telling the windows or writing `state.json`.
+    fn move_paths(&self, from: &Path, to: &Path) {
         let (tree, sidebars) = {
             let b = self.0.borrow();
             (
@@ -930,17 +969,6 @@ impl Vault {
             s.reapply_expanded();
         }
         self.reselect_all();
-        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
-        for id in ids {
-            self.send(
-                id,
-                WinMsg::PathRenamed {
-                    from: from.to_path_buf(),
-                    to: to.to_path_buf(),
-                },
-            );
-        }
-        self.save_state();
     }
 
     /// Every sidebar selects its window's note again (a row moved or went).
@@ -1519,5 +1547,79 @@ mod tests {
         // Gone is not a change of content.
         std::fs::remove_file(dir.path().join(a)).unwrap();
         assert!(!v.is_outside_write(a));
+    }
+    fn sent(v: &Vault) -> Vec<(WinId, String)> {
+        std::mem::take(&mut v.0.borrow_mut().sent)
+    }
+
+    #[test]
+    fn a_rename_onto_an_open_note_tells_its_window() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "open.md", "mine");
+        write(dir.path(), "other.md", "theirs");
+        let v = vault_in(dir.path());
+        v.claim(WinId(1), Path::new("open.md")).unwrap();
+        v.claim(WinId(2), Path::new("other.md")).unwrap();
+        std::fs::rename(dir.path().join("other.md"), dir.path().join("open.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "other.md".into(),
+            to: "open.md".into(),
+        }]);
+        let sent = sent(&v);
+        assert!(
+            sent.contains(&(WinId(1), "ChangedOnDisk(\"open.md\")".into())),
+            "{sent:?}"
+        );
+        assert!(
+            sent.contains(&(WinId(2), "DeletedOnDisk(\"other.md\")".into())),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_deleted_open_note_tells_its_window_and_a_change_does_too() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        write(dir.path(), "b.md", "x");
+        let v = vault_in(dir.path());
+        v.claim(WinId(1), Path::new("a.md")).unwrap();
+        v.claim(WinId(2), Path::new("b.md")).unwrap();
+        std::fs::remove_file(dir.path().join("a.md")).unwrap();
+        write(dir.path(), "b.md", "y");
+        v.apply(vec![Change::Removed("a.md".into()), present("b.md", false)]);
+        let sent = sent(&v);
+        assert!(sent.contains(&(WinId(1), "DeletedOnDisk(\"a.md\")".into())));
+        assert!(sent.contains(&(WinId(2), "ChangedOnDisk(\"b.md\")".into())));
+        // Burrow's own write of b.md is not reported.
+        v.note_written(Path::new("b.md"), content_hash(b"y"));
+        v.apply(vec![present("b.md", false)]);
+        assert!(!sent_has(&v, "ChangedOnDisk"));
+    }
+
+    fn sent_has(v: &Vault, what: &str) -> bool {
+        sent(v).iter().any(|(_, m)| m.contains(what))
+    }
+
+    #[test]
+    fn a_deleted_note_on_show_doesnt_rescan_every_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        v.claim(WinId(1), Path::new("a.md")).unwrap();
+        std::fs::remove_file(dir.path().join("a.md")).unwrap();
+        v.apply(vec![Change::Removed("a.md".into())]);
+        // Made but never reported: only a rescan would find it.
+        write(dir.path(), "unreported.md", "x");
+        write(dir.path(), "seen.md", "x");
+        v.apply(vec![present("seen.md", false)]);
+        assert_eq!(note_paths(&v), ["seen.md"]);
+        // A batch with a rename does look at the whole vault.
+        write(dir.path(), "c.md", "x");
+        std::fs::rename(dir.path().join("c.md"), dir.path().join("d.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "c.md".into(),
+            to: "d.md".into(),
+        }]);
+        assert!(note_paths(&v).contains(&"unreported.md".to_string()));
     }
 }
