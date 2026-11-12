@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-12 20:54+1000\n"
+"POT-Creation-Date: 2026-11-12 22:38+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,18 +17,18 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: crates/burrow/src/app/app.rs:199
+#: crates/burrow/src/app/app.rs:202
 msgid "Close"
 msgstr ""
 
-#: crates/burrow/src/app/app.rs:206 crates/burrow/src/app/welcome.rs:116
-#: crates/burrow/src/app/window/mod.rs:219
-#: crates/burrow/src/app/window/mod.rs:297
-#: crates/burrow/src/app/window/mod.rs:693
+#: crates/burrow/src/app/app.rs:209 crates/burrow/src/app/welcome.rs:116
+#: crates/burrow/src/app/window/mod.rs:249
+#: crates/burrow/src/app/window/mod.rs:328
+#: crates/burrow/src/app/window/mod.rs:1094
 msgid "Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/app.rs:213
+#: crates/burrow/src/app/app.rs:216
 msgid "A native GNOME notes app for plain Markdown vaults"
 msgstr ""
 
@@ -93,87 +93,100 @@ msgstr ""
 msgid "Try Again"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:140
+#: crates/burrow/src/app/window/mod.rs:170
 #, rust-format
 msgid "Notes are plain Markdown files in {path}."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:147
-#: crates/burrow/src/app/window/mod.rs:245
+#: crates/burrow/src/app/window/mod.rs:177
+#: crates/burrow/src/app/window/mod.rs:276
 msgid "New Note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:158
+#: crates/burrow/src/app/window/mod.rs:188
 msgid "or press"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:159
+#: crates/burrow/src/app/window/mod.rs:189
 msgid "Ctrl"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:174
+#: crates/burrow/src/app/window/mod.rs:204
 msgid "No Note Open"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:176
+#: crates/burrow/src/app/window/mod.rs:206
 msgid "No Notes Yet"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:181
+#: crates/burrow/src/app/window/mod.rs:211
 msgid "Choose a note in the sidebar, or create a new one."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:192
+#: crates/burrow/src/app/window/mod.rs:222
 msgid "New Window"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:194
+#: crates/burrow/src/app/window/mod.rs:224
 msgid "Show Markdown Syntax"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:199
+#: crates/burrow/src/app/window/mod.rs:229
 msgid "Rename Note…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:204
+#: crates/burrow/src/app/window/mod.rs:234
 msgid "About Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:240
+#: crates/burrow/src/app/window/mod.rs:271
 msgid "Hide Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:273
+#: crates/burrow/src/app/window/mod.rs:304
 msgid "Show Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:288
+#: crates/burrow/src/app/window/mod.rs:319
 msgid "Main Menu"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:584
+#: crates/burrow/src/app/window/mod.rs:853
+msgid "Couldn't create a note"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:868
+msgid "A note with this name already exists"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:929
+#, rust-format
+msgid "Couldn't rename “{name}”"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:951
 #, rust-format
 msgid "Couldn't save “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:586
+#: crates/burrow/src/app/window/mod.rs:953
 msgid "Retry"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:647
+#: crates/burrow/src/app/window/mod.rs:1041
 #, rust-format
 msgid "Couldn't open “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:197
+#: crates/burrow/src/app/window/pane.rs:79
 msgid "This note isn't valid UTF-8 text, so Burrow won't edit it."
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:203
+#: crates/burrow/src/app/window/pane.rs:85
 msgid "This note is too large to edit in Burrow."
 msgstr ""
 
-#: crates/burrow/src/app/sidebar.rs:516
+#: crates/burrow/src/app/sidebar.rs:537
 msgid "No notes yet"
 msgstr ""
 
