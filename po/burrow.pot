@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-12 20:08+1000\n"
+"POT-Creation-Date: 2026-11-12 20:09+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,7 +17,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: crates/burrow/src/app/app.rs:114 crates/burrow/src/app/welcome.rs:80
+#: crates/burrow/src/app/app.rs:114 crates/burrow/src/app/welcome.rs:105
 #: crates/burrow/src/app/window/mod.rs:195
 #: crates/burrow/src/app/window/mod.rs:268
 #: crates/burrow/src/app/window/mod.rs:490
@@ -28,29 +28,42 @@ msgstr ""
 msgid "A native GNOME notes app for plain Markdown vaults"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:47 crates/burrow/src/app/welcome.rs:90
+#: crates/burrow/src/app/welcome.rs:53 crates/burrow/src/app/welcome.rs:115
 msgid "Create a Vault"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:48
+#: crates/burrow/src/app/welcome.rs:54
 msgid "Create"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:52 crates/burrow/src/app/welcome.rs:94
+#: crates/burrow/src/app/welcome.rs:56
+msgid "Notes"
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:58 crates/burrow/src/app/welcome.rs:119
 msgid "Open Existing Folder…"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:116
+#: crates/burrow/src/app/welcome.rs:69
+msgid "Couldn't open the folder chooser."
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:78
+#, rust-format
+msgid "Couldn't create the folder at {path}."
+msgstr ""
+
+#: crates/burrow/src/app/welcome.rs:141
 msgid "Welcome to Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:122
+#: crates/burrow/src/app/welcome.rs:147
 msgid ""
 "Plain Markdown notes in a folder you own. Start a new vault, or open an "
 "existing one, even from Obsidian."
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:182
+#: crates/burrow/src/app/welcome.rs:208
 #, rust-format
 msgid "The vault at {path} couldn't be found."
 msgstr ""

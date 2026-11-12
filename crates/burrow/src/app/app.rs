@@ -159,7 +159,8 @@ pub fn run() -> gtk::glib::ExitCode {
     // activate: the first launch, and every later `burrow` while this one
     // runs (GApplication forwards it over D-Bus; there is one instance).
     app.connect_activate(|app| {
-        if let Some(w) = app.active_window() {
+        // The first window, not the active one: none may be active yet.
+        if let Some(w) = app.windows().first() {
             w.present();
         } else {
             with_app(|a| a.start());

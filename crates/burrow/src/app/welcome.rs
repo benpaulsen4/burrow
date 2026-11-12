@@ -22,6 +22,8 @@ pub enum WelcomeMsg {
     Chosen(PathBuf),
     /// A vault folder can't be found: say so in the banner.
     Missing(PathBuf),
+    /// Something else went wrong: show this text in the banner.
+    Error(String),
 }
 
 impl Welcome {
@@ -34,34 +36,57 @@ impl Welcome {
 /// Where the "Create a Vault" chooser starts: `~/Documents`, else home.
 fn documents_dir() -> PathBuf {
     gtk::glib::user_special_dir(gtk::glib::UserDirectory::Documents)
+        .filter(|d| d.is_dir())
         .unwrap_or_else(gtk::glib::home_dir)
 }
 
-/// Ask for a folder, then send `Chosen` (or nothing, if the dialog is
-/// dismissed). `create` is the "Create a Vault" flavour: it starts in
-/// `~/Documents` suggesting a new `Notes` folder, and makes the chosen folder
-/// if it isn't there yet.
+/// Ask for a folder, then send `Chosen`. A dismissed dialog stays silent;
+/// any other failure says so in the banner.
+///
+/// `create` is the "Create a Vault" flavour: a save dialog that starts in
+/// `~/Documents` suggesting a new `Notes` folder (a folder chooser can't offer
+/// one, and would let Create turn `~/Documents` itself into the vault). The
+/// chosen name is made as a folder.
 fn choose_folder(sender: &ComponentSender<Welcome>, create: bool) {
     let dialog = gtk::FileDialog::builder().modal(true).build();
     if create {
         dialog.set_title(&gettext("Create a Vault"));
         dialog.set_accept_label(Some(&gettext("Create")));
         dialog.set_initial_folder(Some(&gtk::gio::File::for_path(documents_dir())));
-        dialog.set_initial_name(Some("Notes"));
+        dialog.set_initial_name(Some(&gettext("Notes")));
     } else {
         dialog.set_title(&gettext("Open Existing Folder…"));
     }
     let window = relm4::main_application().active_window();
     let s = sender.clone();
-    dialog.select_folder(window.as_ref(), None::<&gtk::gio::Cancellable>, move |r| {
-        let Some(path) = r.ok().and_then(|f| f.path()) else {
-            return;
+    let done = move |r: Result<gtk::gio::File, gtk::glib::Error>| {
+        let file = match r {
+            Ok(f) => f,
+            Err(e) if e.matches(gtk::DialogError::Dismissed) => return,
+            Err(e) => {
+                eprintln!("burrow: folder chooser failed: {e}");
+                s.input(WelcomeMsg::Error(gettext(
+                    "Couldn't open the folder chooser.",
+                )));
+                return;
+            }
         };
+        let Some(path) = file.path() else { return };
         if create && let Err(e) = std::fs::create_dir_all(&path) {
             eprintln!("burrow: can't create {}: {e}", path.display());
+            s.input(WelcomeMsg::Error(gettext_f(
+                "Couldn't create the folder at {path}.",
+                &[("path", &path.to_string_lossy())],
+            )));
+            return;
         }
         s.input(WelcomeMsg::Chosen(path));
-    });
+    };
+    if create {
+        dialog.save(window.as_ref(), None::<&gtk::gio::Cancellable>, done);
+    } else {
+        dialog.select_folder(window.as_ref(), None::<&gtk::gio::Cancellable>, done);
+    }
 }
 
 impl SimpleComponent for Welcome {
@@ -178,6 +203,7 @@ impl SimpleComponent for Welcome {
                 // mustn't happen inside this component's own update.
                 gtk::glib::idle_add_local_once(move || with_app(|a| a.open_vault(p)));
             }
+            WelcomeMsg::Error(text) => self.show_error(&text),
             WelcomeMsg::Missing(p) => self.show_error(&gettext_f(
                 "The vault at {path} couldn't be found.",
                 &[("path", &p.to_string_lossy())],

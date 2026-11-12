@@ -1295,6 +1295,11 @@ with rabbit ears, in `design/icon/`).
   - the windows (note, size, sidebar shown)
   - one vault-wide set of expanded folders, which new windows start from.
 - **Each note opens in a fresh editor,** loaded after the first frame (G17).
+- **Welcome window errors:** "Create a Vault" is a save dialog suggesting
+  `Notes` in `~/Documents`. If the folder can't be made, the banner says
+  "Couldn't create the folder at {path}." If the chooser itself fails (not
+  merely dismissed), it says "Couldn't open the folder chooser." A dismissed
+  dialog is silent. Neither reuses the missing-vault message.
 
 ## 21. Revision history
 
