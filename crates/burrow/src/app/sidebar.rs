@@ -179,7 +179,6 @@ impl TreeStore {
     /// A path appeared (the watcher, or Burrow made it). A folder is scanned,
     /// which also picks up files made in it before its watch existed
     /// (watcher gotcha 1). Hidden names and other file types stay out.
-    #[allow(dead_code)] // Task 11's watcher
     pub fn insert(&self, root: &Path, rel: &Path, is_dir: bool) {
         let hidden = rel
             .components()
@@ -195,7 +194,6 @@ impl TreeStore {
     }
 
     /// Forget `rel` and, for a folder, everything in it.
-    #[allow(dead_code)] // Task 11's watcher
     pub fn remove(&self, rel: &Path) {
         let Some(item) = self.item(rel) else { return };
         if let Some(store) = self.store_for(rel)
@@ -210,7 +208,6 @@ impl TreeStore {
     /// a folder its children; their paths are rewritten under the new prefix.
     /// The row leaves the model for a moment, so every window's folders under
     /// it collapse (G15): the caller re-applies each sidebar's expansion.
-    #[allow(dead_code)] // Tasks 10 and 11
     pub fn rename(&self, from: &Path, to: &Path) {
         if from == to {
             return;
@@ -257,7 +254,7 @@ pub enum SidebarEvent {
     Open(PathBuf),
     OpenInNewWindow(PathBuf),
     /// F2 with the tree focused: the window opens the note and focuses its
-    /// title (Task 10 renames).
+    /// title.
     Rename(PathBuf),
     /// A folder opened or closed: the window writes the set through to the
     /// vault.
@@ -292,6 +289,21 @@ fn apply_expanded(model: &gtk::TreeListModel, expanded: &BTreeSet<PathBuf>) {
     }
 }
 
+/// Every path in `set` at or under `from` moves under `to`.
+fn remap_paths(set: &mut BTreeSet<PathBuf>, from: &Path, to: &Path) {
+    let moved: Vec<PathBuf> = set
+        .iter()
+        .filter(|p| p.starts_with(from))
+        .cloned()
+        .collect();
+    for p in moved {
+        set.remove(&p);
+        if let Ok(rest) = p.strip_prefix(from) {
+            set.insert(to.join(rest));
+        }
+    }
+}
+
 /// The row showing `rel`, if every folder above it is open.
 fn find_row(model: &gtk::TreeListModel, rel: &Path) -> Option<gtk::TreeListRow> {
     (0..model.n_items())
@@ -310,7 +322,9 @@ struct Bound {
     handler: glib::SignalHandlerId,
 }
 
-/// One window's tree.
+/// One window's tree. Cloning shares the widgets: the vault keeps a clone
+/// per window, so a rename can reach every sidebar (Task 10).
+#[derive(Clone)]
 pub struct Sidebar {
     overlay: gtk::Overlay,
     list: gtk::ListView,
@@ -491,14 +505,21 @@ impl Sidebar {
         keys.connect_key_pressed(move |_, key, _, mods| {
             use gtk::gdk::{Key, ModifierType};
             let mods = mods & gtk::accelerator_get_default_mod_mask();
-            let item = m
-                .row(sel.selected())
-                .as_ref()
-                .and_then(row_item)
-                .filter(|i| !i.is_folder());
-            let Some(rel) = item.map(|i| i.rel()) else {
+            let item = m.row(sel.selected()).as_ref().and_then(row_item);
+            let Some(item) = item else {
                 return glib::Propagation::Proceed;
             };
+            // F2 on a folder row does nothing (renaming folders is M4's):
+            // stopped here, or it would bubble up to the window's own F2 and
+            // rename the open note.
+            if item.is_folder() {
+                return if key == Key::F2 && mods.is_empty() {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                };
+            }
+            let rel = item.rel();
             let ev = match (key, mods) {
                 (Key::Return | Key::KP_Enter | Key::ISO_Enter, ModifierType::SHIFT_MASK) => {
                     SidebarEvent::OpenInNewWindow(rel)
@@ -606,25 +627,12 @@ impl Sidebar {
 
     /// `from` is being renamed to `to`: its open folders follow. Call before
     /// `TreeStore::rename`, then `reapply_expanded` after it.
-    #[allow(dead_code)] // Task 10 and 11 rename and move
     pub fn remap_expanded(&self, from: &Path, to: &Path) {
-        let mut set = self.expanded.borrow_mut();
-        let moved: Vec<PathBuf> = set
-            .iter()
-            .filter(|p| p.starts_with(from))
-            .cloned()
-            .collect();
-        for p in moved {
-            set.remove(&p);
-            if let Ok(rest) = p.strip_prefix(from) {
-                set.insert(to.join(rest));
-            }
-        }
+        remap_paths(&mut self.expanded.borrow_mut(), from, to);
     }
 
     /// NOTE-02: the folder new notes go in: the selected folder, or the
     /// selected note's folder. None at the vault root or with no selection.
-    #[allow(dead_code)] // Task 10's New Note
     pub fn selected_folder(&self) -> Option<PathBuf> {
         let item = self
             .model
@@ -742,6 +750,18 @@ mod tests {
         t.remove(Path::new("nothing.md")); // fine
         t.remove(Path::new("Zed.md"));
         assert_eq!(t.root().n_items(), 3);
+    }
+
+    #[test]
+    fn remap_paths_moves_a_folder_and_what_is_under_it() {
+        let mut set: BTreeSet<PathBuf> = ["A".into(), "A/B".into(), "AB".into(), "C".into()].into();
+        remap_paths(&mut set, Path::new("A"), Path::new("X/Y"));
+        let want: BTreeSet<PathBuf> =
+            ["X/Y".into(), "X/Y/B".into(), "AB".into(), "C".into()].into();
+        assert_eq!(set, want);
+        // Nothing under the path: unchanged.
+        remap_paths(&mut set, Path::new("Q"), Path::new("R"));
+        assert_eq!(set, want);
     }
 
     #[test]

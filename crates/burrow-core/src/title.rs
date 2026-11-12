@@ -200,9 +200,8 @@ fn taken_by_sibling(name: &str, siblings: &[String]) -> bool {
 /// unique among `siblings` (stems of the *other* notes in its folder, never
 /// including the note itself, compared case-insensitively). Idempotent: the
 /// note's own stem is not in `siblings`, so a note already named correctly
-/// gets its own name back. `current` is kept for the caller's symmetry with
-/// [`check_rename`].
-pub fn auto_title(text: &str, _current: &str, siblings: &[String]) -> String {
+/// gets its own name back.
+pub fn auto_title(text: &str, siblings: &[String]) -> String {
     unique_name(&derive_title(text), |n| taken_by_sibling(n, siblings))
 }
 
@@ -215,11 +214,7 @@ pub enum RenameError {
 /// NOTE-04: validate `new_title`, then refuse a name taken by another note in
 /// the folder (case-insensitive). `siblings` excludes the note itself, so a
 /// case-only rename of the note is legal.
-pub fn check_rename(
-    new_title: &str,
-    _current: &str,
-    siblings: &[String],
-) -> Result<(), RenameError> {
+pub fn check_rename(new_title: &str, siblings: &[String]) -> Result<(), RenameError> {
     validate_title(new_title).map_err(RenameError::Invalid)?;
     if taken_by_sibling(new_title, siblings) {
         return Err(RenameError::Taken);

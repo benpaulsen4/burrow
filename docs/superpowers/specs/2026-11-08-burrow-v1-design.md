@@ -1314,7 +1314,8 @@ with rabbit ears, in `design/icon/`).
   re-using the current window. The switcher lists recent vaults whose folder
   still exists, and the open one.
 - **F2 and Rename Note…** are live from milestone 3 (they focus the title
-  field); renaming itself arrives with Task 10. The menu item shows "F2".
+  field) and rename, from Task 10. The menu item shows "F2". F2 with a
+  folder row selected does nothing (renaming folders is M4's).
 - **Notes in windows (Task 9, milestone 3).** Choices where §5 and §11 are
   silent:
   - **Leaving a note whose save failed.** Opening another note in the same
@@ -1331,6 +1332,19 @@ with rabbit ears, in `design/icon/`).
     without Cancel. Cancel keeps the old vault and all its windows.
   - **New copy:** a note that can't be read shows a toast "Couldn't open
     “Name”", and the window keeps its current note.
+- **Titles (Task 10, milestone 3).** Choices where NOTE-01 to NOTE-04 are
+  silent:
+  - **Taken names are flagged as you type** (error state and tooltip), not
+    only on Enter. Enter on a taken name stays in the field; focus leaving
+    with a taken or invalid name reverts it. Enter on an invalid name
+    reverts it.
+  - **Enter on a title that hasn't changed fixes it** (an explicit
+    commit); focus leaving without a change doesn't.
+  - **Auto-title runs after any save that wrote the file** (autosave, leaving
+    the note, closing, quitting) and never when nothing was written.
+  - **An empty note is deleted only if the file on disk is empty too,** so a
+    failed save can't take content with it.
+  - **A refused character's tooltip stays until the next edit.**
 
 ## 21. Revision history
 

@@ -13,9 +13,10 @@ use crate::app::probe;
 use crate::app::vault::Vault;
 use crate::editor::LiveEditor;
 use crate::i18n::gettext;
-use crate::note_header::NoteHeader;
+use crate::note_header::{NoteHeader, TitleEvent};
 use burrow_core::doc::{NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
+use burrow_core::title::is_empty_note;
 use relm4::adw;
 use relm4::gtk::{self, gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -93,6 +94,9 @@ pub struct Pane {
     /// couldn't be saved, but it won't be written. Cleared when the pane is
     /// replaced (it drops) or reloaded from disk.
     discarded: bool,
+    /// A save wrote the file since the window last looked at its auto-title
+    /// (NOTE-03): the title may need to follow the first line.
+    retitle: bool,
     hooks: Rc<RefCell<LoadHooks>>,
 }
 
@@ -120,12 +124,14 @@ fn disk_hash(path: &Path) -> io::Result<Option<ContentHash>> {
 impl Pane {
     /// Read the note and build its pane, without loading the text yet (G17).
     /// `Err` if the file can't be read; the caller keeps what it had.
-    /// `on_edit` runs after every edit the user makes (the autosave timer).
+    /// `on_edit` runs after every edit the user makes (the autosave timer);
+    /// `on_title` gets what the title field asks for (NOTE-01).
     pub fn open(
         vault: &Vault,
         rel: &Path,
         raw: bool,
         on_edit: impl Fn() + 'static,
+        on_title: impl Fn(TitleEvent) + 'static,
     ) -> io::Result<Pane> {
         let t0 = Instant::now();
         let full = vault.root().join(rel);
@@ -170,7 +176,8 @@ impl Pane {
             .child(&view)
             .build();
         let header = NoteHeader::new(&scroller, &view);
-        header.title().set_text(&stem(rel));
+        header.set_title(&stem(rel), vault.is_auto_titled(rel));
+        header.connect_title(on_title);
         if probe::requested().is_some() {
             // The leak probe (BURROW_LEAK_PROBE): weak handles on what must die.
             let (b, v, s, h) = (
@@ -225,6 +232,7 @@ impl Pane {
             raw,
             stuck: false,
             discarded: false,
+            retitle: false,
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
         };
         pane.defer_load(opened, t0);
@@ -319,7 +327,27 @@ impl Pane {
         self.rel = rel.to_path_buf();
         self.full = vault.root().join(rel);
         self.doc.borrow_mut().set_path(self.full.clone());
-        self.header.title().set_text(&stem(rel));
+        self.header.set_title(&stem(rel), vault.is_auto_titled(rel));
+    }
+
+    /// The buffer's text, once it has loaded (a plain, too-large note has
+    /// none).
+    pub fn text(&self) -> Option<String> {
+        match &self.body {
+            Body::Live(e) if self.loaded.get() => Some(e.text()),
+            _ => None,
+        }
+    }
+
+    /// Whether a save wrote the file since this was last asked (NOTE-03).
+    pub fn take_retitle(&mut self) -> bool {
+        std::mem::take(&mut self.retitle)
+    }
+
+    /// NOTE-03: the buffer holds nothing (whitespace, no front matter), the
+    /// pane loaded it, and the user hasn't given its text up.
+    pub fn is_blank(&self) -> bool {
+        !self.discarded && self.text().is_some_and(|t| is_empty_note(&t))
     }
 
     /// ED-06 for this window.
@@ -465,6 +493,7 @@ impl Pane {
                 // Before the watcher can see the write (VLT-08).
                 vault.note_written(&self.rel, hash);
                 self.stuck = false;
+                self.retitle = true;
                 SaveOutcome::Saved
             }
             Err(e) => {

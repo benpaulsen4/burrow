@@ -12,10 +12,11 @@
 //! panics once the window has shut down.
 
 use super::dialogs::{UnsavedChoice, unsaved_changes};
-use super::sidebar::TreeStore;
+use super::sidebar::{Sidebar, TreeStore};
 use super::window::pane::{Pane, PaneSlot};
 use super::window::{NoteWindow, WinInit, WinMsg};
 use burrow_core::fs::ContentHash;
+use burrow_core::title::{self, RenameError, TitleError};
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
 use burrow_core::vault::{self, Entry, EntryKind};
 use relm4::adw;
@@ -23,6 +24,7 @@ use relm4::gtk::{gio, glib, prelude::*};
 use relm4::prelude::*;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -59,6 +61,64 @@ impl Claims {
     fn release(&mut self, win: WinId) {
         self.0.remove(&win);
     }
+
+    /// `from` (a note or a folder) is now `to`: claims at or under it follow.
+    fn renamed(&mut self, from: &Path, to: &Path) {
+        for n in self.0.values_mut() {
+            if let Some(p) = moved(n, from, to) {
+                *n = p;
+            }
+        }
+    }
+
+    /// The note is gone: nobody has it.
+    fn removed(&mut self, note: &Path) {
+        self.0.retain(|_, n| n != note);
+    }
+}
+
+/// `p` re-prefixed if it is `from` or lies under it (component-wise).
+fn moved(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = p.strip_prefix(from).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        to.to_path_buf()
+    } else {
+        to.join(rest)
+    })
+}
+
+/// Why a rename was refused (NOTE-04).
+#[derive(Debug)]
+pub enum RenameFailure {
+    /// `validate_title` said no. The field only reverts, so the reason is
+    /// for the tests and the log.
+    #[allow(dead_code)]
+    Invalid(TitleError),
+    /// A note with that name (any case) is in the folder.
+    Taken,
+    Io(io::Error),
+}
+
+impl From<RenameError> for RenameFailure {
+    fn from(e: RenameError) -> Self {
+        match e {
+            RenameError::Invalid(e) => RenameFailure::Invalid(e),
+            RenameError::Taken => RenameFailure::Taken,
+        }
+    }
+}
+
+/// The stems of the notes in `dir`, except the file called `except`.
+fn stems_in(dir: &Path, except: Option<&OsStr>) -> Vec<String> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    read.filter_map(Result::ok)
+        .filter(|e| Some(e.file_name().as_os_str()) != except)
+        .map(|e| e.path())
+        .filter(|p| vault::is_note_path(p))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect()
 }
 
 struct WinEntry {
@@ -95,6 +155,8 @@ struct Inner {
     written: HashMap<PathBuf, ContentHash>,
     /// A leave confirmation (`confirm_leave`) is running.
     confirming: bool,
+    /// Every window's sidebar, so one rename can reach them all (Task 10).
+    sidebars: BTreeMap<WinId, Sidebar>,
 }
 
 #[derive(Clone)]
@@ -131,6 +193,7 @@ impl Vault {
             departed: Vec::new(),
             written: HashMap::new(),
             confirming: false,
+            sidebars: BTreeMap::new(),
         }))))
     }
 
@@ -148,7 +211,6 @@ impl Vault {
     }
 
     /// The vault's own preferences (`.burrow/settings.json`).
-    #[allow(dead_code)] // read by the settings tasks
     pub fn settings(&self) -> VaultSettings {
         self.0.borrow().settings.clone()
     }
@@ -328,10 +390,11 @@ impl Vault {
     /// The window has been destroyed: forget it. Its controller is dropped
     /// from an idle, because this runs inside that component's own `update`.
     pub fn window_closed(&self, win: WinId) {
-        let (entry, last) = {
+        let (entry, sidebar, last) = {
             let mut b = self.0.borrow_mut();
             let note = b.claims.0.get(&win).cloned();
             b.claims.release(win);
+            let sidebar = b.sidebars.remove(&win);
             let Some(e) = b.windows.remove(&win) else {
                 return;
             };
@@ -345,14 +408,14 @@ impl Vault {
                 };
                 b.departed.push((win, ws));
             }
-            (e, last)
+            (e, sidebar, last)
         };
         // Quitting writes once, when the last window is gone. Closing one of
         // several writes now, so a crash keeps the others.
         if last || !self.0.borrow().quitting {
             self.save_state();
         }
-        glib::idle_add_local_once(move || drop(entry));
+        glib::idle_add_local_once(move || drop((entry, sidebar)));
     }
 
     /// Quit or switch vault: every window saves and closes itself. Call
@@ -446,6 +509,199 @@ impl Vault {
                 Pane::discard(pane);
             }
         }
+        true
+    }
+
+    /// A window's sidebar, for `path_renamed` and the deletion of empty
+    /// notes to reach. Dropped when the window closes.
+    pub fn register_sidebar(&self, win: WinId, sidebar: Sidebar) {
+        self.0.borrow_mut().sidebars.insert(win, sidebar);
+    }
+
+    /// The stems of the other notes in `rel`'s folder, read from disk
+    /// (NOTE-03's collision rule, NOTE-04).
+    pub fn siblings(&self, rel: &Path) -> Vec<String> {
+        let dir = self
+            .0
+            .borrow()
+            .root
+            .join(rel.parent().unwrap_or(Path::new("")));
+        stems_in(&dir, rel.file_name())
+    }
+
+    /// NOTE-03: the note's title still follows its first line.
+    pub fn is_auto_titled(&self, rel: &Path) -> bool {
+        self.0.borrow().state.auto_titled.contains(rel)
+    }
+
+    /// NOTE-03: the user committed a title, so it is fixed for good.
+    pub fn fix_title(&self, rel: &Path) {
+        if self.0.borrow_mut().state.auto_titled.remove(rel) {
+            self.save_state();
+        }
+    }
+
+    /// NOTE-04: whether `rel` could be called `new_title`.
+    pub fn check_title(&self, rel: &Path, new_title: &str) -> Result<(), RenameFailure> {
+        title::check_rename(new_title, &self.siblings(rel))?;
+        Ok(())
+    }
+
+    /// NOTE-02: a new, empty `Untitled.md` (unique, NOTE-03) in `folder`
+    /// (vault-relative; empty for the root), auto-titled. The file exists
+    /// when this returns.
+    pub fn new_note(&self, folder: &Path) -> io::Result<PathBuf> {
+        let root = self.root();
+        let mut taken = stems_in(&root.join(folder), None);
+        let rel = loop {
+            let name = title::unique_name(title::UNTITLED, |n| {
+                taken.iter().any(|t| t.to_lowercase() == n.to_lowercase())
+            });
+            let rel = folder.join(title::file_name(&name));
+            // `create_new`: never clobbers a note made since the listing.
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(root.join(&rel))
+            {
+                Ok(_) => break rel,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => taken.push(name),
+                Err(e) => return Err(e),
+            }
+        };
+        let tree = {
+            let mut b = self.0.borrow_mut();
+            b.state.auto_titled.insert(rel.clone());
+            b.entries.push(Entry {
+                path: rel.clone(),
+                kind: EntryKind::Note { large: false },
+                symlink: false,
+            });
+            b.tree.clone()
+        };
+        tree.insert(&root, &rel, false);
+        self.save_state();
+        Ok(rel)
+    }
+
+    /// NOTE-04: rename `from` to `new_title` in its folder. On success the
+    /// whole vault knows (`path_renamed`); the note stays auto-titled unless
+    /// the caller `fix_title`s it. No links are rewritten (M4).
+    pub fn rename_note(&self, from: &Path, new_title: &str) -> Result<PathBuf, RenameFailure> {
+        title::check_rename(new_title, &self.siblings(from))?;
+        let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
+        let to = from.with_file_name(format!("{new_title}.{ext}"));
+        if to == from {
+            return Ok(to);
+        }
+        let root = self.root();
+        std::fs::rename(root.join(from), root.join(&to)).map_err(RenameFailure::Io)?;
+        self.path_renamed(from, &to);
+        Ok(to)
+    }
+
+    /// The one place a path change goes through (a rename here, an outside
+    /// one in Task 11): `from` (a note or a folder) is now `to`, and the file
+    /// is already there. The tree is renamed once; every sidebar's open
+    /// folders follow it (G15), as do `state.json`, the claims and the
+    /// scan; every window is told, to move its note and its history.
+    pub fn path_renamed(&self, from: &Path, to: &Path) {
+        let (tree, sidebars) = {
+            let b = self.0.borrow();
+            (
+                b.tree.clone(),
+                b.sidebars.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        // Before the tree moves: collapsing rows must not forget these.
+        for s in &sidebars {
+            s.remap_expanded(from, to);
+        }
+        tree.rename(from, to);
+        {
+            let mut b = self.0.borrow_mut();
+            b.state.rename_path(from, to);
+            for e in &mut b.entries {
+                if let Some(p) = moved(&e.path, from, to) {
+                    e.path = p;
+                }
+            }
+            b.claims.renamed(from, to);
+            let written = std::mem::take(&mut b.written);
+            b.written = written
+                .into_iter()
+                .map(|(p, h)| (moved(&p, from, to).unwrap_or(p), h))
+                .collect();
+        }
+        for s in &sidebars {
+            s.reapply_expanded();
+        }
+        self.reselect_all();
+        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        for id in ids {
+            self.send(
+                id,
+                WinMsg::PathRenamed {
+                    from: from.to_path_buf(),
+                    to: to.to_path_buf(),
+                },
+            );
+        }
+        self.save_state();
+    }
+
+    /// Every sidebar selects its window's note again (a row moved or went).
+    fn reselect_all(&self) {
+        let sel: Vec<(Sidebar, Option<PathBuf>)> = {
+            let b = self.0.borrow();
+            b.sidebars
+                .iter()
+                .map(|(id, s)| (s.clone(), b.claims.0.get(id).cloned()))
+                .collect()
+        };
+        for (s, note) in sel {
+            s.select(note.as_deref());
+        }
+    }
+
+    /// NOTE-03 empty notes: delete `rel` outright (`remove_file`, never the
+    /// trash) if the file holds nothing, and forget it: tree, scan, recent
+    /// list, claims, every window's history. A file that holds anything (a
+    /// save failed and it isn't what the pane shows) is left alone. True if
+    /// it was deleted.
+    pub fn delete_empty_note(&self, rel: &Path) -> bool {
+        let root = self.root();
+        let full = root.join(rel);
+        match std::fs::read(&full) {
+            Ok(bytes) => {
+                if !String::from_utf8(bytes).is_ok_and(|t| title::is_empty_note(&t)) {
+                    return false;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+        if let Err(e) = std::fs::remove_file(&full)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("burrow: can't delete {}: {e}", full.display());
+            return false;
+        }
+        let tree = {
+            let mut b = self.0.borrow_mut();
+            b.state.remove_path(rel);
+            b.entries.retain(|e| e.path != rel);
+            b.claims.removed(rel);
+            b.written.remove(rel);
+            b.tree.clone()
+        };
+        tree.remove(rel);
+        self.reselect_all();
+        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        for id in ids {
+            self.send(id, WinMsg::PathRemoved(rel.to_path_buf()));
+        }
+        self.save_state();
         true
     }
 
@@ -611,5 +867,124 @@ mod tests {
         assert_eq!(s.windows[1].width, 700);
         assert!(!s.windows[1].sidebar_shown);
         assert_eq!(s.recent, [PathBuf::from("a.md")]);
+    }
+
+    fn write(dir: &Path, rel: &str, text: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn claims_and_moves_follow_a_rename() {
+        let mut c = Claims::default();
+        c.claim(WinId(1), Path::new("A/x.md")).unwrap();
+        c.claim(WinId(2), Path::new("AB/y.md")).unwrap();
+        c.renamed(Path::new("A"), Path::new("Z/Q"));
+        assert_eq!(c.owner(Path::new("Z/Q/x.md")), Some(WinId(1)));
+        assert_eq!(c.owner(Path::new("AB/y.md")), Some(WinId(2)));
+        c.removed(Path::new("AB/y.md"));
+        assert_eq!(c.owner(Path::new("AB/y.md")), None);
+        assert_eq!(
+            moved(Path::new("a/b.md"), Path::new("a"), Path::new("c")),
+            Some(PathBuf::from("c/b.md"))
+        );
+        assert_eq!(moved(Path::new("ab"), Path::new("a"), Path::new("c")), None);
+    }
+
+    #[test]
+    fn a_new_note_is_untitled_unique_and_auto_titled() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Sub/Untitled.md", "x");
+        let v = vault_in(dir.path());
+        let a = v.new_note(Path::new("")).unwrap();
+        assert_eq!(a, Path::new("Untitled.md"));
+        assert_eq!(std::fs::read(dir.path().join(&a)).unwrap(), b"");
+        assert!(v.is_auto_titled(&a));
+        // Case-insensitive collision, in the folder asked for.
+        write(dir.path(), "untitled 2.md", "");
+        let b = v.new_note(Path::new("")).unwrap();
+        assert_eq!(b, Path::new("Untitled 3.md"));
+        let c = v.new_note(Path::new("Sub")).unwrap();
+        assert_eq!(c, Path::new("Sub/Untitled 2.md"));
+        assert!(v.tree().contains(&c));
+        assert!(v.notes().contains(&c));
+        // It is in state.json.
+        assert!(state::load_state(dir.path()).auto_titled.contains(&c));
+        // A folder that isn't there: an error, nothing made.
+        assert!(v.new_note(Path::new("Nope")).is_err());
+    }
+
+    #[test]
+    fn rename_moves_the_file_and_everything_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "body");
+        write(dir.path(), "Plan.md", "p");
+        let v = vault_in(dir.path());
+        v.note_viewed(Path::new("a.md"));
+        v.claim(WinId(1), Path::new("a.md")).unwrap();
+        v.0.borrow_mut().state.auto_titled.insert("a.md".into());
+        // Refused: invalid, taken (any case), and nothing moved.
+        assert!(matches!(
+            v.rename_note(Path::new("a.md"), "a/b"),
+            Err(RenameFailure::Invalid(_))
+        ));
+        assert!(matches!(
+            v.rename_note(Path::new("a.md"), "plan"),
+            Err(RenameFailure::Taken)
+        ));
+        assert!(dir.path().join("a.md").exists());
+        // Renamed.
+        let to = v.rename_note(Path::new("a.md"), "Fresh").unwrap();
+        assert_eq!(to, Path::new("Fresh.md"));
+        assert_eq!(std::fs::read(dir.path().join("Fresh.md")).unwrap(), b"body");
+        assert!(!dir.path().join("a.md").exists());
+        assert!(v.tree().contains(&to) && !v.tree().contains(Path::new("a.md")));
+        assert!(v.notes().contains(&to));
+        assert_eq!(v.0.borrow().claims.owner(&to), Some(WinId(1)));
+        let st = state::load_state(dir.path());
+        assert_eq!(st.recent, [PathBuf::from("Fresh.md")]);
+        assert!(st.auto_titled.contains(Path::new("Fresh.md")));
+        // A case-only rename of itself is fine.
+        assert_eq!(v.rename_note(&to, "fresh").unwrap(), Path::new("fresh.md"));
+        // Same name: nothing to do.
+        assert_eq!(
+            v.rename_note(Path::new("fresh.md"), "fresh").unwrap(),
+            Path::new("fresh.md")
+        );
+    }
+
+    #[test]
+    fn a_committed_title_is_fixed() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        let n = v.new_note(Path::new("")).unwrap();
+        v.fix_title(&n);
+        assert!(!v.is_auto_titled(&n));
+        assert!(state::load_state(dir.path()).auto_titled.is_empty());
+    }
+
+    #[test]
+    fn only_an_empty_file_is_deleted_and_it_is_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "full.md", "text");
+        write(dir.path(), "front.md", "---\na: 1\n---\n");
+        let v = vault_in(dir.path());
+        let n = v.new_note(Path::new("")).unwrap();
+        v.note_viewed(&n);
+        v.claim(WinId(1), &n).unwrap();
+        assert!(v.delete_empty_note(&n));
+        assert!(!dir.path().join(&n).exists());
+        assert!(!v.tree().contains(&n));
+        assert!(!v.notes().contains(&n));
+        assert_eq!(v.0.borrow().claims.owner(&n), None);
+        let st = state::load_state(dir.path());
+        assert!(st.recent.is_empty() && st.auto_titled.is_empty());
+        // Whitespace only counts as empty; anything else stays.
+        write(dir.path(), "blank.md", " \n\n");
+        assert!(v.delete_empty_note(Path::new("blank.md")));
+        assert!(!v.delete_empty_note(Path::new("full.md")));
+        assert!(!v.delete_empty_note(Path::new("front.md")));
+        assert!(dir.path().join("full.md").exists() && dir.path().join("front.md").exists());
     }
 }
