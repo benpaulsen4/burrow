@@ -76,6 +76,42 @@ pub fn scan_folder(root: &Path, rel: &Path) -> io::Result<Vec<Entry>> {
     Ok(out)
 }
 
+/// How the vault sees the file at `full` (`path` is its vault-relative name),
+/// or `None` if it can't be read (gone, or not allowed). A symlink is
+/// classified by its target (size included); a broken one is `Other`.
+fn classify(full: &Path, path: PathBuf) -> Option<Entry> {
+    let meta = fs::symlink_metadata(full).ok()?;
+    let symlink = meta.file_type().is_symlink();
+    let target = if symlink {
+        fs::metadata(full).ok()
+    } else {
+        Some(meta)
+    };
+    let kind = match &target {
+        Some(m) if m.is_dir() && !symlink => EntryKind::Folder,
+        Some(m) if m.is_file() && is_note_path(&path) => EntryKind::Note {
+            large: m.len() > LARGE_NOTE_BYTES,
+        },
+        Some(m) if m.is_file() && is_image_path(&path) => EntryKind::Image,
+        _ => EntryKind::Other,
+    };
+    Some(Entry {
+        path,
+        kind,
+        symlink,
+    })
+}
+
+/// The one entry at `rel` (not what is inside it), as `scan` would list it;
+/// `None` if nothing is there or it is hidden (VLT-08: the watcher checks
+/// what a change left behind).
+pub fn entry_at(root: &Path, rel: &Path) -> Option<Entry> {
+    if rel.as_os_str().is_empty() || rel.components().any(|c| is_hidden_name(c.as_os_str())) {
+        return None;
+    }
+    classify(&root.join(rel), rel.to_path_buf())
+}
+
 fn walk(root: &Path, rel: &Path, out: &mut Vec<Entry>, top: bool) -> io::Result<()> {
     let dir = match fs::read_dir(root.join(rel)) {
         Ok(d) => d,
@@ -89,31 +125,11 @@ fn walk(root: &Path, rel: &Path, out: &mut Vec<Entry>, top: bool) -> io::Result<
             continue;
         }
         let path = rel.join(&name);
-        let Ok(meta) = fs::symlink_metadata(item.path()) else {
+        let Some(entry) = classify(&item.path(), path.clone()) else {
             continue;
         };
-        let symlink = meta.file_type().is_symlink();
-        // A symlink is classified by its target (size included); a broken
-        // one is `Other`.
-        let target = if symlink {
-            fs::metadata(item.path()).ok()
-        } else {
-            Some(meta)
-        };
-        let kind = match &target {
-            Some(m) if m.is_dir() && !symlink => EntryKind::Folder,
-            Some(m) if m.is_file() && is_note_path(&path) => EntryKind::Note {
-                large: m.len() > LARGE_NOTE_BYTES,
-            },
-            Some(m) if m.is_file() && is_image_path(&path) => EntryKind::Image,
-            _ => EntryKind::Other,
-        };
-        let is_folder = kind == EntryKind::Folder;
-        out.push(Entry {
-            path: path.clone(),
-            kind,
-            symlink,
-        });
+        let is_folder = entry.kind == EntryKind::Folder;
+        out.push(entry);
         if is_folder {
             walk(root, &path, out, false)?;
         }

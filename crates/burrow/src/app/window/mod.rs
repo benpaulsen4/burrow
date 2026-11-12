@@ -5,6 +5,7 @@
 //! The note is a `pane::Pane`: it loads after its first frame, autosaves
 //! (FILE-02) and is saved before the window or the note goes (FILE-04).
 
+pub mod notice;
 pub mod pane;
 
 use super::sidebar::{Sidebar, SidebarEvent};
@@ -15,7 +16,8 @@ use crate::note_header::TitleEvent;
 use burrow_core::title;
 use burrow_core::vault::reprefix;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
-use pane::{Pane, PaneSlot, SaveOutcome};
+use notice::{NoticeAction, NoticeKind};
+use pane::{DiskOutcome, Pane, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
 use relm4::prelude::*;
@@ -58,9 +60,12 @@ pub enum WinMsg {
     /// The title field of the pane with this serial (a message from a pane
     /// that has since been replaced is ignored).
     Title(u32, TitleEvent),
-    /// Task 11: the note changed on disk, or was deleted.
-    ChangedOnDisk,
-    DeletedOnDisk,
+    /// VLT-08: the file of this note changed on disk (and isn't what Burrow
+    /// wrote), or is gone. Ignored if the window shows another note by now.
+    ChangedOnDisk(PathBuf),
+    DeletedOnDisk(PathBuf),
+    /// A button of the pane with this serial's disk banner (VLT-08).
+    Notice(u32, NoticeAction),
     Sidebar(SidebarEvent),
     /// NAV-07: Alt+Left and Alt+Right.
     Back,
@@ -79,8 +84,9 @@ pub enum WinMsg {
     RetrySave,
     /// close-request, Ctrl+W, or the vault closing every window.
     Close,
-    /// The vault's tree changed (renamed, moved, a folder appeared): the
-    /// sidebar re-opens its folders and finds the open note again.
+    /// The vault's tree changed (renamed, moved, notes or folders appeared
+    /// or went): the sidebar re-opens its folders and finds the open note
+    /// again, and the empty state says whether the vault has notes.
     TreeChanged,
 }
 
@@ -463,6 +469,10 @@ impl Component for NoteWindow {
             WinMsg::TreeChanged => {
                 self.sidebar.reapply_expanded();
                 self.sidebar.select(self.shown_rel().as_deref());
+                // WIN-05: "No Notes Yet" is only true while the vault is empty.
+                if self.shown.borrow().is_none() {
+                    self.show_empty();
+                }
             }
             WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
                 self.vault.new_window(Some(rel));
@@ -557,8 +567,12 @@ impl Component for NoteWindow {
                 root.destroy();
                 self.vault.window_closed(self.id);
             }
-            // Handled by the tasks that send them.
-            WinMsg::ChangedOnDisk | WinMsg::DeletedOnDisk => {}
+            WinMsg::ChangedOnDisk(rel) => self.disk_changed(rel, &sender),
+            WinMsg::DeletedOnDisk(rel) => self.disk_deleted(rel),
+            WinMsg::Notice(serial, action) if serial == self.serial => {
+                self.notice_action(action, &sender);
+            }
+            WinMsg::Notice(..) => {}
         }
     }
 }
@@ -629,18 +643,108 @@ impl NoteWindow {
             .map(|p| (p.name(), p.save(&self.vault)));
         match outcome {
             Some((name, SaveOutcome::Failed)) => self.show_save_failed(&name),
-            Some((_, SaveOutcome::Saved | SaveOutcome::Clean)) => {
-                // Taken first: `dismiss` runs the toast's own handler, which
-                // borrows the slot too.
-                let toast = self.save_toast.borrow_mut().take();
-                if let Some(t) = toast {
-                    t.dismiss();
-                }
-            }
-            // Task 11 shows the banners for these.
+            Some((_, SaveOutcome::Saved | SaveOutcome::Clean)) => self.clear_save_toast(),
+            // The pane has put up its disk banner (VLT-08).
             _ => {}
         }
         self.retitle();
+    }
+
+    /// Dismiss the failed-save toast, if it is up.
+    fn clear_save_toast(&self) {
+        // Taken first: `dismiss` runs the toast's own handler, which borrows
+        // the slot too.
+        let toast = self.save_toast.borrow_mut().take();
+        if let Some(t) = toast {
+            t.dismiss();
+        }
+    }
+
+    /// VLT-08: the shown note's file changed. With no unsaved edits the
+    /// pane reloads silently; with edits it puts up the conflict banner.
+    fn disk_changed(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+        if self.shown_rel().as_ref() != Some(&rel) {
+            return;
+        }
+        let outcome = self.shown.borrow_mut().as_mut().map(Pane::disk_changed);
+        if outcome == Some(DiskOutcome::NotReady) {
+            let s = sender.input_sender().clone();
+            glib::timeout_add_local_once(Duration::from_millis(100), move || {
+                s.send(WinMsg::ChangedOnDisk(rel)).ok();
+            });
+        }
+    }
+
+    /// VLT-08: the shown note's file is gone.
+    fn disk_deleted(&mut self, rel: PathBuf) {
+        if self.shown_rel().as_ref() != Some(&rel) {
+            return;
+        }
+        if let Some(p) = self.shown.borrow_mut().as_mut()
+            && p.notice_kind() != Some(NoticeKind::Deleted)
+        {
+            p.disk_deleted();
+        }
+    }
+
+    /// VLT-08: a button of the disk banner.
+    fn notice_action(&mut self, action: NoticeAction, sender: &ComponentSender<Self>) {
+        match action {
+            NoticeAction::KeepMine => self.keep_mine(),
+            NoticeAction::Reload => {
+                // The buffer is replaced as one undo step (E1).
+                let ok = self
+                    .shown
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(Pane::reload_undoable);
+                if ok && let Some(p) = self.shown.borrow().as_ref() {
+                    p.grab_focus();
+                }
+            }
+            NoticeAction::CloseNote => self.close_note(sender),
+        }
+    }
+
+    /// Keep Mine (both banners): the buffer goes to disk now, over whatever
+    /// is there or re-creating the file.
+    fn keep_mine(&mut self) {
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        let outcome = self
+            .shown
+            .borrow_mut()
+            .as_mut()
+            .map(|p| (p.name(), p.rel().to_path_buf(), p.save_forced(&self.vault)));
+        match outcome {
+            Some((_, rel, SaveOutcome::Saved)) => {
+                self.clear_save_toast();
+                // A deleted note left the recent list.
+                self.vault.note_viewed(&rel);
+                self.retitle();
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.grab_focus();
+                }
+            }
+            Some((name, _, SaveOutcome::Failed)) => self.show_save_failed(&name),
+            _ => {}
+        }
+    }
+
+    /// Close Note on the deleted banner: the most recent note that isn't open
+    /// elsewhere, or the empty state. The buffer's text is given up.
+    fn close_note(&mut self, sender: &ComponentSender<Self>) {
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        self.clear_save_toast();
+        if let Some(next) = self.vault.recent_unopened()
+            && self.show(next, sender)
+        {
+            return;
+        }
+        self.show_empty();
     }
 
     /// NOTE-03: the note was written, so an auto-titled note's name follows
@@ -874,6 +978,7 @@ impl NoteWindow {
             .unwrap_or(false);
         let s = sender.input_sender().clone();
         let s2 = s.clone();
+        let s3 = s.clone();
         let serial = self.serial.wrapping_add(1);
         let pane = match Pane::open(
             &self.vault,
@@ -884,6 +989,9 @@ impl NoteWindow {
             },
             move |ev| {
                 s2.send(WinMsg::Title(serial, ev)).ok();
+            },
+            move |a| {
+                s3.send(WinMsg::Notice(serial, a)).ok();
             },
         ) {
             Ok(p) => p,

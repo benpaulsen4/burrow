@@ -104,6 +104,7 @@ impl App {
     fn switch_vault(&mut self, vault: Vault) {
         crate::settings::remember_vault(&self.settings, &vault.root());
         vault.restore_windows();
+        vault.start_watching();
         if let Some(n) = super::probe::requested() {
             super::probe::run(&vault, n);
         }

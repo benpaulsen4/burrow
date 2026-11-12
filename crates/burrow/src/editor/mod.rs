@@ -488,6 +488,60 @@ impl LiveEditor {
         self.inner.state.borrow_mut().load_us = t.elapsed().as_micros();
     }
 
+    /// VLT-08: the note changed on disk and the buffer has no edits: show
+    /// `text` instead, silently. It isn't an edit and isn't undoable (the
+    /// history is dropped, so no undo can land in text that is no longer
+    /// there). The cursor stays where it was, clamped to the new text, and so
+    /// does the scroll position (by line). Loading is verbatim like `load`:
+    /// the caller sets the line ending again afterwards.
+    pub fn reload_keeping_position(&self, text: &str) {
+        self.replace_keeping_position(text, false);
+    }
+
+    /// VLT-08, Reload on the conflict banner: the same, but one undo step,
+    /// so Ctrl+Z brings the text that was replaced back. Not a `load`: the
+    /// history is kept.
+    pub fn replace_text(&self, text: &str) {
+        self.replace_keeping_position(text, true);
+    }
+
+    fn replace_keeping_position(&self, text: &str, undoable: bool) {
+        let b = &self.inner.buffer;
+        let cursor = self.cursor_pos();
+        // `visible_lines` takes no x position, so it is safe on hidden text
+        // (§6.1 G2).
+        let top = self.inner.view.visible_lines().0;
+        self.inner.ending.set(None);
+        self.inner.state.borrow_mut().full_restyle = true;
+        // §6.1 G8: replacing tagged text is slow, so clear the tags first.
+        b.remove_all_tags(&b.start_iter(), &b.end_iter());
+        if undoable {
+            // One user action: a single undo. Deleting everything is allowed
+            // through the front-matter guard (ED-05), which only refuses
+            // deletions that reach into part of it.
+            b.begin_user_action();
+            let (mut s, mut e) = b.bounds();
+            b.delete(&mut s, &mut e);
+            let mut at = b.start_iter();
+            b.insert(&mut at, text);
+            b.end_user_action();
+        } else {
+            b.begin_irreversible_action();
+            b.set_text(text);
+            b.end_irreversible_action();
+        }
+        self.inner.reparse_now();
+        // §6.1 G3: `iter_at` clamps the old position to the new text.
+        self.place_cursor(cursor);
+        self.inner.leave_front_matter();
+        if top > 0 {
+            // §6.1 G10: scrolls once the lines are measured.
+            self.inner.view.scroll_to_pos(Pos::new(top, 0), 0.0);
+        } else if let Some(adj) = self.inner.view.vadjustment() {
+            adj.set_value(0.0);
+        }
+    }
+
     /// How long the last `load` took, in µs (PERF-03).
     pub fn load_us(&self) -> u128 {
         self.inner.state.borrow().load_us

@@ -15,9 +15,10 @@ use super::dialogs::{UnsavedChoice, unsaved_changes};
 use super::sidebar::{Sidebar, TreeStore};
 use super::window::pane::{Pane, PaneSlot};
 use super::window::{NoteWindow, WinInit, WinMsg};
-use burrow_core::fs::ContentHash;
+use burrow_core::fs::{ContentHash, content_hash};
 use burrow_core::title::{self, RenameError, TitleError};
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
+use burrow_core::vault::watch::{Change, VaultWatcher};
 use burrow_core::vault::{self, Entry, EntryKind};
 use relm4::adw;
 use relm4::gtk::{gio, glib, prelude::*};
@@ -118,6 +119,11 @@ fn stems_in(dir: &Path, except: Option<&OsStr>) -> io::Result<Vec<String>> {
     Ok(stems)
 }
 
+/// The pane has edits that a changed or deleted file keeps from being saved.
+fn pane_is_stuck(slot: &PaneSlot) -> bool {
+    slot.borrow().as_ref().is_some_and(Pane::is_stuck)
+}
+
 struct WinEntry {
     ctl: Controller<NoteWindow>,
     /// The window's note, shared so `confirm_leave` can save it (FILE-04).
@@ -154,6 +160,8 @@ struct Inner {
     confirming: bool,
     /// Every window's sidebar, so one rename can reach them all (Task 10).
     sidebars: BTreeMap<WinId, Sidebar>,
+    /// Dropping it stops the watch (VLT-08).
+    watcher: Option<VaultWatcher>,
 }
 
 #[derive(Clone)]
@@ -172,7 +180,7 @@ fn live_size(w: &adw::ApplicationWindow) -> (i32, i32) {
 
 impl Vault {
     /// Scan the vault and load `.burrow/`. Starts nothing: no window, no
-    /// watcher (Task 11).
+    /// watcher (`start_watching`).
     pub fn open(root: PathBuf, settings: gio::Settings) -> io::Result<Vault> {
         let entries = vault::scan(&root)?;
         let tree = TreeStore::new(&entries);
@@ -191,6 +199,7 @@ impl Vault {
             written: HashMap::new(),
             confirming: false,
             sidebars: BTreeMap::new(),
+            watcher: None,
         }))))
     }
 
@@ -263,7 +272,7 @@ impl Vault {
 
     /// The most recently viewed note that still exists and isn't open in a
     /// window (WIN-01 New Window).
-    fn recent_unopened(&self) -> Option<PathBuf> {
+    pub fn recent_unopened(&self) -> Option<PathBuf> {
         let b = self.0.borrow();
         b.state
             .most_recent_except(&|p| b.claims.owner(p).is_some() || !b.root.join(p).is_file())
@@ -436,9 +445,290 @@ impl Vault {
     }
 
     /// The hash of what Burrow last wrote to `rel`, if it has.
-    #[allow(dead_code)] // Task 11's watcher
     pub fn last_written(&self, rel: &Path) -> Option<ContentHash> {
         self.0.borrow().written.get(rel).copied()
+    }
+
+    /// VLT-08: watch the vault. The debouncer's thread sends each batch of
+    /// changes down a channel; a future on the main loop applies them. It
+    /// holds only a `Weak`, so it ends with the vault (dropping the watcher
+    /// drops the sender).
+    pub fn start_watching(&self) {
+        let (tx, rx) = relm4::channel::<Vec<Change>>();
+        let root = self.root();
+        match VaultWatcher::start(&root, move |batch| {
+            tx.send(batch).ok();
+        }) {
+            Ok(w) => self.0.borrow_mut().watcher = Some(w),
+            Err(e) => eprintln!("burrow: can't watch {}: {e}", root.display()),
+        }
+        let weak = Rc::downgrade(&self.0);
+        relm4::spawn_local(async move {
+            while let Some(batch) = rx.recv().await {
+                let Some(inner) = weak.upgrade() else { break };
+                Vault(inner).apply(batch);
+            }
+        });
+    }
+
+    /// VLT-08: what happened outside Burrow. Judged against the disk as it is
+    /// now, so every step is safe to repeat (Burrow's own renames and saves
+    /// arrive here too, after they were applied).
+    ///
+    /// 1. Renames go through `path_renamed`, simultaneously: a lone one
+    ///    directly, several as `from -> temporary -> to` so a swap works.
+    ///    One whose target is gone again, or that overwrote a note, is
+    ///    handled by looking at the disk instead.
+    /// 2. Each changed path (and the folder above one the tree doesn't
+    ///    know) is diffed against the scan: additions and removals reach
+    ///    `entries`, the tree, `state.json` and the windows' histories. A
+    ///    `Present` folder is scanned, which finds what `mkdir -p` made
+    ///    before its watch existed.
+    /// 3. An open note whose file is gone, after a rescan if a rename left
+    ///    it missing, gets `DeletedOnDisk`; one reported `Present` whose
+    ///    content isn't what Burrow last wrote gets `ChangedOnDisk`.
+    fn apply(&self, batch: Vec<Change>) {
+        let root = self.root();
+        let mut rescan = false;
+        let mut renames = Vec::new();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut present_files: Vec<PathBuf> = Vec::new();
+        for c in batch {
+            match c {
+                Change::Rescan => rescan = true,
+                Change::Renamed { from, to } => renames.push((from, to)),
+                Change::Present { path, is_dir } => {
+                    if !is_dir {
+                        present_files.push(path.clone());
+                    }
+                    paths.push(path);
+                }
+                Change::Removed(path) => paths.push(path),
+            }
+        }
+        rescan |= self.apply_renames(&renames, &mut paths);
+        let mut changed = false;
+        if rescan {
+            changed |= self.sync_subtree(Path::new(""));
+        } else {
+            let mut done: BTreeSet<PathBuf> = BTreeSet::new();
+            for p in paths {
+                if done.insert(p.clone()) {
+                    changed |= self.sync_subtree(&p);
+                }
+            }
+        }
+        // A rename can leave an open note where nothing is (nested renames in
+        // one batch have no single answer, watch::remap): look at the whole
+        // vault before calling it deleted.
+        let claims = self.claimed();
+        if !rescan && claims.iter().any(|(_, n)| !root.join(n).is_file()) {
+            changed |= self.sync_subtree(Path::new(""));
+        }
+        for (win, note) in claims {
+            if !root.join(&note).is_file() {
+                self.send(win, WinMsg::DeletedOnDisk(note));
+            } else if (rescan || present_files.contains(&note)) && self.is_outside_write(&note) {
+                self.send(win, WinMsg::ChangedOnDisk(note));
+            }
+        }
+        if changed {
+            let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+            for id in ids {
+                self.send(id, WinMsg::TreeChanged);
+            }
+            self.save_state();
+        }
+    }
+
+    /// The notes the windows have, by window.
+    fn claimed(&self) -> Vec<(WinId, PathBuf)> {
+        self.0
+            .borrow()
+            .claims
+            .0
+            .iter()
+            .map(|(w, n)| (*w, n.clone()))
+            .collect()
+    }
+
+    /// Whether the vault has an entry at `rel`.
+    fn knows(&self, rel: &Path) -> bool {
+        self.0.borrow().entries.iter().any(|e| e.path == rel)
+    }
+
+    /// VLT-08: the file's content isn't what Burrow last wrote there (or
+    /// Burrow hasn't written it). Burrow's own saves compare equal and are
+    /// ignored by hash, never by timing. The record is dropped once an
+    /// outside change is passed on, so a later change back to the old text
+    /// isn't mistaken for Burrow's own write.
+    fn is_outside_write(&self, rel: &Path) -> bool {
+        let root = self.root();
+        let Ok(bytes) = std::fs::read(root.join(rel)) else {
+            return false;
+        };
+        let hash = content_hash(&bytes);
+        if self.last_written(rel) == Some(hash) {
+            return false;
+        }
+        self.0.borrow_mut().written.remove(rel);
+        true
+    }
+
+    /// Step 1 of `apply`. Returns true if a rescan is needed. Paths whose
+    /// state should be looked at on the disk go into `look`.
+    fn apply_renames(&self, renames: &[(PathBuf, PathBuf)], look: &mut Vec<PathBuf>) -> bool {
+        let root = self.root();
+        let mut rescan = false;
+        let mut live: Vec<(&PathBuf, &PathBuf)> = Vec::new();
+        for (from, to) in renames {
+            if !self.knows(from) {
+                // Burrow's own rename, already applied, or something the
+                // vault never saw: just look at where it is now.
+                look.push(to.clone());
+            } else if vault::entry_at(&root, to).is_none() {
+                // Moved again or deleted within the batch.
+                rescan = true;
+            } else if self.knows(to) && !renames.iter().any(|(f, _)| f == to) {
+                // It replaced a note: the old one is gone, the other changed.
+                look.push(from.clone());
+                look.push(to.clone());
+            } else {
+                live.push((from, to));
+            }
+        }
+        match live.as_slice() {
+            [] => {}
+            [(from, to)] => self.path_renamed(from, to),
+            _ => {
+                // Simultaneous, as watch::remap says: every `from` leaves
+                // first, so a swap or a chain can't step on itself.
+                let tmp = |i: usize| PathBuf::from(format!(".burrow-moving-{i}"));
+                for (i, (from, _)) in live.iter().enumerate() {
+                    self.path_renamed(from, &tmp(i));
+                }
+                for (i, (_, to)) in live.iter().enumerate() {
+                    self.path_renamed(&tmp(i), to);
+                }
+            }
+        }
+        rescan
+    }
+
+    /// Step 2 of `apply`: make `entries`, the tree and the rest agree with
+    /// the disk at `rel` (everything if it is empty). Returns true if the
+    /// tree changed.
+    fn sync_subtree(&self, rel: &Path) -> bool {
+        let root = self.root();
+        // A path under a folder the vault doesn't know (a file made in a
+        // folder made a moment before) is found through the folder.
+        let top = rel
+            .ancestors()
+            .filter(|a| !a.as_os_str().is_empty() && !self.knows(a))
+            .last()
+            .unwrap_or(rel);
+        let rel = top;
+        let rooted = rel.as_os_str().is_empty();
+        let fresh: Vec<Entry> = if rooted {
+            match vault::scan(&root) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("burrow: can't scan {}: {e}", root.display());
+                    return false;
+                }
+            }
+        } else {
+            let mut v = Vec::new();
+            if let Some(e) = vault::entry_at(&root, rel) {
+                let folder = e.kind == EntryKind::Folder;
+                v.push(e);
+                if folder {
+                    match vault::scan_folder(&root, rel) {
+                        Ok(more) => v.extend(more),
+                        Err(e) => {
+                            eprintln!("burrow: can't scan {}: {e}", root.join(rel).display());
+                            return false;
+                        }
+                    }
+                }
+            }
+            v
+        };
+        let is_folder = |e: &Entry| e.kind == EntryKind::Folder;
+        let (added, removed, updated) = {
+            let b = self.0.borrow();
+            let old: HashMap<&Path, &Entry> = b
+                .entries
+                .iter()
+                .filter(|e| rooted || e.path.starts_with(rel))
+                .map(|e| (e.path.as_path(), e))
+                .collect();
+            let new: HashMap<&Path, &Entry> = fresh.iter().map(|e| (e.path.as_path(), e)).collect();
+            let same_shape = |p: &Path| match (old.get(p), new.get(p)) {
+                (Some(o), Some(n)) => is_folder(o) == is_folder(n),
+                _ => false,
+            };
+            let removed: Vec<Entry> = old
+                .iter()
+                .filter(|(p, _)| !same_shape(p))
+                .map(|(_, e)| (*e).clone())
+                .collect();
+            let added: Vec<Entry> = fresh
+                .iter()
+                .filter(|e| !same_shape(&e.path))
+                .cloned()
+                .collect();
+            let updated: Vec<Entry> = fresh
+                .iter()
+                .filter(|e| same_shape(&e.path) && old.get(e.path.as_path()) != Some(e))
+                .cloned()
+                .collect();
+            (added, removed, updated)
+        };
+        if added.is_empty() && removed.is_empty() && updated.is_empty() {
+            return false;
+        }
+        let tree = {
+            let mut b = self.0.borrow_mut();
+            let gone: BTreeSet<&Path> = removed.iter().map(|e| e.path.as_path()).collect();
+            b.entries.retain(|e| !gone.contains(e.path.as_path()));
+            for e in &removed {
+                // The recent list and the rest; a window that still shows
+                // the note keeps its claim until it closes the note.
+                b.state.remove_path(&e.path);
+                b.written.remove(&e.path);
+            }
+            for u in &updated {
+                if let Some(e) = b.entries.iter_mut().find(|e| e.path == u.path) {
+                    *e = u.clone();
+                }
+            }
+            if !added.is_empty() {
+                b.entries.extend(added.iter().cloned());
+                vault::sort_entries(&mut b.entries);
+            }
+            b.tree.clone()
+        };
+        for e in &removed {
+            tree.remove(&e.path);
+        }
+        // A folder is scanned by the tree, so its notes may already be in.
+        for e in &added {
+            tree.insert(&root, &e.path, is_folder(e));
+        }
+        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        for e in removed
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
+        {
+            for id in &ids {
+                self.send(*id, WinMsg::PathRemoved(e.path.clone()));
+            }
+        }
+        if !removed.is_empty() || !added.is_empty() {
+            self.reselect_all();
+        }
+        !removed.is_empty() || !added.is_empty()
     }
 
     /// FILE-04: save the notes of `wins` (every window if `None`) and, for any
@@ -493,6 +783,10 @@ impl Vault {
                             discards.push(slot.clone());
                             break;
                         }
+                        // Edits stuck behind a disk banner (VLT-08) can't be
+                        // saved by trying again: the user has to choose
+                        // there, so the window stays, with the banner.
+                        UnsavedChoice::TryAgain if pane_is_stuck(slot) => return false,
                         UnsavedChoice::TryAgain => {}
                     }
                 }
@@ -624,6 +918,7 @@ impl Vault {
                     e.path = p;
                 }
             }
+            vault::sort_entries(&mut b.entries);
             b.claims.renamed(from, to);
             let written = std::mem::take(&mut b.written);
             b.written = written
@@ -1028,5 +1323,201 @@ mod tests {
             v.rename_note(Path::new("Gone/x.md"), "y"),
             Err(RenameFailure::Io(_))
         ));
+    }
+
+    // VLT-08: `apply`, driven with the changes the watcher would report.
+
+    fn present(path: &str, is_dir: bool) -> Change {
+        Change::Present {
+            path: path.into(),
+            is_dir,
+        }
+    }
+
+    fn note_paths(v: &Vault) -> Vec<String> {
+        v.notes()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn outside_additions_reach_the_tree_and_has_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        assert!(!v.has_notes());
+        write(dir.path(), "new.md", "x");
+        write(dir.path(), "pic.png", "x");
+        v.apply(vec![present("new.md", false), present("pic.png", false)]);
+        assert!(v.has_notes());
+        assert_eq!(note_paths(&v), ["new.md"]);
+        assert!(v.tree().contains(Path::new("new.md")));
+        // Images are known to the index, not the tree.
+        assert!(!v.tree().contains(Path::new("pic.png")));
+        assert!(v.knows(Path::new("pic.png")));
+        // The same event again changes nothing.
+        v.apply(vec![present("new.md", false)]);
+        assert_eq!(note_paths(&v), ["new.md"]);
+    }
+
+    #[test]
+    fn mkdir_p_with_a_file_is_found_through_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        // The watcher reports only `a` (a Present folder), never the file.
+        write(dir.path(), "a/b/c/d.md", "x");
+        v.apply(vec![present("a", true)]);
+        assert_eq!(note_paths(&v), ["a/b/c/d.md"]);
+        assert!(v.tree().contains(Path::new("a/b/c/d.md")));
+        // A file reported under a folder the vault doesn't know yet.
+        write(dir.path(), "p/q/e.md", "x");
+        v.apply(vec![present("p/q/e.md", false)]);
+        assert!(v.tree().contains(Path::new("p/q/e.md")));
+    }
+
+    #[test]
+    fn outside_removals_leave_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        write(dir.path(), "F/b.md", "x");
+        let v = vault_in(dir.path());
+        v.note_viewed(Path::new("a.md"));
+        v.note_viewed(Path::new("F/b.md"));
+        v.note_written(Path::new("a.md"), content_hash(b"x"));
+        std::fs::remove_file(dir.path().join("a.md")).unwrap();
+        std::fs::remove_dir_all(dir.path().join("F")).unwrap();
+        v.apply(vec![
+            Change::Removed("a.md".into()),
+            Change::Removed("F".into()),
+        ]);
+        assert!(!v.has_notes());
+        assert!(!v.tree().contains(Path::new("a.md")));
+        assert!(!v.tree().contains(Path::new("F/b.md")));
+        assert!(v.0.borrow().state.recent.is_empty());
+        assert_eq!(v.last_written(Path::new("a.md")), None);
+        // Gone and back in one batch: it is there.
+        write(dir.path(), "a.md", "y");
+        v.apply(vec![Change::Removed("a.md".into()), present("a.md", false)]);
+        assert_eq!(note_paths(&v), ["a.md"]);
+    }
+
+    #[test]
+    fn outside_renames_follow_and_never_repeat_burrows_own() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        write(dir.path(), "F/n.md", "x");
+        let v = vault_in(dir.path());
+        v.claim(WinId(1), Path::new("a.md")).unwrap();
+        std::fs::rename(dir.path().join("a.md"), dir.path().join("b.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "a.md".into(),
+            to: "b.md".into(),
+        }]);
+        assert_eq!(v.0.borrow().claims.owner(Path::new("b.md")), Some(WinId(1)));
+        assert!(v.tree().contains(Path::new("b.md")));
+        assert!(!v.tree().contains(Path::new("a.md")));
+        // A folder, with what is in it.
+        std::fs::rename(dir.path().join("F"), dir.path().join("G")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "F".into(),
+            to: "G".into(),
+        }]);
+        assert!(v.tree().contains(Path::new("G/n.md")));
+        assert_eq!(note_paths(&v), ["G/n.md", "b.md"]);
+        // Burrow's own rename was applied when it was made; the watcher's
+        // report of it afterwards changes nothing.
+        let to = v.rename_note(Path::new("b.md"), "c").unwrap();
+        assert_eq!(to, Path::new("c.md"));
+        v.apply(vec![Change::Renamed {
+            from: "b.md".into(),
+            to: "c.md".into(),
+        }]);
+        assert_eq!(note_paths(&v), ["G/n.md", "c.md"]);
+        assert_eq!(v.0.borrow().claims.owner(Path::new("c.md")), Some(WinId(1)));
+    }
+
+    #[test]
+    fn a_swap_in_one_batch_is_simultaneous() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "A");
+        write(dir.path(), "b.md", "B");
+        let v = vault_in(dir.path());
+        v.claim(WinId(1), Path::new("a.md")).unwrap();
+        v.claim(WinId(2), Path::new("b.md")).unwrap();
+        v.note_viewed(Path::new("a.md"));
+        let (a, b, t) = (
+            dir.path().join("a.md"),
+            dir.path().join("b.md"),
+            dir.path().join("t"),
+        );
+        std::fs::rename(&a, &t).unwrap();
+        std::fs::rename(&b, &a).unwrap();
+        std::fs::rename(&t, &b).unwrap();
+        v.apply(vec![
+            Change::Renamed {
+                from: "a.md".into(),
+                to: "b.md".into(),
+            },
+            Change::Renamed {
+                from: "b.md".into(),
+                to: "a.md".into(),
+            },
+        ]);
+        let c = v.0.borrow();
+        assert_eq!(c.claims.owner(Path::new("b.md")), Some(WinId(1)));
+        assert_eq!(c.claims.owner(Path::new("a.md")), Some(WinId(2)));
+        assert_eq!(c.state.recent, [PathBuf::from("b.md")]);
+        drop(c);
+        assert_eq!(note_paths(&v), ["a.md", "b.md"]);
+        assert!(v.tree().contains(Path::new("a.md")) && v.tree().contains(Path::new("b.md")));
+    }
+
+    #[test]
+    fn a_rename_over_a_note_is_a_removal_and_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "A");
+        write(dir.path(), "b.md", "B");
+        let v = vault_in(dir.path());
+        std::fs::rename(dir.path().join("a.md"), dir.path().join("b.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "a.md".into(),
+            to: "b.md".into(),
+        }]);
+        assert_eq!(note_paths(&v), ["b.md"]);
+        assert_eq!(v.0.borrow().entries.len(), 1);
+    }
+
+    #[test]
+    fn a_rename_that_left_its_target_rescans() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "A");
+        let v = vault_in(dir.path());
+        // Moved on again before the batch ended: only c.md is there.
+        std::fs::rename(dir.path().join("a.md"), dir.path().join("c.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "a.md".into(),
+            to: "b.md".into(),
+        }]);
+        assert_eq!(note_paths(&v), ["c.md"]);
+    }
+
+    #[test]
+    fn own_writes_are_told_from_outside_ones_by_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "mine");
+        let v = vault_in(dir.path());
+        let a = Path::new("a.md");
+        assert!(v.is_outside_write(a), "never written by Burrow");
+        v.note_written(a, content_hash(b"mine"));
+        assert!(!v.is_outside_write(a), "the file is what Burrow wrote");
+        assert!(!v.is_outside_write(a), "and still is, however often asked");
+        write(dir.path(), "a.md", "theirs");
+        assert!(v.is_outside_write(a));
+        // The record went with it: the old text coming back is outside too.
+        write(dir.path(), "a.md", "mine");
+        assert!(v.is_outside_write(a));
+        // Gone is not a change of content.
+        std::fs::remove_file(dir.path().join(a)).unwrap();
+        assert!(!v.is_outside_write(a));
     }
 }

@@ -45,15 +45,30 @@ textview.burrow-editor > text > selection {
 /* AdwBanner has no error style in libadwaita 1.10: the welcome window's
    missing-vault banner (VLT-04) and the note banners (FILE-01, VLT-08) use
    this, drawn as in board E1: a pale error tint with error-coloured text. */
-banner.error > revealer > widget {
+banner.error > revealer > widget,
+.note-banner {
   background-color: alpha(@error_bg_color, 0.14);
   color: @error_color;
 }
-banner.error > revealer > widget label.title {
+banner.error > revealer > widget label.title,
+.note-banner label.notice-text {
   color: @error_color;
 }
-banner.error > revealer > widget button {
+banner.error > revealer > widget button,
+.note-banner button.flat {
   color: @error_color;
+}
+/* The conflict and deleted banner (E1) holds two buttons, which an
+   AdwBanner can't: the same bar, 60 px high, with Keep Mine in bold. */
+.note-banner {
+  min-height: 60px;
+  padding: 0 12px;
+}
+.note-banner button.flat { font-weight: bold; }
+.note-banner button.destructive-action {
+  background-color: @error_bg_color;
+  color: @error_fg_color;
+  font-weight: bold;
 }
 
 /* The welcome window's description (F3). */

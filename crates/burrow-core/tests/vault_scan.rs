@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use burrow_core::fixture::write_test_vault;
 use burrow_core::vault::{
-    Entry, EntryKind, LARGE_NOTE_BYTES, is_hidden_name, is_image_path, is_note_path, natural_cmp,
-    scan, scan_folder, sort_entries,
+    Entry, EntryKind, LARGE_NOTE_BYTES, entry_at, is_hidden_name, is_image_path, is_note_path,
+    natural_cmp, scan, scan_folder, sort_entries,
 };
 
 fn touch(root: &Path, rel: &str, body: &[u8]) {
@@ -342,4 +342,25 @@ fn generated_test_vault_scans_to_the_expected_entries() {
         LARGE_NOTE_BYTES + 1
     );
     assert!(t.path().join(".obsidian/app.json").exists());
+}
+
+#[test]
+fn entry_at_classifies_one_path() {
+    let t = tempfile::tempdir().unwrap();
+    touch(t.path(), "Sub/a.md", b"x");
+    touch(t.path(), "pic.PNG", b"x");
+    touch(t.path(), ".hidden/b.md", b"x");
+    let at = |p: &str| entry_at(t.path(), Path::new(p));
+    assert_eq!(at("Sub/a.md"), Some(entry("Sub/a.md", note())));
+    assert_eq!(at("Sub"), Some(entry("Sub", EntryKind::Folder)));
+    assert_eq!(at("pic.PNG"), Some(entry("pic.PNG", EntryKind::Image)));
+    // Gone, hidden, or the root itself: nothing.
+    assert_eq!(at("nope.md"), None);
+    assert_eq!(at(".hidden/b.md"), None);
+    assert_eq!(at(""), None);
+    // The same answer the scan gives.
+    let scanned = scan(t.path()).unwrap();
+    for e in &scanned {
+        assert_eq!(at(e.path.to_str().unwrap()).as_ref(), Some(e));
+    }
 }

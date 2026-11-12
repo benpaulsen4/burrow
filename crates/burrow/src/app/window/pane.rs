@@ -9,12 +9,13 @@
 //! takes a few. Until the load, the pane is "not loaded": it holds no text
 //! of the note's, so it never saves.
 
+use super::notice::{DiskNotice, NoticeAction, NoticeKind};
 use crate::app::probe;
 use crate::app::vault::Vault;
 use crate::editor::LiveEditor;
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
-use burrow_core::doc::{NoteDoc, Opened, ReadOnly, SaveStep, open_note};
+use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
 use burrow_core::title::is_empty_note;
 use relm4::adw;
@@ -34,10 +35,58 @@ pub enum SaveOutcome {
     Clean,
     /// The write failed; the note stays dirty (FILE-04).
     Failed,
-    /// The file changed on disk: not written. Task 11 shows the banner (E1).
+    /// The file changed on disk: not written, and the conflict banner (E1)
+    /// is up.
     Conflict,
-    /// The file is gone from disk: not written. Task 11 shows the banner.
+    /// The file is gone from disk: not written, and the deleted banner is up.
     Deleted,
+}
+
+/// What the pane made of "the file changed" (VLT-08).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskOutcome {
+    /// The note hasn't loaded yet: ask again shortly.
+    NotReady,
+    /// The file is what the pane last saved or read.
+    Ignored,
+    /// No edits: the buffer shows the new text, silently.
+    Reloaded,
+    /// Unsaved edits: the conflict banner is up.
+    Conflict,
+    /// The file is gone: the deleted banner is up.
+    Gone,
+    /// The file couldn't be read; nothing changed.
+    Failed,
+}
+
+/// How `reload_with` puts the text in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reload {
+    /// A fresh load: cursor at the start, no history (a discard).
+    Fresh,
+    /// A silent reload: cursor and scroll stay, no history.
+    Keeping,
+    /// Reload on the conflict banner: cursor and scroll stay, one undo step.
+    Undoable,
+}
+
+/// The banner for a note Burrow won't edit (FILE-01, VLT-01), or none.
+fn show_read_only(banner: &adw::Banner, read_only: Option<ReadOnly>) {
+    banner.remove_css_class("error");
+    match read_only {
+        Some(ReadOnly::NotUtf8) => {
+            banner.set_title(&gettext(
+                "This note isn't valid UTF-8 text, so Burrow won't edit it.",
+            ));
+            banner.add_css_class("error");
+            banner.set_revealed(true);
+        }
+        Some(ReadOnly::TooLarge) => {
+            banner.set_title(&gettext("This note is too large to edit in Burrow."));
+            banner.set_revealed(true);
+        }
+        None => banner.set_revealed(false),
+    }
 }
 
 /// The pane a window shows, shared with the vault so it can save every
@@ -83,12 +132,14 @@ pub struct Pane {
     body: Body,
     header: NoteHeader,
     banner: adw::Banner,
+    /// The changed-on-disk and deleted banner (VLT-08).
+    notice: DiskNotice,
     root: gtk::Box,
     loaded: Rc<Cell<bool>>,
     /// Show Markdown Syntax for this window (ED-06), applied at the load.
     raw: Rc<Cell<bool>>,
-    /// The last save was a `Conflict` or `Deleted`: the edits aren't on disk
-    /// and nothing has decided what to do about it yet (Task 11).
+    /// The file changed or went while the note had edits: they aren't on disk
+    /// and the user hasn't chosen (Keep Mine, Reload, Close Note) yet.
     stuck: bool,
     /// The user chose Discard (FILE-04): the pane still holds the text that
     /// couldn't be saved, but it won't be written. Cleared when the pane is
@@ -126,13 +177,15 @@ impl Pane {
     /// Read the note and build its pane, without loading the text yet (G17).
     /// `Err` if the file can't be read; the caller keeps what it had.
     /// `on_edit` runs after every edit the user makes (the autosave timer);
-    /// `on_title` gets what the title field asks for (NOTE-01).
+    /// `on_title` gets what the title field asks for (NOTE-01); `on_notice`
+    /// gets the disk banner's buttons (VLT-08).
     pub fn open(
         vault: &Vault,
         rel: &Path,
         raw: bool,
         on_edit: impl Fn() + 'static,
         on_title: impl Fn(TitleEvent) + 'static,
+        on_notice: impl Fn(NoticeAction) + 'static,
     ) -> io::Result<Pane> {
         let t0 = Instant::now();
         let full = vault.root().join(rel);
@@ -201,24 +254,13 @@ impl Pane {
         }
 
         let banner = adw::Banner::builder().revealed(false).build();
-        match opened.read_only {
-            Some(ReadOnly::NotUtf8) => {
-                banner.set_title(&gettext(
-                    "This note isn't valid UTF-8 text, so Burrow won't edit it.",
-                ));
-                banner.add_css_class("error");
-                banner.set_revealed(true);
-            }
-            Some(ReadOnly::TooLarge) => {
-                banner.set_title(&gettext("This note is too large to edit in Burrow."));
-                banner.set_revealed(true);
-            }
-            None => {}
-        }
+        show_read_only(&banner, opened.read_only);
+        let notice = DiskNotice::new(on_notice);
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
         root.append(&banner);
+        root.append(notice.widget());
         root.append(header.widget());
 
         let pane = Pane {
@@ -228,6 +270,7 @@ impl Pane {
             body,
             header,
             banner,
+            notice,
             root,
             loaded,
             raw,
@@ -305,13 +348,6 @@ impl Pane {
         &self.header
     }
 
-    /// The banner above the note. Task 11 shows the conflict and deleted
-    /// banners (E1) here.
-    #[allow(dead_code)] // Task 11
-    pub fn banner(&self) -> &adw::Banner {
-        &self.banner
-    }
-
     pub fn grab_focus(&self) {
         match &self.body {
             Body::Live(e) => {
@@ -362,11 +398,19 @@ impl Pane {
     }
 
     /// Whether leaving needs the user to decide: a write failed (FILE-04), or
-    /// the note can't be written because the file changed or went (Task 11
-    /// replaces that with the banners).
+    /// the note can't be written because the file changed or went while it
+    /// had edits (VLT-08): those edits aren't on disk, so leaving would lose
+    /// them. A deleted note nobody edited needs no decision.
     pub fn needs_decision(&self) -> bool {
         let d = self.doc.borrow();
         !self.discarded && d.is_dirty() && (d.save_failed() || self.stuck)
+    }
+
+    /// The edits are stuck behind a disk banner (a changed or deleted file):
+    /// saving again won't help until the user picks Keep Mine, Reload or
+    /// Close Note.
+    pub fn is_stuck(&self) -> bool {
+        self.stuck && !self.discarded && self.doc.borrow().is_dirty()
     }
 
     /// The user gave up the unsaved changes (FILE-04 Discard). The pane isn't
@@ -386,7 +430,10 @@ impl Pane {
     /// so the unsaved changes are asked about again.
     pub fn reload_from_disk(&mut self) {
         match open_note(&self.full) {
-            Ok(opened) => self.reload(opened),
+            Ok(opened) => {
+                self.reload(opened);
+                self.notice.hide();
+            }
             Err(e) => {
                 eprintln!("burrow: can't reload {}: {e}", self.full.display());
                 self.discarded = false;
@@ -394,25 +441,128 @@ impl Pane {
         }
     }
 
-    /// Put `opened` (the file, re-read) in the editor. It isn't an edit: the
-    /// document takes the new hash and ending and is clean (Task 11's
-    /// Reload uses this too).
+    /// Put `opened` (the file, re-read) in the editor, as a fresh load. It
+    /// isn't an edit: the document takes the new hash and ending and is
+    /// clean. Loading is verbatim (`load` clears the line ending, set again
+    /// after).
     pub fn reload(&mut self, opened: Opened) {
+        self.reload_with(opened, Reload::Fresh);
+    }
+
+    fn reload_with(&mut self, opened: Opened, how: Reload) {
         self.loaded.set(false);
         match &self.body {
             Body::Live(e) => {
-                e.load(&opened.text);
+                match how {
+                    Reload::Fresh => e.load(&opened.text),
+                    Reload::Keeping => e.reload_keeping_position(&opened.text),
+                    Reload::Undoable => e.replace_text(&opened.text),
+                }
                 e.set_newline(opened.ending.newline());
-                if self.raw.get() {
+                if self.raw.get() && how == Reload::Fresh {
                     e.set_raw(true);
                 }
+                // The file may have become, or stopped being, one Burrow
+                // won't edit.
+                e.view().set_editable(opened.read_only.is_none());
             }
             Body::Plain(v) => v.buffer().set_text(&opened.text),
         }
+        show_read_only(&self.banner, opened.read_only);
         self.doc.borrow_mut().reloaded(&opened);
         self.stuck = false;
         self.discarded = false;
         self.loaded.set(true);
+    }
+
+    /// VLT-08: the vault says the file changed (and isn't what Burrow wrote).
+    /// Judged against the file as it is now.
+    pub fn disk_changed(&mut self) -> DiskOutcome {
+        if !self.loaded.get() {
+            // The first paint hasn't loaded the note yet (G17): what it will
+            // load is stale. The caller asks again shortly.
+            return DiskOutcome::NotReady;
+        }
+        let opened = match open_note(&self.full) {
+            Ok(o) => o,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.disk_deleted();
+                return DiskOutcome::Gone;
+            }
+            Err(e) => {
+                eprintln!("burrow: can't read {}: {e}", self.full.display());
+                return DiskOutcome::Failed;
+            }
+        };
+        // A discarded pane holds text the user gave up: it has no edits.
+        let step = if self.discarded {
+            DiskStep::Reload
+        } else {
+            self.doc.borrow().on_disk(Some(opened.hash))
+        };
+        match step {
+            DiskStep::Ignore => {
+                // The file is what this pane last saved or read: a change
+                // that was put back, or the file reappeared as it was.
+                if self.notice.kind().is_some() {
+                    self.notice.hide();
+                    self.stuck = false;
+                }
+                DiskOutcome::Ignored
+            }
+            DiskStep::Reload => {
+                self.reload_with(opened, Reload::Keeping);
+                self.notice.hide();
+                DiskOutcome::Reloaded
+            }
+            DiskStep::Conflict => {
+                self.stuck = true;
+                self.notice.show_changed();
+                DiskOutcome::Conflict
+            }
+            DiskStep::Deleted => {
+                self.disk_deleted();
+                DiskOutcome::Gone
+            }
+        }
+    }
+
+    /// The file is gone (VLT-08): the deleted banner. Whatever edits there
+    /// are can't be saved until the user chooses.
+    pub fn disk_deleted(&mut self) {
+        self.stuck = true;
+        self.notice.show_deleted(self.can_write());
+    }
+
+    /// Reload on the conflict banner: the disk's text replaces the buffer as
+    /// one undo step, and the note is clean against the disk (Ctrl+Z brings
+    /// the replaced text back, as a new edit). False if the file couldn't be
+    /// read (gone: the deleted banner replaces this one).
+    pub fn reload_undoable(&mut self) -> bool {
+        match open_note(&self.full) {
+            Ok(opened) => {
+                self.reload_with(opened, Reload::Undoable);
+                self.notice.hide();
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.disk_deleted();
+                false
+            }
+            Err(e) => {
+                eprintln!("burrow: can't reload {}: {e}", self.full.display());
+                false
+            }
+        }
+    }
+
+    /// Whether Burrow may write this note: the live editor, not read-only.
+    fn can_write(&self) -> bool {
+        matches!(self.body, Body::Live(_)) && self.doc.borrow().read_only().is_none()
+    }
+
+    pub fn notice_kind(&self) -> Option<NoticeKind> {
+        self.notice.kind()
     }
 
     /// FILE-02: save if the note changed. Checks the file against the last
@@ -443,35 +593,37 @@ impl Pane {
             }
             SaveStep::Write { text, hash } => self.write(vault, &text, hash),
             SaveStep::Conflict => {
-                eprintln!(
-                    "burrow: {} changed on disk; not saved (Task 11 shows the banner)",
-                    self.rel.display()
-                );
                 self.stuck = true;
+                self.notice.show_changed();
                 SaveOutcome::Conflict
             }
             SaveStep::Deleted => {
-                eprintln!(
-                    "burrow: {} is gone from disk; not saved (Task 11 shows the banner)",
-                    self.rel.display()
-                );
-                self.stuck = true;
+                self.disk_deleted();
                 SaveOutcome::Deleted
             }
         }
     }
 
     /// Keep Mine (E1) and re-creating a deleted note: write the buffer
-    /// without the disk checks. Task 11 calls this from the banners' buttons,
-    /// after `save` returned `Conflict` or `Deleted`.
-    #[allow(dead_code)] // Task 11
+    /// without the disk checks, even if the note has no edits (a deleted
+    /// note comes back as it is). Never for a note Burrow can't write.
     pub fn save_forced(&mut self, vault: &Vault) -> SaveOutcome {
-        let Some(text) = self.text_to_save() else {
+        if !self.loaded.get() {
+            return SaveOutcome::Clean;
+        }
+        let Body::Live(e) = &self.body else {
             return SaveOutcome::Clean;
         };
+        let text = e.text();
         let step = self.doc.borrow().prepare_forced_save(&text);
         match step {
-            SaveStep::Write { text, hash } => self.write(vault, &text, hash),
+            SaveStep::Write { text, hash } => {
+                let out = self.write(vault, &text, hash);
+                if out == SaveOutcome::Saved {
+                    self.notice.hide();
+                }
+                out
+            }
             _ => SaveOutcome::Clean,
         }
     }

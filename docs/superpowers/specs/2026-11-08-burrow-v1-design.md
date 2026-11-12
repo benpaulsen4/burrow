@@ -1354,6 +1354,41 @@ with rabbit ears, in `design/icon/`).
     can't be read refuses the rename. Surrounding whitespace is trimmed from
     a committed title. Auto-titling follows the text last written to disk.
 
+- **Outside changes (Task 11, milestone 3).** Choices where VLT-08 and FILE-04
+  are silent:
+  - **Leaving with an unresolved conflict asks.** A note with unsaved edits
+    behind the changed-on-disk or deleted banner counts as unsaved: closing,
+    switching note or vault, and quitting show Unsaved Changes ("“Name”
+    couldn't be saved."), because the user's text isn't on disk. Try Again
+    can't help there (saving again hits the same banner), so it keeps the
+    window open with the banner showing, as Cancel does. A deleted note
+    nobody edited leaves silently.
+  - **Own writes are recognised by hash alone.** The record of what Burrow
+    last wrote is dropped once an outside change is passed on, so a later
+    outside change back to that text is still noticed.
+  - **A note deleted outside Burrow keeps its window's claim** until that
+    window closes it (Close Note, or opening another note), so no second
+    window can open the missing path. It leaves the tree, the recent list
+    and every window's history at once. Keep Mine re-creates it, and the
+    watcher puts it back in the tree.
+  - **Keep Mine on the deleted banner writes even a note nobody edited,**
+    since the user asked for the file back. It is not offered for a note
+    Burrow can't write (not UTF-8, or too large).
+  - **Close Note** shows the most recent note that exists and isn't open in
+    another window, or the empty state.
+  - **A rename over another note** (`mv a b`, b exists) isn't followed: the
+    window on `a` gets the deleted banner and the window on `b` the changed
+    one. Several renames in one batch move through temporary names, so a swap
+    works. Nested renames in one batch (a folder and a note inside it) have
+    no single answer; if that leaves an open note missing, the vault is
+    rescanned, and the note then shows the deleted banner.
+  - **Reload (E1) is one undo step,** so Ctrl+Z brings the replaced text
+    back; the note is clean against the disk after Reload, and dirty again
+    after the undo. A silent reload drops the undo history instead.
+  - **The banner is its own widget** (an `AdwBanner` holds one button): the
+    same error tint as the welcome window's, 60 px high, Reload in solid
+    destructive red.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
