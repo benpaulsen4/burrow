@@ -179,8 +179,10 @@ pub fn write_note(path: &Path, contents: &str) -> io::Result<()> {
 /// Rename `from` to `to` without ever replacing something already at `to`
 /// (NOTE-04). `ErrorKind::AlreadyExists` if `to` is taken. A rename that
 /// only changes the case of the name (`from` and `to` equal ignoring case)
-/// is a plain `rename`: `RENAME_NOREPLACE` would refuse it on a
-/// case-folding filesystem, where `to` is `from` itself.
+/// is a plain `rename` when `to` is missing or is `from` itself (the same
+/// inode, on a case-folding filesystem), since `RENAME_NOREPLACE` would
+/// refuse it there. On a case-sensitive filesystem `to` can be another
+/// note, which is `AlreadyExists`.
 ///
 /// Uses `renameat2(RENAME_NOREPLACE)`, which is atomic. Where the kernel or
 /// the filesystem lacks it (`EINVAL`, `ENOSYS`) it falls back to checking
@@ -192,6 +194,13 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         && from.file_name().map(|n| n.to_string_lossy().to_lowercase())
             == to.file_name().map(|n| n.to_string_lossy().to_lowercase());
     if case_only {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(target) = fs::symlink_metadata(to) {
+            let source = fs::symlink_metadata(from)?;
+            if (target.dev(), target.ino()) != (source.dev(), source.ino()) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+        }
         return fs::rename(from, to);
     }
     let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);

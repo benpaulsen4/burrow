@@ -259,3 +259,17 @@ fn rename_no_replace_allows_a_case_only_rename() {
     assert_eq!(std::fs::read(&b).unwrap(), b"x");
     assert!(!a.exists());
 }
+
+#[test]
+fn rename_no_replace_refuses_a_case_variant_that_is_another_file() {
+    // On a case-sensitive filesystem `plan.md` and `Plan.md` can be two
+    // different notes: a case-only rename must not overwrite the other one.
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("plan.md"), dir.path().join("Plan.md"));
+    std::fs::write(&a, "mine").unwrap();
+    std::fs::write(&b, "theirs").unwrap();
+    let err = rename_no_replace(&a, &b).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&a).unwrap(), b"mine");
+    assert_eq!(std::fs::read(&b).unwrap(), b"theirs");
+}
