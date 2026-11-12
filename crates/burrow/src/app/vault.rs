@@ -375,6 +375,11 @@ impl Vault {
             .is_some_and(|owner| owner != win)
     }
 
+    /// Whether a leave confirmation (FILE-04) is open.
+    pub fn is_confirming(&self) -> bool {
+        self.0.borrow().confirming
+    }
+
     /// The window's note is no longer open there.
     pub fn release(&self, win: WinId) {
         self.0.borrow_mut().claims.release(win);

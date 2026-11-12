@@ -598,6 +598,14 @@ impl NoteWindow {
     /// window has are skipped and stay in it, without bringing that window
     /// forward (§20). The note that shows is popped only once it does.
     fn step_history(&mut self, back: bool, sender: &ComponentSender<Self>) {
+        // Not behind an open Unsaved Changes dialog, and not for nothing:
+        // with no note to go to, the note isn't saved or asked about.
+        let reachable = |rel: &Path| {
+            self.vault.root().join(rel).exists() && !self.vault.open_elsewhere(self.id, rel)
+        };
+        if self.vault.is_confirming() || !self.history.target(back, reachable) {
+            return;
+        }
         let redo = if back { WinMsg::Back } else { WinMsg::Forward };
         if !self.leave_ok(sender, || redo) {
             return;

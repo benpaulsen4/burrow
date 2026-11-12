@@ -1397,6 +1397,12 @@ with rabbit ears, in `design/icon/`).
     opening, not for stepping), and stays in the history, in order, for when
     that window lets go of it. Alt+Left and Alt+Right claim their keys in the
     capture phase, ahead of GtkSourceView's `move-words`.
+  - **An unreadable note stays in the history** as skipped, and its
+    "Couldn't open" toast shows each time Back or Forward reaches it, since
+    it may become readable again.
+  - **Nothing to go to, nothing happens.** With no existing, free note in
+    that direction (or while a leave confirmation is open) Back and Forward
+    do nothing: the note isn't saved and no Unsaved Changes dialog appears.
   - **Show Markdown Syntax is per window.** Ctrl+M and the checkmark in the
     main menu follow the window's own state. The `show-markdown-syntax`
     setting only seeds a new window and is never written back.

@@ -43,6 +43,14 @@ impl History {
         go(&mut self.forward, &mut self.back, current, try_show)
     }
 
+    /// Whether `back` (or `forward`) would show anything: some entry in that
+    /// direction, is a candidate. Lets the caller
+    /// decide before it saves the note or asks anything.
+    pub fn target(&self, back: bool, is_candidate: impl Fn(&Path) -> bool) -> bool {
+        let stack = if back { &self.back } else { &self.forward };
+        stack.iter().any(|p| is_candidate(p))
+    }
+
     /// Notes and folders were renamed, all at once (`watch::remap`).
     pub fn rename(&mut self, renames: &[(PathBuf, PathBuf)]) {
         for p in self.back.iter_mut().chain(self.forward.iter_mut()) {
@@ -224,5 +232,45 @@ mod tests {
         let mut h = hist(&["a", "b", "a"], &["a", "c"]);
         h.remove(Path::new("a"));
         assert_eq!((names(&h.back), names(&h.forward)), (vec!["b"], vec!["c"]));
+    }
+
+    #[test]
+    fn target_is_false_for_an_empty_stack() {
+        let h = hist(&[], &[]);
+        assert!(!h.target(true, |_| true));
+        assert!(!h.target(false, |_| true));
+    }
+
+    #[test]
+    fn target_is_false_when_all_are_gone_or_busy() {
+        let h = hist(&["a", "b"], &["c"]);
+        assert!(!h.target(true, |_| false));
+        assert!(!h.target(false, |_| false));
+        assert!(!h.target(true, |e| e == Path::new("c")), "wrong stack");
+    }
+
+    #[test]
+    fn target_is_true_for_a_mix_and_skips_the_current_note() {
+        let h = hist(&["a", "gone", "busy"], &["a"]);
+        assert!(h.target(true, |e| e == Path::new("a")));
+        assert!(h.target(false, |e| e == Path::new("a")));
+        let h = hist(&["a"], &[]);
+        assert!(!h.target(true, |_| false));
+    }
+
+    #[test]
+    fn forward_skips_busy_and_keeps_them_in_order() {
+        // visited a (now here), then b, c, d; Forward from a with b busy.
+        let mut h = hist(&[], &["d", "c", "b"]);
+        assert!(h.forward(Some(Path::new("a")), |e| {
+            if e == Path::new("b") {
+                Step::Skip
+            } else {
+                Step::Shown
+            }
+        }));
+        // c is here now: back reads a, b (in visit order), forward d.
+        assert_eq!(names(&h.back), ["a", "b"]);
+        assert_eq!(names(&h.forward), ["d"]);
     }
 }
