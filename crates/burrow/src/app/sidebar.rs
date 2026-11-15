@@ -403,45 +403,57 @@ impl Sidebar {
                     },
                 }
             }
-            // Ctrl+click on a note opens it in a new window (WIN-01). The
-            // claim keeps the list from selecting and activating it too.
+            // Clicks (NAV-01). The row's own gesture activates it: a note
+            // opens, a folder toggles. The list's `single-click-activate`
+            // would do this too, but it also selects whatever row the
+            // pointer hovers, so the highlight left the open note. The list
+            // item isn't activatable, so the list's own double-click (and
+            // Enter, handled by the key controller below) can't activate it
+            // a second time; the expander's arrow keeps its own gesture, so
+            // two quick clicks on it open and close the folder.
+            li.set_activatable(false);
             let click = gtk::GestureClick::new();
             click.set_button(1);
             let (weak, on) = (ex.downgrade(), on.clone());
-            click.connect_pressed(move |g, n_press, _, _| {
-                // A plain click already activated the row on its release
-                // (below); the list's own double-click activation would
-                // toggle a folder back, so it doesn't get the second press.
-                if n_press > 1 {
-                    g.set_state(gtk::EventSequenceState::Claimed);
+            click.connect_pressed(move |g, _, _, _| {
+                use gtk::gdk::ModifierType;
+                let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
+                if mods.is_empty() {
                     return;
                 }
-                let ctrl = g
-                    .current_event_state()
-                    .contains(gtk::gdk::ModifierType::CONTROL_MASK);
+                // A modifier click is ours: the list would range-select
+                // (Shift) or toggle the selection (Ctrl) otherwise.
+                g.set_state(gtk::EventSequenceState::Claimed);
                 let item = weak
                     .upgrade()
                     .and_then(|ex| ex.list_row())
                     .as_ref()
                     .and_then(row_item);
-                if ctrl && let Some(item) = item.filter(|i| !i.is_folder()) {
-                    g.set_state(gtk::EventSequenceState::Claimed);
+                // Ctrl+click on a note opens it in a new window (WIN-01).
+                if mods == ModifierType::CONTROL_MASK
+                    && let Some(item) = item.filter(|i| !i.is_folder())
+                {
                     on(SidebarEvent::OpenInNewWindow(item.rel()));
                 }
             });
-            // A plain single click activates the row: a note opens, a folder
-            // toggles (NAV-01). The list's `single-click-activate` would do
-            // this too, but it also selects whatever row the pointer hovers,
-            // so the highlight left the open note.
             let weak = ex.downgrade();
             click.connect_released(move |g, n_press, _, _| {
+                use gtk::gdk::ModifierType;
                 let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-                if n_press != 1 || !mods.is_empty() {
+                // Shift+click is a plain click; the second click of a double
+                // click does nothing more.
+                if n_press != 1 || !(mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
                     return;
                 }
                 let Some(ex) = weak.upgrade() else { return };
                 let Some(row) = ex.list_row() else { return };
-                ex.activate_action("list.activate-item", Some(&row.position().to_variant()))
+                let pos = row.position();
+                if !mods.is_empty() {
+                    // Claimed at the press, so the list didn't select it.
+                    ex.activate_action("list.select-item", Some(&(pos, false, false).to_variant()))
+                        .ok();
+                }
+                ex.activate_action("list.activate-item", Some(&pos.to_variant()))
                     .ok();
             });
             ex.add_controller(click);
@@ -526,20 +538,31 @@ impl Sidebar {
             }
         });
 
-        // Shift+Enter and F2 go through a key controller on the list, so they
-        // only count while the tree has focus (NAV-03). It runs in the
-        // capture phase: the list's own Enter binding (activate) would see
-        // Shift+Enter first otherwise. Delete is M4's and stays unbound.
+        // Enter, Shift+Enter and F2 go through a key controller on the list,
+        // so they only count while the tree has focus (NAV-03). Enter is
+        // here because the list items aren't activatable (the click gesture
+        // above). Delete is M4's and stays unbound.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (m, sel, on) = (model.clone(), selection.clone(), on_event.clone());
         keys.connect_key_pressed(move |_, key, _, mods| {
             use gtk::gdk::{Key, ModifierType};
             let mods = mods & gtk::accelerator_get_default_mod_mask();
-            let item = m.row(sel.selected()).as_ref().and_then(row_item);
+            let row = m.row(sel.selected());
+            let item = row.as_ref().and_then(row_item);
             let Some(item) = item else {
                 return glib::Propagation::Proceed;
             };
+            let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
+            if enter && mods.is_empty() {
+                // GTK's "activate", as a click does.
+                if let Some(row) = row.filter(|_| item.is_folder()) {
+                    row.set_expanded(!row.is_expanded());
+                } else {
+                    on(SidebarEvent::Open(item.rel()));
+                }
+                return glib::Propagation::Stop;
+            }
             // F2 on a folder row does nothing (renaming folders is M4's):
             // stopped here, or it would bubble up to the window's own F2 and
             // rename the open note.
@@ -552,9 +575,7 @@ impl Sidebar {
             }
             let rel = item.rel();
             let ev = match (key, mods) {
-                (Key::Return | Key::KP_Enter | Key::ISO_Enter, ModifierType::SHIFT_MASK) => {
-                    SidebarEvent::OpenInNewWindow(rel)
-                }
+                (_, ModifierType::SHIFT_MASK) if enter => SidebarEvent::OpenInNewWindow(rel),
                 (Key::F2, m) if m.is_empty() => SidebarEvent::Rename(rel),
                 _ => return glib::Propagation::Proceed,
             };
@@ -662,6 +683,20 @@ impl Sidebar {
         self.selection.set_selected(pos);
         self.list
             .scroll_to(pos, gtk::ListScrollFlags::NONE, None::<gtk::ScrollInfo>);
+    }
+
+    /// The open note was renamed or moved to `note`: select its row again
+    /// (the rename re-inserted it), without scrolling, so a title that
+    /// follows the first line (NOTE-03) doesn't jump the tree as you type.
+    pub fn set_open(&self, note: &Path) {
+        *self.open.borrow_mut() = Some(note.to_path_buf());
+        if let Some(dir) = note.parent() {
+            self.expand_to(dir);
+        }
+        let pos = find_row(&self.model, note).map_or(gtk::INVALID_LIST_POSITION, |r| r.position());
+        if self.selection.selected() != pos {
+            self.selection.set_selected(pos);
+        }
     }
 
     /// The open folders, for `state.json` (folders that are gone left out).

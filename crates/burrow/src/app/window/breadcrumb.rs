@@ -133,7 +133,13 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             if let Some(layout) = self.layout.borrow().as_ref() {
-                snapshot.append_layout(layout, &self.obj().color());
+                let obj = self.obj();
+                // Right to left, the text hugs the start edge, on the right.
+                if obj.direction() == gtk::TextDirection::Rtl {
+                    let x = obj.width() - layout.pixel_size().0;
+                    snapshot.translate(&gtk::graphene::Point::new(x as f32, 0.0));
+                }
+                snapshot.append_layout(layout, &obj.color());
             }
         }
     }

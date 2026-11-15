@@ -1308,6 +1308,9 @@ with rabbit ears, in `design/icon/`).
   are kept there, it shows.
 - **The breadcrumb shows the note's full folder path from the vault name**,
   trimmed at the start when narrow (Ben, 2026-11-15).
+- **A folder selected in the tree keeps its highlight when focus leaves the
+  tree**, since it is where New Note creates notes (NOTE-02); a selected
+  note returns to the open note (Ben's M3 feedback, 2026-11-15).
 - **F2 focuses the title field with its text selected.** In the sidebar tree,
   F2 first opens the row's note.
 - **Content hashes are in-process only** (`DefaultHasher`), for own-write

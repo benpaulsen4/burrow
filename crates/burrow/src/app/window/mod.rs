@@ -273,15 +273,21 @@ impl Component for NoteWindow {
                         #[wrap(Some)]
                         set_child = &adw::ToolbarView {
                             add_top_bar = &adw::HeaderBar {
+                                // These don't take focus on a click: focus
+                                // leaving the tree puts its highlight back on
+                                // the open note, and New Note reads it
+                                // (NOTE-02), as Ctrl+N does.
                                 pack_start = &gtk::Button {
                                     set_icon_name: "sidebar-show-symbolic",
                                     set_tooltip_text: Some(&gettext("Hide Sidebar")),
                                     set_action_name: Some("win.toggle-sidebar"),
+                                    set_focus_on_click: false,
                                 },
                                 pack_end = &gtk::Button {
                                     set_icon_name: "document-edit-symbolic",
                                     set_tooltip_text: Some(&gettext("New Note")),
                                     set_action_name: Some("win.new-note"),
+                                    set_focus_on_click: false,
                                 },
                                 set_title_widget: Some(model.switcher.widget()),
                             },
@@ -362,6 +368,8 @@ impl Component for NoteWindow {
                                         gtk::Button {
                                             set_label: &gettext("New Note"),
                                             set_action_name: Some("win.new-note"),
+                                            // As the header's New Note.
+                                            set_focus_on_click: false,
                                             add_css_class: "pill",
                                             add_css_class: "suggested-action",
                                             set_halign: gtk::Align::Center,
@@ -404,6 +412,8 @@ impl Component for NoteWindow {
                                         gtk::Button {
                                             set_label: &gettext("New Note"),
                                             set_action_name: Some("win.new-note"),
+                                            // As the header's New Note.
+                                            set_focus_on_click: false,
                                             add_css_class: "pill",
                                             add_css_class: "suggested-action",
                                             set_halign: gtk::Align::Center,
@@ -962,6 +972,7 @@ impl NoteWindow {
                 }
             }
             self.show_names(Some(&new));
+            self.sidebar.set_open(&new);
         }
     }
 
