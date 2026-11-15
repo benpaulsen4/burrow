@@ -353,7 +353,7 @@ const TAGS: [&str; 24] = [
 const IMAGE_COUNT: usize = 12;
 
 /// Where each fixture note goes: its folder and stem. Every 25th note shares
-/// one of 40 names with its peers (so the same name sits in several folders),
+/// one of 8 names with its peers (so the same name sits in several folders),
 /// and every 10th has an alias.
 fn fixture_notes(n: usize, rng: &mut Rng) -> Vec<(std::path::PathBuf, String)> {
     let mut taken = std::collections::HashSet::new();
@@ -420,11 +420,12 @@ pub fn write_fixture_vault(dir: &Path, notes: usize, seed: u64) -> io::Result<()
     }
     for (i, (path, stem)) in all.iter().enumerate() {
         // Exact mix: 1 in 100 large, 19 in 100 medium, the rest small.
-        let (target, para, link_odds) = match i % 100 {
-            37 => (rng.between(200 * 1024, 900 * 1024), 600, 8),
-            38..=56 => (rng.between(10 * 1024, 40 * 1024), 500, 2),
-            _ => (rng.between(1024, 2400), 400, 1),
+        let (lo, hi, para, link_odds) = match i % 100 {
+            37 => (200 * 1024, 1024 * 1024, 600, 8),
+            38..=56 => (10 * 1024, 50 * 1024, 500, 2),
+            _ => (1024, 3 * 1024, 400, 1),
         };
+        let target = rng.between(lo, hi);
         let mut text = String::new();
         let has_alias = i % 10 == 0;
         if has_alias || rng.below(10) < 3 {
@@ -441,21 +442,22 @@ pub fn write_fixture_vault(dir: &Path, notes: usize, seed: u64) -> io::Result<()
         text.push_str(&format!("# {stem}\n\n"));
         let mut section = 0;
         while text.len() < target {
+            let mut chunk = String::new();
             if rng.below(6) == 0 {
                 section += 1;
-                text.push_str(&format!("## Section {section}\n\n"));
+                chunk.push_str(&format!("## Section {section}\n\n"));
             }
-            text.push_str(&filler(&mut rng, para));
+            chunk.push_str(&filler(&mut rng, para));
             // Large notes carry few links per byte.
             if rng.below(link_odds) == 0 {
                 for _ in 0..rng.between(1, 3) {
-                    text.push(' ');
-                    text.push_str(&decoration(&mut rng, &all, path, notes));
+                    chunk.push(' ');
+                    chunk.push_str(&decoration(&mut rng, &all, path, notes));
                 }
             }
-            text.push_str("\n\n");
+            chunk.push_str("\n\n");
             if rng.below(40) == 0 {
-                text.push_str(&format!("![[pic{}.png]]\n\n", rng.below(IMAGE_COUNT)));
+                chunk.push_str(&format!("![[pic{}.png]]\n\n", rng.below(IMAGE_COUNT)));
             }
             if rng.below(60) == 0 {
                 let pic = std::path::PathBuf::from(format!(
@@ -463,8 +465,13 @@ pub fn write_fixture_vault(dir: &Path, notes: usize, seed: u64) -> io::Result<()
                     rng.below(IMAGE_COUNT)
                 ));
                 let url = crate::links::markdown_url(path, &pic);
-                text.push_str(&format!("![]({url})\n\n"));
+                chunk.push_str(&format!("![]({url})\n\n"));
             }
+            // Never past the top of the note's size class.
+            if text.len() + chunk.len() > hi {
+                break;
+            }
+            text.push_str(&chunk);
         }
         let full = dir.join(path);
         if let Some(parent) = full.parent() {
@@ -568,6 +575,10 @@ mod vault_tests {
             .filter(|&&s| (200 * 1024..=1024 * 1024).contains(&s))
             .count();
         assert_eq!((small, medium, large), (400, 95, 5));
+        // The whole of each range is used, not just its middle.
+        let smalls: Vec<u64> = sizes.iter().copied().filter(|&s| s <= 3 * 1024).collect();
+        assert!(smalls.iter().max().unwrap() > &2800 && smalls.iter().min().unwrap() < &1400);
+        assert!(sizes.iter().max().unwrap() > &400_000);
         assert!(notes.iter().any(|(p, _)| p.components().count() >= 4));
         assert!(
             files(dir.path())

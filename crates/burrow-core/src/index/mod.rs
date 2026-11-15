@@ -171,12 +171,17 @@ impl Index {
             let handles: Vec<_> = note_paths
                 .chunks(chunk)
                 .map(|paths| {
-                    s.spawn(move || {
-                        paths
-                            .iter()
-                            .map(|p| ((*p).clone(), read_note(root, p)))
-                            .collect::<Vec<_>>()
-                    })
+                    // Generous stacks: the Markdown parser recurses with
+                    // the document's nesting.
+                    thread::Builder::new()
+                        .stack_size(8 << 20)
+                        .spawn_scoped(s, move || {
+                            paths
+                                .iter()
+                                .map(|p| ((*p).clone(), read_note(root, p)))
+                                .collect::<Vec<_>>()
+                        })
+                        .expect("spawn index worker")
                 })
                 .collect();
             handles
@@ -272,10 +277,17 @@ impl Index {
         for (new, stored) in moved {
             self.catalog.insert(new.clone());
             self.files.insert(new.clone());
-            if let Some(mut stored) = stored {
-                stored.info.title = title_of(&new);
-                self.catalog.set_aliases(&new, stored.info.aliases.clone());
-                self.notes.insert(new, stored);
+            match (stored, is_note_path(&new)) {
+                (Some(mut stored), true) => {
+                    stored.info.title = title_of(&new);
+                    self.catalog.set_aliases(&new, stored.info.aliases.clone());
+                    self.notes.insert(new, stored);
+                }
+                // A note renamed to another extension is a plain file now.
+                (Some(_), false) => {}
+                // A file renamed to `.md` is a note we haven't read.
+                (None, true) => self.add_file(new),
+                (None, false) => {}
             }
         }
     }

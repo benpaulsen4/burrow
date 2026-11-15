@@ -8,7 +8,14 @@
 //! both.
 
 use crate::markdown::{Src, front_matter_close};
-use saphyr::{LoadableYamlNode, Yaml};
+use saphyr::{Yaml, YamlLoader};
+use saphyr_parser::{Event, Parser};
+
+/// Front matter bigger than this reads as none.
+const MAX_FRONT_BYTES: usize = 64 * 1024;
+/// Deeper nesting than this reads as none: saphyr's loader recurses once per
+/// level, so a hostile note could overflow a worker's stack.
+const MAX_DEPTH: usize = 64;
 
 /// What the index reads from a note's front matter.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,7 +27,8 @@ pub struct Front {
 }
 
 /// Reads `aliases` and `tags`. A note with no front matter, front matter that
-/// isn't a YAML map, or invalid YAML, yields nothing.
+/// isn't a YAML map, invalid YAML, over 64 KB or nested over 64 levels deep,
+/// yields nothing. A key given twice keeps its last value.
 ///
 /// - `aliases`: a list, or a single string (kept whole: an alias may hold
 ///   spaces).
@@ -35,9 +43,15 @@ pub fn read(text: &str) -> Front {
         .map(|l| src.line(l))
         .collect::<Vec<_>>()
         .join("\n");
-    let Ok(docs) = Yaml::load_from_str(&yaml) else {
+    if yaml.len() > MAX_FRONT_BYTES || too_deep(&yaml) {
         return Front::default();
-    };
+    }
+    let mut loader = YamlLoader::<Yaml>::default();
+    loader.allow_duplicate_keys(true);
+    if Parser::new_from_str(&yaml).load(&mut loader, true).is_err() || loader.error().is_some() {
+        return Front::default();
+    }
+    let docs = loader.into_documents();
     let Some(doc) = docs.first() else {
         return Front::default();
     };
@@ -57,6 +71,26 @@ pub fn read(text: &str) -> Front {
         .filter(|t| !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()))
         .collect();
     Front { aliases, tags }
+}
+
+/// Whether the YAML nests deeper than `MAX_DEPTH` (or fails to parse), found
+/// from the parser's events, which don't recurse.
+fn too_deep(yaml: &str) -> bool {
+    let mut depth = 0usize;
+    for event in Parser::new_from_str(yaml) {
+        match event {
+            Ok((Event::SequenceStart(..) | Event::MappingStart(..), _)) => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return true;
+                }
+            }
+            Ok((Event::SequenceEnd | Event::MappingEnd, _)) => depth = depth.saturating_sub(1),
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// A scalar or a list of scalars, as strings. `split` splits each scalar on
@@ -136,6 +170,46 @@ mod tests {
             "never closed"
         );
         assert_eq!(read(""), Front::default());
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_without_overflowing_the_stack() {
+        // saphyr's loader recurses: on a 2 MiB stack this aborts the process
+        // unless `read` refuses the nesting first.
+        let text = format!("---\n{}x\n---\n", "- ".repeat(20_000));
+        let f = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || read(&text))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(f, Front::default());
+        let flow = format!(
+            "---\ntags: {}x{}\n---\n",
+            "[".repeat(5000),
+            "]".repeat(5000)
+        );
+        assert_eq!(read(&flow), Front::default());
+        // Moderate nesting is fine.
+        let ok = format!(
+            "---\nx: {}1{}\naliases: [A]\n---\n",
+            "[".repeat(30),
+            "]".repeat(30)
+        );
+        assert_eq!(read(&ok).aliases, ["A"]);
+    }
+
+    #[test]
+    fn oversized_front_matter_is_skipped() {
+        let big = format!("---\naliases: [A]\nnotes: {}\n---\n", "x".repeat(70_000));
+        assert_eq!(read(&big), Front::default());
+    }
+
+    #[test]
+    fn duplicate_keys_keep_the_last() {
+        let f = read(&fm("aliases: [A]\ntags: [one]\naliases: [B]"));
+        assert_eq!(f.aliases, ["B"]);
+        assert_eq!(f.tags, ["one"]);
     }
 
     #[test]

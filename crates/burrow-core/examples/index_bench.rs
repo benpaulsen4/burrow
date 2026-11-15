@@ -2,8 +2,8 @@
 //!
 //! Writes the 5,000-note fixture vault into DIR (default `target/perf05-vault`,
 //! kept between runs), then times `vault::scan` plus `Index::build` five times
-//! and prints the median and p95 against the 3 s target. Also prints the
-//! single-threaded build, one 3 KB `update`, and the query times.
+//! and prints the median and p95 against the 3 s target. Also prints the first,
+//! cold run, the single-threaded build, one 3 KB `update`, and the query times.
 
 use burrow_core::fixture::write_fixture_vault;
 use burrow_core::index::Index;
@@ -55,8 +55,12 @@ fn main() {
         .sum();
     println!("{} files, {:.1} MB", list.len(), bytes as f64 / 1e6);
 
-    // One untimed run warms the page cache, as the app's second start would.
-    drop(Index::build(&dir, &list));
+    // The first run is reported on its own: it is the one that reads the disk.
+    // (Right after the vault is written it is still in the page cache, so a
+    // truly cold run needs `echo 3 | sudo tee /proc/sys/vm/drop_caches` first.)
+    let t = Instant::now();
+    drop(Index::build(&dir, &files(&dir)));
+    println!("first run: {:.0} ms", ms(t.elapsed()));
     let mut full = Vec::new();
     for _ in 0..RUNS {
         let t = Instant::now();
@@ -66,9 +70,14 @@ fn main() {
         drop(ix);
     }
     let (median, p95) = stats(full);
-    let verdict = if p95 < TARGET { "PASS" } else { "FAIL" };
+    // Spec §6.2: the median meets the target and p95 is within 1.5 times it.
+    let verdict = if median < TARGET && p95 < TARGET.mul_f64(1.5) {
+        "PASS"
+    } else {
+        "FAIL"
+    };
     println!(
-        "PERF-05 scan + build ({} threads): median {:.0} ms, p95 {:.0} ms (target {} ms): {verdict}",
+        "PERF-05 scan + build ({} threads): median {:.0} ms, p95 {:.0} ms (target {} ms median, p95 within 1.5x): {verdict}",
         std::thread::available_parallelism().map_or(1, usize::from),
         ms(median),
         ms(p95),

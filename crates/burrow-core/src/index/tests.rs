@@ -385,3 +385,15 @@ fn prefilter_handles_encoding_fragments_aliases_and_self_links() {
         [p("My Note.md"), p("d/a.md")]
     );
 }
+
+#[test]
+fn rename_across_note_and_other_extensions() {
+    let mut ix = index(&[("a.md", "# A\n"), ("b.txt", "")]);
+    ix.rename(Path::new("a.md"), Path::new("a.txt"));
+    assert!(ix.note(Path::new("a.txt")).is_none());
+    assert_eq!(ix.titles().count(), 0);
+    assert!(ix.catalog().contains(Path::new("a.txt")));
+    ix.rename(Path::new("b.txt"), Path::new("b.md"));
+    assert_eq!(ix.note(Path::new("b.md")).unwrap().title, "b");
+    assert_eq!(ix.titles().collect::<Vec<_>>(), [(Path::new("b.md"), "b")]);
+}
