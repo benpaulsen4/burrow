@@ -332,6 +332,8 @@ pub struct Sidebar {
     selection: gtk::SingleSelection,
     store: TreeStore,
     expanded: Rc<RefCell<BTreeSet<PathBuf>>>,
+    /// The window's open note: the row the highlight returns to.
+    open: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl Sidebar {
@@ -406,7 +408,14 @@ impl Sidebar {
             let click = gtk::GestureClick::new();
             click.set_button(1);
             let (weak, on) = (ex.downgrade(), on.clone());
-            click.connect_pressed(move |g, _, _, _| {
+            click.connect_pressed(move |g, n_press, _, _| {
+                // A plain click already activated the row on its release
+                // (below); the list's own double-click activation would
+                // toggle a folder back, so it doesn't get the second press.
+                if n_press > 1 {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    return;
+                }
                 let ctrl = g
                     .current_event_state()
                     .contains(gtk::gdk::ModifierType::CONTROL_MASK);
@@ -419,6 +428,21 @@ impl Sidebar {
                     g.set_state(gtk::EventSequenceState::Claimed);
                     on(SidebarEvent::OpenInNewWindow(item.rel()));
                 }
+            });
+            // A plain single click activates the row: a note opens, a folder
+            // toggles (NAV-01). The list's `single-click-activate` would do
+            // this too, but it also selects whatever row the pointer hovers,
+            // so the highlight left the open note.
+            let weak = ex.downgrade();
+            click.connect_released(move |g, n_press, _, _| {
+                let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
+                if n_press != 1 || !mods.is_empty() {
+                    return;
+                }
+                let Some(ex) = weak.upgrade() else { return };
+                let Some(row) = ex.list_row() else { return };
+                ex.activate_action("list.activate-item", Some(&row.position().to_variant()))
+                    .ok();
             });
             ex.add_controller(click);
             li.set_child(Some(&ex));
@@ -481,7 +505,9 @@ impl Sidebar {
 
         let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
         list.add_css_class("navigation-sidebar");
-        list.set_single_click_activate(true);
+        // Not `single-click-activate`: it selects on hover. A click
+        // activates through the row's own gesture (factory setup).
+        list.set_single_click_activate(false);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -537,6 +563,28 @@ impl Sidebar {
         });
         list.add_controller(keys);
 
+        // Arrowing through the tree moves the selection; once focus leaves
+        // it, the highlight goes back to the open note (NAV-01). A selected
+        // folder stays: it is where a new note goes (NOTE-02).
+        let open: Rc<RefCell<Option<PathBuf>>> = Rc::default();
+        let focus = gtk::EventControllerFocus::new();
+        let (m, sel, o) = (model.clone(), selection.clone(), open.clone());
+        focus.connect_leave(move |_| {
+            let item = m.row(sel.selected()).as_ref().and_then(row_item);
+            if item.is_some_and(|i| i.is_folder()) {
+                return;
+            }
+            let want = o
+                .borrow()
+                .as_deref()
+                .and_then(|rel| find_row(&m, rel))
+                .map_or(gtk::INVALID_LIST_POSITION, |r| r.position());
+            if sel.selected() != want {
+                sel.set_selected(want);
+            }
+        });
+        list.add_controller(focus);
+
         // E5: an empty tree says so.
         let empty = gtk::Label::builder()
             .label(gettext("No notes yet"))
@@ -571,6 +619,7 @@ impl Sidebar {
             selection,
             store: store.clone(),
             expanded,
+            open,
         };
         sidebar.reapply_expanded();
         sidebar
@@ -594,9 +643,11 @@ impl Sidebar {
         }
     }
 
-    /// Select `note` (expanding its folders and scrolling to it), or clear
-    /// the selection. Selecting never opens anything.
+    /// Select `note`, the window's open note (expanding its folders and
+    /// scrolling to it), or clear the selection. Selecting never opens
+    /// anything.
     pub fn select(&self, note: Option<&Path>) {
+        *self.open.borrow_mut() = note.map(Path::to_path_buf);
         let Some(note) = note else {
             self.selection.set_selected(gtk::INVALID_LIST_POSITION);
             return;
