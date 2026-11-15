@@ -86,23 +86,24 @@ impl App {
             return;
         }
         // A vault that is still closing (a window stayed open on a failed
-        // save) is the same folder: going back to it resumes it, rather than
-        // opening a second `Vault` on the same files.
-        let resumed = self
+        // save) is the same folder: show that window, so its note is settled
+        // before the folder opens again, rather than open a second `Vault`
+        // on the same files.
+        if let Some(v) = self
             .retiring
             .iter()
             .find(|v| v.root() == root && v.has_windows())
-            .cloned();
-        let vault = match resumed {
-            Some(v) => v,
-            None => match Vault::open(root.clone(), self.settings.clone()) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("burrow: can't open {}: {e}", root.display());
-                    self.show_missing(root);
-                    return;
-                }
-            },
+        {
+            v.present_any();
+            return;
+        }
+        let vault = match Vault::open(root.clone(), self.settings.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("burrow: can't open {}: {e}", root.display());
+                self.show_missing(root);
+                return;
+            }
         };
         let Some(old) = self.vault.clone() else {
             self.switch_vault(vault);
@@ -119,15 +120,8 @@ impl App {
     /// The switch itself, once the old vault (if any) has been settled.
     fn switch_vault(&mut self, vault: Vault) {
         crate::settings::remember_vault(&self.settings, &vault.root());
-        // Taken out of `retiring` if it was there: its windows stay.
-        let was_retiring = self.retiring.iter().any(|v| v.same_as(&vault));
-        self.retiring.retain(|v| !v.same_as(&vault));
-        if was_retiring && vault.has_windows() {
-            vault.resume();
-        } else {
-            vault.restore_windows();
-            vault.start_watching();
-        }
+        vault.restore_windows();
+        vault.start_watching();
         if let Some(n) = super::probe::requested() {
             super::probe::run(&vault, n);
         }

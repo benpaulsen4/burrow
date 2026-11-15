@@ -1288,6 +1288,16 @@ with rabbit ears, in `design/icon/`).
   (`cargo run -p burrow-core --example test_vault`).
 - **NOTE-03's "fixed when another note links to it" waits for the index** in
   milestone 4, as does NAV-01's Tags section.
+- **A vault you switch away from stays alive while a window of it is still
+  open** (a final save failed and you kept the window). Ctrl+Q still asks
+  about it. Switching back to that folder brings the kept window forward
+  rather than opening the folder a second time. Once its note is settled
+  and the window closes, the folder opens normally.
+- **Symlinked notes don't follow outside edits live** (known limit, v1.x).
+  Claims and the watcher use the link's path, so an outside edit to the
+  target doesn't reload the note, and the link and its target can be open
+  in two windows. The FILE-02 hash check still turns the next save into a
+  conflict banner, so nothing is lost.
 - **F2 focuses the title field with its text selected.** In the sidebar tree,
   F2 first opens the row's note.
 - **Content hashes are in-process only** (`DefaultHasher`), for own-write

@@ -471,18 +471,12 @@ impl Vault {
         }
     }
 
-    /// A vault that `close_all` was closing is current again: its windows
-    /// that stayed open stay, and it is no longer quitting. Those that
-    /// closed are gone for this session.
-    pub fn resume(&self) {
-        let mut b = self.0.borrow_mut();
-        b.quitting = false;
-        b.departed.clear();
-    }
-
-    /// Whether `other` is this very vault.
-    pub fn same_as(&self, other: &Vault) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+    /// Bring one of the vault's windows to the front, if it has any.
+    pub fn present_any(&self) {
+        let win = self.0.borrow().windows.keys().next().copied();
+        if let Some(win) = win {
+            self.present(win);
+        }
     }
 
     /// Burrow wrote `rel` and the file now hashes to `hash` (VLT-08).
@@ -737,21 +731,26 @@ impl Vault {
             let mut b = self.0.borrow_mut();
             let gone: BTreeSet<&Path> = removed.iter().map(|e| e.path.as_path()).collect();
             b.entries.retain(|e| !gone.contains(e.path.as_path()));
+            // A claimed note stays auto-titled (NOTE-03): a delete and
+            // re-create from another editor, or Keep Mine after a delete, is
+            // still the same open note. Only a committed title or an incoming
+            // link fixes the title. Collected first: a removed folder clears
+            // everything under it, in whatever order `removed` comes.
+            let kept: Vec<PathBuf> = b
+                .state
+                .auto_titled
+                .iter()
+                .filter(|p| b.claims.owner(p).is_some())
+                .filter(|p| gone.iter().any(|g| p.starts_with(g)))
+                .cloned()
+                .collect();
             for e in &removed {
                 // The recent list and the rest; a window that still shows
                 // the note keeps its claim until it closes the note.
-                // A claimed note stays auto-titled (NOTE-03): a delete and
-                // re-create from another editor, or Keep Mine after a
-                // delete, is still the same open note. Only a committed
-                // title or an incoming link fixes the title.
-                let keep =
-                    b.claims.owner(&e.path).is_some() && b.state.auto_titled.contains(&e.path);
                 b.state.remove_path(&e.path);
-                if keep {
-                    b.state.auto_titled.insert(e.path.clone());
-                }
                 b.written.remove(&e.path);
             }
+            b.state.auto_titled.extend(kept);
             for u in &updated {
                 if let Some(e) = b.entries.iter_mut().find(|e| e.path == u.path) {
                     *e = u.clone();
@@ -1495,6 +1494,23 @@ mod tests {
         ]);
         assert!(v.is_auto_titled(Path::new("a.md")));
         assert!(!v.is_auto_titled(Path::new("b.md")));
+    }
+
+    #[test]
+    fn an_outside_folder_delete_keeps_a_claimed_note_auto_titled() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("F")).unwrap();
+        write(dir.path(), "F/a.md", "x");
+        let v = vault_in(dir.path());
+        v.claim(WinId(1), Path::new("F/a.md")).unwrap();
+        v.0.borrow_mut().state.auto_titled.insert("F/a.md".into());
+        std::fs::remove_dir_all(dir.path().join("F")).unwrap();
+        // Either order: the folder's removal must not undo the note's.
+        v.apply(vec![
+            Change::Removed("F/a.md".into()),
+            Change::Removed("F".into()),
+        ]);
+        assert!(v.is_auto_titled(Path::new("F/a.md")));
     }
 
     #[test]
