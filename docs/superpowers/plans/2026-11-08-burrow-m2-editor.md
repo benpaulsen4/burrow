@@ -10501,19 +10501,19 @@ within noise (5k keystroke median 5.76 ms, 1 MB open 115.86 ms).
 |---|---|
 | Image paths: absolute and `../` paths, and vault-rooted `/x` | M4 |
 | Drag and drop: the drop target while live, and a drag source that carries only visible text | M7 (drop audit) |
-| Space tags and table heights don't grow back on resize | M3 |
+| Space tags and table heights don't grow back on resize | v1.x (moved from M3; M3 Task 13 ruling) |
 | `shown_lines` with long front matter | M5 |
-| Icon cache ignores theme and size | M3 |
+| Icon cache ignores theme and size | Done in M3 (7e4a5fe) |
 | Edit-pass overlays use stale heights for one frame; `restyle_shown_queue` re-sort; the bench's 10 s wait on notes without overlays | v1.x |
-| Task 12/13 test weaknesses: vacuous `reveal_sweep`, a SKIP that should fail, `block_on` without a timeout (the clipboard checks now time out; Ruling 17 fix), nav check only prints, tautological open-cursor check, no real-pointer check, no save check | M3 |
+| Task 12/13 test weaknesses: vacuous `reveal_sweep`, a SKIP that should fail, `block_on` without a timeout (the clipboard checks now time out; Ruling 17 fix), nav check only prints, tautological open-cursor check, no real-pointer check, no save check | Done in M3 (7e4a5fe), except the real-pointer check: M7 and Ben's checklist |
 | Compact nested quote (`> > a` then `>> b`) leaves the inner `>` visible | M7 |
 | Thin tests for quoted fences and setext headings | M4 |
 | `iter_at` allocation, O(N²) image rebind, late table heights | v1.x |
 | Bullet glyph and code-label geometry | M7, after Ben's R1 check |
 | Task 1 tooling items | any time |
-| Note header over-measures at width 0 | M3 |
-| `StyleManager` handlers aren't disconnected; the monospace font change isn't followed | M3 |
-| A re-parse ignores `pointer_down` | M3 |
+| Note header over-measures at width 0 | Done in M3 (7e4a5fe, 712377e) |
+| `StyleManager` handlers aren't disconnected; the monospace font change isn't followed | Done in M3 (7e4a5fe) |
+| A re-parse ignores `pointer_down` | Done in M3 (7e4a5fe) |
 | Bench: the structural edit's whole-note figure is summed sync chunks, not wall-clock; the 1 MB PERF-03 single sample stops at `load()` return; PERF-04 excludes overlay sync | v1.x (bench work) |
 | Texture cache never evicts; a failed image load is permanent | M4 / M7 |
 | Per-block re-parsing for 1 MB notes (keystroke about 64 ms there) | v1.x |
@@ -10564,15 +10564,16 @@ Deviations and notes:
   weren't reproduced under Xvfb (cairo, debug). If he sees them again, run
   under gdb with `G_DEBUG=fatal-warnings` to catch the widget.
 
-Deferred to milestone 3:
+Deferred to milestone 3 (outcome in M3's As built):
 - The bench check (`style_mismatches`) doesn't check pill-room or indent
-  tags.
+  tags. Done in M3 (7e4a5fe).
 - `SPACE_WIDTH` is hard-coded at 5.0, so a different font size skews pill
-  room.
-- A fence directly after a heading sits about 2 px below it.
-- Real images wider than the column at a narrow width are untested.
+  room. Done in M3 (7e4a5fe, 712377e): measured from the font.
+- A fence directly after a heading sits about 2 px below it. Moved to M7.
+- Real images wider than the column at a narrow width are untested. Moved
+  to M4.
 - The reveal path doesn't follow a hidden run forward for adjacent fenced
-  blocks.
+  blocks. Moved to M7.
 
 ### Ben's checklist
 

@@ -240,7 +240,7 @@ an unreadable `rel` is an error. A symlink to a folder or a broken symlink is
 
 **Verification:** unit-tested (`cargo test -p burrow-core --test vault_scan`, 14 tests; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo fmt --check`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/burrow-core/tests/vault_scan.rs`:
 
@@ -592,12 +592,12 @@ fn generated_test_vault_scans_to_the_expected_entries() {
 }
 ```
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run: `cargo test -p burrow-core --test vault_scan`
 Expected: compile errors, `unresolved import burrow_core::vault` and no `write_test_vault` in `burrow_core::fixture`.
 
-- [ ] **Step 3: Implement the vault module**
+- [x] **Step 3: Implement the vault module**
 
 In `crates/burrow-core/Cargo.toml` add `unicode-normalization = "0.1"` to `[dependencies]` (before `unicode-segmentation`; the lock file gains the dependency edge). In `crates/burrow-core/src/lib.rs` add `pub mod vault;` after `pub mod title;`. Create `crates/burrow-core/src/vault/mod.rs` (tasks 2 and 4 add `pub mod state;` and `pub mod watch;` at the marked comment):
 
@@ -799,7 +799,7 @@ pub fn sort_entries(entries: &mut [Entry]) {
 }
 ```
 
-- [ ] **Step 4: Implement the test vault**
+- [x] **Step 4: Implement the test vault**
 
 In `crates/burrow-core/src/fixture.rs`, add after the module doc comment (before `/// Front matter, as on board R1.`):
 
@@ -842,7 +842,7 @@ pub fn write_test_vault(dir: &Path) -> io::Result<()> {
     )?;
     w(
         "Recipes/Pancakes.md",
-        b"# Pancakes\n\n- [ ] flour\n- [ ] eggs\n",
+        b"# Pancakes\n\n- [x] flour\n- [x] eggs\n",
     )?;
     for name in ["Note 1", "Note 2", "Note 10", "apple", "Banana"] {
         w(&format!("{name}.md"), format!("# {name}\n").as_bytes())?;
@@ -916,12 +916,12 @@ fn main() -> ExitCode {
 }
 ```
 
-- [ ] **Step 5: Run and see them pass**
+- [x] **Step 5: Run and see them pass**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`
 Expected: all pass (14 tests in `vault_scan`). Also `cargo run -q -p burrow-core --example test_vault -- $(mktemp -d)/v` writes the vault; a second run on the same directory exits 1 with "is not empty".
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```
 feat(core): vault scan, natural sort and test vault (VLT-01, NAV-01)
@@ -945,7 +945,7 @@ fix(core): fold accents in natural sort (NAV-01)
 
 **Verification:** unit-tested (`cargo test -p burrow-core --test vault_state`: 16 tests; plus `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add the dependency lines, `pub mod vault;` in lib.rs, and a `vault/mod.rs` with `pub mod state;`. Create `crates/burrow-core/tests/vault_state.rs`:
 
@@ -1191,12 +1191,12 @@ fn load_state_dedupes_and_caps_recent() {
 }
 ```
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run: `cargo test -p burrow-core --test vault_state`
 Expected: compile error E0583, file not found for module `state`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Create `crates/burrow-core/src/vault/state.rs`:
 
@@ -1394,12 +1394,12 @@ pub fn save_state(root: &Path, s: &VaultState) -> io::Result<()> {
 }
 ```
 
-- [ ] **Step 4: Run and see them pass**
+- [x] **Step 4: Run and see them pass**
 
 Run: `cargo test -p burrow-core --test vault_state && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`
 Expected: 16 passed; clippy and fmt clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 `feat(core): .burrow settings and state files (VLT-02)`
 
@@ -1413,7 +1413,7 @@ Expected: 16 passed; clippy and fmt clean.
 
 **Verification:** unit-tested (`cargo test -p burrow-core`, clippy with `-D warnings`, `cargo fmt --check`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `crates/burrow-core/tests/fs.rs`:
 
@@ -1757,11 +1757,11 @@ fn edited_mixed_line_endings_are_normalised() {
 }
 ```
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run: `cargo test -p burrow-core --test fs --test doc`. Expected: compile errors (unresolved `burrow_core::doc`, `content_hash`, `write_note`, `newline`).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `crates/burrow-core/src/lib.rs` add `pub mod doc;` (before `pub mod fixture;`). In `crates/burrow-core/src/fs.rs` add the imports `use std::collections::hash_map::DefaultHasher;` and `use std::hash::{Hash, Hasher};`. Change the symlink caveat in `write_atomic`'s doc to:
 
@@ -2024,13 +2024,13 @@ impl NoteDoc {
 }
 ```
 
-- [ ] **Step 4: Run and see them pass**
+- [x] **Step 4: Run and see them pass**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`. Expected: all pass.
 
 (TDD note: `unedited_mixed_line_endings_are_clean` was seen failing against a `prepare_save` that compared only the normalised hash; the `Clean` check on the raw buffer hash fixes it.)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 `feat(core): note documents, content hashes, save and disk decisions (FILE-01..04, VLT-01, VLT-08)`
 
@@ -2054,7 +2054,7 @@ pub fn remap(path: &Path, renames: &[(PathBuf, PathBuf)]) -> PathBuf;
 
 **Verification:** unit-tested (`cargo test -p burrow-core --lib vault::watch`: 5 remap tests; `cargo test -p burrow-core --test watch`: 3 real-inotify tests, about 15 s, plus 1 ignored printer; clippy and fmt clean).
 
-- [ ] **Step 1: Dependencies and module wiring**
+- [x] **Step 1: Dependencies and module wiring**
 
 In `crates/burrow-core/Cargo.toml` `[dependencies]`, before `regex`:
 ```toml
@@ -2063,7 +2063,7 @@ notify-debouncer-full = "0.7.0"
 ```
 In `crates/burrow-core/src/lib.rs` add `pub mod vault;` after `pub mod title;`. Create `crates/burrow-core/src/vault/mod.rs` with `pub mod watch;` (only if it doesn't exist; otherwise add that line).
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 Create `crates/burrow-core/tests/watch.rs`:
 ```rust
@@ -2422,12 +2422,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: Run and see them fail**
+- [x] **Step 3: Run and see them fail**
 
 Run: `cargo test -p burrow-core --lib vault::watch`
 Expected: compile errors, `remap` (and the spike's types) not found.
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 Put this above the `#[cfg(test)]` module in `crates/burrow-core/src/vault/watch.rs` (the file is the spike's `watch.rs`, with the raw-event env printer removed from `start`, which now reads `Ok(events) => classify(&root_owned, &events),`):
 ```rust
@@ -2626,12 +2626,12 @@ pub fn remap(path: &Path, renames: &[(PathBuf, PathBuf)]) -> PathBuf {
 }
 ```
 
-- [ ] **Step 5: Run and see them pass**
+- [x] **Step 5: Run and see them pass**
 
 Run: `cargo test -p burrow-core --lib vault::watch && cargo test -p burrow-core --test watch`
 Expected: 5 passed; then 3 passed, 1 ignored (about 15 s).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 `feat(core): vault watcher and remap (VLT-08)`, then `fix(core): remap nested renames, mkdir -p test race (VLT-08)` for the final form of the code above.
 
@@ -2657,7 +2657,7 @@ Also fixes two milestone 1 carried items: a lone `===` line no longer titles a n
 
 **Verification:** unit-tested (`cargo test -p burrow-core --test title`, then the workspace tests, clippy with `-D warnings`, and `cargo fmt --all --check`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `crates/burrow-core/tests/title.rs` (verbatim):
 
@@ -2787,11 +2787,11 @@ fn empty_notes_are_whitespace_only_without_front_matter() {
 }
 ```
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run `cargo test -p burrow-core --test title`. Expected: compile errors (`file_name`, `auto_title`, `check_rename`, `RenameError`, `is_forbidden_char`, `is_empty_note` not found).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Apply this diff to `crates/burrow-core/src/title.rs` (the new `unicode_segmentation` import, the `SETEXT_UNDERLINE` regex and its use in `line_title`, the grapheme-aware tail of `truncate_words`, and the new public items at the end):
 
@@ -2911,11 +2911,11 @@ Apply this diff to `crates/burrow-core/src/title.rs` (the new `unicode_segmentat
 +}
 ```
 
-- [ ] **Step 4: Run and see them pass**
+- [x] **Step 4: Run and see them pass**
 
 Run `cargo test -p burrow-core`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check`. Expected: all pass (33 tests in `tests/title.rs`).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```
 feat(core): auto-title naming, rename checks, setext and grapheme fixes (NOTE-03, NOTE-04)
@@ -2954,7 +2954,7 @@ pub enum WelcomeMsg { Create, OpenExisting, Chosen(PathBuf), Missing(PathBuf) }
 Verification: unit tests (settings, i18n); container-verified (screenshots `shots/m3t6-f3.png`, `shots/m3t6-missing.png`, `shots/m3t6-vault.png`, `shots/m3t6-about.png`; runs below). Environment for container runs: `export BURROW_XVFB_CONTAINER=burrow-m3-draft`. Never touch the host's GSettings: container runs use `GSETTINGS_BACKEND=keyfile` with `XDG_CONFIG_HOME` and `HOME` under `/tmp` in the container.
 
 
-- [ ] **Step 1: Dependency, schema and its build script**
+- [x] **Step 1: Dependency, schema and its build script**
 
 In `crates/burrow/Cargo.toml` add under `[dependencies]` (first line): `gettext-rs = { version = "0.8.0", features = ["gettext-system"] }`.
 
@@ -3041,7 +3041,7 @@ fn main() {
 Run `cargo build -p burrow`. Expect it to succeed and `target/debug/build/burrow-*/out/schemas/gschemas.compiled` to exist.
 
 
-- [ ] **Step 2: Settings helpers (tests first)**
+- [x] **Step 2: Settings helpers (tests first)**
 
 Write the `#[cfg(test)] mod tests` block first and watch it fail to compile, then add the functions.
 
@@ -3176,7 +3176,7 @@ mod tests {
 Run `cargo test -p burrow settings`. Expect 4 passing tests.
 
 
-- [ ] **Step 3: i18n wrappers, POTFILES, pot script**
+- [x] **Step 3: i18n wrappers, POTFILES, pot script**
 
 Note the `ngettext_f` `#[allow(dead_code)]` until milestone 4 uses it.
 
@@ -3305,7 +3305,7 @@ echo "po/burrow.pot: $(grep -c '^msgid ' po/burrow.pot) entries (including the h
 Run `chmod +x tools/i18n/update-pot.sh && tools/i18n/update-pot.sh`. Expect `po/burrow.pot: 10 entries (25 after Task 7 and the fix round) (including the header)` and two entries flagged `#, rust-format` (`{path}`, `{name}`). `cargo test -p burrow i18n` passes.
 
 
-- [ ] **Step 4: Icon for dev builds**
+- [x] **Step 4: Icon for dev builds**
 
 Copy the interim icon without its background square, so it sits on any window colour:
 
@@ -3316,7 +3316,7 @@ grep -v '<rect width="128" height="128" fill="#fafafb"/>' design/icon/burrow-int
 `app::run` adds `data/icons` to the icon theme's search path (below), so the icon name `tech.benpaulsen.Burrow` resolves before the app is installed.
 
 
-- [ ] **Step 5: Welcome window (F3, VLT-03; banner VLT-04)**
+- [x] **Step 5: Welcome window (F3, VLT-03; banner VLT-04)**
 
 The page is laid out by hand (not `AdwStatusPage`) because F3 sets title and description closer together. The description clamps at 430 px so it wraps after "new vault," as in the mockup. `Missing` is the launch-time banner and the reply when a chosen folder is not a directory; `Error(String)` carries the new spec §20 messages ("Couldn't create the folder at {path}.", "Couldn't open the folder chooser."). "Create a Vault" is a `FileDialog::save` suggesting `Notes` in ~/Documents (fall back to home), then `create_dir_all`; a dismissed dialog is silent.
 
@@ -3538,7 +3538,7 @@ impl SimpleComponent for Welcome {
 ```
 
 
-- [ ] **Step 6: App lifecycle, module, entry point, CSS**
+- [x] **Step 6: App lifecycle, module, entry point, CSS**
 
 `app/mod.rs` needs `#[allow(clippy::module_inception)]` because the brief fixes the `app/app.rs` layout.
 
@@ -3794,7 +3794,7 @@ label.welcome-description {
 Run `cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. Expect all clean and passing.
 
 
-- [ ] **Step 7: Container verification**
+- [x] **Step 7: Container verification**
 
 Set up an isolated home per scenario (do not use `sh -c` with `rm`; use a fresh directory name instead of cleaning one):
 
@@ -3829,7 +3829,7 @@ Commit: `feat(app): entry point, i18n, GSettings, welcome window (VLT-03, VLT-04
 
 Verification: unit tests (claims, size clamp, vault open, New Window note choice, state.json); container-verified (shots `a1.png`, `a1-hidden.png`, `a1-nas.png`, `e5.png`, `e5-menu.png`, `restore-w1.png`, runs below). Run with `export BURROW_XVFB_CONTAINER=burrow-m3-draft`.
 
-- [ ] **Step 1: Dependency, module list and CSS**
+- [x] **Step 1: Dependency, module list and CSS**
 
 Apply to `crates/burrow/Cargo.toml`:
 ```diff
@@ -3904,7 +3904,7 @@ index a941615..15ff475 100644
 +crates/burrow/src/app/sidebar.rs
 ```
 
-- [ ] **Step 2: `crates/burrow/src/app/vault.rs`**
+- [x] **Step 2: `crates/burrow/src/app/vault.rs`**
 
 `crates/burrow/src/app/vault.rs`:
 ```rust
@@ -4395,7 +4395,7 @@ mod tests {
 
 Run `cargo test -p burrow app::vault`: expect 5 passing tests.
 
-- [ ] **Step 3: `crates/burrow/src/app/sidebar.rs`**
+- [x] **Step 3: `crates/burrow/src/app/sidebar.rs`**
 
 `crates/burrow/src/app/sidebar.rs`:
 ```rust
@@ -4489,7 +4489,7 @@ impl StubSidebar {
 }
 ```
 
-- [ ] **Step 4: `crates/burrow/src/app/window/mod.rs`**
+- [x] **Step 4: `crates/burrow/src/app/window/mod.rs`**
 
 `crates/burrow/src/app/window/mod.rs`:
 ```rust
@@ -5067,7 +5067,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 5: `tools/xvfb/app.sh`**
+- [x] **Step 5: `tools/xvfb/app.sh`**
 
 `tools/xvfb/app.sh`:
 ```sh
@@ -5142,7 +5142,7 @@ echo "log: shots/$NAME.log"
 
 Make it executable: `chmod +x tools/xvfb/app.sh`.
 
-- [ ] **Step 6: `app.rs`**
+- [x] **Step 6: `app.rs`**
 
 Apply to `crates/burrow/src/app/app.rs`:
 ```diff
@@ -5174,7 +5174,7 @@ index 4b60073..d243394 100644
              with_app(|a| a.start());
 ```
 
-- [ ] **Step 7: Checks and container runs**
+- [x] **Step 7: Checks and container runs**
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `bash tools/i18n/update-pot.sh` (expect 22 entries). Then, with the vaults made by:
 ```
@@ -5189,11 +5189,11 @@ echo "# NAS" > target/vaults/Notes/Homelab/NAS.md; echo Shopping > "target/vault
 - Restore: seed `target/vaults/Restore/.burrow/state.json` with four windows (NAS at 10x20 with `"sidebar-shown": false`, Shopping list 700x500, Shopping list again, a missing note) and run `tools/xvfb/app.sh restore "list; size 900,650; wait 1; key ctrl+q; wait 2; state" target/vaults/Restore`: the first window is 393x360 (clamped; 393 is the content's minimum width) with the sidebar hidden, the duplicate and missing notes open empty, and `state` shows the new size 900x650.
 - `tools/xvfb/run.sh --fidelity target/fixtures/r1.md`: 0 FAIL.
 
-- [ ] **Step 8: Spec**
+- [x] **Step 8: Spec**
 
 Add to spec §20 under "Decided while planning milestone 3": a window with no note in a vault that has notes shows "No Note Open" / "Choose a note in the sidebar, or create a new one." with the New Note button and no Ctrl+N hint; E5 is only for a vault with no notes. Verify both pages (shots `nno.png`, `e5b.png`); closing the welcome window alone exits the app.
 
-- [ ] **Step 9: Commit** `feat(app): vault service and note windows (WIN-01, WIN-02, WIN-03, WIN-05, VLT-02, VLT-04)`.
+- [x] **Step 9: Commit** `feat(app): vault service and note windows (WIN-01, WIN-02, WIN-03, WIN-05, VLT-02, VLT-04)`.
 
 ---
 
@@ -5239,7 +5239,7 @@ pub fn tree(&self) -> TreeStore;  pub fn expanded(&self) -> BTreeSet<PathBuf>;  
 
 **Rulings made here** (also in spec §20): switching vaults closes every old window and opens the new vault's restored windows (the allowed simplification); the vault-wide expanded set is replaced by the window that changed it; F2 and Rename Note… are live (focus the title) from this task.
 
-- [ ] **Step 1: Shared folder chooser**
+- [x] **Step 1: Shared folder chooser**
 
 Apply to `crates/burrow/src/app/welcome.rs` (the chooser becomes `pick_folder`, which the switcher also uses):
 ```diff
@@ -5323,7 +5323,7 @@ index caf6870..9cd03ec 100644
      /// of that.
 ```
 
-- [ ] **Step 2: The tree: `sidebar.rs` (replaces the stub)**
+- [x] **Step 2: The tree: `sidebar.rs` (replaces the stub)**
 
 Replace `crates/burrow/src/app/sidebar.rs` with:
 ```rust
@@ -6143,7 +6143,7 @@ mod tests {
 ```
 The tests run with `cargo test -p burrow sidebar`; `expansion_survives_moves_and_collapses` needs a display, so on a host without one it prints "no display: skipped". Run it in the container (any `tools/xvfb/` script brings it up; use your own `BURROW_XVFB_CONTAINER`): `podman exec $BURROW_XVFB_CONTAINER sh -c 'cd /src && DISPLAY=:99 GDK_BACKEND=x11 cargo test -q -p burrow expansion_survives'` prints `1 passed`.
 
-- [ ] **Step 3: The switcher: `switcher.rs`**
+- [x] **Step 3: The switcher: `switcher.rs`**
 
 Create `crates/burrow/src/app/switcher.rs`:
 ```rust
@@ -6378,7 +6378,7 @@ index b205ffb..ca03904 100644
 +button.flat > label.vault-action { font-weight: normal; }
 ```
 
-- [ ] **Step 4: The vault owns the tree**
+- [x] **Step 4: The vault owns the tree**
 
 Apply to `crates/burrow/src/app/vault.rs`:
 ```diff
@@ -6457,7 +6457,7 @@ index 210e4b5..5d3008d 100644
      }
 ```
 
-- [ ] **Step 5: The window**
+- [x] **Step 5: The window**
 
 Apply to `crates/burrow/src/app/window/mod.rs` (the real sidebar and header, the bubble-phase F2 shortcut (G16), `focus_title`, `TreeChanged`, `ExpandedChanged`, `tilde` made `pub(crate)`):
 ```diff
@@ -6669,7 +6669,7 @@ index 8340a5e..e4a133b 100644
      /// The breadcrumb (WIN-02), the page title and the window title.
 ```
 
-- [ ] **Step 6: App actions**
+- [x] **Step 6: App actions**
 
 Apply to `crates/burrow/src/app/app.rs` (`switch-vault`, `open-folder`, `new-vault`, `show-in-files`; `vault_root`):
 ```diff
@@ -6764,7 +6764,7 @@ index d243394..0b8066d 100644
              ("app.quit", &["<Control>q"][..]),
 ```
 
-- [ ] **Step 7: `tools/xvfb/app.sh`: `ctrlclick` and other vaults**
+- [x] **Step 7: `tools/xvfb/app.sh`: `ctrlclick` and other vaults**
 
 Apply:
 ```diff
@@ -6825,7 +6825,7 @@ index c423caf..9181cb6 100755
      type) xdotool windowfocus --sync "$W"; xdotool type --delay 40 "$rest" ;;
 ```
 
-- [ ] **Step 8: Spec and catalogue**
+- [x] **Step 8: Spec and catalogue**
 
 Add the three bullets to spec §20 (after the "No Note Open" bullet):
 ```diff
@@ -6852,7 +6852,7 @@ index 6702f42..43da9f2 100644
 ```
 Add `crates/burrow/src/app/switcher.rs` to `po/POTFILES` (after sidebar.rs) and run `bash tools/i18n/update-pot.sh` (expect 33 entries including the header).
 
-- [ ] **Step 9: Checks and container runs**
+- [x] **Step 9: Checks and container runs**
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` all pass. Make the vaults (Task 7's `Notes`, richer here) and run, with `export BURROW_XVFB_CONTAINER=burrow-m3-draft`:
 ```
@@ -6878,7 +6878,7 @@ echo '{"expanded":["Journal","Journal/2026"],"recent":["Journal/2026/Q1.md"]}' >
 
 Not verifiable in Xvfb: the Open Folder / New Vault dialogs (no portal) and Show in Files (no handler).
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 `feat(app): sidebar tree and vault switcher (NAV-01, NAV-03, VLT-05)`.
 
@@ -6940,7 +6940,7 @@ mkdir -p target/t9vault2 && printf '# Other vault\n' > target/t9vault2/Other.md
 ```
 The sidebar rows of `t9vault` sit at x=100 and y=75 (Alpha), 113 (Bad), 151 (Beta), 189 (Big), 227 (Huge), 265 (Mixed).
 
-- [ ] **Step 1: The editor: newline conversion, handler cleanup, a weak handle (FILE-01, spike findings §6)**
+- [x] **Step 1: The editor: newline conversion, handler cleanup, a weak handle (FILE-01, spike findings §6)**
 
 Apply to `crates/burrow/src/editor/mod.rs`:
 ```diff
@@ -7143,7 +7143,7 @@ index 1a36342..f8f9169 100644
 
 The converter is connected before the editor's edit recorder so the original insertion, which it stops, is never recorded (PERF-01); the converted one is, once, and runs inside the user's undo action, so undo is a single step. The `ending` is `None` until `set_newline`, so `load` keeps the file's text exactly.
 
-- [ ] **Step 2: Fidelity checks for line endings (FILE-01)**
+- [x] **Step 2: Fidelity checks for line endings (FILE-01)**
 
 Apply to `crates/burrow/src/dev/fidelity.rs`:
 ```diff
@@ -7220,7 +7220,7 @@ tools/xvfb/run.sh --fidelity target/fixtures/r1.md | grep -E 'FAIL|CRLF'
 ```
 Expected: no `FAIL`; 75 `PASS` lines in all.
 
-- [ ] **Step 3: The Unsaved Changes dialog (FILE-04)**
+- [x] **Step 3: The Unsaved Changes dialog (FILE-04)**
 
 `crates/burrow/src/app/dialogs.rs`:
 ```rust
@@ -7300,7 +7300,7 @@ index 255cae6..b6070ff 100644
  pub mod vault;
 ```
 
-- [ ] **Step 4: `Pane` (FILE-01 to FILE-04, VLT-01, G17)**
+- [x] **Step 4: `Pane` (FILE-01 to FILE-04, VLT-01, G17)**
 
 `crates/burrow/src/app/window/pane.rs`:
 ```rust
@@ -7827,7 +7827,7 @@ mod tests {
 
 The load waits for the pane to be mapped and then for the next `after-paint` of its frame clock. `LoadHooks` disconnects both handlers when the pane drops, so a pane replaced before its first frame leaves nothing behind. `BURROW_TRACE_OPEN=1` prints the load time and the time to the content frame.
 
-- [ ] **Step 5: The vault: written hashes, the shared slot, `confirm_leave`**
+- [x] **Step 5: The vault: written hashes, the shared slot, `confirm_leave`**
 
 Apply to `crates/burrow/src/app/vault.rs`:
 ```diff
@@ -8006,7 +8006,7 @@ index 5d3008d..079497f 100644
          let dir = tempfile::tempdir().unwrap();
 ```
 
-- [ ] **Step 6: The window: pane, autosave, toast, guarded switching, close**
+- [x] **Step 6: The window: pane, autosave, toast, guarded switching, close**
 
 Apply to `crates/burrow/src/app/window/mod.rs`:
 ```diff
@@ -8500,7 +8500,7 @@ index e4a133b..ee942ad 100644
 
 The toast's `dismiss` runs its own `dismissed` handler, which borrows the same slot: take the toast out of the slot first (a `RefCell already borrowed` panic otherwise, found in the container).
 
-- [ ] **Step 7: App: confirm before a vault switch or quit (FILE-04, VLT-05), and the leak probe**
+- [x] **Step 7: App: confirm before a vault switch or quit (FILE-04, VLT-05), and the leak probe**
 
 Apply to `crates/burrow/src/app/app.rs`:
 ```diff
@@ -8659,7 +8659,7 @@ pub fn run(vault: &Vault, switches: u32) {
 }
 ```
 
-- [ ] **Step 8: CSS, i18n, spec decision log, container scripts**
+- [x] **Step 8: CSS, i18n, spec decision log, container scripts**
 
 Apply to `crates/burrow/src/style.css` (the error banner is E1's pale tint):
 ```diff
@@ -8808,14 +8808,14 @@ index eb4f958..783650b 100755
  up() {
 ```
 
-- [ ] **Step 9: Build, test, lint**
+- [x] **Step 9: Build, test, lint**
 
 ```sh
 cargo fmt --check && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
 ```
 Expected: all pass.
 
-- [ ] **Step 10: Container runs**
+- [x] **Step 10: Container runs**
 
 Every run below uses `tools/xvfb/app.sh NAME "ACTIONS" VAULT-DIR`. The runs that need a write to fail use `BURROW_APP_UID=65534` (root ignores chmod 0555) and `sh chmod 555 .` in the vault folder.
 
@@ -8836,14 +8836,14 @@ Every run below uses `tools/xvfb/app.sh NAME "ACTIONS" VAULT-DIR`. The runs that
 
 Remove the container when done: `tools/xvfb/down.sh`.
 
-- [ ] **Step 11: Commit**
+- [x] **Step 11: Commit**
 
 ```sh
 git add -A crates po tools docs
 git commit -m "feat(app): notes in windows, autosave, read-only notes, failed saves (FILE-01, FILE-02, FILE-03, FILE-04, VLT-01, WIN-01, PERF-03)"
 ```
 
-- [ ] **Step 12: Fix round 1 (review findings I1 to I4)**
+- [x] **Step 12: Fix round 1 (review findings I1 to I4)**
 
 Apply this diff on top of Step 11's commit (it changes `editor/mod.rs`, `app/window/pane.rs`, `app/window/mod.rs`, `app/vault.rs`, `app/app.rs`, `dev/fidelity.rs`). `RetrySave` drops the old toast first; `Close` with a failed final save re-asks instead of closing; `confirm_leave` loops until a pass asks nothing new; `load` clears the newline conversion; `Pane::reload` and `reload_from_disk` are not edits; `discard` only marks the pane and `show` reloads it from disk if the open that follows fails.
 ```diff
@@ -9235,7 +9235,7 @@ impl NoteHeader { pub fn connect_title(&self, f: impl Fn(TitleEvent) + 'static);
 
 Order: `path_renamed` runs `remap_expanded` on every registered sidebar, then `TreeStore::rename` once, then `VaultState::rename_path` (auto-titled set, recent, expanded, windows), the scan, the claims and the written-hash map, then `reapply_expanded` and `select` on every sidebar, then `WinMsg::PathRenamed` to every window (each remaps its history; the owner moves its pane, which updates the `NoteDoc` path), then `save_state`.
 
-- [ ] **Step 1: Drop the unused `current` parameter from `auto_title` and `check_rename` (review carry-over from Task 5)**
+- [x] **Step 1: Drop the unused `current` parameter from `auto_title` and `check_rename` (review carry-over from Task 5)**
 
 Apply this diff (the commit's change, unified format):
 
@@ -9362,7 +9362,7 @@ index db68d0b..ccb2502 100644
 
 Expect: `cargo test -p burrow-core --test title` passes (35 tests). Task 5's section was updated to the new signatures.
 
-- [ ] **Step 2: Sidebar: clonable, a pure `remap_paths` with a unit test, F2 on a folder row swallowed**
+- [x] **Step 2: Sidebar: clonable, a pure `remap_paths` with a unit test, F2 on a folder row swallowed**
 
 Apply this diff (the commit's change, unified format):
 
@@ -9533,7 +9533,7 @@ index 5505875..9410713 100644
 
 Expect: `cargo test -p burrow remap_paths` passes. F2 on a folder row is stopped in the tree's capture-phase key handler, so it never bubbles to the window's `win.rename-note`.
 
-- [ ] **Step 3: The title field in the note header: filtering, error state, commit and revert events**
+- [x] **Step 3: The title field in the note header: filtering, error state, commit and revert events**
 
 Apply this diff (the commit's change, unified format):
 
@@ -9837,7 +9837,7 @@ index f8f9169..480466a 100644
 
 Expect: `cargo test -p burrow forbidden_characters` passes. Behaviour is checked in Step 8.
 
-- [ ] **Step 4: Pane: title wiring, `text`, `take_retitle`, `is_blank`**
+- [x] **Step 4: Pane: title wiring, `text`, `take_retitle`, `is_blank`**
 
 Apply this diff (the commit's change, unified format):
 
@@ -9957,7 +9957,7 @@ index 64ae037..4e8f1f6 100644
 
 Expect: Builds with the next steps.
 
-- [ ] **Step 5: Vault: `new_note`, `rename_note`, `path_renamed` (the single path-change entry point), `delete_empty_note`, `siblings`, `check_title`, `fix_title`, sidebar registry, tests**
+- [x] **Step 5: Vault: `new_note`, `rename_note`, `path_renamed` (the single path-change entry point), `delete_empty_note`, `siblings`, `check_title`, `fix_title`, sidebar registry, tests**
 
 Apply this diff (the commit's change, unified format):
 
@@ -10452,7 +10452,7 @@ index 4cc9188..9e26dd8 100644
 
 Expect: `cargo test -p burrow` passes (53 tests): claims and moves follow a rename, a new note is unique and auto-titled, a rename moves the file and everything that names it, a committed title is fixed, only an empty file is deleted.
 
-- [ ] **Step 6: Window: `WinMsg::{PathRenamed, PathRemoved, Title}`, new note, retitle on save, blank-note deletion on leave and close, title events**
+- [x] **Step 6: Window: `WinMsg::{PathRenamed, PathRemoved, Title}`, new note, retitle on save, blank-note deletion on leave and close, title events**
 
 Apply this diff (the commit's change, unified format):
 
@@ -10827,7 +10827,7 @@ index abfcd3f..f08ad43 100644
 
 Expect: `cargo build -p burrow`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` are clean.
 
-- [ ] **Step 7: Spec decision log (§20)**
+- [x] **Step 7: Spec decision log (§20)**
 
 Apply this diff (the commit's change, unified format):
 
@@ -10874,7 +10874,7 @@ index 99543f5..3616d31 100644
 
 Expect: Same commit as the code (AGENTS.md).
 
-- [ ] **Step 8: Fix round 1 (review: no overwrite, refusal feedback, fail-closed, shared reprefix)**
+- [x] **Step 8: Fix round 1 (review: no overwrite, refusal feedback, fail-closed, shared reprefix)**
 
 Apply this diff on top of Steps 1 to 7 (it adds `burrow_core::fs::rename_no_replace` with `libc = "0.2"` in burrow-core, `burrow_core::vault::reprefix`, the accessible invalid state and description, the refused-character toast, the sibling cache for a title focus session, title trimming, `Vault::siblings` returning `io::Result`, retitle from the written text, and tests). `libc` is added to burrow-core rather than burrow, because the helper lives in core.
 
@@ -11654,7 +11654,7 @@ index 3616d31..e0881b9 100644
 ```
 Expect: `cargo test --workspace` passes (burrow 56 tests; core fs tests for no-replace and case-only rename), clippy and fmt clean. In the container, typing `ab/` shows the toast "“/” can't be used in a note title" (shots/t10m-toast.png), a committed "  Spaced  " becomes `Spaced.md`.
 
-- [ ] **Step 9: Verify in the container**
+- [x] **Step 9: Verify in the container**
 
 Setup (a throwaway vault inside the checkout; `shots/` is git-ignored):
 ```sh
@@ -11695,13 +11695,13 @@ tools/xvfb/run.sh --fidelity target/fixtures/r1.md
 podman exec burrow-m3-draft sh -c 'cd /src && DISPLAY=:99 GDK_BACKEND=x11 GSK_RENDERER=cairo cargo test -q -p burrow'
 ```
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 ```sh
 git add -A crates docs
 git commit -m "feat(app): title field, New Note, auto-titling, empty notes (NOTE-01, NOTE-02, NOTE-03, NOTE-04)"
 ```
 
-- [ ] **Step (controller fix): case-only renames never replace another note.** On a case-sensitive filesystem `Plan.md` and `plan.md` can be two notes, so the case-only path in `rename_no_replace` renames only when the target is missing or is the same inode.
+- [x] **Step (controller fix): case-only renames never replace another note.** On a case-sensitive filesystem `Plan.md` and `plan.md` can be two notes, so the case-only path in `rename_no_replace` renames only when the target is missing or is the same inode.
 
 Append to `crates/burrow-core/tests/fs.rs`:
 
@@ -11786,7 +11786,7 @@ impl Pane {
 
 The change is one commit. The steps below give each file's diff against `0d9377f` (new file whole); apply them in order, or check out the commit.
 
-- [ ] **Step 1: Core: `entry_at` (test first)**
+- [x] **Step 1: Core: `entry_at` (test first)**
 
 `crates/burrow-core/tests/vault_scan.rs`:
 
@@ -11924,7 +11924,7 @@ Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 
 Expect: `cargo test -p burrow-core --test vault_scan` passes (the new test `entry_at_classifies_one_path` is written with the implementation, not seen RED).
 
-- [ ] **Step 2: Editor: silent and undoable replacement**
+- [x] **Step 2: Editor: silent and undoable replacement**
 
 `crates/burrow/src/editor/mod.rs`:
 
@@ -12000,7 +12000,7 @@ Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 
 Expect: `cargo build -p burrow` compiles. `reload_keeping_position` drops the undo history (irreversible action); `replace_text` is one user action. Both clear the line ending first (loading is verbatim; the caller calls `set_newline`), clamp the cursor through `iter_at` (G3) and scroll back to the old top line (G10).
 
-- [ ] **Step 3: Banner widget and CSS**
+- [x] **Step 3: Banner widget and CSS**
 
 Create `crates/burrow/src/app/window/notice.rs`:
 
@@ -12187,7 +12187,7 @@ Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 
 Expect: An AdwBanner holds one button, so this is a Revealer with the same tint (`.note-banner`). The label sets `natural_wrap_mode(None)` (else it wraps to its longest word); the Reload button's red is set explicitly (named colours only).
 
-- [ ] **Step 4: Pane: reload paths, disk outcomes, forced save**
+- [x] **Step 4: Pane: reload paths, disk outcomes, forced save**
 
 `crates/burrow/src/app/window/pane.rs`:
 
@@ -12599,7 +12599,7 @@ Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 
 Expect: `reload` (fresh load, the discard path) is unchanged in behaviour; `reload_with(Keeping|Undoable)` is new; `Pane::save` now raises the banners itself on `Conflict`/`Deleted`.
 
-- [ ] **Step 5: Window: messages, banner actions, Close Note**
+- [x] **Step 5: Window: messages, banner actions, Close Note**
 
 `crates/burrow/src/app/window/mod.rs`:
 
@@ -12915,7 +12915,7 @@ Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 
 Expect: `ChangedOnDisk(PathBuf)`/`DeletedOnDisk(PathBuf)` are ignored when the window shows another note; a pane that hasn't loaded yet (G17) is asked again after 100 ms.
 
-- [ ] **Step 6: Vault: watcher bridge, `apply`, tests**
+- [x] **Step 6: Vault: watcher bridge, `apply`, tests**
 
 `crates/burrow/src/app/vault.rs`:
 
@@ -13665,7 +13665,7 @@ Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 
 Expect: `cargo test -p burrow vault` passes (13 new tests, `Vault` records the messages `send` is asked to deliver under `cfg(test)`: additions, `mkdir -p`, removals, renames incl. Burrow's own, swap, overwrite, missing target, hash-based own writes, rename onto an open note, delete and change messages, no rescan without renames); `cargo test -p burrow window` has the simultaneous-swap history test. `switch_vault` calls `start_watching` after `restore_windows`.
 
-- [ ] **Step 7: Spec §20**
+- [x] **Step 7: Spec §20**
 
 `docs/superpowers/specs/2026-11-08-burrow-v1-design.md`:
 
@@ -13724,7 +13724,7 @@ Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
 
 Expect: Decision log entry for Task 11.
 
-- [ ] **Step 8: Container runs**
+- [x] **Step 8: Container runs**
 
 ```sh
 export BURROW_XVFB_CONTAINER=burrow-m3-draft
@@ -13757,7 +13757,7 @@ printf '# Shopping list\n\n- eggs\n' > "target/t11vault/Shopping list.md"
 
 Finish with `tools/xvfb/down.sh`.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```sh
 git add -A crates docs
@@ -13793,7 +13793,7 @@ pub fn is_confirming(&self) -> bool;                              // a leave con
 
 **Verification:** container-verified (shots t12b-back1, t12d-busy, t12f-start/raw/menu/beta/win2/off/menu-off; runs t12b to t12f below), `--fidelity r1.md` all PASS.
 
-- [ ] **Step 1: Core history, test first.** Create `crates/burrow-core/src/history.rs` with the tests below failing (no impl), then the code; add `pub mod history;` after `pub mod fs;` in `lib.rs`. Run `cargo test -p burrow-core --lib history`: 10 pass.
+- [x] **Step 1: Core history, test first.** Create `crates/burrow-core/src/history.rs` with the tests below failing (no impl), then the code; add `pub mod history;` after `pub mod fs;` in `lib.rs`. Run `cargo test -p burrow-core --lib history`: 10 pass.
 
 ```rust
 //! A window's Back and Forward stacks (NAV-07): pure, so the rules are tested
@@ -14074,7 +14074,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Window, vault and app changes.** Apply the diff below (it is the complete change to the three files; `use burrow_core::history::{History, Step};` is added to the window's imports, `remap_history` and its two tests are deleted, `back`/`forward` fields become `history: History`).
+- [x] **Step 2: Window, vault and app changes.** Apply the diff below (it is the complete change to the three files; `use burrow_core::history::{History, Step};` is added to the window's imports, `remap_history` and its two tests are deleted, `back`/`forward` fields become `history: History`).
 
 ```diff
 diff --git a/crates/burrow/src/app/app.rs b/crates/burrow/src/app/app.rs
@@ -14310,11 +14310,11 @@ index c9a0be2..718c60e 100644
  }
 ```
 
-- [ ] **Step 3: Spec §20.** Add the "History and syntax (Task 12, milestone 3)" entry before "## 21. Revision history" (see commit): gone notes drop from history; notes open in another window are skipped without presenting it and stay in order; Show Markdown Syntax is per window and only seeded by the setting.
+- [x] **Step 3: Spec §20.** Add the "History and syntax (Task 12, milestone 3)" entry before "## 21. Revision history" (see commit): gone notes drop from history; notes open in another window are skipped without presenting it and stay in order; Show Markdown Syntax is per window and only seeded by the setting.
 
-- [ ] **Step 4: Gates.** `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` all pass. `cargo run -q -p burrow-core --example fixtures -- target/fixtures; tools/xvfb/run.sh --fidelity target/fixtures/r1.md` prints only PASS.
+- [x] **Step 4: Gates.** `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` all pass. `cargo run -q -p burrow-core --example fixtures -- target/fixtures; tools/xvfb/run.sh --fidelity target/fixtures/r1.md` prints only PASS.
 
-- [ ] **Step 5: Container checks.** `export BURROW_XVFB_CONTAINER=...`; make `target/t12vault` with Alpha.md `# Alpha\n\nalpha **one** two\n`, Beta.md `# Beta\n\nbeta **bold** one\n`, Gamma.md `# Gamma\n\ngamma one two three\n` (coordinates for the 1000x760 window; sidebar rows Alpha 75, Beta 113, Gamma 151).
+- [x] **Step 5: Container checks.** `export BURROW_XVFB_CONTAINER=...`; make `target/t12vault` with Alpha.md `# Alpha\n\nalpha **one** two\n`, Beta.md `# Beta\n\nbeta **bold** one\n`, Gamma.md `# Gamma\n\ngamma one two three\n` (coordinates for the 1000x760 window; sidebar rows Alpha 75, Beta 113, Gamma 151).
 
 | Check | Command | Expect |
 |---|---|---|
@@ -14324,7 +14324,7 @@ index c9a0be2..718c60e 100644
 | busy note | `tools/xvfb/app.sh t12d "click 78,113; click 90,151; ctrlclick 70,75; wait 1; win 1; key alt+Left; list; key alt+Left; list; win 2; key ctrl+w; wait 1; win 1; key alt+Left; list; key alt+Right; list" target/t12vault` | window 1: Beta, Beta (Alpha skipped, window 2 not raised), then after window 2 closes Alpha, Beta |
 | Ctrl+M, menu, per window | `tools/xvfb/app.sh t12f "click 480,228; key ctrl+m; wshot t12f-raw; click 932,28; wait 1; shot t12f-menu; key Escape; click 78,113; click 600,300; wshot t12f-beta; key ctrl+shift+n; wait 1.5; win 2; wshot t12f-win2; win 1; key ctrl+m; click 78,151; click 600,300; wshot t12f-off; click 932,28; wait 1; shot t12f-menu-off" target/t12vault` | t12f-raw: `alpha **one** two` with markers; t12f-menu: check mark by Show Markdown Syntax, Ctrl+M; t12f-beta: markers still shown after the note switch; t12f-win2 (new window): `alpha one two`, no markers; t12f-menu-off: no check mark, Gamma plain |
 
-- [ ] **Step 6 (fix round 1): no candidate, no dialog.** `History::target` (code and its 4 new tests are in Step 1's file above; the tests were seen failing to compile first). In `Vault` add `is_confirming` (returns `self.0.borrow().confirming`). At the top of `NoteWindow::step_history`, before `leave_ok`:
+- [x] **Step 6 (fix round 1): no candidate, no dialog.** `History::target` (code and its 4 new tests are in Step 1's file above; the tests were seen failing to compile first). In `Vault` add `is_confirming` (returns `self.0.borrow().confirming`). At the top of `NoteWindow::step_history`, before `leave_ok`:
 
 ```rust
         // Not behind an open Unsaved Changes dialog, and not for nothing:
@@ -14349,10 +14349,10 @@ index c9a0be2..718c60e 100644
 
 Container-verified (`tools/xvfb/run.sh --fidelity` on r1, spacing, home-server, long-5000: 0 FAIL; `--nav` r1; `--release --bench` long-5000; `app.sh` smoke).
 
-- [ ] **Step 1: Add the failing checks** (RED: pill mismatches, icon sizes, re-parse with the button down). Apply the diff below to `dev/fidelity.rs` first.
-- [ ] **Step 2: Make them pass.** Apply the rest of the diff.
-- [ ] **Step 3: Verify.** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo run -q -p burrow-core --example fixtures -- target/fixtures`, `cp docs/spike/home-server.md target/fixtures/`, then `tools/xvfb/run.sh --fidelity target/fixtures/{r1,spacing,home-server,long-5000}.md` (expect no FAIL) and `--nav target/fixtures/r1.md` (six PASS lines).
-- [ ] **Step 4: Commit** `fix(editor): milestone 2's carried editor items`.
+- [x] **Step 1: Add the failing checks** (RED: pill mismatches, icon sizes, re-parse with the button down). Apply the diff below to `dev/fidelity.rs` first.
+- [x] **Step 2: Make them pass.** Apply the rest of the diff.
+- [x] **Step 3: Verify.** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo run -q -p burrow-core --example fixtures -- target/fixtures`, `cp docs/spike/home-server.md target/fixtures/`, then `tools/xvfb/run.sh --fidelity target/fixtures/{r1,spacing,home-server,long-5000}.md` (expect no FAIL) and `--nav target/fixtures/r1.md` (six PASS lines).
+- [x] **Step 4: Commit** `fix(editor): milestone 2's carried editor items`.
 
 The complete code is the diff of this task's two commits (7e4a5fe, then 712377e with the review fixes):
 
@@ -15139,14 +15139,28 @@ index 66b4ed3..3a00b36 100644
 
 ---
 
+### Task 14a: Declarative window shells with Relm4 `view!` (§16)
+
+Added during Task 14 at Ben's request (2026-11-12): static UI is declared with Relm4's `view!`, and hand-built GTK is only for dynamic parts (§20). The brief is the record; it is not reproduced as code here, because the commits are the implementation.
+
+**Files:** `crates/burrow/src/app/{welcome.rs, switcher.rs, sidebar.rs, window/mod.rs, window/notice.rs}`, the spec (§20), `AGENTS.md`.
+
+**Verification:** container-verified. Screenshots F3, A1, E5, No Note Open, D3 and E1 were compared with the pre-refactor shots (F3 and E5 match pixel for pixel). Real keys were tested: F9, Ctrl+Shift+N, Ctrl+M, F2 in the tree and in the editor, Alt+Left and Ctrl+W.
+
+- [x] **Step 1: Convert** `Welcome`, the `NoteWindow` shell and both status pages, the conflict banner (a `NoticeModel` component), the vault switcher, and the sidebar row layout (a standalone `view!` in the factory setup). These stay imperative: the per-note `Pane`, the tree's `ListView`/`TreeListModel` wiring, the actions, and the G16 key controllers.
+- [x] **Step 2: Review fixes.**
+  - Deferred focus (`PendingFocus`), so F2 in the tree leaves the title focused.
+  - The window title is set only when it changes.
+  - `update_view` is skipped after Close.
+
 ### Task 14: Close out milestone 3
 
 **Files:** Modify `docs/superpowers/plans/2026-11-11-burrow-m3-vault.md` (ticks, As built), `docs/superpowers/plans/2026-11-08-burrow-m2-editor.md` (retarget the deferred items Task 13 moved), `po/burrow.pot`.
 
 **Verification:** by the controller, on `m3-vault` after the merge.
 
-- [ ] **Step 1: Merge.** With Ben's approval of this plan, fast-forward or merge `m3-draft` into `m3-vault`. The draft commits are the implementation, already reviewed task by task (see "How this plan was built").
-- [ ] **Step 2: Full verification.**
+- [x] **Step 1: Merge.** With Ben's approval of this plan, fast-forward or merge `m3-draft` into `m3-vault`. The draft commits are the implementation, already reviewed task by task (see "How this plan was built").
+- [x] **Step 2: Full verification.**
   ```sh
   cargo fmt --check
   cargo clippy --workspace --all-targets -- -D warnings
@@ -15158,13 +15172,13 @@ index 66b4ed3..3a00b36 100644
   tools/i18n/update-pot.sh && git diff --stat po/
   ```
   Expected: all clean, zero FAIL, every bench check PASS, and the pot has no changes (or only line-number churn).
-- [ ] **Step 3: The known limit from Task 9.** Make `App` keep a switched-away vault alive until its last window closes, so a window whose final save failed after a vault switch is still reachable by Ctrl+Q. Do this only if it's small (one `Vec<Vault>` of retiring vaults, with `close_all` and `quit` covering it). Otherwise, leave it in the As built section as a known limit.
-- [ ] **Step 4: Final review.** Run a whole-branch review on the most capable model, `m3-vault` against `main`. Do one fix dispatch and one scoped re-review, then adjudicate what's left.
-- [ ] **Step 5: As built.**
+- [x] **Step 3: The known limit from Task 9.** Make `App` keep a switched-away vault alive until its last window closes, so a window whose final save failed after a vault switch is still reachable by Ctrl+Q. Do this only if it's small (one `Vec<Vault>` of retiring vaults, with `close_all` and `quit` covering it). Otherwise, leave it in the As built section as a known limit.
+- [x] **Step 4: Final review.** Run a whole-branch review on the most capable model, `m3-vault` against `main`. Do one fix dispatch and one scoped re-review, then adjudicate what's left.
+- [x] **Step 5: As built.**
   - Tick every box in this plan.
   - Add an "As built" section listing each task's commits, every ruling from the ledger (what, why, and the cost if wrong), the deferred items with their targets, and the known limits.
   - Retarget the M2 plan's deferred rows that Task 13 deferred again.
-- [ ] **Step 6: Ben's checklist.** Hand it over in fish, below. Anything Ben reports is fixed or logged before the merge.
+- [x] **Step 6: Ben's checklist.** Hand it over in fish, below. Anything Ben reports is fixed or logged before the merge.
 
 **Ben's checklist** (TEST-05 and the roadmap's exit list):
 
@@ -15214,3 +15228,86 @@ cargo run --release -p burrow
    - A narrow window.
    - Clicking and dragging in the editor (real pointer).
    - Anything in the sidebar or header that looks off next to A1.
+9. **Declarative shells (Task 14a).** These should look and behave exactly as before. Check:
+   - the welcome window
+   - the header and sidebar
+   - the conflict banner
+   - the vault switcher
+   - F2 on the open note's row in the tree: the title is focused with its text selected.
+10. **Switching with a kept window (VLT-05).**
+    - Fail a save, as in item 7, then switch vault and Cancel the Unsaved Changes question for that window.
+    - Ctrl+Q still asks about it.
+    - Switching back to the first vault brings that window forward.
+
+
+## As built
+
+### Commits by task
+| Task | Commits |
+|---|---|
+| 0 Plan, decisions, branch | 3436504, 1b9e163 |
+| 1 Vault scan, natural sort, test vault | 41cdf0a, 51cfecd, ff63b0d, 87830dc |
+| 2 `.burrow/` settings and state | 3ee8407, c4b336a |
+| 3 Note documents | 0f82385, 9981798 |
+| 4 Watcher | c3674e9, 511d4c7 |
+| 5 Auto-title and rename checks | 2f31783, f3f79e4 |
+| 6 App foundation, welcome | eebb6ad, 71be31b |
+| 7 Vault service, note windows | e35adc8, 65597ad |
+| 8 Sidebar tree, vault switcher | 34fe123 |
+| 9 Notes in windows, saves | 91f87f3, 1968476 |
+| 10 Titles | 02649af, 6de1e4b, 0d9377f |
+| 11 Outside changes | 21e23d8, fb55e94 |
+| 12 History, per-window syntax | c83e688, b8418f5 |
+| 13 M2's carried items | 7e4a5fe, 712377e |
+| 14 Close out | 7482500 (pot), f516b6a (retiring vaults), 9cb6f56 and 91ba1eb (final review) |
+| 14a Declarative shells | cb9e17e, 97887a9 |
+
+### How it differs from the original plan
+- **Drafted from code.** The plan was written from code that drafter-implementers built and that was reviewed task by task on `m3-draft`. Execution was merging `m3-draft` (67aaf4e) plus Task 14.
+- **Task 14a was added.** Ben ruled that static UI uses Relm4's `view!` (§20).
+- **Task 14 Step 3 is done, with a change.**
+  - A vault you switch away from stays in `App::retiring` until its last window closes. Ctrl+Q confirms and closes it too.
+  - Switching back to that folder brings the kept window forward instead of resuming the vault. The re-review found that resuming raced with the window closing, so it was dropped.
+
+### Rulings (what, why, cost if wrong)
+- **Unchanged files stay unchanged.** An unedited file is never "changed": an equal raw hash means Clean. After a real edit, the whole file's line endings are normalised (FILE-01). Cost: none.
+- **Keep Mine and recreating a deleted note** both use `prepare_forced_save`. Cost: a disk change made between the conflict and the click is overwritten, which is what Keep Mine means.
+- **Natural sort folds accents** (NFD with the marks stripped), like GNOME Files. Cost: kana with dakuten fold together, and the tiebreak orders them.
+- **Watcher remap is longest-`from`, applied simultaneously.** After a nested batch, `apply` checks the remapped paths and rescans if one is missing. Cost: a rare outside rename of a folder and a file at once shows the deleted banner instead of following.
+- **Create a Vault uses `FileDialog::save`**, starting in `~/Documents` with "Notes" filled in. Cost: the dialog looks like a save dialog, and an existing Notes folder asks "Replace?", which only opens it (Ben to judge, checklist item 1).
+- **New copy, logged in §20.** "Couldn't create the folder at {path}." and "Couldn't open the folder chooser." Cost: a copy tweak.
+- **Two empty pages.** "No Note Open" shows when the vault has notes; E5 "No Notes Yet" only when it is empty. A vault with no recent list opens its first note. Cost: a copy tweak.
+- **Renames use `renameat2(RENAME_NOREPLACE)`.**
+  - It falls back to checking whether the target exists.
+  - A case-only rename of the same inode is a plain rename.
+  - A failure to read the siblings refuses the rename.
+
+  Cost: none.
+- **A refused title character shows a toast** ("“{char}” can't be used in a note title"). A taken title is marked accessible-Invalid with a description. Cost: toast noise.
+- **An unreadable note stays in history as Skip**, and its toast repeats. Cost: repeated toasts.
+- **Task 13 deferrals.**
+  - Space tags growing back on resize: v1.x.
+  - Real-pointer fidelity: M7 and Ben's checklist.
+  - The fence after a heading sitting 2 px low, and the adjacent fenced reveal: M7.
+  - Wide images at a narrow width: M4.
+- **Final review.** Findings 1–3 and 5–7 were fixed. Symlinked notes are a known limit (below), because keying claims by resolved path is a design change this late. Cost: no live reload for symlinked notes.
+
+### Known limits
+- **Symlinked notes don't follow outside edits live.** The link and its target can also be open in two windows (§20, v1.x). The FILE-02 hash check turns the next save into a conflict, so nothing is lost.
+- **Leaving a vault, then switching back.** If a final save fails while leaving a vault and the user keeps the window, switching back to that folder only brings the kept window forward. The note has to be settled first.
+- **Some paths are not driven automatically.** A stale Deleted banner after an outside `mv` races autosave, and F2 on a note open in another window, are verified by reading the code only.
+
+### Deferred items
+| Item | Target |
+|---|---|
+| NOTE-03 "fixed when linked to"; NAV-01 Tags section | M4 (index) |
+| Wide real images at narrow width | M4 |
+| Fence after a heading 2 px low; adjacent fenced reveal; real-pointer fidelity | M7 |
+| Space tags and table heights growing back on resize | v1.x |
+| Symlinked notes and VLT-08/WIN-01 | v1.x |
+
+### Final verification (91ba1eb)
+- **Checks:** `cargo fmt --check`, clippy `-D warnings` and `cargo test --workspace` are all clean.
+- **Fidelity:** r1 83/0, spacing 69/0 (4 SKIP), home-server 81/0, long-5000 83/0.
+- **Bench:** every check passes. Keystroke median 7.18 ms; open, first screen styled, median 21.16 ms.
+- **pot:** the same strings, reordered only.
