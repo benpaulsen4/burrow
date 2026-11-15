@@ -217,6 +217,17 @@ struct Inner {
 #[derive(Clone)]
 pub struct Vault(Rc<RefCell<Inner>>);
 
+/// A handle that doesn't keep the vault alive, for callbacks an editor holds:
+/// the vault owns the windows, which own the editors.
+#[derive(Clone)]
+pub struct WeakVault(std::rc::Weak<RefCell<Inner>>);
+
+impl WeakVault {
+    pub fn upgrade(&self) -> Option<Vault> {
+        self.0.upgrade().map(Vault)
+    }
+}
+
 /// The size to open a stored window at (never below `MIN_WINDOW`).
 pub fn restored_size(ws: &WindowState) -> (i32, i32) {
     (ws.width.max(MIN_WINDOW), ws.height.max(MIN_WINDOW))
@@ -261,6 +272,10 @@ impl Vault {
             #[cfg(test)]
             sent: Vec::new(),
         }))))
+    }
+
+    pub fn downgrade(&self) -> WeakVault {
+        WeakVault(Rc::downgrade(&self.0))
     }
 
     pub fn root(&self) -> PathBuf {
@@ -1378,22 +1393,52 @@ impl Vault {
                 Err(e) => return Err(e),
             }
         };
+        self.note_created(&root, &rel, true);
+        Ok(rel)
+    }
+
+    /// ED-10: a new, empty note called `title` in `folder` (an unresolved
+    /// wikilink's note), fixed from the start (NOTE-03). The title is the
+    /// link's text, so it is never made unique: if the file is there
+    /// already, that is `AlreadyExists` and the caller opens it. The title
+    /// must be valid (`title::validate_title`).
+    pub fn new_named_note(&self, folder: &Path, title: &str) -> io::Result<PathBuf> {
+        if title::validate_title(title).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a valid note title",
+            ));
+        }
+        let root = self.root();
+        let rel = folder.join(title::file_name(title));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(&rel))?;
+        self.note_created(&root, &rel, false);
+        Ok(rel)
+    }
+
+    /// The file `rel` was just created: the tree, the index and the state
+    /// know it. `auto_titled` notes follow their first line (NOTE-03).
+    fn note_created(&self, root: &Path, rel: &Path, auto_titled: bool) {
         let tree = {
             let mut b = self.0.borrow_mut();
-            b.state.auto_titled.insert(rel.clone());
+            if auto_titled {
+                b.state.auto_titled.insert(rel.to_path_buf());
+            }
             b.entries.push(Entry {
-                path: rel.clone(),
+                path: rel.to_path_buf(),
                 kind: EntryKind::Note { large: false },
                 symlink: false,
             });
             b.tree.clone()
         };
-        tree.insert(&root, &rel, false);
+        tree.insert(root, rel, false);
         // A note that a link already names (`[[Untitled]]`) is linked to
         // from the start, so it is fixed at once (NOTE-03).
-        self.index_changed(vec![IndexOp::AddFile(rel.clone())]);
+        self.index_changed(vec![IndexOp::AddFile(rel.to_path_buf())]);
         self.save_state();
-        Ok(rel)
     }
 
     /// NOTE-04: rename `from` to `new_title` in its folder. On success the
@@ -1764,6 +1809,33 @@ mod tests {
         assert!(state::load_state(dir.path()).auto_titled.contains(&c));
         // A folder that isn't there: an error, nothing made.
         assert!(v.new_note(Path::new("Nope")).is_err());
+    }
+
+    #[test]
+    fn a_named_note_is_fixed_exact_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Sub/Taken.md", "mine");
+        let v = vault_in(dir.path());
+        let n = v.new_named_note(Path::new("Sub"), "Router manual").unwrap();
+        assert_eq!(n, Path::new("Sub/Router manual.md"));
+        assert_eq!(std::fs::read(dir.path().join(&n)).unwrap(), b"");
+        // Fixed from the start (NOTE-03), and known to the tree and state.
+        assert!(!v.is_auto_titled(&n));
+        assert!(!state::load_state(dir.path()).auto_titled.contains(&n));
+        assert!(v.tree().contains(&n));
+        assert!(v.notes().contains(&n));
+        // The title is the link's text: never made unique, never overwritten.
+        let e = v.new_named_note(Path::new("Sub"), "Taken").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read(dir.path().join("Sub/Taken.md")).unwrap(),
+            b"mine"
+        );
+        // A title that can't be a file name makes nothing.
+        for bad in ["", "a:b", ".hidden", "x."] {
+            assert!(v.new_named_note(Path::new(""), bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(v.notes().len(), 2);
     }
 
     #[test]

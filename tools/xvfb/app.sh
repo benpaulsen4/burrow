@@ -11,7 +11,7 @@
 #   OTHER-VAULT-DIR  more folders, copied the same way and listed after it in
 #              the recent vaults (the vault switcher, VLT-05).
 # Actions (as drive.sh, plus several windows):
-#   click X,Y | ctrlclick X,Y | rclick X,Y | move X,Y | key KEYS... | type TEXT | wait SECONDS
+#   click X,Y | ctrlclick X,Y | rclick X,Y | mclick X,Y | move X,Y | key KEYS... | type TEXT | wait SECONDS
 #   size W,H      resize the current window
 #   win N         make window N (1 = oldest) the current one; the others keep
 #                 running. Keys and clicks go to the current window.
@@ -61,6 +61,7 @@ echo "$ACTIONS" | tr ";" "\n" | while read -r verb rest; do
     click) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 1 ;;
     ctrlclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" keydown ctrl click 1 keyup ctrl ;;
     rclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 3 ;;
+    mclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 2 ;;
     move) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" ;;
     type) xdotool windowfocus --sync "$W"; xdotool type --delay 40 "$rest" ;;
     key) xdotool windowfocus --sync "$W"; xdotool key --delay 40 $rest ;;

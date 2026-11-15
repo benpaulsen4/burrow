@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-15 15:14+1000\n"
+"POT-Creation-Date: 2026-11-15 21:26+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,17 +17,17 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: crates/burrow/src/app/app.rs:230
+#: crates/burrow/src/app/app.rs:232
 msgid "Close"
 msgstr ""
 
-#: crates/burrow/src/app/app.rs:237 crates/burrow/src/app/welcome.rs:115
-#: crates/burrow/src/app/window/mod.rs:529
-#: crates/burrow/src/app/window/mod.rs:1224
+#: crates/burrow/src/app/app.rs:239 crates/burrow/src/app/welcome.rs:115
+#: crates/burrow/src/app/window/mod.rs:598
+#: crates/burrow/src/app/window/mod.rs:1468
 msgid "Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/app.rs:244
+#: crates/burrow/src/app/app.rs:246
 msgid "A native GNOME notes app for plain Markdown vaults"
 msgstr ""
 
@@ -92,101 +92,117 @@ msgstr ""
 msgid "Try Again"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:205
+#: crates/burrow/src/app/window/mod.rs:258
 #, rust-format
 msgid "Notes are plain Markdown files in {path}."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:217
+#: crates/burrow/src/app/window/mod.rs:270
 msgid "New Window"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:219
+#: crates/burrow/src/app/window/mod.rs:272
 msgid "Show Markdown Syntax"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:224
+#: crates/burrow/src/app/window/mod.rs:277
 msgid "Rename Note…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:229
+#: crates/burrow/src/app/window/mod.rs:282
 msgid "About Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:274
+#: crates/burrow/src/app/window/mod.rs:331
 msgid "Hide Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:279
-#: crates/burrow/src/app/window/mod.rs:353
-#: crates/burrow/src/app/window/mod.rs:395
+#: crates/burrow/src/app/window/mod.rs:337
+#: crates/burrow/src/app/window/mod.rs:418
+#: crates/burrow/src/app/window/mod.rs:462
 msgid "New Note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:311
+#: crates/burrow/src/app/window/mod.rs:370
 msgid "Show Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:325
+#: crates/burrow/src/app/window/mod.rs:390
 msgid "Main Menu"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:344
+#: crates/burrow/src/app/window/mod.rs:409
 msgid "No Notes Yet"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:365
+#: crates/burrow/src/app/window/mod.rs:432
 msgid "or press"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:367
+#: crates/burrow/src/app/window/mod.rs:434
 msgid "Ctrl"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:384
+#: crates/burrow/src/app/window/mod.rs:451
 msgid "No Note Open"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:386
+#: crates/burrow/src/app/window/mod.rs:453
 msgid "Choose a note in the sidebar, or create a new one."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:980
-msgid "Couldn't create a note"
+#: crates/burrow/src/app/window/mod.rs:838
+msgid "Links can't be followed in this vault"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:995
-msgid "A note with this name already exists"
+#: crates/burrow/src/app/window/mod.rs:839
+msgid "Still indexing this vault. Try again in a moment."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1056
+#: crates/burrow/src/app/window/mod.rs:855
 #, rust-format
-msgid "Couldn't rename “{name}”"
+msgid "Couldn't find “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1078
-#, rust-format
-msgid "Couldn't save “{name}”"
-msgstr ""
-
-#: crates/burrow/src/app/window/mod.rs:1080
-msgid "Retry"
-msgstr ""
-
-#: crates/burrow/src/app/window/mod.rs:1168
+#: crates/burrow/src/app/window/mod.rs:878
+#: crates/burrow/src/app/window/mod.rs:1409
 #, rust-format
 msgid "Couldn't open “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:79
+#: crates/burrow/src/app/window/mod.rs:919
+#: crates/burrow/src/app/window/mod.rs:939
+#: crates/burrow/src/app/window/mod.rs:1220
+msgid "Couldn't create a note"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:1235
+msgid "A note with this name already exists"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:1296
+#, rust-format
+msgid "Couldn't rename “{name}”"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:1318
+#, rust-format
+msgid "Couldn't save “{name}”"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:1320
+msgid "Retry"
+msgstr ""
+
+#: crates/burrow/src/app/window/pane.rs:82
 msgid "This note isn't valid UTF-8 text, so Burrow won't edit it."
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:85
+#: crates/burrow/src/app/window/pane.rs:88
 msgid "This note is too large to edit in Burrow."
 msgstr ""
 
-#: crates/burrow/src/app/sidebar.rs:542
+#: crates/burrow/src/app/sidebar.rs:615
 msgid "No notes yet"
 msgstr ""
 
@@ -208,4 +224,8 @@ msgstr ""
 
 #: crates/burrow/src/app/switcher.rs:166
 msgid "Show in Files"
+msgstr ""
+
+#: crates/burrow/src/editor/overlays.rs:504
+msgid "Remote images aren't loaded"
 msgstr ""

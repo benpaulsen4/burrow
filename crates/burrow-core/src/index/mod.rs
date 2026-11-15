@@ -537,14 +537,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
     let src = Src::new(text);
     let front = front::read(text);
 
-    let mut headings = Vec::new();
-    for (style, r) in &model.styles {
-        if let Style::Heading(level) = style
-            && let Some(h) = heading(&src, *level, *r)
-        {
-            headings.push(h);
-        }
-    }
+    let headings = headings_in(&src, &model);
 
     // The shared scanner decides what a link is (spec §8): it finds block
     // references, note embeds, images, reference definitions and quoted
@@ -579,6 +572,24 @@ fn analyze(path: &Path, text: &str) -> Stored {
         snippets,
         keys,
     }
+}
+
+/// A parsed note's headings in document order, as the index stores them:
+/// the editor finds the line a `[[Note#Heading]]` link points at with the
+/// same rule the index uses (LINK-01).
+pub fn headings(text: &str, model: &markdown::Model) -> Vec<Heading> {
+    headings_in(&Src::new(text), model)
+}
+
+fn headings_in(src: &Src, model: &markdown::Model) -> Vec<Heading> {
+    model
+        .styles
+        .iter()
+        .filter_map(|(style, r)| match style {
+            Style::Heading(level) => heading(src, *level, *r),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A heading's text, from its style range (ATX: from the `#`s; setext: the

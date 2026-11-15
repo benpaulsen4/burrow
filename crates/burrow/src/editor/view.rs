@@ -83,6 +83,9 @@ mod imp {
         /// the line before (§6.1 G11), which the box starts below.
         pub block_skips: RefCell<std::collections::HashMap<i32, i32>>,
         pub icons: RefCell<Vec<(Pos, CalloutKind)>>,
+        /// Single-line unresolved wikilinks, which get a dashed underline
+        /// (ED-07).
+        pub unresolved: RefCell<Vec<Range>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
@@ -186,6 +189,15 @@ impl LiveView {
         self.queue_draw();
     }
 
+    /// The wikilinks that don't resolve, each drawn with a dashed underline
+    /// (GTK has no dashed text underline, so it is drawn here, ED-07).
+    pub fn set_unresolved(&self, ranges: Vec<Range>) {
+        if *self.imp().unresolved.borrow() != ranges {
+            *self.imp().unresolved.borrow_mut() = ranges;
+            self.queue_draw();
+        }
+    }
+
     pub fn set_palette(&self, palette: Palette) {
         *self.imp().palette.borrow_mut() = Some(palette);
         self.queue_draw();
@@ -251,7 +263,7 @@ impl LiveView {
     /// range's end starts at or below the piece's bottom. The display-line
     /// end comes from `forward_display_line_end`, which doesn't hit-test
     /// (§6.1 G2).
-    fn pill_segments(&self, range: Range) -> Vec<(gdk::Rectangle, i32, bool, bool)> {
+    pub(super) fn pill_segments(&self, range: Range) -> Vec<(gdk::Rectangle, i32, bool, bool)> {
         let end = self.iter_at(range.end);
         let end_rect = self.pos_rect(&end);
         let mut cur = self.iter_at(range.start);
@@ -461,6 +473,23 @@ impl LiveView {
                 }
             }
         }
+        for range in self.imp().unresolved.borrow().iter() {
+            if range.start.line < first || range.start.line > last {
+                continue;
+            }
+            // One dashed line per display line, so a wrapped link keeps its
+            // underline on both lines.
+            for (a, x2, ..) in self.pill_segments(*range) {
+                let y = (a.y() + a.height()) as f32 - UNDERLINE_RISE;
+                let mut x = a.x() as f32;
+                let end = x2 as f32;
+                while x < end {
+                    let w = DASH.min(end - x);
+                    snapshot.append_color(&pal.unresolved, &graphene::Rect::new(x, y, w, 1.0));
+                    x += DASH + DASH_GAP;
+                }
+            }
+        }
         for (at, kind) in self.imp().icons.borrow().iter() {
             if at.line < first || at.line > last {
                 continue;
@@ -477,6 +506,12 @@ impl LiveView {
         }
     }
 }
+
+/// Dashed underline of an unresolved wikilink (R1: 1 px dashes).
+const DASH: f32 = 3.0;
+const DASH_GAP: f32 = 2.0;
+/// How far above a line's bottom the dashes sit, in px.
+const UNDERLINE_RISE: f32 = 2.0;
 
 /// Gap between two pills, or between a pill and the text beside it, in px.
 /// R1 shows about 4 px between its tag pills.

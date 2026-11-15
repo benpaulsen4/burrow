@@ -14,8 +14,8 @@
 
 use super::{Inner, Timing};
 use burrow_core::markdown::{
-    Edit, LineSpan, Model, active_elements, dirty_spans, line_signatures, merge_spans, parse,
-    shift_spans,
+    Edit, ElementKind, LineSpan, Model, active_elements, dirty_spans, line_signatures, merge_spans,
+    parse, shift_spans,
 };
 use relm4::gtk::{glib, prelude::*};
 use std::time::{Duration, Instant};
@@ -134,6 +134,11 @@ pub(super) struct LineIndex {
     styles: Vec<u32>,
     element_off: Vec<u32>,
     elements: Vec<u32>,
+    /// The links that show as links: every `Model::links` entry except
+    /// those in a table cell, which the grid shows as raw text (ED-12).
+    link_ids: Vec<u32>,
+    link_off: Vec<u32>,
+    link_rows: Vec<u32>,
     /// Per element: the index of its widget, or `u32::MAX`.
     widget_of: Vec<u32>,
     /// Widget indices and the lines their overlays hang from, by line.
@@ -178,6 +183,29 @@ impl LineIndex {
                 .map(|e| (e.range.start.line, e.range.end.line)),
             lines,
         );
+        // Tables don't overlap, so the link's line finds its table by search.
+        let mut tables: Vec<(i32, i32)> = m
+            .elements
+            .iter()
+            .filter(|e| e.kind == ElementKind::Table)
+            .map(|e| (e.range.start.line, e.range.end.line))
+            .collect();
+        tables.sort_unstable();
+        let in_table = |line: i32| {
+            let at = tables.partition_point(|(first, _)| *first <= line);
+            at > 0 && tables[at - 1].1 >= line
+        };
+        let link_ids: Vec<u32> = (0..m.links.len())
+            .filter(|i| !in_table(m.links[*i].range.start.line))
+            .map(|i| i as u32)
+            .collect();
+        let (link_off, link_rows) = rows(
+            link_ids.iter().map(|i| {
+                let r = m.links[*i as usize].range;
+                (r.start.line, r.end.line)
+            }),
+            lines,
+        );
         let mut widget_of = vec![u32::MAX; m.elements.len()];
         for (wi, w) in m.widgets.iter().enumerate() {
             if let Some(slot) = widget_of.get_mut(w.element()) {
@@ -196,6 +224,9 @@ impl LineIndex {
             styles,
             element_off,
             elements,
+            link_ids,
+            link_off,
+            link_rows,
             widget_of,
             by_anchor,
         }
@@ -248,6 +279,25 @@ impl LineIndex {
         Self::query(&self.element_off, &self.elements, first, last, move |i| {
             m.elements[i].range.start.line
         })
+    }
+
+    /// Every link that shows as one.
+    pub(super) fn all_links(&self) -> impl Iterator<Item = usize> + '_ {
+        self.link_ids.iter().map(|i| *i as usize)
+    }
+
+    /// Each link (an index into `Model::links`) starting on lines
+    /// `first..=last`, once.
+    pub(super) fn links<'a>(
+        &'a self,
+        m: &'a Model,
+        first: i32,
+        last: i32,
+    ) -> impl Iterator<Item = usize> + 'a {
+        Self::query(&self.link_off, &self.link_rows, first, last, move |i| {
+            m.links[self.link_ids[i] as usize].range.start.line
+        })
+        .map(|i| self.link_ids[i] as usize)
     }
 
     /// The widget belonging to element `i`.
@@ -447,7 +497,7 @@ impl Inner {
 
     /// Restyle `spans` now if they're few, else the visible part now and
     /// the rest in idle chunks.
-    fn restyle_spans(&self, spans: &[LineSpan]) {
+    pub(super) fn restyle_spans(&self, spans: &[LineSpan]) {
         let total: i32 = spans.iter().map(|s| s.last - s.first + 1).sum();
         if total <= SYNC_LINES {
             for s in spans {

@@ -13,10 +13,13 @@ use super::notice::{DiskNotice, NoticeAction, NoticeKind};
 use crate::app::probe;
 use crate::app::vault::Vault;
 use crate::editor::LiveEditor;
+use crate::editor::images::Located;
+use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
+use burrow_core::links::ImageTarget;
 use burrow_core::title::is_empty_note;
 use relm4::adw;
 use relm4::gtk::{self, gdk, glib, prelude::*};
@@ -127,6 +130,11 @@ impl LoadHooks {
 
 pub struct Pane {
     rel: PathBuf,
+    /// The note's path as the editor's resolvers see it: they outlive a
+    /// rename (`set_rel` updates it).
+    link_from: Rc<RefCell<PathBuf>>,
+    /// A heading to scroll to once the note has loaded (LINK-01).
+    heading: Rc<RefCell<Option<String>>>,
     full: PathBuf,
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
@@ -156,6 +164,41 @@ impl Drop for Pane {
     fn drop(&mut self) {
         self.hooks.borrow_mut().disconnect();
     }
+}
+
+/// ED-07, ED-11: the editor asks the vault's index which wikilinks resolve
+/// and where images are. Both answers wait for the index: until it is built
+/// every link counts as resolved (VLT-07) and images are looked for in the
+/// note's folder. The vault is held weakly: it owns the windows, which own
+/// the editors.
+fn install_resolvers(editor: &LiveEditor, vault: &Vault, from: &Rc<RefCell<PathBuf>>) {
+    let (weak, root, note) = (vault.downgrade(), vault.root(), from.clone());
+    editor.set_link_resolver(Box::new(move |link| {
+        let Some(vault) = weak.upgrade() else {
+            return LinkState::Resolved;
+        };
+        let target = link.target.trim();
+        let from = note.borrow().clone();
+        // `[[#Heading]]` points into the note itself.
+        let known = vault.with_index(|ix| {
+            target.is_empty() || ix.catalog().resolve_wiki(&from, target).is_some()
+        });
+        match known {
+            Some(false) => LinkState::Unresolved,
+            _ => LinkState::Resolved,
+        }
+    }));
+    let (weak, note) = (vault.downgrade(), from.clone());
+    editor.set_image_resolver(Box::new(move |source| {
+        let vault = weak.upgrade()?;
+        let from = note.borrow().clone();
+        let target = vault.with_index(|ix| ix.catalog().resolve_image(&from, source))?;
+        Some(match target {
+            ImageTarget::File(rel) => Located::File(root.join(rel)),
+            ImageTarget::Missing(_) => Located::Missing,
+            ImageTarget::Remote(_) => Located::Remote,
+        })
+    }));
 }
 
 /// The pane's start, for the developer trace (`BURROW_TRACE_OPEN=1`).
@@ -193,6 +236,7 @@ impl Pane {
         let doc = Rc::new(RefCell::new(NoteDoc::new(full.clone(), &opened)));
         let loaded = Rc::new(Cell::new(false));
         let raw = Rc::new(Cell::new(raw));
+        let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
 
         // The text area. A fresh editor, empty until the first paint.
         let (body, view): (Body, gtk::TextView) = match opened.read_only {
@@ -209,6 +253,7 @@ impl Pane {
             }
             read_only => {
                 let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
+                install_resolvers(&editor, vault, &link_from);
                 let view: gtk::TextView = editor.view().clone().upcast();
                 if read_only.is_some() {
                     view.set_editable(false);
@@ -265,6 +310,8 @@ impl Pane {
 
         let pane = Pane {
             rel: rel.to_path_buf(),
+            link_from,
+            heading: Rc::default(),
             full,
             doc,
             body,
@@ -296,6 +343,7 @@ impl Pane {
             },
             loaded: self.loaded.clone(),
             raw: self.raw.clone(),
+            heading: self.heading.clone(),
             rel: self.rel.clone(),
             header: self.header.widget().downgrade(),
             t0,
@@ -340,6 +388,32 @@ impl Pane {
         &self.rel
     }
 
+    /// ED-10: `f` runs when the user follows a link in the note.
+    pub fn connect_follow(&self, f: impl Fn(Follow) + 'static) {
+        if let Body::Live(e) = &self.body {
+            e.connect_follow(f);
+        }
+    }
+
+    /// LINK-05, VLT-07: what links resolve against changed, or the index
+    /// became ready: restyle the wikilinks and re-find the images.
+    pub fn links_changed(&self) {
+        if let Body::Live(e) = &self.body {
+            e.links_changed();
+        }
+    }
+
+    /// LINK-01: scroll to the heading `wanted` names, now, or once the note
+    /// has loaded.
+    pub fn go_to_heading(&self, wanted: &str) {
+        match &self.body {
+            Body::Live(e) if self.loaded.get() => {
+                e.go_to_heading(wanted);
+            }
+            _ => *self.heading.borrow_mut() = Some(wanted.to_string()),
+        }
+    }
+
     /// The note's name: its file name without `.md`.
     pub fn name(&self) -> String {
         stem(&self.rel)
@@ -363,6 +437,11 @@ impl Pane {
     /// The note was renamed or moved (Task 10, Task 11).
     pub fn set_rel(&mut self, vault: &Vault, rel: &Path) {
         self.rel = rel.to_path_buf();
+        // Relative wikilinks resolve from the note's folder (LINK-01).
+        *self.link_from.borrow_mut() = rel.to_path_buf();
+        if let Body::Live(e) = &self.body {
+            e.links_changed();
+        }
         self.full = vault.root().join(rel);
         self.doc.borrow_mut().set_path(self.full.clone());
         self.header.set_title(&stem(rel), vault.is_auto_titled(rel));
@@ -687,6 +766,7 @@ struct LoadJob {
     body: WeakBody,
     loaded: Rc<Cell<bool>>,
     raw: Rc<Cell<bool>>,
+    heading: Rc<RefCell<Option<String>>>,
     rel: PathBuf,
     /// The header's overlay, for the trace's clearance check.
     header: glib::WeakRef<gtk::Overlay>,
@@ -735,6 +815,25 @@ impl LoadJob {
                 e.set_newline(self.ending.newline());
                 if self.raw.get() {
                     e.set_raw(true);
+                }
+                // LINK-01: a followed `#Heading` link scrolls to it once the
+                // text is in.
+                // The note header sets the top margin from an idle after the
+                // load (§6.1 G17), which drops a scroll requested before it,
+                // so the scroll waits for the next frame.
+                if let Some(h) = self.heading.take() {
+                    let weak = e.downgrade();
+                    let id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
+                    let id2 = id.clone();
+                    let handler = clock.connect_after_paint(move |c| {
+                        if let Some(h) = id2.take() {
+                            c.disconnect(h);
+                        }
+                        if let Some(e) = weak.upgrade() {
+                            e.go_to_heading(&h);
+                        }
+                    });
+                    id.set(Some(handler));
                 }
             }
             WeakBody::Plain(v) => {

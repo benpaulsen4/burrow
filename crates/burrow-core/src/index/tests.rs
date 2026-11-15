@@ -508,3 +508,16 @@ fn link_targets_resolves_only_that_notes_links() {
         Vec::<PathBuf>::new()
     );
 }
+
+#[test]
+fn the_public_headings_are_the_ones_the_index_stores() {
+    // The editor scrolls to a `#Heading` link's line with these (LINK-01).
+    let text = "---\ntitle: x\n---\n# One\n\n## Two ##\n\nSetext\n======\n";
+    let ix = index(&[("n.md", text)]);
+    let model = crate::markdown::parse(text);
+    assert_eq!(
+        headings(text, &model),
+        ix.note(Path::new("n.md")).unwrap().headings
+    );
+    assert_eq!(headings(text, &model).len(), 3);
+}

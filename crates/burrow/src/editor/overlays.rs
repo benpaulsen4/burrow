@@ -22,9 +22,10 @@
 //!   them, so they're display widgets only.
 
 use super::Inner;
-use super::images;
+use super::images::{self, Located};
 use super::tags::TASK_INDENT;
 use super::view::BLOCK_INSET;
+use crate::i18n::gettext;
 use burrow_core::markdown::{ElementKind, ImageSource, Model, Pos, Widget};
 use relm4::gtk::{self, gdk, glib, graphene, prelude::*};
 use std::collections::HashMap;
@@ -239,7 +240,11 @@ impl Inner {
         let Widget::Image { source, size, .. } = w else {
             return ((0, 0), false);
         };
-        let tex = images::resolve(self.base_dir.as_path(), source).map(|p| self.cached_texture(&p));
+        let tex = match self.locate_image(source) {
+            Located::File(p) => Some(self.cached_texture(&p)),
+            Located::Missing => Some(Some(Texture::Failed)),
+            Located::Remote => None,
+        };
         match tex {
             Some(Some(Texture::Ready(t))) => (
                 images::display_size(Some((t.width(), t.height())), *size, self.column_width()),
@@ -274,7 +279,7 @@ impl Inner {
 
     /// Restyle the line carrying widget `wi`'s space if its height changed
     /// (an image decoded, a grid measured, the column resized).
-    fn refresh_space(&self, wi: usize) {
+    pub(super) fn refresh_space(&self, wi: usize) {
         let (line, want) = {
             let st = self.state.borrow();
             let Some(w) = st.model.widgets.get(wi) else {
@@ -484,8 +489,11 @@ impl Inner {
             (Widget::Image { source, .. }, Slot::Image(k)) => {
                 // Remote sources are never fetched (ED-11), and a path is
                 // only ever a filesystem path (`images::resolve`).
-                let file = images::resolve(self.base_dir.as_path(), source);
-                let tex = file.as_ref().map(|f| self.texture(f));
+                let tex = match self.locate_image(source) {
+                    Located::File(f) => Some(self.texture(&f)),
+                    Located::Missing => Some(Texture::Failed),
+                    Located::Remote => None,
+                };
                 let name = match source {
                     ImageSource::Path(p) | ImageSource::Embed(p) => {
                         let p = images::percent_decode(p);
@@ -493,10 +501,11 @@ impl Inner {
                     }
                     ImageSource::Remote(url) => url.clone(),
                 };
+                let remote_note = gettext("Remote images aren't loaded");
                 let (icon, note) = match &tex {
                     Some(Texture::Ready(_)) | Some(Texture::Loading) => ("", ""),
                     Some(Texture::Failed) => ("image-missing-symbolic", ""),
-                    None => ("web-browser-symbolic", "Remote images aren't loaded"),
+                    None => ("web-browser-symbolic", remote_note.as_str()),
                 };
                 let pools = self.overlays.borrow();
                 let s = &pools.images[k];
@@ -545,8 +554,7 @@ impl Inner {
                         .enumerate()
                         .filter(|(_, w)| match w {
                             Widget::Image { source, .. } => {
-                                images::resolve(i.base_dir.as_path(), source).as_ref()
-                                    == Some(&path)
+                                i.locate_image(source) == Located::File(path.clone())
                             }
                             _ => false,
                         })

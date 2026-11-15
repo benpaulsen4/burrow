@@ -88,6 +88,8 @@ pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
     ed.load(original);
     placeholders(ed, &mut r);
     ed.load(original);
+    links(ed, original, &mut r);
+    ed.load(original);
     tables(ed, original, &mut r);
     ed.load(original);
     table_cells_raw(ed, &mut r);
@@ -111,6 +113,10 @@ pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
     overlays_after_load(ed, original, &mut r);
     ed.load(original);
     scrolled_into_queue(ed, &mut r);
+    ed.load(original);
+    // Last: it changes the line width and the image resolver, and the
+    // structural-edit checks above compare styling that depends on both.
+    wide_image(ed, &mut r);
     ed.load(original);
     r
 }
@@ -1474,6 +1480,346 @@ fn placeholders(ed: &LiveEditor, r: &mut Report) {
         fits.len() == 4 && fits.iter().all(|f| *f),
         || format!("{fits:?}"),
     );
+}
+
+/// ED-11 and milestone 2's deferred item: a real image wider than the text
+/// column is shown at the column's width with its ratio kept, and the image
+/// resolver decides what a source points at (found, missing, remote).
+fn wide_image(ed: &LiveEditor, r: &mut Report) {
+    use crate::editor::images::Located;
+    use gtk::{gdk, glib};
+    let path =
+        std::env::temp_dir().join(format!("burrow-fidelity-wide-{}.png", std::process::id()));
+    let (w, h) = (2000, 300);
+    let pixels = glib::Bytes::from_owned(vec![0x80u8; (w * h * 4) as usize]);
+    let texture =
+        gdk::MemoryTexture::new(w, h, gdk::MemoryFormat::R8g8b8a8, &pixels, (w * 4) as usize);
+    if texture.save_to_png(&path).is_err() {
+        r.check("a wide test image can be written", false, || {
+            format!("{} isn't writable", path.display())
+        });
+        return;
+    }
+    let file = path.clone();
+    ed.set_image_resolver(Box::new(move |source| {
+        use burrow_core::markdown::ImageSource;
+        Some(match source {
+            ImageSource::Remote(_) => Located::Remote,
+            ImageSource::Path(p) | ImageSource::Embed(p) if p.starts_with("gone") => {
+                Located::Missing
+            }
+            _ => Located::File(file.clone()),
+        })
+    }));
+    ed.load("# T\n\n![w](wide.png)\n\ntext\n\n![h|3000](wide.png)\n\n![[gone.png]]\n\n![r](https://e.com/x.png)\n");
+    pump(800);
+    settle();
+    let column = ed.view().width() - 2 * ed.view().column_margin();
+    let states = ed.image_states();
+    let allocated = ed.image_allocations();
+    let capped = (column, (column as i64 * h as i64 / w as i64) as i32);
+    let ok = states.len() == 4
+        && states[0] == (capped, true)
+        && states[1] == (capped, true)
+        && states[2] == ((240, 60), false)
+        && states[3] == ((240, 60), false)
+        && allocated.len() == 4
+        && allocated[0] == capped
+        && allocated[1] == capped;
+    r.check(
+        "a real image wider than the column is capped at the column, missing and remote ones are placeholders",
+        ok && column < w,
+        || format!("column {column}, states {states:?}, allocated {allocated:?}"),
+    );
+    // Narrow column: the cap follows it.
+    ed.view()
+        .set_line_width(crate::editor::view::LineWidth::Narrow);
+    pump(400);
+    settle();
+    let column = ed.view().width() - 2 * ed.view().column_margin();
+    let states = ed.image_states();
+    r.check(
+        "the cap follows the column when the line width changes",
+        states.first().is_some_and(|s| s.0.0 == column && s.1),
+        || format!("column {column}, states {states:?}"),
+    );
+    ed.view()
+        .set_line_width(crate::editor::view::LineWidth::Medium);
+    ed.set_image_resolver(Box::new(|_| None));
+    let _ = std::fs::remove_file(&path);
+    // Let the column go back before the next check loads its note.
+    pump(600);
+    settle();
+}
+
+/// ED-07, ED-10, LINK-01, LINK-05: unresolved wikilinks carry their style,
+/// and a change of resolution restyles exactly like a full restyle. A click
+/// on a link follows it unless it is active; Ctrl+click and middle-click
+/// open a new window; Alt+Enter follows the link under the cursor; and a
+/// `#Heading` is found.
+fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
+    use crate::editor::links::{Follow, LinkState};
+    use burrow_core::markdown::{LinkKind, LinkRef};
+    use gtk::gdk::ModifierType as Mods;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let wikis: Vec<LinkRef> = ed.with_model(|m| {
+        m.links
+            .iter()
+            .filter(|l| l.kind == LinkKind::Wiki)
+            .cloned()
+            .collect()
+    });
+    if wikis.is_empty() {
+        r.skip("links", "no wikilinks in this note");
+        return;
+    }
+    let state = |odd: bool| {
+        move |l: &LinkRef| {
+            if (l.target.len() % 2 == 1) == odd {
+                LinkState::Unresolved
+            } else {
+                LinkState::Resolved
+            }
+        }
+    };
+    let expected = |odd: bool| {
+        let mut v: Vec<String> = ed.with_model(|m| {
+            m.links
+                .iter()
+                .filter(|l| l.kind == LinkKind::Wiki && (l.target.len() % 2 == 1) == odd)
+                // Links in table cells show as raw text, unstyled (ED-12).
+                .filter(|l| {
+                    !m.elements.iter().any(|e| {
+                        e.kind == ElementKind::Table
+                            && e.range.start.line <= l.range.start.line
+                            && l.range.start.line <= e.range.end.line
+                    })
+                })
+                .map(|l| l.target.clone())
+                .collect()
+        });
+        v.sort();
+        v
+    };
+    let styled = || {
+        let mut v = ed.unresolved_targets();
+        v.sort();
+        v
+    };
+
+    ed.set_link_resolver(Box::new(state(true)));
+    ed.load(original);
+    settle();
+    ed.drain_restyle();
+    let bad = ed.style_mismatches_all();
+    r.check(
+        "unresolved wikilinks carry the style, resolved ones don't",
+        bad == 0 && styled() == expected(true),
+        || {
+            format!(
+                "{bad} mismatches; styled {} of {}",
+                styled().len(),
+                expected(true).len()
+            )
+        },
+    );
+    // LINK-05: the index changed, and the other half of the links is now
+    // unresolved.
+    ed.set_link_resolver(Box::new(state(false)));
+    ed.drain_restyle();
+    let bad = ed.style_mismatches_all();
+    let differs = differs_from_full(ed);
+    r.check(
+        "a change of resolution restyles like a full restyle",
+        bad == 0 && differs.is_none() && styled() == expected(false),
+        || format!("{bad} mismatches; first difference from full {differs:?}"),
+    );
+    // Typing into a wikilink's target changes what it points at.
+    let first = wikis[0].range;
+    let b = ed.buffer().clone();
+    let mut it = ed
+        .view()
+        .iter_at(Pos::new(first.start.line, first.start.col + 2));
+    b.begin_user_action();
+    b.insert(&mut it, "x");
+    b.end_user_action();
+    ed.reparse_now();
+    let differs = differs_from_full(ed);
+    r.check(
+        "typing in a wikilink restyles like a full restyle",
+        differs.is_none() && ed.style_mismatches_all() == 0,
+        || format!("first difference from full {differs:?}"),
+    );
+    ed.load(original);
+    ed.set_link_resolver(Box::new(state(true)));
+    settle();
+
+    // Clicks. The first wikilink, scrolled into view with the cursor away.
+    let follows: Rc<RefCell<Vec<Follow>>> = Rc::default();
+    let sink = follows.clone();
+    ed.connect_follow(move |f| sink.borrow_mut().push(f));
+    let w = wikis[0].clone();
+    ed.view().scroll_to_pos(w.range.start, 0.3);
+    settle();
+    let away = Pos::new(
+        if w.range.start.line > 4 {
+            0
+        } else {
+            w.range.start.line + 12
+        },
+        0,
+    );
+    ed.place_cursor(away);
+    settle();
+    let centres = ed.link_centres();
+    let all_hit = centres
+        .iter()
+        .all(|(l, (x, y))| ed.link_at(*x, *y).as_ref().map(|h| h.range) == Some(l.range));
+    r.check(
+        "every visible link is hit at its own centre",
+        !centres.is_empty() && all_hit,
+        || format!("{} links on screen", centres.len()),
+    );
+    let at = centres
+        .iter()
+        .find(|(l, _)| l.range == w.range)
+        .map(|(_, p)| *p);
+    let Some((x, y)) = at else {
+        r.check("the first wikilink is on screen", false, || {
+            "link_centres lacks it".into()
+        });
+        return;
+    };
+    let none = Mods::empty();
+    let click = |button: u32, mods: Mods| {
+        follows.borrow_mut().clear();
+        let claimed = ed.press_at(button, mods, x, y);
+        ed.release(button);
+        let got = follows.borrow().clone();
+        (claimed, got)
+    };
+    let (claimed, got) = click(1, none);
+    r.check(
+        "a click on a link that isn't active follows it",
+        !claimed
+            && got
+                == [Follow {
+                    link: w.clone(),
+                    new_window: false,
+                }],
+        || format!("claimed {claimed}, followed {got:?}"),
+    );
+    let (claimed, got) = click(1, Mods::CONTROL_MASK);
+    r.check(
+        "Ctrl+click opens a new window",
+        claimed && got.len() == 1 && got[0].new_window,
+        || format!("claimed {claimed}, followed {got:?}"),
+    );
+    let (claimed, got) = click(2, none);
+    r.check(
+        "a middle click opens a new window",
+        claimed && got.len() == 1 && got[0].new_window,
+        || format!("claimed {claimed}, followed {got:?}"),
+    );
+    let (_, got) = click(3, none);
+    r.check("a right click follows nothing", got.is_empty(), || {
+        format!("{got:?}")
+    });
+    follows.borrow_mut().clear();
+    ed.press_at(1, none, 2.0, y);
+    ed.release(1);
+    r.check(
+        "a click beside the link follows nothing",
+        follows.borrow().is_empty(),
+        || format!("{:?}", follows.borrow()),
+    );
+    // ED-10: a click on an active link just places the cursor.
+    ed.place_cursor(Pos::new(w.range.start.line, w.range.start.col + 3));
+    settle();
+    let at = ed
+        .link_centres()
+        .into_iter()
+        .find(|(l, _)| l.range == w.range)
+        .map(|(_, p)| p)
+        .unwrap_or((x, y));
+    follows.borrow_mut().clear();
+    ed.press_at(1, none, at.0, at.1);
+    ed.release(1);
+    let active_plain = follows.borrow().len();
+    r.check(
+        "a click on an active link follows nothing",
+        active_plain == 0,
+        || format!("{active_plain} follows"),
+    );
+    // ED-06: in Show Markdown Syntax mode a plain click places the cursor.
+    ed.place_cursor(away);
+    ed.set_raw(true);
+    settle();
+    let at = ed
+        .link_centres()
+        .into_iter()
+        .find(|(l, _)| l.range == w.range)
+        .map(|(_, p)| p)
+        .unwrap_or((x, y));
+    follows.borrow_mut().clear();
+    ed.press_at(1, none, at.0, at.1);
+    ed.release(1);
+    let plain = follows.borrow().len();
+    follows.borrow_mut().clear();
+    ed.press_at(1, Mods::CONTROL_MASK, at.0, at.1);
+    ed.release(1);
+    let ctrl = follows.borrow().len();
+    ed.set_raw(false);
+    settle();
+    r.check(
+        "in Show Markdown Syntax mode a plain click places the cursor and Ctrl+click follows",
+        plain == 0 && ctrl == 1,
+        || format!("plain {plain}, ctrl {ctrl}"),
+    );
+    // ED-10: Alt+Enter and Ctrl+Alt+Enter.
+    ed.place_cursor(Pos::new(w.range.start.line, w.range.start.col + 3));
+    follows.borrow_mut().clear();
+    let plain = ed.follow_at_cursor(false);
+    let new = ed.follow_at_cursor(true);
+    let got = follows.borrow().clone();
+    ed.place_cursor(away);
+    let outside = ed.follow_at_cursor(false);
+    r.check(
+        "Alt+Enter follows the link under the cursor, Ctrl+Alt+Enter in a new window",
+        plain
+            && new
+            && !outside
+            && got.len() == 2
+            && got[0].link == w
+            && !got[0].new_window
+            && got[1].new_window,
+        || format!("{plain} {new} outside {outside}: {got:?}"),
+    );
+
+    // LINK-01: a `#Heading` is found (the first of any with the same text),
+    // and the cursor goes to it.
+    let headings = ed.with_model(|m| burrow_core::index::headings(&ed.text(), m));
+    match headings.get(headings.len() / 2) {
+        Some(h) => {
+            let texts: Vec<String> = headings.iter().map(|h| h.text.clone()).collect();
+            let want = burrow_core::links::find_heading(&texts, &h.text.to_uppercase())
+                .map(|i| headings[i].line);
+            ed.place_cursor(away);
+            let found = ed.go_to_heading(&h.text.to_uppercase());
+            let at = ed.cursor_pos();
+            let missing = ed.go_to_heading("no such heading in this note");
+            r.check(
+                "a #Heading link puts the cursor on the heading, ignoring case",
+                found && Some(at.line) == want && !missing,
+                || format!("found {found}, cursor {at:?}, first heading with that text {want:?}"),
+            );
+        }
+        None => r.skip("heading links", "no headings in this note"),
+    }
+    ed.connect_follow(|_| {});
+    ed.set_link_resolver(Box::new(|_| LinkState::Resolved));
 }
 
 /// FILE-01, VLT-08: what autosave writes is `text()`, hidden syntax and

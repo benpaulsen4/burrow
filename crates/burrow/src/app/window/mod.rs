@@ -9,12 +9,16 @@ pub mod breadcrumb;
 pub mod notice;
 pub mod pane;
 
+use super::follow::{self, Plan};
 use super::sidebar::{Sidebar, SidebarEvent};
 use super::switcher::{Switcher, SwitcherInit};
 use super::vault::{RenameFailure, Vault, WinId, restored_size};
+use super::vault_index::Status;
+use crate::editor::links::Follow as Followed;
 use crate::i18n::{gettext, gettext_f};
 use crate::note_header::TitleEvent;
 use burrow_core::history::{History, Step};
+use burrow_core::index::Index;
 use burrow_core::title;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
@@ -48,6 +52,13 @@ pub struct WinInit {
 pub enum WinMsg {
     /// Show this note here.
     Open(PathBuf),
+    /// Show this note here, scrolled to a heading (ED-10, LINK-01).
+    OpenAt(PathBuf, Option<String>),
+    /// The pane with this serial followed a link (ED-10); a message from a
+    /// pane that has since been replaced is ignored.
+    Follow(u32, Followed),
+    /// LINK-01: scroll the shown note to this heading.
+    GoToHeading(String),
     OpenInNewWindow(PathBuf),
     /// NOTE-02: New Note (Ctrl+N, the buttons).
     NewNote,
@@ -169,6 +180,36 @@ enum Page {
     NoNotes,
     /// A vault with notes, none open here.
     NoneOpen,
+}
+
+/// `gtk::UriLauncher` and `gtk::FileLauncher` take the same arguments to
+/// launch, with different result types.
+trait LaunchWith {
+    fn launch_with(
+        self,
+        parent: &adw::ApplicationWindow,
+        done: impl FnOnce(Result<(), glib::Error>) + 'static,
+    );
+}
+
+impl LaunchWith for gtk::UriLauncher {
+    fn launch_with(
+        self,
+        parent: &adw::ApplicationWindow,
+        done: impl FnOnce(Result<(), glib::Error>) + 'static,
+    ) {
+        self.launch(Some(parent), gio::Cancellable::NONE, done);
+    }
+}
+
+impl LaunchWith for gtk::FileLauncher {
+    fn launch_with(
+        self,
+        parent: &adw::ApplicationWindow,
+        done: impl FnOnce(Result<(), glib::Error>) + 'static,
+    ) {
+        self.launch(Some(parent), gio::Cancellable::NONE, done);
+    }
 }
 
 impl Page {
@@ -634,8 +675,22 @@ impl Component for NoteWindow {
                     self.show_empty();
                 }
             }
-            // Task 6 restyles the open note's links here (LINK-05).
-            WinMsg::IndexReady | WinMsg::CatalogChanged(_) => {}
+            // VLT-07, LINK-05: links resolve against something else now.
+            WinMsg::IndexReady | WinMsg::CatalogChanged(_) => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.links_changed();
+                }
+            }
+            WinMsg::OpenAt(rel, heading) => {
+                self.open_at(rel, heading, &sender);
+            }
+            WinMsg::GoToHeading(heading) => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.go_to_heading(&heading);
+                }
+            }
+            WinMsg::Follow(serial, f) if serial == self.serial => self.follow(f, &sender, root),
+            WinMsg::Follow(..) => {}
             WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
                 self.vault.new_window(Some(rel));
             }
@@ -726,21 +781,178 @@ impl NoteWindow {
     /// Open `rel` in this window, as a step in its history (NAV-07). False if
     /// it didn't open (already shown, blocked, or open in another window).
     fn open(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) -> bool {
+        self.open_at(rel, None, sender)
+    }
+
+    /// `open`, then scroll to `heading` (LINK-01) once the note has loaded.
+    /// A followed link takes the same path as a sidebar click (FILE-04: the
+    /// note being left is saved first).
+    fn open_at(
+        &mut self,
+        rel: PathBuf,
+        heading: Option<String>,
+        sender: &ComponentSender<Self>,
+    ) -> bool {
         let cur = self.shown_rel();
         if cur.as_ref() == Some(&rel) {
             return false;
         }
-        let again = rel.clone();
-        if !self.leave_ok(sender, move || WinMsg::Open(again)) {
+        let (again, h) = (rel.clone(), heading.clone());
+        if !self.leave_ok(sender, move || WinMsg::OpenAt(again, h)) {
             // The sidebar already moved its selection to the row clicked.
             self.sidebar.select(cur.as_deref());
             return false;
         }
         if self.show(rel, sender) {
             self.history.visit(cur.as_deref());
+            if let (Some(h), Some(p)) = (heading, self.shown.borrow().as_ref()) {
+                p.go_to_heading(&h);
+            }
             return true;
         }
         false
+    }
+
+    fn toast(&self, title: String) {
+        self.toasts
+            .add_toast(adw::Toast::builder().title(title).use_markup(false).build());
+    }
+
+    /// ED-10: the user followed a link in the shown note.
+    fn follow(
+        &mut self,
+        f: Followed,
+        sender: &ComponentSender<Self>,
+        root: &adw::ApplicationWindow,
+    ) {
+        let Some(from) = self.shown_rel() else { return };
+        let plan = match self.vault.with_index(|ix| follow::plan(ix, &from, &f.link)) {
+            Some(plan) => plan,
+            // VLT-07: the index isn't there, so nothing is resolved: only a
+            // web link can be followed (acting on "unresolved" would make
+            // notes that exist).
+            None => match follow::plan(&Index::default(), &from, &f.link) {
+                plan @ Plan::Web(_) => plan,
+                _ => {
+                    self.toast(match self.vault.index_status() {
+                        Status::Failed => gettext("Links can't be followed in this vault"),
+                        _ => gettext("Still indexing this vault. Try again in a moment."),
+                    });
+                    return;
+                }
+            },
+        };
+        match plan {
+            Plan::Web(url) => self.launch(gtk::UriLauncher::new(&url), root, url),
+            Plan::File(rel) => {
+                let file = gio::File::for_path(self.vault.root().join(&rel));
+                let name = rel
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                self.launch(gtk::FileLauncher::new(Some(&file)), root, name);
+            }
+            Plan::Missing(url) => {
+                self.toast(gettext_f("Couldn't find “{name}”", &[("name", &url)]));
+            }
+            Plan::Note { path, heading } => self.follow_note(path, heading, f.new_window, sender),
+            Plan::Create { title } => self.follow_create(title, f, sender),
+        }
+    }
+
+    /// Hand a URL or file to the default app (ED-10); a failure is a toast.
+    fn launch(
+        &self,
+        launcher: impl LaunchWith + 'static,
+        root: &adw::ApplicationWindow,
+        name: String,
+    ) {
+        let toasts = self.toasts.clone();
+        launcher.launch_with(root, move |res| {
+            // Dismissing the app chooser is not an error.
+            if let Err(e) = res
+                && !e.matches(gtk::DialogError::Dismissed)
+            {
+                eprintln!("burrow: can't open {name}: {e}");
+                toasts.add_toast(
+                    adw::Toast::builder()
+                        .title(gettext_f("Couldn't open “{name}”", &[("name", &name)]))
+                        .use_markup(false)
+                        .build(),
+                );
+            }
+        });
+    }
+
+    /// A link to a note (ED-10, WIN-01, LINK-01).
+    fn follow_note(
+        &mut self,
+        path: PathBuf,
+        heading: Option<String>,
+        new_window: bool,
+        sender: &ComponentSender<Self>,
+    ) {
+        let go = |vault: &Vault, id: WinId, heading: Option<String>| {
+            if let Some(h) = heading {
+                vault.send(id, WinMsg::GoToHeading(h));
+            }
+        };
+        if new_window {
+            // `new_window` presents the window that has the note already.
+            let id = self.vault.new_window(Some(path));
+            go(&self.vault, id, heading);
+        } else if self.shown_rel().as_ref() == Some(&path) {
+            go(&self.vault, self.id, heading);
+        } else if let Some(owner) = self.vault.owner_of(&path) {
+            // WIN-01: a note is open in one window only: that one comes
+            // forward.
+            self.vault.present(owner);
+            go(&self.vault, owner, heading);
+        } else {
+            self.open_at(path, heading, sender);
+        }
+    }
+
+    /// An unresolved wikilink makes its note, fixed, where new notes go, and
+    /// opens it (ED-10, NOTE-02, NOTE-03).
+    fn follow_create(&mut self, title: String, f: Followed, sender: &ComponentSender<Self>) {
+        if !follow::can_name_a_note(&title) {
+            self.toast(gettext("Couldn't create a note"));
+            return;
+        }
+        if !f.new_window {
+            // FILE-04: the note being left is saved first, and if it can't
+            // be, the question comes before anything is made.
+            let (serial, again) = (self.serial, f.clone());
+            if !self.leave_ok(sender, move || WinMsg::Follow(serial, again)) {
+                return;
+            }
+        }
+        let folder = self.new_note_folder();
+        let rel = match self.vault.new_named_note(&folder, &title) {
+            Ok(rel) => rel,
+            // The index was behind the disk: the note is there, so open it.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                folder.join(title::file_name(&title))
+            }
+            Err(e) => {
+                eprintln!("burrow: can't create {title}: {e}");
+                self.toast(gettext("Couldn't create a note"));
+                return;
+            }
+        };
+        if f.new_window {
+            self.vault.new_window(Some(rel));
+        } else {
+            self.open_at(rel, None, sender);
+        }
+    }
+
+    /// NOTE-02: where a new note goes: the sidebar's folder, or the root.
+    fn new_note_folder(&self) -> PathBuf {
+        match self.vault.settings().new_notes_in {
+            NewNotesIn::VaultRoot => PathBuf::new(),
+            NewNotesIn::CurrentFolder => self.sidebar.selected_folder().unwrap_or_default(),
+        }
     }
 
     /// NAV-07: Back (`back`) or Forward to the nearest note that can show.
@@ -991,10 +1203,7 @@ impl NoteWindow {
         if !self.leave_ok(sender, || WinMsg::NewNote) {
             return;
         }
-        let folder = match self.vault.settings().new_notes_in {
-            NewNotesIn::VaultRoot => PathBuf::new(),
-            NewNotesIn::CurrentFolder => self.sidebar.selected_folder().unwrap_or_default(),
-        };
+        let folder = self.new_note_folder();
         let cur = self.shown_rel();
         match self.vault.new_note(&folder) {
             Ok(rel) => {
@@ -1166,6 +1375,7 @@ impl NoteWindow {
         let s2 = s.clone();
         let s3 = s.clone();
         let serial = self.serial.wrapping_add(1);
+        let s4 = s.clone();
         let pane = match Pane::open(
             &self.vault,
             &rel,
@@ -1205,6 +1415,9 @@ impl NoteWindow {
                 return false;
             }
         };
+        pane.connect_follow(move |f| {
+            s4.send(WinMsg::Follow(serial, f)).ok();
+        });
         // NOTE-03: the note being left, if it is empty, goes once the new
         // one shows (a failed open leaves it in place).
         let blank = self.blank_current();
