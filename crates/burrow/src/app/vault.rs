@@ -51,7 +51,13 @@ enum IndexMsg {
         result: Option<Box<(Index, Vec<PathBuf>, Duration)>>,
     },
     /// Notes re-read for an outside change too big for the main thread.
-    Texts { build: u64, ops: Vec<IndexOp> },
+    /// `stamp` is `Clock::stamp` when the batch was sent: what changed since
+    /// is newer than what the worker read.
+    Texts {
+        build: u64,
+        stamp: u64,
+        ops: Vec<IndexOp>,
+    },
 }
 
 /// `BURROW_TRACE_INDEX=1` prints the index's build time (PERF-05).
@@ -195,6 +201,10 @@ struct Inner {
     index_started: Instant,
     /// Notes `apply` found new or changed, read at its end.
     index_reads: BTreeSet<PathBuf>,
+    /// Orders changes against re-reads in flight on a worker.
+    clock: vix::Clock,
+    /// Re-read batches on a worker that haven't come back.
+    reads_in_flight: usize,
     /// Bumped whenever what links resolve against changes (LINK-05).
     catalog_gen: u64,
     /// A restyle is already scheduled.
@@ -244,6 +254,8 @@ impl Vault {
             index_tx: None,
             index_started: Instant::now(),
             index_reads: BTreeSet::new(),
+            clock: vix::Clock::default(),
+            reads_in_flight: 0,
             catalog_gen: 0,
             restyle_pending: false,
             #[cfg(test)]
@@ -507,6 +519,10 @@ impl Vault {
         let ids: Vec<WinId> = {
             let mut b = self.0.borrow_mut();
             b.quitting = true;
+            // This instance is going away (quit, or another vault took
+            // over): stop indexing, so it can't write stale state.
+            b.index_tx = None;
+            b.index.retire();
             b.windows.keys().copied().collect()
         };
         for id in ids {
@@ -575,11 +591,19 @@ impl Vault {
         let job = {
             let tx = tx.clone();
             move || {
+                // Developer check: hold the build back so a test can change
+                // the vault while it waits (the file list is already taken).
+                if let Some(ms) = std::env::var("BURROW_TRACE_INDEX_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 let t = Instant::now();
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let ix = Index::build(&root, &files);
                     // NOTE-03 for the notes already linked, off the main thread.
-                    let fixes = vix::fixed_by_links(&ix, &auto, &[]);
+                    let fixes = vix::fixed_by_links(&ix, &auto);
                     (ix, fixes, t.elapsed())
                 }));
                 tx.send(IndexMsg::Built {
@@ -621,6 +645,7 @@ impl Vault {
     /// writes (that would panic), so collect what you need and return it.
     /// Task 10: results that name a note in the pending trash are dropped
     /// with `TrashQueue::hides`, by the caller, since the queue lives there.
+    /// The index's updates parse on the main thread (see `note_saved`).
     #[allow(dead_code)] // Tasks 6 and 8 read the index
     pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> Option<R> {
         self.0.borrow().index.index().map(f)
@@ -634,8 +659,24 @@ impl Vault {
         self.0.borrow().catalog_gen
     }
 
-    /// A worker's result, on the main loop.
+    /// A worker's result, on the main loop. A retired vault (`close_all`)
+    /// ignores it: an old instance must not write state any more.
     fn index_msg(&self, msg: IndexMsg) {
+        let texts = matches!(msg, IndexMsg::Texts { .. });
+        if !self.0.borrow().quitting {
+            self.index_msg_inner(msg);
+        }
+        if texts {
+            // The history is only for batches in flight.
+            let mut b = self.0.borrow_mut();
+            b.reads_in_flight = b.reads_in_flight.saturating_sub(1);
+            if b.reads_in_flight == 0 {
+                b.clock.settle();
+            }
+        }
+    }
+
+    fn index_msg_inner(&self, msg: IndexMsg) {
         match msg {
             IndexMsg::Built { build, result } => {
                 let Some((ix, fixes, took)) = result.map(|r| *r) else {
@@ -659,27 +700,67 @@ impl Vault {
                         replayed.len(),
                     );
                 }
-                for f in &fixes {
-                    self.fix_title(f);
-                }
+                self.fix_titles(&fixes);
                 let (updated, arrived) = vix::touched(&replayed);
                 self.check_fixes(&updated, &arrived);
+                // The worker may have read a note under its old name, before
+                // or after a replayed rename moved it: read those again.
+                self.queue_reads_under(&vix::renamed_to(&replayed));
+                if trace_index() && !self.0.borrow().index_reads.is_empty() {
+                    eprintln!(
+                        "burrow: index: {} notes moved during the build are read again",
+                        self.0.borrow().index_reads.len()
+                    );
+                }
+                self.flush_index_reads(&[]);
                 self.catalog_changed();
                 self.send_all(|| WinMsg::IndexReady);
             }
-            IndexMsg::Texts { build, ops } => {
+            IndexMsg::Texts { build, stamp, ops } => {
                 if build != self.0.borrow().index.current() {
                     return;
                 }
-                // A note that went (or moved) while it was read keeps what
-                // the index knows; the watcher's events fix up the rest.
-                let ops: Vec<IndexOp> = ops
-                    .into_iter()
-                    .filter(|op| matches!(op, IndexOp::Update(p, _) if self.knows(p)))
-                    .collect();
-                self.index_changed(ops);
+                // Text for a note that changed since the batch was sent is
+                // older than what the index has. One that moved is read
+                // again at its new name.
+                let mut keep = Vec::new();
+                let mut again = Vec::new();
+                {
+                    let b = self.0.borrow();
+                    for op in ops {
+                        let IndexOp::Update(p, _) = &op else { continue };
+                        let now = b.clock.current_path(p, stamp);
+                        if now != *p {
+                            again.push(now);
+                        } else if b.entries.iter().any(|e| e.path == *p)
+                            && b.clock.is_fresh(p, stamp)
+                        {
+                            keep.push(op);
+                        }
+                    }
+                }
+                self.index_changed(keep);
+                self.queue_reads_under(&again);
+                self.flush_index_reads(&[]);
             }
         }
+    }
+
+    /// The notes at or under `paths` (as `entries` has them now) are read
+    /// at the next `flush_index_reads`.
+    fn queue_reads_under(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut b = self.0.borrow_mut();
+        let notes: Vec<PathBuf> = b
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
+            .filter(|e| paths.iter().any(|p| e.path.starts_with(p)))
+            .map(|e| e.path.clone())
+            .collect();
+        b.index_reads.extend(notes);
     }
 
     /// Apply `ops`: at once if the index is ready, queued if it is building.
@@ -689,6 +770,11 @@ impl Vault {
         {
             let mut b = self.0.borrow_mut();
             for op in ops {
+                match op {
+                    IndexOp::Update(p, _) => b.clock.updated(p),
+                    IndexOp::Rename(from, to) => b.clock.renamed(from, to),
+                    _ => {}
+                }
                 changed |= b.index.push(op.clone());
             }
         }
@@ -706,25 +792,28 @@ impl Vault {
     }
 
     /// Burrow saved `rel` with this text: the index follows (VLT-08, LINK-05,
-    /// NOTE-03). Call it with `note_written`.
+    /// NOTE-03). Call it with `note_written`. `Index::update` parses the text
+    /// here, on the main thread, and has no panic guard of its own: it relies
+    /// on the core parser's depth guards (the same ones the build's workers
+    /// rely on), and a panic here would take the app down like any other.
     pub fn note_saved(&self, rel: &Path, text: &str) {
         self.index_changed(vec![IndexOp::Update(rel.to_path_buf(), text.to_string())]);
     }
 
     /// NOTE-03: auto-titled notes that another note links to become fixed.
-    /// `updated` are notes with new text, `arrived` are notes that are new or
-    /// moved. A no-op until the index is ready; the worker checks every
-    /// auto-titled note once when it is, and the queue replay covers the rest.
+    /// `updated` are notes with new text: the auto-titled notes they link to
+    /// (not themselves) are fixed, from `Index::link_targets`, which resolves
+    /// only those notes' links. `arrived` are notes that are new or moved:
+    /// an auto-titled one is checked with `has_backlinks`, since links
+    /// elsewhere may now resolve to it. A no-op until the index is ready;
+    /// the worker checks every auto-titled note once when it is, and the
+    /// queue replay covers the rest.
     fn check_fixes(&self, updated: &[PathBuf], arrived: &[PathBuf]) {
         let fixes = {
             let b = self.0.borrow();
             let Some(ix) = b.index.index() else { return };
             let auto = &b.state.auto_titled;
-            let mut v = if updated.is_empty() {
-                Vec::new()
-            } else {
-                vix::fixed_by_links(ix, auto, updated)
-            };
+            let mut v = vix::fixed_by_saved(ix, auto, updated);
             let arr: Vec<PathBuf> = arrived
                 .iter()
                 .filter(|a| auto.contains(*a) && !v.contains(a))
@@ -733,8 +822,21 @@ impl Vault {
             v.extend(vix::linked_among(ix, &arr));
             v
         };
-        for f in fixes {
-            self.fix_title(&f);
+        self.fix_titles(&fixes);
+    }
+
+    /// `fix_title` for several notes, with one write of `state.json`.
+    fn fix_titles(&self, rels: &[PathBuf]) {
+        let changed = {
+            let mut b = self.0.borrow_mut();
+            let mut changed = false;
+            for r in rels {
+                changed |= b.state.auto_titled.remove(r);
+            }
+            changed
+        };
+        if changed {
+            self.save_state();
         }
     }
 
@@ -803,9 +905,14 @@ impl Vault {
         if paths.is_empty() {
             return;
         }
-        let (root, tx, build) = {
+        let (root, tx, build, stamp) = {
             let b = self.0.borrow();
-            (b.root.clone(), b.index_tx.clone(), b.index.current())
+            (
+                b.root.clone(),
+                b.index_tx.clone(),
+                b.index.current(),
+                b.clock.stamp(),
+            )
         };
         let paths: Vec<PathBuf> = paths.into_iter().collect();
         match tx {
@@ -817,10 +924,11 @@ impl Vault {
                     .name("burrow-index-reads".into())
                     .spawn(move || {
                         let ops = vix::read_ops(&root, &paths);
-                        tx.send(IndexMsg::Texts { build, ops }).ok();
+                        tx.send(IndexMsg::Texts { build, stamp, ops }).ok();
                     });
-                if let Err(e) = spawned {
-                    eprintln!("burrow: can't start the index worker: {e}");
+                match spawned {
+                    Ok(_) => self.0.borrow_mut().reads_in_flight += 1,
+                    Err(e) => eprintln!("burrow: can't start the index worker: {e}"),
                 }
             }
             _ => {
@@ -2082,20 +2190,34 @@ mod tests {
     /// Stand in for the worker: the index of what is on disk now, delivered
     /// as the build in flight.
     fn finish_build(v: &Vault) {
-        let build = v.0.borrow_mut().index.start();
         let files: Vec<PathBuf> = vault::scan(&v.root())
             .unwrap()
             .into_iter()
             .filter(|e| e.kind != EntryKind::Folder)
             .map(|e| e.path)
             .collect();
-        let ix = Index::build(&v.root(), &files);
+        finish_build_of(v, &files);
+    }
+
+    /// `finish_build` for a file list taken earlier than the disk is now.
+    fn finish_build_of(v: &Vault, files: &[PathBuf]) {
+        let build = v.0.borrow().index.current();
+        let ix = Index::build(&v.root(), files);
         let auto = v.0.borrow().state.auto_titled.clone();
-        let fixes = vix::fixed_by_links(&ix, &auto, &[]);
+        let fixes = vix::fixed_by_links(&ix, &auto);
         v.index_msg(IndexMsg::Built {
             build,
             result: Some(Box::new((ix, fixes, Duration::ZERO))),
         });
+    }
+
+    fn links_of(v: &Vault, rel: &str) -> Vec<String> {
+        v.with_index(|ix| {
+            ix.note(Path::new(rel))
+                .map(|n| n.links.iter().map(|l| l.target.clone()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap()
     }
 
     fn backlinked(v: &Vault, rel: &str) -> bool {
@@ -2197,7 +2319,10 @@ mod tests {
         std::fs::remove_file(dir.path().join("C.md")).unwrap();
         v.apply(vec![Change::Removed("C.md".into())]);
         assert!(!has("C.md"));
-        assert!(v.delete_empty_note(Path::new("a.md")) || has("a.md"));
+        let blank = v.new_note(Path::new("")).unwrap();
+        assert!(has(&blank.to_string_lossy()));
+        assert!(v.delete_empty_note(&blank));
+        assert!(!has(&blank.to_string_lossy()));
     }
 
     #[test]
@@ -2232,5 +2357,152 @@ mod tests {
             result: Some(Box::new((Index::default(), vec![], Duration::ZERO))),
         });
         assert!(v.index_ready());
+    }
+
+    #[test]
+    fn a_bulk_reread_never_overwrites_newer_text() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let (build, stamp) = {
+            let b = v.0.borrow();
+            (b.index.current(), b.clock.stamp())
+        };
+        // Saved after the batch was sent, before its result came back.
+        v.note_saved(Path::new("a.md"), "[[Newer]]");
+        v.index_msg(IndexMsg::Texts {
+            build,
+            stamp,
+            ops: vec![IndexOp::Update("a.md".into(), "[[Older]]".into())],
+        });
+        assert_eq!(links_of(&v, "a.md"), ["Newer"]);
+        // A batch sent after the save is the newest.
+        let stamp = v.0.borrow().clock.stamp();
+        v.index_msg(IndexMsg::Texts {
+            build,
+            stamp,
+            ops: vec![IndexOp::Update("a.md".into(), "[[Later]]".into())],
+        });
+        assert_eq!(links_of(&v, "a.md"), ["Later"]);
+    }
+
+    #[test]
+    fn a_bulk_reread_arriving_during_the_build_doesnt_overwrite_either() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        let (build, stamp) = {
+            let b = v.0.borrow();
+            (b.index.current(), b.clock.stamp())
+        };
+        v.note_saved(Path::new("a.md"), "[[Newer]]");
+        v.index_msg(IndexMsg::Texts {
+            build,
+            stamp,
+            ops: vec![IndexOp::Update("a.md".into(), "[[Older]]".into())],
+        });
+        finish_build(&v);
+        assert_eq!(links_of(&v, "a.md"), ["Newer"]);
+    }
+
+    #[test]
+    fn a_rename_during_the_build_keeps_the_moved_notes_links() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "[[B]]");
+        write(dir.path(), "B.md", "x");
+        let v = vault_in(dir.path());
+        // The worker's file list had a.md; the rename came before it read it.
+        std::fs::rename(dir.path().join("a.md"), dir.path().join("c.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "a.md".into(),
+            to: "c.md".into(),
+        }]);
+        finish_build_of(&v, &["a.md".into(), "B.md".into()]);
+        assert_eq!(links_of(&v, "c.md"), ["B"]);
+        assert!(backlinked(&v, "B.md"));
+    }
+
+    #[test]
+    fn a_folder_move_during_the_build_keeps_the_moved_notes_links() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Old/a.md", "[[B]]");
+        write(dir.path(), "B.md", "x");
+        let v = vault_in(dir.path());
+        std::fs::rename(dir.path().join("Old"), dir.path().join("New")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "Old".into(),
+            to: "New".into(),
+        }]);
+        finish_build_of(&v, &["Old/a.md".into(), "B.md".into()]);
+        assert!(backlinked(&v, "B.md"));
+    }
+
+    #[test]
+    fn a_reread_for_a_note_that_moved_is_read_again_at_its_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        write(dir.path(), "B.md", "x");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let (build, stamp) = {
+            let b = v.0.borrow();
+            (b.index.current(), b.clock.stamp())
+        };
+        // Outside: the note gains a link and moves, while the batch is out.
+        write(dir.path(), "a.md", "[[B]]");
+        std::fs::rename(dir.path().join("a.md"), dir.path().join("c.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "a.md".into(),
+            to: "c.md".into(),
+        }]);
+        v.index_msg(IndexMsg::Texts {
+            build,
+            stamp,
+            ops: vec![IndexOp::Update("a.md".into(), "[[B]]".into())],
+        });
+        assert_eq!(links_of(&v, "c.md"), ["B"]);
+        assert!(backlinked(&v, "B.md"));
+    }
+
+    #[test]
+    fn a_rescan_during_the_build_doesnt_replay_the_old_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        v.note_saved(Path::new("gone.md"), "[[a]]");
+        // The rescan's build starts: what was queued for the old snapshot goes.
+        v.0.borrow_mut().index.start();
+        finish_build(&v);
+        assert!(
+            v.with_index(|ix| ix.note(Path::new("gone.md")).is_none())
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_retired_vault_stops_indexing() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        v.close_all();
+        assert_eq!(v.index_status(), Status::Failed);
+        finish_build(&v);
+        assert!(!v.index_ready());
+        v.note_saved(Path::new("a.md"), "x");
+        assert!(v.with_index(|_| ()).is_none());
+    }
+
+    #[test]
+    fn many_fixes_write_state_once_and_all_stick() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "[[Untitled]] [[Untitled 2]]");
+        let v = vault_in(dir.path());
+        let one = v.new_note(Path::new("")).unwrap();
+        let two = v.new_note(Path::new("")).unwrap();
+        finish_build(&v);
+        assert!(!v.is_auto_titled(&one) && !v.is_auto_titled(&two));
+        let saved = state::load_state(dir.path());
+        assert!(saved.auto_titled.is_empty());
     }
 }

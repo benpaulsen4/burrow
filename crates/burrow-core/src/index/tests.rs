@@ -480,3 +480,31 @@ fn rename_across_note_and_other_extensions() {
     assert_eq!(ix.note(Path::new("b.md")).unwrap().title, "b");
     assert_eq!(ix.titles().collect::<Vec<_>>(), [(Path::new("b.md"), "b")]);
 }
+
+#[test]
+fn link_targets_resolves_only_that_notes_links() {
+    let ix = index(&[
+        (
+            "a.md",
+            "[[B]] [[B]] [[sub/C]] [[Nowhere]] [D](D.md) https://x.org [[a]]",
+        ),
+        ("B.md", "[[a]]"),
+        ("sub/C.md", ""),
+        ("D.md", ""),
+        ("pic.png", ""),
+    ]);
+    // Resolved, distinct, in path order; the self link is listed (callers
+    // decide), the missing and web links aren't.
+    assert_eq!(
+        ix.link_targets(Path::new("a.md")),
+        [p("B.md"), p("D.md"), p("a.md"), p("sub/C.md")]
+    );
+    assert_eq!(
+        ix.link_targets(Path::new("sub/C.md")),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(
+        ix.link_targets(Path::new("unknown.md")),
+        Vec::<PathBuf>::new()
+    );
+}

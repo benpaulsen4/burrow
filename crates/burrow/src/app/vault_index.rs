@@ -5,8 +5,8 @@
 //! lost. No GTK in here: the `Vault` service wires it to the main loop.
 
 use burrow_core::index::Index;
-use burrow_core::vault::{LARGE_NOTE_BYTES, is_note_path};
-use std::collections::BTreeSet;
+use burrow_core::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Notes an outside batch may re-read on the main thread before the worker
@@ -114,14 +114,21 @@ impl IndexState {
     }
 
     /// A build begins (the first, or a rescan's): the id its result carries.
-    /// A ready index goes back to building, since a rescan means the events
-    /// were lost and the index can't be trusted; ops queue until it is done.
+    /// The index goes back to building with an empty queue: a rescan means
+    /// events were lost, and the new build reads everything fresh, so ops
+    /// queued for an older snapshot would replay onto a newer one. Ops queue
+    /// from here until it is done.
     pub fn start(&mut self) -> u64 {
         self.build += 1;
-        if !matches!(self.phase, Phase::Building(_)) {
-            self.phase = Phase::Building(Vec::new());
-        }
+        self.phase = Phase::Building(Vec::new());
         self.build
+    }
+
+    /// The vault is retired (switched away from): no more building, no more
+    /// results; changes are dropped.
+    pub fn retire(&mut self) {
+        self.build += 1;
+        self.phase = Phase::Failed;
     }
 
     /// A change. Applied if ready (true if the catalog changed), queued if
@@ -169,29 +176,35 @@ impl IndexState {
     }
 }
 
-/// NOTE-03: which of `auto` (the auto-titled notes) are linked to by another
-/// note, among those to fix after `updated` notes were saved or re-read.
-/// `updated` empty means every note counts (the index just became ready).
-///
-/// `linking_notes` is one pass over the links, about 3 ms on the PERF-05
-/// vault; the per-note `has_backlinks` that settles self links costs the
-/// same each, so it only runs when an updated note links to some auto-titled
-/// note at all.
-pub fn fixed_by_links(ix: &Index, auto: &BTreeSet<PathBuf>, updated: &[PathBuf]) -> Vec<PathBuf> {
-    if auto.is_empty() {
-        return Vec::new();
-    }
+/// NOTE-03, the build's pass (on the worker): which of `auto` (the
+/// auto-titled notes) another note links to. One `has_backlinks` per
+/// auto-titled note, about 3 ms each on the PERF-05 vault: never on the
+/// main thread.
+pub fn fixed_by_links(ix: &Index, auto: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
     let cands: Vec<PathBuf> = auto.iter().cloned().collect();
-    if !updated.is_empty() {
-        let linkers = ix.linking_notes(&cands);
-        if !updated.iter().any(|u| linkers.contains(u)) {
-            return Vec::new();
-        }
-    }
     linked_among(ix, &cands)
 }
 
-/// The notes of `cands` that another note links to.
+/// NOTE-03 after `updated` notes were saved or re-read: the auto-titled
+/// notes they link to, other than themselves. Resolves only those notes'
+/// links (`Index::link_targets`), so the cost is what they contain.
+pub fn fixed_by_saved(ix: &Index, auto: &BTreeSet<PathBuf>, updated: &[PathBuf]) -> Vec<PathBuf> {
+    if auto.is_empty() {
+        return Vec::new();
+    }
+    let mut out = BTreeSet::new();
+    for u in updated {
+        out.extend(
+            ix.link_targets(u)
+                .into_iter()
+                .filter(|t| t != u && auto.contains(t)),
+        );
+    }
+    out.into_iter().collect()
+}
+
+/// The notes of `cands` that another note links to (`has_backlinks` each:
+/// keep `cands` few on the main thread).
 pub fn linked_among(ix: &Index, cands: &[PathBuf]) -> Vec<PathBuf> {
     cands
         .iter()
@@ -212,6 +225,71 @@ pub fn touched(ops: &[IndexOp]) -> (Vec<PathBuf>, Vec<PathBuf>) {
         }
     }
     (updated, arrived)
+}
+
+/// Orders changes against work in flight on a worker. Every `Update` and
+/// `Rename` the vault applies or queues ticks it; a batch of re-read texts
+/// carries the tick it was sent at, and anything changed since is newer than
+/// what the worker read.
+#[derive(Default)]
+pub struct Clock {
+    now: u64,
+    updated: HashMap<PathBuf, u64>,
+    renames: Vec<(u64, PathBuf, PathBuf)>,
+}
+
+impl Clock {
+    /// What a batch sent now carries.
+    pub fn stamp(&self) -> u64 {
+        self.now
+    }
+
+    pub fn updated(&mut self, path: &Path) {
+        self.now += 1;
+        self.updated.insert(path.to_path_buf(), self.now);
+    }
+
+    pub fn renamed(&mut self, from: &Path, to: &Path) {
+        self.now += 1;
+        self.renames
+            .push((self.now, from.to_path_buf(), to.to_path_buf()));
+        self.updated = std::mem::take(&mut self.updated)
+            .into_iter()
+            .map(|(p, t)| (reprefix(&p, from, to).unwrap_or(p), t))
+            .collect();
+    }
+
+    /// Text read at `stamp` for `path` is no older than the latest change.
+    pub fn is_fresh(&self, path: &Path, stamp: u64) -> bool {
+        self.updated.get(path).is_none_or(|t| *t <= stamp)
+    }
+
+    /// Where `path` is now, if it moved after `stamp`.
+    pub fn current_path(&self, path: &Path, stamp: u64) -> PathBuf {
+        self.renames
+            .iter()
+            .filter(|(t, _, _)| *t > stamp)
+            .fold(path.to_path_buf(), |p, (_, from, to)| {
+                reprefix(&p, from, to).unwrap_or(p)
+            })
+    }
+
+    /// Nothing is in flight: the history isn't needed.
+    pub fn settle(&mut self) {
+        self.updated.clear();
+        self.renames.clear();
+    }
+}
+
+/// Where the replayed renames put things: notes there were read under their
+/// old names, possibly after the move, and need reading again.
+pub fn renamed_to(ops: &[IndexOp]) -> Vec<PathBuf> {
+    ops.iter()
+        .filter_map(|op| match op {
+            IndexOp::Rename(_, to) => Some(to.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A note's text for the index, or `None` if it can't be read as text (gone,
@@ -313,13 +391,14 @@ mod tests {
         let mut s = IndexState::default();
         let first = s.start();
         s.push(IndexOp::AddFile(p("x.md")));
-        // A rescan during the first build: the queue is kept, the old result
-        // is stale.
+        // A rescan during the first build: the old result is stale, and the
+        // old queue isn't replayed onto the newer snapshot.
         let second = s.start();
         assert!(s.finish(first, Index::default()).is_none());
         assert_eq!(s.status(), Status::Building);
+        s.push(IndexOp::AddFile(p("y.md")));
         let replayed = s.finish(second, Index::default()).unwrap();
-        assert_eq!(replayed, [IndexOp::AddFile(p("x.md"))]);
+        assert_eq!(replayed, [IndexOp::AddFile(p("y.md"))]);
         // From ready, a rescan starts over with an empty queue.
         let third = s.start();
         assert_eq!(s.status(), Status::Building);
@@ -348,33 +427,38 @@ mod tests {
     }
 
     #[test]
-    fn a_note_is_fixed_by_another_notes_link() {
+    fn the_build_pass_finds_every_linked_auto_titled_note() {
         let ix = built(&[("Untitled.md", "hello"), ("a.md", "see [[Untitled]]")]);
-        let a = auto(&["Untitled.md"]);
-        assert_eq!(fixed_by_links(&ix, &a, &[]), [p("Untitled.md")]);
-        assert_eq!(fixed_by_links(&ix, &a, &[p("a.md")]), [p("Untitled.md")]);
+        assert_eq!(
+            fixed_by_links(&ix, &auto(&["Untitled.md"])),
+            [p("Untitled.md")]
+        );
+        let alone = built(&[("Untitled.md", "me: [[Untitled]]")]);
+        assert!(fixed_by_links(&alone, &auto(&["Untitled.md"])).is_empty());
+    }
+
+    #[test]
+    fn a_saved_note_fixes_the_auto_titled_notes_it_links_to() {
+        let ix = built(&[
+            ("Untitled.md", ""),
+            ("Untitled 2.md", ""),
+            ("a.md", "see [[Untitled]] and [[Untitled 2]] and [[b]]"),
+            ("b.md", ""),
+        ]);
+        let a = auto(&["Untitled.md", "Untitled 2.md"]);
+        assert_eq!(
+            fixed_by_saved(&ix, &a, &[p("a.md")]),
+            [p("Untitled 2.md"), p("Untitled.md")]
+        );
+        assert!(fixed_by_saved(&ix, &a, &[p("b.md")]).is_empty());
+        assert!(fixed_by_saved(&ix, &BTreeSet::new(), &[p("a.md")]).is_empty());
     }
 
     #[test]
     fn a_link_to_itself_does_not_fix_a_note() {
         let ix = built(&[("Untitled.md", "me: [[Untitled]]")]);
         let a = auto(&["Untitled.md"]);
-        assert!(fixed_by_links(&ix, &a, &[]).is_empty());
-        assert!(fixed_by_links(&ix, &a, &[p("Untitled.md")]).is_empty());
-    }
-
-    #[test]
-    fn only_saved_notes_that_link_to_an_auto_titled_note_start_the_check() {
-        let ix = built(&[
-            ("Untitled.md", ""),
-            ("old.md", "[[Untitled]]"),
-            ("b.md", "no links"),
-        ]);
-        let a = auto(&["Untitled.md"]);
-        // b.md was saved and doesn't link to it: nothing to look at (old.md's
-        // link was counted when old.md was saved).
-        assert!(fixed_by_links(&ix, &a, &[p("b.md")]).is_empty());
-        assert!(fixed_by_links(&ix, &BTreeSet::new(), &[]).is_empty());
+        assert!(fixed_by_saved(&ix, &a, &[p("Untitled.md")]).is_empty());
     }
 
     #[test]
@@ -383,6 +467,49 @@ mod tests {
         assert!(linked_among(&ix, &[p("Untitled.md")]).is_empty());
         IndexOp::Rename(p("Untitled.md"), p("Idea.md")).apply(&mut ix);
         assert_eq!(linked_among(&ix, &[p("Idea.md")]), [p("Idea.md")]);
+    }
+
+    #[test]
+    fn the_clock_drops_what_changed_after_a_batch_was_sent() {
+        let mut c = Clock::default();
+        c.updated(p("old.md").as_path());
+        let stamp = c.stamp();
+        assert!(c.is_fresh(Path::new("old.md"), stamp));
+        assert!(c.is_fresh(Path::new("never.md"), stamp));
+        c.updated(Path::new("a.md"));
+        assert!(!c.is_fresh(Path::new("a.md"), stamp));
+        assert!(c.is_fresh(Path::new("a.md"), c.stamp()));
+        c.settle();
+        assert!(c.is_fresh(Path::new("a.md"), stamp));
+    }
+
+    #[test]
+    fn the_clock_follows_renames_after_the_stamp() {
+        let mut c = Clock::default();
+        c.renamed(Path::new("x"), Path::new("early"));
+        let stamp = c.stamp();
+        c.renamed(Path::new("a.md"), Path::new("b.md"));
+        c.renamed(Path::new("dir"), Path::new("moved"));
+        assert_eq!(c.current_path(Path::new("a.md"), stamp), p("b.md"));
+        assert_eq!(
+            c.current_path(Path::new("dir/n.md"), stamp),
+            p("moved/n.md")
+        );
+        assert_eq!(c.current_path(Path::new("x/n.md"), stamp), p("x/n.md"));
+        // An update's tick follows the note to its new name.
+        c.updated(Path::new("b.md"));
+        c.renamed(Path::new("b.md"), Path::new("c.md"));
+        assert!(!c.is_fresh(Path::new("c.md"), stamp));
+    }
+
+    #[test]
+    fn a_retired_index_takes_nothing() {
+        let mut s = IndexState::default();
+        let build = s.start();
+        s.retire();
+        assert_eq!(s.status(), Status::Failed);
+        assert!(s.finish(build, Index::default()).is_none());
+        assert!(!s.push(IndexOp::AddFile(p("a.md"))));
     }
 
     #[test]
@@ -396,6 +523,7 @@ mod tests {
         let (updated, arrived) = touched(&ops);
         assert_eq!(updated, [p("a.md")]);
         assert_eq!(arrived, [p("b.md"), p("d.md")]);
+        assert_eq!(renamed_to(&ops), [p("d.md")]);
     }
 
     #[test]

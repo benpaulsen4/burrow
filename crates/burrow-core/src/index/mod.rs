@@ -362,6 +362,25 @@ impl Index {
         })
     }
 
+    /// The files `from`'s links resolve to, distinct and sorted. Only that
+    /// note's links are resolved, so it costs what the note has, not what the
+    /// vault has. A self link lists the note itself.
+    pub fn link_targets(&self, from: &Path) -> Vec<PathBuf> {
+        let Some(stored) = self.notes.get(from) else {
+            return Vec::new();
+        };
+        let set: BTreeSet<PathBuf> = stored
+            .info
+            .links
+            .iter()
+            .filter_map(|l| match self.resolve(from, l) {
+                Res::To(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        set.into_iter().collect()
+    }
+
     /// The notes with at least one link that resolves to one of `targets`,
     /// in path order. Unlike `backlinks`, a note linking to itself counts.
     pub fn linking_notes(&self, targets: &[PathBuf]) -> Vec<PathBuf> {
