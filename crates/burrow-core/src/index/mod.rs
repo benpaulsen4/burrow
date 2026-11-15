@@ -11,14 +11,15 @@
 //! - **Large notes** (over `vault::LARGE_NOTE_BYTES`) are not read: they open
 //!   read-only or not at all, and a 10 MB parse would stall the whole build.
 //!   They count as notes with no info, like unreadable ones.
-//! - **Embeds** are links with `embed: true`, found only where the editor
-//!   renders them: a standalone `![[x.png]]` or `![](x.png)` line. Inline
-//!   image syntax is shown as text (ED-07) and isn't a link. Remote images are
-//!   not links at all. A missing embed is an unresolved link.
+//! - **What a link is** is decided by `links::scan` (the parser's model
+//!   only supplies where code is): wikilinks, Markdown links, reference
+//!   definitions, block references (`[[A#^id]]`, no heading) and quoted
+//!   front matter links. Embeds (`![[x]]`, `![](x)`, notes included) are
+//!   links with `embed: true` and resolve like any other (Ben, 2026-11-15);
+//!   a missing one is an unresolved link. Bare URLs aren't links.
 //! - **Self links** (`[[Self]]`, `[](#heading)`) are never backlinks, but
 //!   `linking_notes` includes the note itself, since rewriting its own links
 //!   is part of a rename.
-//! - **Auto links** (bare URLs) are web links: not in `links`.
 //! - **Headings** keep inline markup as written (`## **Bold**`).
 //! - **Tags:** a note's list is the `tags` property first, then inline tags,
 //!   deduplicated case-insensitively, a trailing `/` trimmed.
@@ -27,8 +28,9 @@
 
 pub mod front;
 
-use crate::links::{Catalog, ImageTarget, MdTarget, percent_decode};
-use crate::markdown::{self, ImageSource, LinkKind, Range, Src, Style, Widget};
+use crate::links::scan::{self, LinkSpan, SpanKind};
+use crate::links::{Catalog, MdTarget, percent_decode};
+use crate::markdown::{self, LinkKind, Range, Src, Style};
 use crate::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -128,15 +130,39 @@ impl Names {
 /// percent-decoded).
 fn link_key(link: &Link) -> String {
     let t = link.target.trim();
-    let key = match (link.kind, link.embed) {
-        (LinkKind::Wiki, _) => t.to_string(),
-        (_, true) => percent_decode(t),
+    let key = match link.kind {
+        LinkKind::Wiki => t.to_string(),
         _ => percent_decode(&t[..t.find(['#', '?']).unwrap_or(t.len())]),
     };
     fold(&key)
 }
 
-/// What a link points at right now.
+/// A scanned link as the index stores it. A `^block` suffix is not a
+/// heading.
+fn link_of(text: &str, src: &Src, s: &LinkSpan) -> Link {
+    let (kind, embed) = match s.kind {
+        SpanKind::Wiki { embed } => (LinkKind::Wiki, embed),
+        SpanKind::Markdown { image, .. } => (LinkKind::Markdown, image),
+        SpanKind::RefDef { .. } => (LinkKind::Markdown, false),
+    };
+    let heading = match (kind, &s.suffix) {
+        (LinkKind::Wiki, Some(r)) => Some(text[r.clone()].trim())
+            .filter(|h| !h.is_empty() && !h.starts_with('^'))
+            .map(str::to_string),
+        _ => None,
+    };
+    Link {
+        kind,
+        target: text[s.target.clone()].to_string(),
+        heading,
+        line: s.line as i32,
+        range: Range::new(src.pos_of(s.range.start), src.pos_of(s.range.end)),
+        embed,
+    }
+}
+
+/// What a link points at right now. An embed resolves like any other link:
+/// to a note or a file (Ben, 2026-11-15).
 enum Res {
     To(PathBuf),
     Missing,
@@ -356,6 +382,28 @@ impl Index {
             .collect()
     }
 
+    /// The notes with a link whose target's final name (folded, with a
+    /// note's `.md` left off, as `Moves::new_names` writes them) is one of
+    /// `names`: the notes whose links a move could capture. A name match
+    /// only; the caller decides what each link means. Self links have no
+    /// name. In path order.
+    pub fn linking_by_names(&self, names: &[String]) -> Vec<PathBuf> {
+        let names: HashSet<&str> = names.iter().map(String::as_str).collect();
+        self.notes
+            .iter()
+            .filter(|(_, stored)| {
+                stored.keys.iter().any(|key| {
+                    let last = key.rsplit('/').next().unwrap_or(key);
+                    names.contains(last)
+                        || last
+                            .strip_suffix(".md")
+                            .is_some_and(|stem| names.contains(stem))
+                })
+            })
+            .map(|(from, _)| from.clone())
+            .collect()
+    }
+
     /// LINK-05: `(linking note, target as written)` for every link that
     /// resolves to nothing, once per distinct pair, sorted.
     pub fn unresolved(&self) -> Vec<(PathBuf, String)> {
@@ -417,17 +465,6 @@ impl Index {
 
     fn resolve(&self, from: &Path, link: &Link) -> Res {
         let c = &self.catalog;
-        if link.embed {
-            let source = match link.kind {
-                LinkKind::Wiki => ImageSource::Embed(link.target.clone()),
-                _ => ImageSource::Path(link.target.clone()),
-            };
-            return match c.resolve_image(from, &source) {
-                ImageTarget::File(p) => Res::To(p),
-                ImageTarget::Missing(_) => Res::Missing,
-                ImageTarget::Remote(_) => Res::External,
-            };
-        }
         match link.kind {
             LinkKind::Wiki if link.target.trim().is_empty() => Res::To(from.to_path_buf()),
             LinkKind::Wiki => match c.resolve_wiki(from, &link.target) {
@@ -490,43 +527,14 @@ fn analyze(path: &Path, text: &str) -> Stored {
         }
     }
 
-    let mut links: Vec<Link> = Vec::new();
-    for l in &model.links {
-        if l.kind == LinkKind::Auto {
-            continue;
-        }
-        links.push(Link {
-            kind: l.kind,
-            target: l.target.clone(),
-            heading: l.heading.clone(),
-            line: l.range.start.line,
-            range: l.range,
-            embed: false,
-        });
-    }
-    for w in &model.widgets {
-        let Widget::Image {
-            element, source, ..
-        } = w
-        else {
-            continue;
-        };
-        let (kind, target) = match source {
-            ImageSource::Embed(n) => (LinkKind::Wiki, n),
-            ImageSource::Path(p) => (LinkKind::Markdown, p),
-            ImageSource::Remote(_) => continue,
-        };
-        let range = model.elements[*element].range;
-        links.push(Link {
-            kind,
-            target: target.clone(),
-            heading: None,
-            line: range.start.line,
-            range,
-            embed: true,
-        });
-    }
-    links.sort_by_key(|l| l.range.start);
+    // The shared scanner decides what a link is (spec §8): it finds block
+    // references, note embeds, images, reference definitions and quoted
+    // front matter links that the model leaves out.
+    let exclude = scan::excluded(text, &model);
+    let links: Vec<Link> = scan::scan(text, &exclude)
+        .iter()
+        .map(|s| link_of(text, &src, s))
+        .collect();
 
     let snippets = links.iter().map(|l| snippet(&src, l.range)).collect();
     let keys = links.iter().map(link_key).collect();

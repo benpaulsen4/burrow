@@ -191,7 +191,7 @@ impl<'a> Src<'a> {
         self.starts[l] + (p.col.max(0) as usize).min(self.ends[l] - self.starts[l])
     }
 
-    fn pos_of(&self, abs: usize) -> Pos {
+    pub(crate) fn pos_of(&self, abs: usize) -> Pos {
         let l = self.starts.partition_point(|&s| s <= abs).saturating_sub(1);
         let col = abs
             .saturating_sub(self.starts[l])

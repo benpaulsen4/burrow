@@ -102,8 +102,10 @@ fn links_carry_kind_target_heading_range_and_embed() {
         [
             (LinkKind::Wiki, "B", Some("Part"), 0, false),
             (LinkKind::Markdown, "b.md", None, 0, false),
+            (LinkKind::Markdown, "in.png", None, 0, true),
             (LinkKind::Wiki, "pic.png", None, 2, true),
             (LinkKind::Markdown, "img/x.png", None, 6, true),
+            (LinkKind::Markdown, "https://e.com/r.png", None, 8, true),
         ]
     );
     assert_eq!(links[0].range.start, Pos::new(0, 4));
@@ -161,20 +163,101 @@ fn aliases_resolve_and_count_as_backlinks() {
 }
 
 #[test]
-fn embeds_count_for_files_and_note_embeds_are_not_links() {
+fn embeds_of_files_and_notes_count_and_missing_ones_are_unresolved() {
     let ix = index(&[
         ("pic.png", ""),
         ("Note.md", ""),
         ("a.md", "![[pic.png]]\n\n![[Note]]\n\n![](missing.png)\n"),
     ]);
     assert_eq!(ix.backlinks(Path::new("pic.png")).len(), 1);
-    assert!(ix.backlinks(Path::new("Note.md")).is_empty());
-    let mut un = ix.unresolved();
-    un.sort();
-    assert_eq!(un, [(p("a.md"), "missing.png".into())]);
-    // `![[Note]]` is plain text in v1, so it makes no link at all; as an
-    // image source the catalog resolves a note to `Missing` (ED-11).
-    assert_eq!(ix.note(Path::new("a.md")).unwrap().links.len(), 2);
+    // Note embeds are links (Ben, 2026-11-15).
+    let n = ix.backlinks(Path::new("Note.md"));
+    assert_eq!(n.len(), 1);
+    assert_eq!(&n[0].snippet[n[0].snippet_range.clone()], "![[Note]]");
+    assert!(ix.has_backlinks(Path::new("Note.md")));
+    assert_eq!(ix.unresolved(), [(p("a.md"), "missing.png".into())]);
+    assert_eq!(ix.note(Path::new("a.md")).unwrap().links.len(), 3);
+}
+
+#[test]
+fn block_references_are_links_without_a_heading() {
+    let ix = index(&[
+        ("A.md", ""),
+        ("b.md", "See [[A#^abc123]] and [[A#Real|x]].\n"),
+    ]);
+    let links = &ix.note(Path::new("b.md")).unwrap().links;
+    assert_eq!(links[0].target, "A");
+    assert_eq!(links[0].heading, None);
+    assert_eq!(links[1].heading.as_deref(), Some("Real"));
+    assert_eq!(ix.backlinks(Path::new("A.md")).len(), 2);
+}
+
+#[test]
+fn reference_definitions_inline_images_and_front_matter_links_count() {
+    let ix = index(&[
+        ("T.md", ""),
+        ("pic.png", ""),
+        (
+            "a.md",
+            "---\nrelated: \"[[T]]\"\nplain: [[Ignored]]\n---\nText [ref][r] and ![i](pic.png) inline.\n\n[r]: T.md \"title\"\n\n```\n[[Code]]\n```\n<!-- [[Comment]] -->\n",
+        ),
+    ]);
+    let t = ix.backlinks(Path::new("T.md"));
+    assert_eq!(t.len(), 2, "front matter string and the definition");
+    assert_eq!(t[0].line, 1);
+    assert_eq!(&t[0].snippet[t[0].snippet_range.clone()], "[[T]]");
+    assert_eq!(&t[1].snippet[t[1].snippet_range.clone()], "[r]: T.md");
+    let pic = ix.backlinks(Path::new("pic.png"));
+    assert_eq!(
+        &pic[0].snippet[pic[0].snippet_range.clone()],
+        "![i](pic.png)"
+    );
+    assert!(ix.unresolved().is_empty(), "{:?}", ix.unresolved());
+}
+
+#[test]
+fn linking_notes_counts_every_link_form() {
+    let ix = index(&[
+        ("T.md", ""),
+        ("pic.png", ""),
+        ("block.md", "[[T#^id]]\n"),
+        ("embed.md", "![[T]]\n"),
+        ("def.md", "[r]: T.md\n"),
+        ("img.md", "text ![i](pic.png) text\n"),
+        ("front.md", "---\nk: '[[T]]'\n---\n"),
+        ("none.md", "[[Other]] `[[T]]`\n"),
+    ]);
+    assert_eq!(
+        ix.linking_notes(&[p("T.md"), p("pic.png")]),
+        [
+            p("block.md"),
+            p("def.md"),
+            p("embed.md"),
+            p("front.md"),
+            p("img.md")
+        ]
+    );
+}
+
+#[test]
+fn linking_by_names_finds_links_a_move_could_capture() {
+    let ix = index(&[
+        (
+            "a.md",
+            "[[Gone]] [[sub/Gone]] [x](../Gone.md#h) ![[Gone]]\n",
+        ),
+        ("b.md", "[[Other]] [[GONE.md]]\n"),
+        ("c.md", "[[Nothing]] `[[Gone]]`\n"),
+        ("d.md", "[r]: My%20File.PNG\n"),
+    ]);
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        ix.linking_by_names(&names(&["gone"])),
+        [p("a.md"), p("b.md")]
+    );
+    assert_eq!(ix.linking_by_names(&names(&["my file.png"])), [p("d.md")]);
+    assert!(ix.linking_by_names(&names(&["nothing else"])).is_empty());
+    assert!(ix.linking_by_names(&[]).is_empty());
 }
 
 #[test]
