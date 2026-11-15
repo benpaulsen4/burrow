@@ -9,7 +9,8 @@ use relm4::{adw, gtk};
 use std::path::{Path, PathBuf};
 
 pub struct Welcome {
-    banner: adw::Banner,
+    /// The banner text; the banner shows while this is set.
+    error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -27,9 +28,8 @@ pub enum WelcomeMsg {
 }
 
 impl Welcome {
-    fn show_error(&self, text: &str) {
-        self.banner.set_title(text);
-        self.banner.set_revealed(true);
+    fn show_error(&mut self, text: &str) {
+        self.error = Some(text.to_string());
     }
 }
 
@@ -100,21 +100,91 @@ fn choose_folder(sender: &ComponentSender<Welcome>, create: bool) {
     );
 }
 
+#[relm4::component(pub)]
 impl SimpleComponent for Welcome {
     /// The vault folder that couldn't be found, if the app launched because
     /// of that.
     type Init = Option<PathBuf>;
     type Input = WelcomeMsg;
     type Output = ();
-    type Root = adw::ApplicationWindow;
-    type Widgets = ();
 
-    fn init_root() -> Self::Root {
-        adw::ApplicationWindow::builder()
-            .default_width(720)
-            .default_height(560)
-            .title(gettext("Burrow"))
-            .build()
+    view! {
+        adw::ApplicationWindow {
+            set_default_width: 720,
+            set_default_height: 560,
+            set_title: Some(&gettext("Burrow")),
+
+            adw::ToolbarView {
+                // F3's header carries only the close button.
+                add_top_bar = &adw::HeaderBar {
+                    set_show_title: false,
+                    add_css_class: "flat",
+                },
+                add_top_bar = &adw::Banner {
+                    add_css_class: "error",
+                    #[watch]
+                    set_title: model.error.as_deref().unwrap_or(""),
+                    #[watch]
+                    set_revealed: model.error.is_some(),
+                },
+
+                // Laid out by hand rather than as an AdwStatusPage: F3 sets
+                // the title and the two-line description closer together than
+                // the page does.
+                #[wrap(Some)]
+                set_content = &gtk::Box {
+                    set_orientation: gtk::Orientation::Vertical,
+                    set_valign: gtk::Align::Center,
+                    set_vexpand: true,
+                    set_margin_start: 24,
+                    set_margin_end: 24,
+                    set_margin_bottom: 20,
+
+                    gtk::Image {
+                        set_icon_name: Some(crate::APP_ID),
+                        set_pixel_size: 128,
+                    },
+                    gtk::Label {
+                        set_label: &gettext("Welcome to Burrow"),
+                        add_css_class: "title-1",
+                        set_margin_top: 12,
+                    },
+                    adw::Clamp {
+                        set_maximum_size: 430,
+                        set_tightening_threshold: 430,
+                        #[wrap(Some)]
+                        set_child = &gtk::Label {
+                            set_label: &gettext(
+                                "Plain Markdown notes in a folder you own. Start a new vault, or open an existing one, even from Obsidian.",
+                            ),
+                            set_wrap: true,
+                            set_justify: gtk::Justification::Center,
+                            add_css_class: "welcome-description",
+                            set_margin_top: 12,
+                            set_margin_bottom: 24,
+                        },
+                    },
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_spacing: 12,
+                        set_halign: gtk::Align::Center,
+                        set_width_request: 220,
+
+                        gtk::Button {
+                            set_label: &gettext("Create a Vault"),
+                            add_css_class: "pill",
+                            add_css_class: "suggested-action",
+                            connect_clicked => WelcomeMsg::Create,
+                        },
+                        gtk::Button {
+                            set_label: &gettext("Open Existing Folder…"),
+                            add_css_class: "pill",
+                            connect_clicked => WelcomeMsg::OpenExisting,
+                        },
+                    },
+                },
+            },
+        }
     }
 
     fn init(
@@ -122,83 +192,12 @@ impl SimpleComponent for Welcome {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let create = gtk::Button::builder()
-            .label(gettext("Create a Vault"))
-            .css_classes(["pill", "suggested-action"])
-            .build();
-        let open = gtk::Button::builder()
-            .label(gettext("Open Existing Folder…"))
-            .css_classes(["pill"])
-            .build();
-        let s = sender.clone();
-        create.connect_clicked(move |_| s.input(WelcomeMsg::Create));
-        let s = sender.clone();
-        open.connect_clicked(move |_| s.input(WelcomeMsg::OpenExisting));
-        let buttons = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .halign(gtk::Align::Center)
-            .width_request(220)
-            .build();
-        buttons.append(&create);
-        buttons.append(&open);
-        // Laid out by hand rather than as an AdwStatusPage: F3 sets the title
-        // and the two-line description closer together than the page does.
-        let icon = gtk::Image::builder()
-            .icon_name(crate::APP_ID)
-            .pixel_size(128)
-            .build();
-        let title = gtk::Label::builder()
-            .label(gettext("Welcome to Burrow"))
-            .css_classes(["title-1"])
-            .margin_top(12)
-            .build();
-        let description = gtk::Label::builder()
-            .label(gettext(
-                "Plain Markdown notes in a folder you own. Start a new vault, or open an existing one, even from Obsidian.",
-            ))
-            .wrap(true)
-            .justify(gtk::Justification::Center)
-            .css_classes(["welcome-description"])
-            .margin_top(12)
-            .margin_bottom(24)
-            .build();
-        let description = adw::Clamp::builder()
-            .maximum_size(430)
-            .tightening_threshold(430)
-            .child(&description)
-            .build();
-        let page = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .valign(gtk::Align::Center)
-            .vexpand(true)
-            .margin_start(24)
-            .margin_end(24)
-            .margin_bottom(20)
-            .build();
-        page.append(&icon);
-        page.append(&title);
-        page.append(&description);
-        page.append(&buttons);
-        let banner = adw::Banner::builder().css_classes(["error"]).build();
-        let model = Welcome {
-            banner: banner.clone(),
-        };
+        let model = Welcome { error: None };
+        let widgets = view_output!();
         if let Some(p) = missing {
             sender.input(WelcomeMsg::Missing(p));
         }
-        let tv = adw::ToolbarView::new();
-        // F3's header carries only the close button.
-        tv.add_top_bar(
-            &adw::HeaderBar::builder()
-                .show_title(false)
-                .css_classes(["flat"])
-                .build(),
-        );
-        tv.add_top_bar(&banner);
-        tv.set_content(Some(&page));
-        root.set_content(Some(&tv));
-        ComponentParts { model, widgets: () }
+        ComponentParts { model, widgets }
     }
 
     fn update(&mut self, msg: WelcomeMsg, sender: ComponentSender<Self>) {

@@ -39,6 +39,9 @@ from it.
 - **Follow the mockups for layout, spacing and copy.** GNOME HIG wins over the
   mockups only on platform conventions (for example how a widget behaves);
   note any such deviation in the PR.
+- **Declare static UI with Relm4's `view!`** (`#[relm4::component]`). Window
+  shells, menus and status pages are declared; hand-built GTK is only for
+  genuinely dynamic parts (a widget made per note, a list over a model).
 
 ## Rules for this machine (Ben's desktop)
 

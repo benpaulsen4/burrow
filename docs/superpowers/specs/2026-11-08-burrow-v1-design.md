@@ -1282,6 +1282,8 @@ with rabbit ears, in `design/icon/`).
 - **Show Markdown Syntax (Ctrl+M) is per window and isn't remembered** (Ben).
   The `show-markdown-syntax` preference only sets what a new window starts
   with.
+- **Static UI (window shells, menus, status pages) is declared with Relm4's
+  `view!`; hand-built GTK only for dynamic parts** (Ben).
 - **Ben checks milestone 3 on a generated test vault** with edge cases
   (`cargo run -p burrow-core --example test_vault`).
 - **NOTE-03's "fixed when another note links to it" waits for the index** in

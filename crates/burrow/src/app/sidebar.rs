@@ -386,16 +386,21 @@ impl Sidebar {
         let on = on_event.clone();
         factory.connect_setup(move |_, li| {
             let li = li.downcast_ref::<gtk::ListItem>().expect("list item");
-            let icon = gtk::Image::new();
-            let label = gtk::Label::builder()
-                .xalign(0.0)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .build();
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.append(&icon);
-            row.append(&label);
-            let ex = gtk::TreeExpander::new();
-            ex.set_child(Some(&row));
+            // The row's layout; bind finds the icon and label by position.
+            relm4::view! {
+                ex = gtk::TreeExpander {
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 8,
+                        gtk::Image {},
+                        gtk::Label {
+                            set_xalign: 0.0,
+                            set_ellipsize: gtk::pango::EllipsizeMode::End,
+                        },
+                    },
+                }
+            }
             // Ctrl+click on a note opens it in a new window (WIN-01). The
             // claim keeps the list from selecting and activating it too.
             let click = gtk::GestureClick::new();
