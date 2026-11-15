@@ -803,16 +803,24 @@ warning icon in the header, and is never rewritten.
 **LINK-01 Resolution** follows Obsidian.
 - **Matching:** a wikilink target matches note and image filenames
   case-insensitively. A target without an extension means `.md`.
-- **Ambiguity:** if several files match, prefer one in the linking note's
-  folder, then the shortest path, then the alphabetically first.
-- **Explicit paths:** `[[folder/Note]]` matches by vault-relative path.
+- **Ambiguity:** if several files match, prefer one whose whole
+  vault-relative path is the target (so `[[A]]` means the root `A.md` from
+  every folder), then one in the linking note's folder, then the shortest
+  path, then the alphabetically first.
+- **Explicit paths:** `[[folder/Note]]` matches by vault-relative path, or by
+  any trailing part of it on a folder boundary (`[[b/Note]]` finds
+  `a/b/Note.md`). `[[./A]]` and `[[../x/A]]` resolve against the linking
+  note's folder, and a leading `/` anchors at the vault root. Burrow never
+  writes either form.
 - **Headings:** `#Heading` is matched against the note's headings, and
   following the link scrolls to that heading.
 - **Aliases:** a note's `aliases` property also resolves.
 - **Block references** (`#^id`) are plain text in v1.
 
 **LINK-02** Markdown links to `.md` files resolve relative to the note (with
-URL-decoding). Other Markdown links are web links or file links (ED-10).
+URL-decoding). If nothing is there, they resolve like a wikilink: by vault
+path, then by name, with the LINK-01 tie-break, never outside the vault.
+Other Markdown links are web links or file links (ED-10).
 
 **LINK-03 Backlinks** (boards **B4**, **G5**).
 - **Header button:** a link icon plus the count, shown when the count is above
@@ -1442,6 +1450,12 @@ with rabbit ears, in `design/icon/`).
   item's current folder is dimmed.
 - **NAV-01's Tags section and tag clicks move to milestone 6**, with the tag
   filter (C3) (Ben). Milestone 4 indexes tags, so they're ready.
+- **Wikilink resolution matches Obsidian**: an exact vault path wins over the
+  same-folder preference, so `[[A]]` means the same note everywhere (Ben).
+- **Markdown links fall back like Obsidian**: relative first, then by vault
+  path and name (Ben).
+- **Relative wikilinks** (`[[./A]]`, `[[../x/A]]`) resolve against the note's
+  folder; a leading `/` anchors at the root. Burrow never writes either form.
 - **Milestone 4 is drafted from real code, as milestone 3 was**, with the
   `burrow-core` tasks in parallel worktrees (Ben).
 

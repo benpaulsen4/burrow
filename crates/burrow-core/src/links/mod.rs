@@ -12,6 +12,12 @@
 //!   target with a folder part matches any file whose path ends with it on a
 //!   folder boundary. A match on the whole vault-relative path beats a suffix
 //!   match, so the full path always names exactly one file.
+//! - **Exact path first (Ben):** a whole vault-path match beats the linking
+//!   note's folder, so `[[A]]` is the root `A.md` from every folder.
+//! - **Relative and anchored:** `[[./A]]` and `[[../x/A]]` resolve against the
+//!   note's folder (`None` outside the vault); a leading `/` anchors at the
+//!   root. Both resolve, neither is ever written.
+//! - **Markdown links** fall back to a wikilink-style lookup (LINK-02).
 //! - **Empty target:** `resolve_wiki` returns `None` (a `[[#Heading]]` link
 //!   points into the linking note; the caller handles it).
 
@@ -34,8 +40,10 @@ pub enum MdTarget {
     Note(PathBuf),
     /// Any other file in the vault.
     File(PathBuf),
-    /// The would-be vault-relative path. A path that climbs out of the vault
-    /// is also `Missing`, with its leading `..` components kept.
+    /// The would-be path, relative to the linking note's folder. A path that
+    /// climbs out of the vault is also `Missing`, with its leading `..`
+    /// components kept, so it may point outside the vault: callers must never
+    /// join it to the vault root and create it unchecked.
     Missing(PathBuf),
     /// A URL with a scheme (`https:`, `mailto:`, …) or a `//host` URL, as
     /// written.
@@ -146,7 +154,39 @@ impl Catalog {
     /// LINK-01. `target` is a wikilink's target with any `#heading` and
     /// `|alias` already removed.
     pub fn resolve_wiki(&self, from: &Path, target: &str) -> Option<Resolved> {
+        if let Some(path) = self.resolve_file(from, target) {
+            return Some(Resolved {
+                path,
+                via_alias: false,
+            });
+        }
+        let t = target.trim();
+        if t.starts_with('/') || is_relative(t) {
+            return None;
+        }
+        let notes = self.by_alias.get(&fold(t))?;
+        pick(from, notes.iter().map(|p| (p, false))).map(|path| Resolved {
+            path: path.clone(),
+            via_alias: true,
+        })
+    }
+
+    /// LINK-01 without aliases: files only, in the order exact vault path,
+    /// the linking note's folder, shortest path, alphabetical. A target with
+    /// no extension means `.md` (tried first, then the name as written).
+    fn resolve_file(&self, from: &Path, target: &str) -> Option<PathBuf> {
         let target = target.trim();
+        if is_relative(target) {
+            // `./A`, `../x/A`: against the note's folder, never outside.
+            let rel = normalize(from.parent().unwrap_or(Path::new("")), target)?;
+            let rel = rel.to_string_lossy();
+            return if rel.to_lowercase().ends_with(".md") {
+                self.lookup_path(Path::new(&*rel))
+            } else {
+                self.lookup_path(Path::new(&format!("{rel}.md")))
+                    .or_else(|| self.lookup_path(Path::new(&*rel)))
+            };
+        }
         // A leading `/` anchors the target at the vault root: the whole path
         // or nothing.
         let anchored = target.starts_with('/');
@@ -154,7 +194,7 @@ impl Catalog {
         if t.is_empty() {
             return None;
         }
-        let has_dir = t.contains('/') || anchored;
+        let has_dir = t.contains('/');
         let with_md = format!("{t}.md");
         let forms: &[&str] = if t.ends_with(".md") {
             &[&t]
@@ -166,42 +206,40 @@ impl Catalog {
             let Some(cands) = self.by_name.get(name) else {
                 continue;
             };
-            let found = pick(
-                from,
-                cands.iter().filter_map(|p| {
-                    let fp = fold(&p.to_string_lossy());
-                    if fp == *form {
-                        Some((p, true))
-                    } else if !anchored && (!has_dir || fp.ends_with(&format!("/{form}"))) {
-                        Some((p, false))
-                    } else {
-                        None
-                    }
-                }),
-                has_dir,
-            );
+            let found = if has_dir || anchored {
+                let suffix = format!("/{form}");
+                pick(
+                    from,
+                    cands.iter().filter_map(|p| {
+                        let fp = fold(&p.to_string_lossy());
+                        if fp == *form {
+                            Some((p, true))
+                        } else if !anchored && fp.ends_with(&suffix) {
+                            Some((p, false))
+                        } else {
+                            None
+                        }
+                    }),
+                )
+            } else {
+                // A bare name is an exact match for a file in the root.
+                pick(from, cands.iter().map(|p| (p, p.components().count() == 1)))
+            };
             if let Some(path) = found {
-                return Some(Resolved {
-                    path: path.clone(),
-                    via_alias: false,
-                });
+                return Some(path.clone());
             }
         }
-        if anchored {
-            return None;
-        }
-        let notes = self.by_alias.get(&t)?;
-        pick(from, notes.iter().map(|p| (p, false)), false).map(|path| Resolved {
-            path: path.clone(),
-            via_alias: true,
-        })
+        None
     }
 
     /// LINK-02 and ED-10: a Markdown link's URL, as written.
     ///
     /// A `#fragment` or `?query` is dropped. A URL that is only a fragment
-    /// points at `from`. A leading `/` means the vault root. Names match
-    /// exactly first, then by folded name.
+    /// points at `from`. A leading `/` means the vault root. The path is
+    /// tried relative to the note (exact, then folded), and if nothing is
+    /// there it resolves like a wikilink without aliases (vault path, then
+    /// name, with the LINK-01 tie-break). Neither step reaches outside the
+    /// vault.
     pub fn resolve_markdown(&self, from: &Path, url: &str) -> MdTarget {
         let url = url.trim();
         if has_scheme(url) || url.starts_with("//") {
@@ -218,7 +256,10 @@ impl Catalog {
             from.parent().unwrap_or(Path::new(""))
         };
         match normalize(base, &path) {
-            Some(p) => match self.lookup_path(&p) {
+            Some(p) => match self
+                .lookup_path(&p)
+                .or_else(|| self.resolve_file(from, &path))
+            {
                 Some(found) if is_note(&found) => MdTarget::Note(found),
                 Some(found) => MdTarget::File(found),
                 None => MdTarget::Missing(p),
@@ -231,9 +272,11 @@ impl Catalog {
     pub fn resolve_image(&self, from: &Path, source: &ImageSource) -> ImageTarget {
         match source {
             ImageSource::Remote(u) => ImageTarget::Remote(u.clone()),
+            // Note embeds (`![[Note]]`) aren't rendered in v1, so a note is
+            // `Missing`, never a file to decode as an image.
             ImageSource::Embed(name) => match self.resolve_wiki(from, name) {
-                Some(r) => ImageTarget::File(r.path),
-                None => ImageTarget::Missing(name.clone()),
+                Some(r) if !is_note(&r.path) => ImageTarget::File(r.path),
+                _ => ImageTarget::Missing(name.clone()),
             },
             ImageSource::Path(p) => {
                 let lower = p.trim().to_ascii_lowercase();
@@ -252,8 +295,9 @@ impl Catalog {
                     &[note_dir, root]
                 };
                 for base in bases {
-                    if let Some(found) =
-                        normalize(base, &decoded).and_then(|rel| self.lookup_path(&rel))
+                    if let Some(found) = normalize(base, &decoded)
+                        .and_then(|rel| self.lookup_path(&rel))
+                        .filter(|found| !is_note(found))
                     {
                         return ImageTarget::File(found);
                     }
@@ -266,11 +310,15 @@ impl Catalog {
     /// LINK-06: the target text for a wikilink to `target` from `from`,
     /// without brackets, heading or alias.
     ///
-    /// The bare name (no `.md` on a note) if it resolves to `target`,
-    /// otherwise the shortest trailing path that does, ending at the full
-    /// vault-relative path, which always names one file. A root file that a
-    /// same-named file in the linking note's folder would shadow is written
-    /// `/Name`.
+    /// The bare name (no `.md` on a note, except where the stem itself ends
+    /// in `.md`) if it resolves to `target`, otherwise the shortest trailing
+    /// path that does. The full vault-relative path is the last try and
+    /// normally always works; it is never written with a leading `/`.
+    ///
+    /// Two cases can't be written, and return the full path regardless: files
+    /// whose folded paths are equal (the alphabetical one wins), and a
+    /// non-note whose name plus `.md` is a note (`Note` beside `Note.md`),
+    /// because a name without an extension means the note.
     pub fn wiki_text(&self, from: &Path, target: &Path) -> String {
         let parts: Vec<String> = target
             .components()
@@ -278,23 +326,22 @@ impl Catalog {
             .collect();
         let note = is_note(target);
         let mut text = String::new();
-        let mut found = false;
         for k in 1..=parts.len() {
             let mut tail = parts[parts.len() - k..].to_vec();
             if note && let Some(last) = tail.last_mut() {
-                last.truncate(last.len() - ".md".len());
+                let stem = &last[..last.len() - ".md".len()];
+                // `a.md.md` would read as the file `a.md`: keep its extension.
+                if !stem.to_lowercase().ends_with(".md") {
+                    last.truncate(stem.len());
+                }
             }
             text = tail.join("/");
             if self
                 .resolve_wiki(from, &text)
                 .is_some_and(|r| r.path == target)
             {
-                found = true;
                 break;
             }
-        }
-        if !found && parts.len() == 1 {
-            text.insert(0, '/');
         }
         text
     }
@@ -317,7 +364,8 @@ impl Catalog {
 
 /// LINK-06: a relative, URL-encoded Markdown link path from `from` to
 /// `target`. Spaces become `%20`; so do the other characters that would end
-/// or confuse a Markdown link destination (`%()<>[]#?\"` and controls).
+/// or confuse a Markdown link destination (`%()<>[]#?\"` and controls), and
+/// `|`, which would split a table cell.
 /// Other non-ASCII text stays readable.
 pub fn markdown_url(from: &Path, target: &Path) -> String {
     let from_dir: Vec<_> = from
@@ -370,25 +418,25 @@ fn is_note(p: &Path) -> bool {
 }
 
 /// Picks LINK-01's winner. Each candidate says whether it matched the whole
-/// vault-relative path; when `exact_first`, such a match beats everything.
-/// Then: the linking note's folder, the shortest path, the alphabetically
-/// first.
-fn pick<'a>(
-    from: &Path,
-    cands: impl Iterator<Item = (&'a PathBuf, bool)>,
-    exact_first: bool,
-) -> Option<&'a PathBuf> {
+/// vault-relative path, which beats everything. Then: the linking note's
+/// folder, the shortest path, the alphabetically first.
+fn pick<'a>(from: &Path, cands: impl Iterator<Item = (&'a PathBuf, bool)>) -> Option<&'a PathBuf> {
     let from_dir = from.parent();
     cands
         .min_by_key(|(p, exact)| {
             (
-                !(exact_first && *exact),
+                !*exact,
                 p.parent() != from_dir,
                 p.components().count(),
                 p.to_string_lossy().into_owned(),
             )
         })
         .map(|(p, _)| p)
+}
+
+/// `./A` or `../x/A`: a path against the linking note's folder.
+fn is_relative(t: &str) -> bool {
+    t.starts_with("./") || t.starts_with("../")
 }
 
 /// `scheme:` with a scheme of two or more characters (so `C:` isn't one).
@@ -470,7 +518,7 @@ fn percent_encode(s: &str) -> String {
         if c.is_control()
             || matches!(
                 c,
-                ' ' | '%' | '(' | ')' | '<' | '>' | '[' | ']' | '#' | '?' | '\\' | '"'
+                ' ' | '%' | '(' | ')' | '<' | '>' | '[' | ']' | '#' | '?' | '\\' | '"' | '|'
             )
         {
             let mut buf = [0u8; 4];

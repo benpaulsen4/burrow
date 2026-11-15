@@ -35,12 +35,41 @@ fn matches_case_insensitively_and_defaults_to_md() {
 
 #[test]
 fn ambiguity_prefers_the_linking_notes_folder() {
-    let c = cat(&["a/Note.md", "b/Note.md", "Note.md", "b/c/Note.md"]);
+    let c = cat(&["a/Note.md", "b/Note.md", "b/c/Note.md"]);
     assert_eq!(wiki(&c, "b/from.md", "Note").as_deref(), Some("b/Note.md"));
     assert_eq!(
         wiki(&c, "b/c/from.md", "Note").as_deref(),
         Some("b/c/Note.md")
     );
+}
+
+#[test]
+fn an_exact_vault_path_beats_the_linking_notes_folder() {
+    let c = cat(&["A.md", "Folder/A.md", "Folder/B.md"]);
+    assert_eq!(wiki(&c, "Folder/B.md", "A").as_deref(), Some("A.md"));
+    assert_eq!(wiki(&c, "Folder/B.md", "a.md").as_deref(), Some("A.md"));
+    // Without a root file, the linking note's folder still wins.
+    let c = cat(&["x/A.md", "Folder/A.md"]);
+    assert_eq!(wiki(&c, "Folder/B.md", "A").as_deref(), Some("Folder/A.md"));
+}
+
+#[test]
+fn relative_wikilinks_resolve_against_the_notes_folder() {
+    let c = cat(&["A.md", "a/A.md", "a/b/A.md", "x/A.md", "a/pic.png"]);
+    assert_eq!(wiki(&c, "a/f.md", "./A").as_deref(), Some("a/A.md"));
+    assert_eq!(wiki(&c, "a/f.md", "../A").as_deref(), Some("A.md"));
+    assert_eq!(wiki(&c, "a/f.md", "./b/a.md").as_deref(), Some("a/b/A.md"));
+    assert_eq!(
+        wiki(&c, "a/b/f.md", "../../x/../A").as_deref(),
+        Some("A.md")
+    );
+    assert_eq!(
+        wiki(&c, "a/f.md", "./pic.png").as_deref(),
+        Some("a/pic.png")
+    );
+    assert_eq!(wiki(&c, "a/f.md", "../../A"), None);
+    assert_eq!(wiki(&c, "f.md", "../A"), None);
+    assert_eq!(wiki(&c, "a/f.md", "./missing"), None);
 }
 
 #[test]
@@ -190,6 +219,41 @@ fn markdown_links_resolve_relative_and_decoded() {
 }
 
 #[test]
+fn markdown_links_fall_back_to_a_wikilike_lookup() {
+    let c = cat(&[
+        "z/Note One.md",
+        "a/b/Deep.md",
+        "a/from.md",
+        "A.md",
+        "a/doc.pdf",
+        "q/doc.pdf",
+    ]);
+    let from = Path::new("a/from.md");
+    let md = |u: &str| c.resolve_markdown(from, u);
+    // By name, anywhere in the vault.
+    assert_eq!(md("Note%20One.md"), MdTarget::Note("z/Note One.md".into()));
+    assert_eq!(md("note%20one"), MdTarget::Note("z/Note One.md".into()));
+    // By trailing vault path.
+    assert_eq!(md("b/Deep.md"), MdTarget::Note("a/b/Deep.md".into()));
+    // Relative first: a/doc.pdf, not q/doc.pdf.
+    assert_eq!(md("doc.pdf"), MdTarget::File("a/doc.pdf".into()));
+    // A fallback hit by exact vault path beats the folder preference.
+    assert_eq!(md("A.md"), MdTarget::Note("A.md".into()));
+    // The would-be path stays relative.
+    assert_eq!(
+        md("nope/Gone.md"),
+        MdTarget::Missing("a/nope/Gone.md".into())
+    );
+    // Aliases don't apply to Markdown links.
+    let mut c2 = cat(&["Real.md"]);
+    c2.set_aliases(Path::new("Real.md"), vec!["Nick".into()]);
+    assert_eq!(
+        c2.resolve_markdown(from, "Nick"),
+        MdTarget::Missing("a/Nick".into())
+    );
+}
+
+#[test]
 fn markdown_links_never_leave_the_vault() {
     let c = cat(&["top.md"]);
     let from = Path::new("a/from.md");
@@ -258,7 +322,7 @@ fn images_resolve_relative_then_root_then_by_name() {
         ImageTarget::Remote("HTTPS://x/y.png".into())
     );
     let embed = |n: &str| c.resolve_image(from, &ImageSource::Embed(n.into()));
-    assert_eq!(embed("pic.png"), ImageTarget::File("a/pic.png".into()));
+    assert_eq!(embed("pic.png"), ImageTarget::File("pic.png".into()));
     assert_eq!(
         embed("cat photo.jpg"),
         ImageTarget::File("img/Cat Photo.jpg".into())
@@ -267,6 +331,20 @@ fn images_resolve_relative_then_root_then_by_name() {
     assert_eq!(
         c.resolve_image(from, &ImageSource::Remote("https://x/y.png".into())),
         ImageTarget::Remote("https://x/y.png".into())
+    );
+}
+
+#[test]
+fn a_note_is_never_an_image() {
+    let c = cat(&["Note.md", "a/n.md"]);
+    let from = Path::new("a/n.md");
+    assert_eq!(
+        c.resolve_image(from, &ImageSource::Embed("Note".into())),
+        ImageTarget::Missing("Note".into())
+    );
+    assert_eq!(
+        c.resolve_image(from, &ImageSource::Path("../Note.md".into())),
+        ImageTarget::Missing("../Note.md".into())
     );
 }
 
@@ -322,13 +400,33 @@ fn wiki_text_is_not_fooled_by_an_alias_or_an_exact_deeper_path() {
 }
 
 #[test]
-fn anchored_targets_and_root_files_shadowed_by_the_local_folder() {
+fn a_leading_slash_anchors_at_the_root_but_is_never_written() {
     let c = cat(&["n.md", "a/n.md", "a/b/n.md"]);
-    assert_eq!(wiki(&c, "a/f.md", "n").as_deref(), Some("a/n.md"));
     assert_eq!(wiki(&c, "a/f.md", "/n").as_deref(), Some("n.md"));
+    assert_eq!(wiki(&c, "a/f.md", "/a/n").as_deref(), Some("a/n.md"));
     assert_eq!(wiki(&c, "a/f.md", "/b/n"), None);
-    assert_eq!(c.wiki_text(Path::new("a/f.md"), Path::new("n.md")), "/n");
-    assert_eq!(c.wiki_text(Path::new("f.md"), Path::new("n.md")), "n");
+    assert_eq!(c.wiki_text(Path::new("a/f.md"), Path::new("n.md")), "n");
+    assert_eq!(c.wiki_text(Path::new("a/f.md"), Path::new("a/n.md")), "a/n");
+    assert_eq!(c.wiki_text(Path::new("f.md"), Path::new("a/b/n.md")), "b/n");
+}
+
+#[test]
+fn wiki_text_edge_cases() {
+    // A stem ending in .md keeps the whole file name.
+    let c = cat(&["x.md.md", "x.md", "y.md.png"]);
+    let f = Path::new("f.md");
+    assert_eq!(c.wiki_text(f, Path::new("x.md.md")), "x.md.md");
+    assert_eq!(wiki(&c, "f.md", "x.md.md").as_deref(), Some("x.md.md"));
+    assert_eq!(c.wiki_text(f, Path::new("x.md")), "x");
+    assert_eq!(c.wiki_text(f, Path::new("y.md.png")), "y.md.png");
+    // An extensionless file that no note shadows.
+    let c = cat(&["LICENSE", "a/Note.md"]);
+    assert_eq!(c.wiki_text(f, Path::new("LICENSE")), "LICENSE");
+    assert_eq!(wiki(&c, "f.md", "LICENSE").as_deref(), Some("LICENSE"));
+    // NFC and NFD twins in different folders get a path.
+    let c = cat(&["a/\u{e9}.md", "b/e\u{301}.md"]);
+    assert_eq!(c.wiki_text(f, Path::new("a/\u{e9}.md")), "\u{e9}");
+    assert_eq!(c.wiki_text(f, Path::new("b/e\u{301}.md")), "b/e\u{301}");
 }
 
 #[test]
@@ -345,6 +443,7 @@ fn markdown_url_is_relative_and_encoded() {
         "100%25%20%28draft%29%20%231.md"
     );
     assert_eq!(u("from.md", "Äpfel.md"), "Äpfel.md");
+    assert_eq!(u("from.md", "a|b.md"), "a%7Cb.md");
 }
 
 #[test]
@@ -375,28 +474,73 @@ fn headings_match_loosely() {
 }
 
 fn path_strategy() -> impl Strategy<Value = String> {
-    let dir = prop::sample::select(vec!["", "a/", "b/", "a/b/", "x/a/", "b/a/", "Ä/"]);
-    let name = prop::sample::select(vec!["n1", "N1", "n2", "é", "Note", "a b"]);
-    let ext = prop::sample::select(vec![".md", ".md", ".png", ".pdf"]);
+    let dir = prop::sample::select(vec!["", "a/", "b/", "a/b/", "x/a/", "b/a/", "\u{c4}/"]);
+    let name = prop::sample::select(vec![
+        "n1", "N1", "n2", "\u{e9}", "e\u{301}", "Note", "a b", "x.md", "v1.2",
+    ]);
+    let ext = prop::sample::select(vec![".md", ".md", ".md", ".png", ".pdf", ""]);
     (dir, name, ext).prop_map(|(d, n, e)| format!("{d}{n}{e}"))
+}
+
+fn folded(p: &str) -> String {
+    p.nfc().collect::<String>().to_lowercase()
+}
+
+/// The text a trailing-`k`-parts form of `t` would be written as.
+fn tail_text(t: &Path, k: usize) -> String {
+    let parts: Vec<String> = t.iter().map(|c| c.to_string_lossy().into_owned()).collect();
+    let mut tail = parts[parts.len() - k..].to_vec();
+    let last = tail.last_mut().unwrap();
+    let is_note = t.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+    if is_note && !last[..last.len() - 3].to_lowercase().ends_with(".md") {
+        last.truncate(last.len() - 3);
+    }
+    tail.join("/")
 }
 
 proptest! {
     #[test]
-    fn writing_rule_round_trips(raw in prop::collection::vec(path_strategy(), 1..14)) {
+    fn writing_rule_round_trips(
+        raw in prop::collection::vec(path_strategy(), 1..14),
+        alias_picks in prop::collection::vec(
+            prop::sample::select(vec!["n1", "Note", "x.md", "zzz", "\u{e9}"]), 0..6),
+    ) {
         // Files whose folded paths collide can't be told apart by design.
         let mut seen = std::collections::HashSet::new();
         let files: Vec<PathBuf> = raw
             .iter()
-            .filter(|p| seen.insert(p.nfc().collect::<String>().to_lowercase()))
+            .filter(|p| seen.insert(folded(p)))
             .map(PathBuf::from)
             .collect();
-        let c = Catalog::new(files.clone());
-        for from in c.notes() {
-            for t in &files {
+        let mut c = Catalog::new(files.clone());
+        let notes: Vec<PathBuf> = c.notes().map(Path::to_path_buf).collect();
+        for (n, a) in notes.iter().zip(&alias_picks) {
+            c.set_aliases(n, vec![a.to_string()]);
+        }
+        let all: std::collections::HashSet<String> =
+            files.iter().map(|f| folded(&f.to_string_lossy())).collect();
+        // A non-note whose name plus `.md` is a note (`Note` beside `Note.md`)
+        // can't be written as a wikilink: the extensionless form means the note.
+        let reachable = |t: &PathBuf| {
+            let is_note = t.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            let name = folded(&t.file_name().unwrap().to_string_lossy());
+            is_note
+                || !all
+                    .iter()
+                    .any(|f| f.rsplit('/').next() == Some(&format!("{name}.md")))
+        };
+        for from in &notes {
+            for t in files.iter().filter(|t| reachable(t)) {
                 let text = c.wiki_text(from, t);
                 let r = c.resolve_wiki(from, &text);
                 prop_assert_eq!(r.map(|r| r.path), Some(t.clone()), "from {:?} text {:?}", from, text);
+                // Shortest: no shorter trailing form finds the target.
+                let n = text.split('/').count();
+                for k in 1..n.min(t.iter().count()) {
+                    let shorter = tail_text(t, k);
+                    let r = c.resolve_wiki(from, &shorter).map(|r| r.path);
+                    prop_assert_ne!(r, Some(t.clone()), "from {:?} {:?} is shorter than {:?}", from, shorter, text);
+                }
                 let url = markdown_url(from, t);
                 let m = c.resolve_markdown(from, &url);
                 let want = if t.extension().is_some_and(|e| e == "md") {
