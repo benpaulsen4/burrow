@@ -106,3 +106,13 @@ fn remap_follows_renames_and_moves() {
     q.remap(Path::new("New/Old2/a.md"), Path::new("b.md"));
     assert!(q.hides(Path::new("b.md")));
 }
+
+#[test]
+fn conflicts_are_case_insensitive_like_note_04() {
+    let mut q = TrashQueue::default();
+    q.push(p("Gift ideas.md"), Instant::now());
+    assert_eq!(q.take_conflicting(Path::new("gift ideas.md")).len(), 1);
+
+    q.push(p("Recipes"), Instant::now());
+    assert_eq!(q.take_conflicting(Path::new("RECIPES/Soup.md")).len(), 1);
+}

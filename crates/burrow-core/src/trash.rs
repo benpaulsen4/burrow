@@ -4,6 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Each component lower-cased, as NOTE-04 compares names.
+fn fold(path: &Path) -> PathBuf {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub id: u64,
@@ -52,9 +59,14 @@ impl TrashQueue {
     }
 
     /// Creating `path` commits a pending trash of the same path, or of a
-    /// folder containing it, first.
+    /// folder containing it, first. Names are compared case-insensitively,
+    /// like NOTE-04's taken-name check (`title.rs` folds with `to_lowercase`).
+    ///
+    /// The app must call this for every path it is about to create: new
+    /// notes and folders, and the destination of every rename and move.
     pub fn take_conflicting(&mut self, path: &Path) -> Vec<Pending> {
-        self.take_where(|p| path.starts_with(&p.path))
+        let path = fold(path);
+        self.take_where(|p| path.starts_with(fold(&p.path)))
     }
 
     /// On quit, everything commits.

@@ -7,6 +7,7 @@ fn w(path: &Path, contents: &str) -> BatchWrite {
     BatchWrite {
         path: path.to_path_buf(),
         contents: contents.into(),
+        expected: None,
     }
 }
 
@@ -95,8 +96,13 @@ fn rename_failure_restores_written_files_and_earlier_renames() {
     )
     .unwrap_err();
     match err {
-        BatchError::Rename { from, error } => {
+        BatchError::Rename {
+            from,
+            error,
+            unrestored,
+        } => {
             assert_eq!(from, p("b.md"));
+            assert!(unrestored.is_empty());
             assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         }
         other => panic!("wrong error: {other:?}"),
@@ -182,4 +188,108 @@ fn a_write_to_a_missing_file_creates_it_and_rollback_removes_it() {
     let r = apply_batch(&[w(&fresh, "y")], &[mv(&missing, &other)]);
     assert!(r.is_err());
     assert!(!fresh.exists());
+    assert_eq!(
+        names(dir.path()),
+        ["new.md", "other.md"],
+        "no temp or backup files"
+    );
+}
+
+#[test]
+fn step2_failure_restores_earlier_replacements() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    fs::write(&a, "old a").unwrap();
+    fs::write(&b, "old b").unwrap();
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&b).is_ok() {
+        eprintln!("skipping: file permissions are not enforced for this user");
+        return;
+    }
+    let r = apply_batch(&[w(&a, "new a"), w(&b, "new b")], &[]);
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o644)).unwrap();
+    match r {
+        Err(BatchError::Write {
+            path, unrestored, ..
+        }) => {
+            assert_eq!(path, b);
+            assert!(unrestored.is_empty());
+        }
+        other => panic!("wrong result: {other:?}"),
+    }
+    assert_eq!(fs::read_to_string(&a).unwrap(), "old a");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "old b");
+    assert_eq!(
+        names(dir.path()),
+        ["a.md", "b.md"],
+        "no temp or backup files"
+    );
+}
+
+#[test]
+fn rollback_after_a_folder_rename_with_a_written_file_inside() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n);
+    fs::create_dir(p("old")).unwrap();
+    fs::write(p("old/n.md"), "before").unwrap();
+    fs::write(p("x.md"), "x").unwrap();
+    fs::write(p("taken.md"), "taken").unwrap();
+    let r = apply_batch(
+        &[w(&p("old/n.md"), "after")],
+        &[mv(&p("old"), &p("new")), mv(&p("x.md"), &p("taken.md"))],
+    );
+    assert!(matches!(r, Err(BatchError::Rename { .. })));
+    assert!(!p("new").exists());
+    assert_eq!(fs::read_to_string(p("old/n.md")).unwrap(), "before");
+    assert_eq!(names(&p("old")), ["n.md"]);
+    assert_eq!(names(dir.path()), ["old", "taken.md", "x.md"]);
+}
+
+#[test]
+fn a_file_changed_since_the_edits_were_computed_is_a_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    fs::write(&a, "a").unwrap();
+    fs::write(&b, "b as read").unwrap();
+    let mut wb = w(&b, "b new");
+    wb.expected = Some(content_hash(b"b as read"));
+    fs::write(&b, "b edited elsewhere").unwrap();
+    let r = apply_batch(&[w(&a, "a new"), wb], &[]);
+    match r {
+        Err(BatchError::Conflict { path, unrestored }) => {
+            assert_eq!(path, b);
+            assert!(unrestored.is_empty());
+        }
+        other => panic!("wrong result: {other:?}"),
+    }
+    assert_eq!(fs::read_to_string(&a).unwrap(), "a");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "b edited elsewhere");
+    assert_eq!(names(dir.path()), ["a.md", "b.md"]);
+}
+
+#[test]
+fn a_matching_expected_hash_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.md");
+    fs::write(&a, "as read").unwrap();
+    let mut wa = w(&a, "new");
+    wa.expected = Some(content_hash(b"as read"));
+    apply_batch(&[wa], &[]).unwrap();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "new");
+}
+
+#[test]
+fn a_write_equal_to_the_disk_contents_is_skipped() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.md");
+    fs::write(&a, "same").unwrap();
+    let ino = fs::metadata(&a).unwrap().ino();
+    apply_batch(&[w(&a, "same")], &[]).unwrap();
+    assert_eq!(
+        fs::metadata(&a).unwrap().ino(),
+        ino,
+        "file was not replaced"
+    );
+    assert_eq!(names(dir.path()), ["a.md"]);
 }
