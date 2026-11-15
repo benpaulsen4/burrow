@@ -184,6 +184,13 @@ impl<'a> Src<'a> {
         self.line(l).len() as i32
     }
 
+    /// The byte offset of a position in the whole text (BOM included),
+    /// clamped to its line.
+    pub(crate) fn offset(&self, p: Pos) -> usize {
+        let l = (p.line.max(0) as usize).min(self.starts.len() - 1);
+        self.starts[l] + (p.col.max(0) as usize).min(self.ends[l] - self.starts[l])
+    }
+
     fn pos_of(&self, abs: usize) -> Pos {
         let l = self.starts.partition_point(|&s| s <= abs).saturating_sub(1);
         let col = abs

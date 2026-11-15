@@ -21,6 +21,8 @@
 //! - **Empty target:** `resolve_wiki` returns `None` (a `[[#Heading]]` link
 //!   points into the linking note; the caller handles it).
 
+pub mod rewrite;
+
 use crate::markdown::ImageSource;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
