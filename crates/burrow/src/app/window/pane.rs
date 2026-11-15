@@ -297,6 +297,7 @@ impl Pane {
             loaded: self.loaded.clone(),
             raw: self.raw.clone(),
             rel: self.rel.clone(),
+            header: self.header.widget().downgrade(),
             t0,
         })));
         let hooks = self.hooks.clone();
@@ -685,12 +686,44 @@ struct LoadJob {
     loaded: Rc<Cell<bool>>,
     raw: Rc<Cell<bool>>,
     rel: PathBuf,
+    /// The header's overlay, for the trace's clearance check.
+    header: glib::WeakRef<gtk::Overlay>,
     t0: Instant,
+}
+
+/// The empty pane's frame: the text isn't loaded, and the header's room is
+/// reserved from this frame's allocation.
+const FIRST_FRAME: &str = "first frame";
+
+/// The trace's check that the body starts below the note header: how far
+/// below it the first line is, at `when` (ED-24, §6.1 G17).
+fn trace_clearance(rel: &Path, when: &str, header: &glib::WeakRef<gtk::Overlay>) {
+    let Some(o) = header.upgrade() else { return };
+    match NoteHeader::text_clearance(&o) {
+        Some(px) => eprintln!(
+            "burrow: open {}: {when}: text {px} px below the header ({})",
+            rel.display(),
+            if px >= 0 {
+                "clear"
+            } else if when == FIRST_FRAME {
+                "empty body, nothing drawn"
+            } else {
+                "OVERLAP"
+            }
+        ),
+        None => eprintln!(
+            "burrow: open {}: {when}: header not laid out",
+            rel.display()
+        ),
+    }
 }
 
 impl LoadJob {
     fn run(self, clock: &gdk::FrameClock) {
         let t_load = Instant::now();
+        if trace_open() {
+            trace_clearance(&self.rel, FIRST_FRAME, &self.header);
+        }
         match &self.body {
             WeakBody::Live(e) => {
                 let Some(e) = e.upgrade() else { return };
@@ -710,7 +743,7 @@ impl LoadJob {
         self.loaded.set(true);
         if trace_open() {
             // PERF-03: the text is on screen at the next frame's paint.
-            let (t0, rel) = (self.t0, self.rel);
+            let (t0, rel, header) = (self.t0, self.rel, self.header);
             let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
             let id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
             let id2 = id.clone();
@@ -723,6 +756,12 @@ impl LoadJob {
                     rel.display(),
                     t0.elapsed().as_secs_f64() * 1000.0
                 );
+                trace_clearance(&rel, "content frame", &header);
+                // Again once GTK has measured the lines (seconds on a huge note).
+                let (rel, header) = (rel.clone(), header.clone());
+                glib::timeout_add_local_once(std::time::Duration::from_secs(8), move || {
+                    trace_clearance(&rel, "settled", &header);
+                });
             });
             id.set(Some(h));
         }

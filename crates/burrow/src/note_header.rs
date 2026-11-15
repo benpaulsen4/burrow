@@ -327,9 +327,17 @@ impl NoteHeader {
             if avail.is_some() && r.get() != want {
                 r.set(want);
                 // Changing the margin re-lays out the view; never do that from
-                // inside an allocation.
+                // inside an allocation. §6.1 G17: the note's text loads in the
+                // first frame's `after-paint`, right after this allocation, and
+                // GTK then validates its lines from idles that outrank the
+                // default idle priority (for seconds on a huge note). At
+                // `HIGH_IDLE` the margin lands before those and before the
+                // next frame, so the text never paints under the header.
                 let v = v.clone();
-                glib::idle_add_local_once(move || v.set_top_margin(want));
+                glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+                    v.set_top_margin(want);
+                    glib::ControlFlow::Break
+                });
             }
             let y = HEADER_TOP - a.value().round() as i32;
             Some(gtk::gdk::Rectangle::new(x, y, width, height))
@@ -398,6 +406,33 @@ impl NoteHeader {
     /// Put the field back to the note's title.
     pub fn revert(&self) {
         revert(&self.title, &self.state);
+    }
+
+    /// How far the body's first line starts below the header's bottom edge,
+    /// in pixels (negative: the text paints under the header). For the
+    /// developer trace (`BURROW_TRACE_OPEN=1`) and its checks.
+    pub fn text_clearance(overlay: &gtk::Overlay) -> Option<i32> {
+        let view = overlay
+            .child()?
+            .downcast::<gtk::ScrolledWindow>()
+            .ok()?
+            .child()?
+            .downcast::<gtk::TextView>()
+            .ok()?;
+        let mut header = overlay.first_child();
+        while let Some(h) = &header {
+            if h.has_css_class("note-header") {
+                break;
+            }
+            header = h.next_sibling();
+        }
+        let bottom = header?.compute_bounds(overlay)?.bottom_right().y();
+        let (line_y, _) = view.line_yrange(&view.buffer().start_iter());
+        let (_, y) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, line_y);
+        let top = view
+            .compute_point(overlay, &gtk::graphene::Point::new(0.0, y as f32))?
+            .y();
+        Some((top - bottom).round() as i32)
     }
 
     pub fn widget(&self) -> &gtk::Overlay {
