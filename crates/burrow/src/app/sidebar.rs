@@ -517,6 +517,10 @@ impl Sidebar {
 
         let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
         list.add_css_class("navigation-sidebar");
+        // The rows aren't activatable (factory setup), and Adwaita tints
+        // only `row.activatable` on hover; `style.css` gives these rows the
+        // same tints.
+        list.add_css_class("vault-tree");
         // Not `single-click-activate`: it selects on hover. A click
         // activates through the row's own gesture (factory setup).
         list.set_single_click_activate(false);

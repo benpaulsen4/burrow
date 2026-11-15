@@ -88,3 +88,25 @@ label.keycap {
 
 /* The vault switcher's action rows (D3) are plain text, not headings. */
 button.flat > label.vault-action { font-weight: normal; }
+
+/* Sidebar tree rows aren't activatable (a click opens them through their own
+   gesture, NAV-01), so Adwaita's `.navigation-sidebar row.activatable` hover
+   and press tints don't apply. The same values, for these rows. */
+.navigation-sidebar.vault-tree > row:hover {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+.navigation-sidebar.vault-tree > row:active {
+  background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+.navigation-sidebar.vault-tree > row:selected:hover {
+  background-color: color-mix(in srgb, currentColor 13%, transparent);
+}
+.navigation-sidebar.vault-tree > row:selected:active {
+  background-color: color-mix(in srgb, currentColor 19%, transparent);
+}
+@media (prefers-contrast: more) {
+  .navigation-sidebar.vault-tree > row:hover,
+  .navigation-sidebar.vault-tree > row:active {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);
+  }
+}
