@@ -118,7 +118,7 @@ pub struct NoteWindow {
     title: String,
     /// Set when a note was just shown: it takes focus once the window has
     /// updated its widgets (the stack must show the pane first).
-    focus_pane: bool,
+    focus: PendingFocus,
     /// Set by F9: the split view shows its content page once it has updated.
     reset_content: bool,
     /// FILE-04: the persistent "Couldn't save" toast while it is showing.
@@ -139,6 +139,16 @@ pub struct NoteWindow {
     siblings: Option<(PathBuf, Vec<String>)>,
     /// The "can't be used" toast while it is up: a new one replaces it.
     char_toast: Option<adw::Toast>,
+}
+
+/// Focus to give once the widgets have caught up with the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingFocus {
+    None,
+    /// The note's editor body (a note was just shown).
+    Body,
+    /// The title field, selected (F2, Rename Note…).
+    Title,
 }
 
 /// The pages of the content stack.
@@ -231,7 +241,7 @@ impl Component for NoteWindow {
     view! {
         adw::ApplicationWindow {
             set_default_size: (width, height),
-            #[watch]
+            // Kept current by `after_update`, which skips unchanged titles.
             set_title: Some(&model.title),
 
             #[local_ref]
@@ -517,7 +527,7 @@ impl Component for NoteWindow {
             switcher,
             breadcrumb: String::new(),
             title: gettext("Burrow"),
-            focus_pane: false,
+            focus: PendingFocus::None,
             reset_content: false,
             save_toast: Rc::default(),
             autosave: Rc::default(),
@@ -539,7 +549,7 @@ impl Component for NoteWindow {
         // The first show happened after the widgets were built: apply it.
         model.update_view(&mut widgets, sender.clone());
         widgets.split.set_show_content(true);
-        model.after_update();
+        model.after_update(&root);
         ComponentParts { model, widgets }
     }
 
@@ -551,11 +561,15 @@ impl Component for NoteWindow {
         root: &Self::Root,
     ) {
         self.update(msg, sender.clone(), root);
+        if self.closed {
+            // The window is gone (`Close`): nothing to update.
+            return;
+        }
         self.update_view(widgets, sender);
         if std::mem::take(&mut self.reset_content) {
             widgets.split.set_show_content(true);
         }
-        self.after_update();
+        self.after_update(root);
     }
 
     fn update(&mut self, msg: WinMsg, sender: ComponentSender<Self>, root: &Self::Root) {
@@ -1157,7 +1171,7 @@ impl NoteWindow {
         self.sidebar.select(Some(&rel));
         self.rename.set_enabled(true);
         // Focus waits for the stack to show the pane (`after_update`).
-        self.focus_pane = true;
+        self.focus = PendingFocus::Body;
         // The previous note's pane drops here, with its editor.
         *self.shown.borrow_mut() = Some(pane);
         if let Some(old) = blank {
@@ -1168,11 +1182,9 @@ impl NoteWindow {
 
     /// F2 and Rename Note…: the note's title field takes focus with its text
     /// selected.
-    fn focus_title(&self) {
-        if let Some(p) = self.shown.borrow().as_ref() {
-            p.header().title().grab_focus();
-            p.header().title().select_region(0, -1);
-        }
+    fn focus_title(&mut self) {
+        // Applied in `after_update`: the stack may not show the pane yet.
+        self.focus = PendingFocus::Title;
     }
 
     /// WIN-05: no note, so the empty state.
@@ -1199,11 +1211,21 @@ impl NoteWindow {
     }
 
     /// Runs once the widgets have caught up with the model.
-    fn after_update(&mut self) {
-        if std::mem::take(&mut self.focus_pane)
-            && let Some(p) = self.shown.borrow().as_ref()
-        {
-            p.grab_focus();
+    fn after_update(&mut self, root: &adw::ApplicationWindow) {
+        // Only when it differs: set_title notifies even for the same text.
+        if root.title().as_deref() != Some(self.title.as_str()) {
+            root.set_title(Some(&self.title));
+        }
+        let focus = std::mem::replace(&mut self.focus, PendingFocus::None);
+        if let Some(p) = self.shown.borrow().as_ref() {
+            match focus {
+                PendingFocus::None => {}
+                PendingFocus::Body => p.grab_focus(),
+                PendingFocus::Title => {
+                    p.header().title().grab_focus();
+                    p.header().title().select_region(0, -1);
+                }
+            }
         }
     }
 
