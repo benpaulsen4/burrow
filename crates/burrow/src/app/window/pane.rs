@@ -653,6 +653,8 @@ impl Pane {
                 self.doc.borrow_mut().wrote(hash);
                 // Before the watcher can see the write (VLT-08).
                 vault.note_written(&self.rel, hash);
+                // The index follows the saved text (VLT-08, LINK-05, NOTE-03).
+                vault.note_saved(&self.rel, text);
                 self.stuck = false;
                 self.retitle = Some(text.to_string());
                 SaveOutcome::Saved

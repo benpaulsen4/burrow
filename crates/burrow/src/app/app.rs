@@ -120,6 +120,8 @@ impl App {
     /// The switch itself, once the old vault (if any) has been settled.
     fn switch_vault(&mut self, vault: Vault) {
         crate::settings::remember_vault(&self.settings, &vault.root());
+        // Before the windows: they ask whether the index is ready (VLT-07).
+        vault.start_indexing();
         vault.restore_windows();
         vault.start_watching();
         if let Some(n) = super::probe::requested() {

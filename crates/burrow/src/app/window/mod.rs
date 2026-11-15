@@ -95,6 +95,14 @@ pub enum WinMsg {
     /// or went): the sidebar re-opens its folders and finds the open note
     /// again, and the empty state says whether the vault has notes.
     TreeChanged,
+    /// VLT-07: the vault's index is built (or the worker failed; ask
+    /// `Vault::index_status`). Links in the open note were treated as
+    /// resolved until now. Task 6 restyles them, Task 8 fills the backlinks.
+    IndexReady,
+    /// LINK-05: what links resolve against changed, with the catalog
+    /// generation (`Vault::catalog_generation`). Sent once per burst of
+    /// changes; Task 6 restyles the open note's links.
+    CatalogChanged(u64),
 }
 
 pub struct NoteWindow {
@@ -626,6 +634,8 @@ impl Component for NoteWindow {
                     self.show_empty();
                 }
             }
+            // Task 6 restyles the open note's links here (LINK-05).
+            WinMsg::IndexReady | WinMsg::CatalogChanged(_) => {}
             WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
                 self.vault.new_window(Some(rel));
             }

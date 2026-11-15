@@ -8,6 +8,7 @@ pub mod probe;
 pub mod sidebar;
 pub mod switcher;
 pub mod vault;
+pub mod vault_index;
 pub mod welcome;
 pub mod window;
 
