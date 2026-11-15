@@ -5,6 +5,7 @@
 //! The note is a `pane::Pane`: it loads after its first frame, autosaves
 //! (FILE-02) and is saved before the window or the note goes (FILE-04).
 
+pub mod breadcrumb;
 pub mod notice;
 pub mod pane;
 
@@ -112,8 +113,8 @@ pub struct NoteWindow {
     /// E5's description, with the vault's path in it.
     empty_text: String,
     switcher: Controller<Switcher>,
-    /// WIN-02: the breadcrumb label.
-    breadcrumb: String,
+    /// WIN-02: the breadcrumb's segments.
+    breadcrumb: Vec<String>,
     /// The note's name (or "Burrow"): the page and window title.
     title: String,
     /// Set when a note was just shown: it takes focus once the window has
@@ -179,14 +180,15 @@ fn stem(rel: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// WIN-02: the note's folder path from the vault, starting with the vault's
-/// name ("Notes / Projects / 2026"); just the vault's name for a root note.
-fn breadcrumb_for(rel: Option<&Path>, vault_name: &str) -> String {
+/// WIN-02: the breadcrumb's segments: the vault's name, then the note's
+/// folders ("Notes", "Projects", "2026"); just the vault's name for a root
+/// note.
+fn breadcrumb_for(rel: Option<&Path>, vault_name: &str) -> Vec<String> {
     let mut crumbs = vec![vault_name.to_owned()];
     if let Some(dir) = rel.and_then(Path::parent) {
         crumbs.extend(dir.iter().map(|c| c.to_string_lossy().into_owned()));
     }
-    crumbs.join(" / ")
+    crumbs
 }
 
 /// A path for display, with the home folder as `~`.
@@ -317,17 +319,15 @@ impl Component for NoteWindow {
                                 },
                                 // Board A1's inset from the sidebar's edge;
                                 // after the sidebar toggle, the bar's own
-                                // spacing. Trimmed at the start when narrow,
-                                // so the note's own folder stays.
-                                pack_start = &gtk::Label {
+                                // spacing. Trims whole leading folders when
+                                // narrow, so the note's own folder stays.
+                                pack_start = &breadcrumb::Breadcrumb {
                                     add_css_class: "dim-label",
-                                    set_ellipsize: gtk::pango::EllipsizeMode::Start,
+                                    set_valign: gtk::Align::Center,
                                     #[watch]
                                     set_margin_start: if model.sidebar_shown { 12 } else { 0 },
                                     #[watch]
-                                    set_label: &model.breadcrumb,
-                                    #[watch]
-                                    set_tooltip_text: Some(&model.breadcrumb),
+                                    set_segments: &model.breadcrumb,
                                 },
                                 pack_end = &gtk::MenuButton {
                                     set_icon_name: "open-menu-symbolic",
@@ -535,7 +535,7 @@ impl Component for NoteWindow {
             pane_bin: adw::Bin::new(),
             page: Page::NoneOpen,
             switcher,
-            breadcrumb: String::new(),
+            breadcrumb: Vec::new(),
             title: gettext("Burrow"),
             focus: PendingFocus::None,
             reset_content: false,
@@ -1270,16 +1270,14 @@ mod tests {
 
     #[test]
     fn breadcrumb_is_the_folder_path_from_the_vault() {
-        assert_eq!(breadcrumb_for(Some(Path::new("a.md")), "Notes"), "Notes");
+        let crumbs = |rel: Option<&str>| breadcrumb_for(rel.map(Path::new), "Notes").join(" / ");
+        assert_eq!(crumbs(Some("a.md")), "Notes");
+        assert_eq!(crumbs(Some("Homelab/NAS.md")), "Notes / Homelab");
         assert_eq!(
-            breadcrumb_for(Some(Path::new("Homelab/NAS.md")), "Notes"),
-            "Notes / Homelab"
-        );
-        assert_eq!(
-            breadcrumb_for(Some(Path::new("Projects/2026/x.md")), "Notes"),
+            crumbs(Some("Projects/2026/x.md")),
             "Notes / Projects / 2026"
         );
-        assert_eq!(breadcrumb_for(None, "Notes"), "Notes");
+        assert_eq!(crumbs(None), "Notes");
     }
 
     #[test]

@@ -924,8 +924,10 @@ forward through the notes opened in it. There are no buttons in v1.
 - **Left:** the folder breadcrumb: the note's full folder path from the
   vault root, starting with the vault name and joined with " / " ("Notes /
   Projects / 2026"; just the vault name for root notes). Plain dim text, not
-  clickable yet; trimmed at the start when the window is narrow ("… / 2026"),
-  with the full path as its tooltip.
+  clickable yet. When the window is narrow it drops whole leading folders
+  (the vault name first) behind "… / " ("… / 2026"); if the last folder
+  alone doesn't fit, it is ellipsized at its end. The full path is its
+  tooltip.
 - **Right:** the backlinks button, the main menu, and the window controls.
 - **Hidden sidebar:** a sidebar toggle appears at the start.
 
