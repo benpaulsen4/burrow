@@ -15311,3 +15311,20 @@ cargo run --release -p burrow
 - **Fidelity:** r1 83/0, spacing 69/0 (4 SKIP), home-server 81/0, long-5000 83/0.
 - **Bench:** every check passes. Keystroke median 7.18 ms; open, first screen styled, median 21.16 ms.
 - **pot:** the same strings, reordered only.
+
+### After Ben's checklist (2026-11-15)
+Ben found no crashes. These fixes came out of his checklist:
+- **Large notes painted under the title while loading** (68843a4). The header's top margin was queued at default idle priority, behind GTK's line validation. It's now queued at `HIGH_IDLE`. `BURROW_TRACE_OPEN=1` prints the first line's clearance below the header.
+- **Breadcrumb** (5b32401, 6728c42). It has the 18 px inset from A1 and shows the full folder path from the vault name. When narrow, it drops whole leading folders behind "… / " (§20, WIN-02).
+- **Sidebar highlight followed hover** (6c01845, 9d0938b). Rows no longer activate on a single click, and a selected note goes back to the open note when focus leaves the tree.
+  - A selected folder keeps its highlight, because it's the New Note target (§20).
+  - The selection follows renames.
+  - Clicks with Shift or Ctrl, and quick double clicks, behave as expected.
+  - New Note and Hide Sidebar no longer take focus.
+- **Ben's decisions:**
+  - The attachments folder is hidden from the tree while it has no notes (M7).
+  - The sidebar collapsing or floating at narrow widths goes to M8 planning.
+- **Already planned for later:** dragging to move notes and folders (NOTE-06, M4) and context menus (NAV-02, M4).
+- **For M8's accessibility pass:**
+  - Tree rows are no longer activatable (Enter is handled by the key controller), so check activation through assistive technology.
+  - The right-to-left breadcrumb hasn't been run under an RTL locale.
