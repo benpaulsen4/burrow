@@ -1,8 +1,10 @@
 //! Write the editor fixtures: `cargo run -p burrow-core --example fixtures -- DIR`.
-//! Writes `r1.md`, `spacing.md`, `long-5000.md` and `big-1mb.md` into DIR (TEST-02, TEST-03).
+//! Writes `r1.md`, `spacing.md`, `long-5000.md` and `big-1mb.md` into DIR (TEST-02, TEST-03),
+//! and the PERF-05 vault (5,000 notes, seed 1) into `DIR/vault`.
 
 use burrow_core::fixture::{
     EOF_CALLOUT_NOTE, EOF_QUOTE_NOTE, SPACING_NOTE, long_note, r1_note, sized_note,
+    write_fixture_vault,
 };
 
 fn main() -> std::io::Result<()> {
@@ -14,6 +16,7 @@ fn main() -> std::io::Result<()> {
     std::fs::write(dir.join("eof-callout.md"), EOF_CALLOUT_NOTE)?;
     std::fs::write(dir.join("long-5000.md"), long_note(5000))?;
     std::fs::write(dir.join("big-1mb.md"), sized_note(1 << 20))?;
+    write_fixture_vault(&dir.join("vault"), 5000, 1)?;
     println!("wrote {}", dir.display());
     Ok(())
 }

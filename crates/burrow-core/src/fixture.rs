@@ -1,6 +1,5 @@
 //! Generated notes for the editor's fidelity checks and benchmarks
-//! (spec §6.2, TEST-02, TEST-03). The 5,000-note vault generator is
-//! milestone 4's.
+//! (spec §6.2, TEST-02, TEST-03), and the PERF-05 vault.
 
 use std::path::Path;
 use std::{fs, io};
@@ -237,4 +236,387 @@ pub fn write_test_vault(dir: &Path) -> io::Result<()> {
         symlink("Recipes", dir.join("Recipes link"))?;
     }
     Ok(())
+}
+
+/// SplitMix64: a small deterministic generator, so a seed always writes the
+/// same vault on every machine.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in `0..n` (`n > 0`).
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    /// Uniform in `lo..=hi`.
+    fn between(&mut self, lo: usize, hi: usize) -> usize {
+        lo + self.below(hi - lo + 1)
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+}
+
+const WORDS: [&str; 48] = [
+    "router",
+    "server",
+    "backup",
+    "snapshot",
+    "network",
+    "garden",
+    "recipe",
+    "flour",
+    "kitchen",
+    "project",
+    "meeting",
+    "budget",
+    "travel",
+    "ticket",
+    "reading",
+    "chapter",
+    "journal",
+    "idea",
+    "draft",
+    "review",
+    "update",
+    "config",
+    "container",
+    "service",
+    "storage",
+    "monitor",
+    "light",
+    "season",
+    "morning",
+    "evening",
+    "weekly",
+    "plan",
+    "task",
+    "list",
+    "note",
+    "link",
+    "folder",
+    "vault",
+    "search",
+    "index",
+    "query",
+    "result",
+    "table",
+    "sheet",
+    "report",
+    "summary",
+    "audit",
+    "habit",
+];
+const TOP_FOLDERS: [&str; 6] = [
+    "Projects",
+    "Journal",
+    "Reference",
+    "Recipes",
+    "Work",
+    "Archive",
+];
+const TAGS: [&str; 24] = [
+    "homelab",
+    "todo",
+    "todo/later",
+    "idea",
+    "project/alpha",
+    "project/beta",
+    "project/beta/ui",
+    "Recipe",
+    "recipe/dessert",
+    "journal",
+    "work/meeting",
+    "work/Review",
+    "Reading",
+    "reading/book",
+    "linux",
+    "Linux",
+    "podman",
+    "backup",
+    "travel",
+    "budget",
+    "habit",
+    "draft",
+    "review",
+    "garden",
+];
+const IMAGE_COUNT: usize = 12;
+
+/// Where each fixture note goes: its folder and stem. Every 25th note shares
+/// one of 40 names with its peers (so the same name sits in several folders),
+/// and every 10th has an alias.
+fn fixture_notes(n: usize, rng: &mut Rng) -> Vec<(std::path::PathBuf, String)> {
+    let mut taken = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut folder = std::path::PathBuf::new();
+        // Depth 0 to 3 below a top folder; deeper is rarer.
+        let depth = [0, 1, 1, 2, 2, 2, 3][rng.below(7)];
+        if depth > 0 || rng.below(10) > 0 {
+            folder.push(*rng.pick(&TOP_FOLDERS));
+        }
+        for level in 1..=depth {
+            folder.push(format!("Topic {}", rng.below(4 + level * 3)));
+        }
+        let stem = if i % 25 == 3 {
+            format!("Shared {}", (i / 25) % 8)
+        } else {
+            format!(
+                "{} {} {}",
+                WORDS[i % WORDS.len()],
+                WORDS[(i / 7) % WORDS.len()],
+                i
+            )
+        };
+        let mut path = folder.join(format!("{stem}.md"));
+        while !taken.insert(path.clone()) {
+            folder.push("More");
+            path = folder.join(format!("{stem}.md"));
+        }
+        out.push((path, stem));
+    }
+    out
+}
+
+/// A paragraph of filler of about `target` bytes.
+fn filler(rng: &mut Rng, target: usize) -> String {
+    let mut s = String::new();
+    while s.len() < target {
+        let words = rng.between(8, 14);
+        for k in 0..words {
+            if k > 0 {
+                s.push(' ');
+            }
+            s.push_str(rng.pick(&WORDS));
+        }
+        s.push_str(". ");
+    }
+    s.trim_end().to_string()
+}
+
+/// Writes a deterministic vault of `notes` notes into `dir` (PERF-05, spec
+/// §6.2): 80% of notes are 1 to 3 KB, 19% are 10 to 50 KB and 1% are 200 KB
+/// to 1 MB, in nested folders, with `attachments/` images. The notes hold
+/// wikilinks (some to names that exist in several folders, some to nothing,
+/// some with headings or aliases, some by folder path), Markdown links,
+/// image embeds, inline tags and front matter with `aliases` and `tags`.
+/// The same `(notes, seed)` always writes the same bytes.
+pub fn write_fixture_vault(dir: &Path, notes: usize, seed: u64) -> io::Result<()> {
+    let mut rng = Rng(seed);
+    let all = fixture_notes(notes, &mut rng);
+    fs::create_dir_all(dir.join("attachments"))?;
+    for k in 0..IMAGE_COUNT {
+        fs::write(dir.join(format!("attachments/pic{k}.png")), PIXEL_PNG)?;
+    }
+    for (i, (path, stem)) in all.iter().enumerate() {
+        // Exact mix: 1 in 100 large, 19 in 100 medium, the rest small.
+        let (target, para, link_odds) = match i % 100 {
+            37 => (rng.between(200 * 1024, 900 * 1024), 600, 8),
+            38..=56 => (rng.between(10 * 1024, 40 * 1024), 500, 2),
+            _ => (rng.between(1024, 2400), 400, 1),
+        };
+        let mut text = String::new();
+        let has_alias = i % 10 == 0;
+        if has_alias || rng.below(10) < 3 {
+            text.push_str("---\nstatus: Draft\n");
+            if has_alias {
+                text.push_str(&format!("aliases: [Alias {i}]\n"));
+            }
+            if rng.below(2) == 0 {
+                let (a, b) = (rng.pick(&TAGS), rng.pick(&TAGS));
+                text.push_str(&format!("tags: [{a}, {b}]\n"));
+            }
+            text.push_str("---\n");
+        }
+        text.push_str(&format!("# {stem}\n\n"));
+        let mut section = 0;
+        while text.len() < target {
+            if rng.below(6) == 0 {
+                section += 1;
+                text.push_str(&format!("## Section {section}\n\n"));
+            }
+            text.push_str(&filler(&mut rng, para));
+            // Large notes carry few links per byte.
+            if rng.below(link_odds) == 0 {
+                for _ in 0..rng.between(1, 3) {
+                    text.push(' ');
+                    text.push_str(&decoration(&mut rng, &all, path, notes));
+                }
+            }
+            text.push_str("\n\n");
+            if rng.below(40) == 0 {
+                text.push_str(&format!("![[pic{}.png]]\n\n", rng.below(IMAGE_COUNT)));
+            }
+            if rng.below(60) == 0 {
+                let pic = std::path::PathBuf::from(format!(
+                    "attachments/pic{}.png",
+                    rng.below(IMAGE_COUNT)
+                ));
+                let url = crate::links::markdown_url(path, &pic);
+                text.push_str(&format!("![]({url})\n\n"));
+            }
+        }
+        let full = dir.join(path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(full, text)?;
+    }
+    Ok(())
+}
+
+/// One inline link or tag.
+fn decoration(
+    rng: &mut Rng,
+    all: &[(std::path::PathBuf, String)],
+    from: &Path,
+    notes: usize,
+) -> String {
+    let j = rng.below(notes);
+    let (target, stem) = &all[j];
+    match rng.below(12) {
+        0..=3 => format!("[[{stem}]]"),
+        4 => format!("[[{stem}|see {}]]", rng.pick(&WORDS)),
+        5 => format!("[[{stem}#Section {}]]", rng.between(1, 3)),
+        6 => format!("[[{}]]", target.with_extension("").to_string_lossy()),
+        7 | 8 => format!(
+            "[{}]({})",
+            rng.pick(&WORDS),
+            crate::links::markdown_url(from, target)
+        ),
+        9 => format!("[[Missing {}]]", rng.below(500)),
+        10 => format!("[[Alias {}]]", rng.below(notes.div_ceil(10).max(1)) * 10),
+        _ => format!("#{}", rng.pick(&TAGS)),
+    }
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+    use crate::index::Index;
+    use crate::vault;
+    use std::collections::HashMap;
+
+    fn files(dir: &Path) -> Vec<(std::path::PathBuf, bool)> {
+        let mut v: Vec<_> = vault::scan(dir)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind != vault::EntryKind::Folder)
+            .map(|e| {
+                (
+                    e.path.clone(),
+                    matches!(e.kind, vault::EntryKind::Note { .. }),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn fixture_vault_is_deterministic_and_seeded() {
+        let (a, b, c) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        write_fixture_vault(a.path(), 120, 7).unwrap();
+        write_fixture_vault(b.path(), 120, 7).unwrap();
+        write_fixture_vault(c.path(), 120, 8).unwrap();
+        let (fa, fb, fc) = (files(a.path()), files(b.path()), files(c.path()));
+        assert_eq!(fa, fb);
+        assert_ne!(fa, fc);
+        for (p, _) in &fa {
+            assert_eq!(
+                fs::read(a.path().join(p)).unwrap(),
+                fs::read(b.path().join(p)).unwrap(),
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixture_vault_follows_the_spec_mix() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fixture_vault(dir.path(), 500, 1).unwrap();
+        let notes: Vec<_> = files(dir.path()).into_iter().filter(|(_, n)| *n).collect();
+        assert_eq!(notes.len(), 500);
+        let sizes: Vec<u64> = notes
+            .iter()
+            .map(|(p, _)| fs::metadata(dir.path().join(p)).unwrap().len())
+            .collect();
+        let small = sizes
+            .iter()
+            .filter(|&&s| (1024..=3 * 1024).contains(&s))
+            .count();
+        let medium = sizes
+            .iter()
+            .filter(|&&s| (10 * 1024..=50 * 1024).contains(&s))
+            .count();
+        let large = sizes
+            .iter()
+            .filter(|&&s| (200 * 1024..=1024 * 1024).contains(&s))
+            .count();
+        assert_eq!((small, medium, large), (400, 95, 5));
+        assert!(notes.iter().any(|(p, _)| p.components().count() >= 4));
+        assert!(
+            files(dir.path())
+                .iter()
+                .any(|(p, _)| p.starts_with("attachments"))
+        );
+    }
+
+    #[test]
+    fn fixture_vault_has_every_kind_of_link() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fixture_vault(dir.path(), 300, 1).unwrap();
+        let all = files(dir.path());
+        let paths: Vec<_> = all.iter().map(|(p, _)| p.clone()).collect();
+        let ix = Index::build(dir.path(), &paths);
+        assert!(!ix.unresolved().is_empty(), "unresolved links");
+        assert!(
+            ix.tags().iter().any(|(t, _)| t.contains('/')),
+            "nested tags"
+        );
+        let mut names: HashMap<String, usize> = HashMap::new();
+        let mut aliases = 0;
+        let (mut wiki, mut md, mut embeds, mut headings) = (0, 0, 0, 0);
+        for (p, _) in all.iter().filter(|(_, n)| *n) {
+            let info = ix.note(p).unwrap();
+            *names.entry(info.title.clone()).or_default() += 1;
+            aliases += info.aliases.len();
+            for l in &info.links {
+                match l.kind {
+                    crate::markdown::LinkKind::Wiki => wiki += 1,
+                    _ => md += 1,
+                }
+                embeds += usize::from(l.embed);
+                headings += usize::from(l.heading.is_some());
+            }
+        }
+        assert!(names.values().any(|&n| n > 1), "ambiguous names");
+        assert!(aliases > 0 && wiki > 0 && md > 0 && embeds > 0 && headings > 0);
+        // Some note is linked to through one of its aliases.
+        let via_alias = all.iter().any(|(p, n)| {
+            *n && ix.note(p).unwrap().links.iter().any(|l| {
+                ix.catalog()
+                    .resolve_wiki(p, &l.target)
+                    .is_some_and(|r| r.via_alias)
+            })
+        });
+        assert!(via_alias);
+        // Images are real files that embeds resolve to.
+        let pic = paths.iter().find(|p| p.starts_with("attachments")).unwrap();
+        assert!(ix.has_backlinks(pic));
+    }
 }
