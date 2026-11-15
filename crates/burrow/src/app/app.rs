@@ -18,6 +18,10 @@ pub struct App {
     welcome: Option<Controller<Welcome>>,
     /// The open vault; its windows hold the app open.
     vault: Option<Vault>,
+    /// Vaults switched away from whose windows haven't all closed yet (a
+    /// final save failed and the user kept the window): quit still covers
+    /// them.
+    retiring: Vec<Vault>,
 }
 
 thread_local! {
@@ -42,6 +46,7 @@ impl App {
             settings,
             welcome: None,
             vault: None,
+            retiring: Vec::new(),
         }
     }
 
@@ -108,8 +113,10 @@ impl App {
         if let Some(n) = super::probe::requested() {
             super::probe::run(&vault, n);
         }
+        self.retiring.retain(Vault::has_windows);
         if let Some(old) = self.vault.replace(vault) {
             old.close_all();
+            self.retiring.push(old);
         }
         if let Some(ctl) = self.welcome.take() {
             ctl.widget().destroy();
@@ -136,15 +143,20 @@ impl App {
     /// failed save is asked about first (FILE-04): Cancel keeps everything
     /// open.
     pub fn quit(&mut self) {
-        let Some(vault) = self.vault.clone() else {
+        self.retiring.retain(Vault::has_windows);
+        let vaults: Vec<Vault> = self.vault.iter().chain(&self.retiring).cloned().collect();
+        if vaults.is_empty() {
             self.finish_quit();
             return;
-        };
+        }
         glib::spawn_future_local(async move {
-            // `false` is Cancel, or another confirmation is already open.
-            if vault.confirm_leave(None).await {
-                with_app(|a| a.finish_quit());
+            for vault in &vaults {
+                // `false` is Cancel, or another confirmation is already open.
+                if !vault.confirm_leave(None).await {
+                    return;
+                }
             }
+            with_app(|a| a.finish_quit());
         });
     }
 
@@ -152,7 +164,7 @@ impl App {
         if let Some(ctl) = self.welcome.take() {
             ctl.widget().destroy();
         }
-        if let Some(vault) = self.vault.take() {
+        for vault in self.vault.take().into_iter().chain(self.retiring.drain(..)) {
             vault.close_all();
         }
     }

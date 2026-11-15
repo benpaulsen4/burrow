@@ -446,6 +446,11 @@ impl Vault {
         glib::idle_add_local_once(move || drop((entry, sidebar)));
     }
 
+    /// Whether any of this vault's windows is still open.
+    pub fn has_windows(&self) -> bool {
+        !self.0.borrow().windows.is_empty()
+    }
+
     /// Quit or switch vault: every window saves and closes itself. Call
     /// `confirm_leave(None)` first, so a failed save is asked about while
     /// the window can still stay. The state of the whole session goes to
