@@ -117,6 +117,13 @@ fn temp_path_for(path: &Path) -> PathBuf {
 ///   attributes and break hard links. That is the accepted trade-off of
 ///   atomic writes.
 pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    write_atomic_bytes(path, contents.as_bytes())
+}
+
+/// Write `bytes` to a new temporary file beside `path` (created with the
+/// original's permissions) and fsync it. The temporary file is removed again
+/// if anything fails.
+fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let tmp = temp_path_for(path);
     let result = (|| {
         let original = fs::metadata(path).ok();
@@ -131,25 +138,39 @@ pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
             // The creation mode is subject to the umask; restore it exactly.
             f.set_permissions(meta.permissions())?;
         }
-        f.write_all(contents.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)?;
-        // A bare relative path has an empty parent; the current folder is ".".
-        let dir = match path.parent() {
-            Some(d) if !d.as_os_str().is_empty() => d,
-            _ => Path::new("."),
-        };
-        // Make the rename durable. Directory fsync can fail on some
-        // filesystems; that is not worth failing the save over.
-        if let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
-        }
-        Ok(())
+        f.write_all(bytes)?;
+        f.sync_all()
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+    match result {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    result
+}
+
+/// Make a rename in `path`'s folder durable. Directory fsync can fail on
+/// some filesystems; that is not worth failing the save over.
+fn sync_parent(path: &Path) {
+    // A bare relative path has an empty parent; the current folder is ".".
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = write_temp(path, bytes)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    sync_parent(path);
+    Ok(())
 }
 
 /// A hash of a file's bytes, used to tell whether it changed (FILE-03,
@@ -250,4 +271,146 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         }
         _ => Err(err),
     }
+}
+
+/// One file's new contents in a batch. `path` is absolute.
+#[derive(Clone, Debug)]
+pub struct BatchWrite {
+    pub path: PathBuf,
+    pub contents: String,
+}
+
+/// One rename in a batch (a note, image or folder), absolute paths.
+#[derive(Clone, Debug)]
+pub struct BatchRename {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum BatchError {
+    Write { path: PathBuf, error: io::Error },
+    Rename { from: PathBuf, error: io::Error },
+}
+
+/// What step 2 needs to undo one replaced file: its original bytes, or
+/// `None` if it did not exist.
+struct Replaced {
+    target: PathBuf,
+    original: Option<Vec<u8>>,
+}
+
+/// Apply a batch of file writes and renames all-or-nothing (NOTE-05):
+///
+/// 1. Write every file to a temporary file beside it (fsync).
+/// 2. Rename each temporary file into place.
+/// 3. Perform the renames (`rename_no_replace`).
+///
+/// If any step fails, the steps already done are undone in reverse, the
+/// temporary files are removed, and the error says which file failed.
+///
+/// **Ordering convention:** every `BatchWrite::path` is where the file is
+/// *before* the renames, and the writes happen first. So a file that is also
+/// renamed is written at its old path, and a file inside a renamed folder is
+/// written at its old path inside that folder. Callers compute both lists
+/// against the vault as it is now. Renames run in the order given and each
+/// `from` is taken as it is at that point, so a caller that renames a folder
+/// and something inside it lists the inner rename first.
+///
+/// Writes go to a symlink's final target (as `write_note` does, FILE-02) and
+/// keep each file's permissions.
+///
+/// **Rollback keeps each original in memory.** Step 2 reads the original
+/// bytes just before replacing a file, and a rollback writes them back
+/// atomically. The alternative, renaming the original aside, leaves the path
+/// missing between two renames and strands hidden backups if the process dies.
+/// Notes are small text files, so holding them for the length of a batch is
+/// cheap. A file that did not exist is removed on rollback.
+pub fn apply_batch(writes: &[BatchWrite], renames: &[BatchRename]) -> Result<(), BatchError> {
+    // Step 1: temporary files.
+    let mut temps: Vec<(PathBuf, PathBuf)> = Vec::new(); // (target, tmp)
+    let discard = |temps: &[(PathBuf, PathBuf)]| {
+        for (_, tmp) in temps {
+            let _ = fs::remove_file(tmp);
+        }
+    };
+    for w in writes {
+        let step = (|| {
+            let target = match fs::canonicalize(&w.path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => dangling_target(&w.path)?,
+                Err(e) => return Err(e),
+            };
+            let tmp = write_temp(&target, w.contents.as_bytes())?;
+            Ok((target, tmp))
+        })();
+        match step {
+            Ok(pair) => temps.push(pair),
+            Err(error) => {
+                discard(&temps);
+                return Err(BatchError::Write {
+                    path: w.path.clone(),
+                    error,
+                });
+            }
+        }
+    }
+
+    // Step 2: rename each temporary file into place.
+    let mut replaced: Vec<Replaced> = Vec::new();
+    let restore = |replaced: &[Replaced]| {
+        for r in replaced.iter().rev() {
+            let _ = match &r.original {
+                Some(bytes) => write_atomic_bytes(&r.target, bytes),
+                None => fs::remove_file(&r.target),
+            };
+        }
+    };
+    for (i, (target, tmp)) in temps.iter().enumerate() {
+        let step = (|| {
+            let original = match fs::read(target) {
+                Ok(b) => Some(b),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            fs::rename(tmp, target)?;
+            Ok(original)
+        })();
+        match step {
+            Ok(original) => {
+                sync_parent(target);
+                replaced.push(Replaced {
+                    target: target.clone(),
+                    original,
+                });
+            }
+            Err(error) => {
+                restore(&replaced);
+                discard(&temps[i..]);
+                return Err(BatchError::Write {
+                    path: writes[i].path.clone(),
+                    error,
+                });
+            }
+        }
+    }
+
+    // Step 3: the renames.
+    let mut done: Vec<&BatchRename> = Vec::new();
+    for r in renames {
+        match rename_no_replace(&r.from, &r.to) {
+            Ok(()) => done.push(r),
+            Err(error) => {
+                for d in done.iter().rev() {
+                    let _ = rename_no_replace(&d.to, &d.from);
+                }
+                restore(&replaced);
+                return Err(BatchError::Rename {
+                    from: r.from.clone(),
+                    error,
+                });
+            }
+        }
+    }
+    Ok(())
 }

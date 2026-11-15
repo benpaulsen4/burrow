@@ -6,4 +6,5 @@ pub mod fs;
 pub mod history;
 pub mod markdown;
 pub mod title;
+pub mod trash;
 pub mod vault;
