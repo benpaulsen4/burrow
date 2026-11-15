@@ -170,10 +170,31 @@ pub fn content_hash(bytes: &[u8]) -> ContentHash {
 pub fn write_note(path: &Path, contents: &str) -> io::Result<()> {
     let target = match fs::canonicalize(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => dangling_target(path)?,
         Err(e) => return Err(e),
     };
     write_atomic(&target, contents)
+}
+
+/// FILE-02: where a write to `path` lands when `canonicalize` found nothing:
+/// `path` itself, or, if it is a dangling symlink, the missing file at the end
+/// of its chain (so the link survives). Relative targets are taken from the
+/// link's folder. The chain is capped at 40 links, like the kernel's.
+fn dangling_target(path: &Path) -> io::Result<PathBuf> {
+    let mut cur = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_symlink() => {
+                let link = fs::read_link(&cur)?;
+                cur = match cur.parent() {
+                    Some(dir) => dir.join(link),
+                    None => link,
+                };
+            }
+            _ => return Ok(cur),
+        }
+    }
+    Err(io::Error::other("too many levels of symbolic links"))
 }
 
 /// Rename `from` to `to` without ever replacing something already at `to`

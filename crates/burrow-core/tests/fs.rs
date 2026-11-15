@@ -212,6 +212,34 @@ fn write_note_keeps_a_symlink_and_writes_the_target() {
 }
 
 #[test]
+fn write_note_writes_through_a_dangling_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("sub").join("gone.md");
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let mid = dir.path().join("mid.md");
+    let link = dir.path().join("link.md");
+    // A relative link to a missing file, behind another link.
+    std::os::unix::fs::symlink("sub/gone.md", &mid).unwrap();
+    std::os::unix::fs::symlink("mid.md", &link).unwrap();
+
+    write_note(&link, "kept").unwrap();
+
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(std::fs::symlink_metadata(&mid).unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(&missing).unwrap(), "kept");
+}
+
+#[test]
+fn write_note_gives_up_on_a_symlink_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+    std::os::unix::fs::symlink("b.md", &a).unwrap();
+    std::os::unix::fs::symlink("a.md", &b).unwrap();
+    assert!(write_note(&a, "x").is_err());
+    assert!(std::fs::symlink_metadata(&a).unwrap().is_symlink());
+}
+
+#[test]
 fn write_note_replaces_a_read_only_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ro.md");

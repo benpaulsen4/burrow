@@ -583,7 +583,14 @@ impl Component for NoteWindow {
             // F2 on a note in the tree: open it (unless it is open), then
             // the title.
             WinMsg::Sidebar(SidebarEvent::Rename(rel)) => {
-                if self.open(rel, &sender) {
+                if self.shown_rel().as_ref() == Some(&rel) {
+                    self.focus_title();
+                } else if let Some(owner) = self.vault.owner_of(&rel).filter(|o| *o != self.id) {
+                    // Another window has it: bring it forward, title first.
+                    self.vault.present(owner);
+                    self.vault.send(owner, WinMsg::RenameNote);
+                    self.sidebar.select(self.shown_rel().as_deref());
+                } else if self.open(rel, &sender) {
                     self.focus_title();
                 }
             }
@@ -936,6 +943,13 @@ impl NoteWindow {
         {
             if let Some(p) = self.shown.borrow_mut().as_mut() {
                 p.set_rel(&self.vault, &new);
+                // An autosave that raced the outside rename raised the
+                // Deleted banner: the file is at `new`, so judge it again.
+                if p.notice_kind() == Some(NoticeKind::Deleted)
+                    && self.vault.root().join(&new).is_file()
+                {
+                    p.disk_changed();
+                }
             }
             self.show_names(Some(&new));
         }

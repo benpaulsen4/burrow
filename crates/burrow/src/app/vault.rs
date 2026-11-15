@@ -365,6 +365,11 @@ impl Vault {
         self.0.borrow_mut().claims.claim(win, note)
     }
 
+    /// The window that has `note` open, if any.
+    pub fn owner_of(&self, note: &Path) -> Option<WinId> {
+        self.0.borrow().claims.owner(note)
+    }
+
     /// Whether a window other than `win` has `note` (WIN-01). Unlike `claim`,
     /// it takes nothing.
     pub fn open_elsewhere(&self, win: WinId, note: &Path) -> bool {
@@ -464,6 +469,20 @@ impl Vault {
         for id in ids {
             self.send(id, WinMsg::Close);
         }
+    }
+
+    /// A vault that `close_all` was closing is current again: its windows
+    /// that stayed open stay, and it is no longer quitting. Those that
+    /// closed are gone for this session.
+    pub fn resume(&self) {
+        let mut b = self.0.borrow_mut();
+        b.quitting = false;
+        b.departed.clear();
+    }
+
+    /// Whether `other` is this very vault.
+    pub fn same_as(&self, other: &Vault) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
     /// Burrow wrote `rel` and the file now hashes to `hash` (VLT-08).
@@ -721,7 +740,16 @@ impl Vault {
             for e in &removed {
                 // The recent list and the rest; a window that still shows
                 // the note keeps its claim until it closes the note.
+                // A claimed note stays auto-titled (NOTE-03): a delete and
+                // re-create from another editor, or Keep Mine after a
+                // delete, is still the same open note. Only a committed
+                // title or an incoming link fixes the title.
+                let keep =
+                    b.claims.owner(&e.path).is_some() && b.state.auto_titled.contains(&e.path);
                 b.state.remove_path(&e.path);
+                if keep {
+                    b.state.auto_titled.insert(e.path.clone());
+                }
                 b.written.remove(&e.path);
             }
             for u in &updated {
@@ -1447,6 +1475,26 @@ mod tests {
         write(dir.path(), "a.md", "y");
         v.apply(vec![Change::Removed("a.md".into()), present("a.md", false)]);
         assert_eq!(note_paths(&v), ["a.md"]);
+    }
+
+    #[test]
+    fn an_outside_delete_keeps_a_claimed_note_auto_titled() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        write(dir.path(), "b.md", "x");
+        let v = vault_in(dir.path());
+        v.claim(WinId(1), Path::new("a.md")).unwrap();
+        for n in ["a.md", "b.md"] {
+            v.0.borrow_mut().state.auto_titled.insert(n.into());
+        }
+        std::fs::remove_file(dir.path().join("a.md")).unwrap();
+        std::fs::remove_file(dir.path().join("b.md")).unwrap();
+        v.apply(vec![
+            Change::Removed("a.md".into()),
+            Change::Removed("b.md".into()),
+        ]);
+        assert!(v.is_auto_titled(Path::new("a.md")));
+        assert!(!v.is_auto_titled(Path::new("b.md")));
     }
 
     #[test]
