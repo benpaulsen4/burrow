@@ -1298,6 +1298,9 @@ with rabbit ears, in `design/icon/`).
   target doesn't reload the note, and the link and its target can be open
   in two windows. The FILE-02 hash check still turns the next save into a
   conflict banner, so nothing is lost.
+- **The attachments folder is left out of the sidebar tree while it holds no
+  `.md` files** (Ben, 2026-11-15; built with ED-18 in milestone 7). If notes
+  are kept there, it shows.
 - **F2 focuses the title field with its text selected.** In the sidebar tree,
   F2 first opens the row's note.
 - **Content hashes are in-process only** (`DefaultHasher`), for own-write
