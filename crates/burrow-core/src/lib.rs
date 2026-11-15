@@ -3,6 +3,7 @@
 pub mod doc;
 pub mod fixture;
 pub mod fs;
+pub mod fuzzy;
 pub mod history;
 pub mod index;
 pub mod links;
