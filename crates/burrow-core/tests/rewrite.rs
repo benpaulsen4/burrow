@@ -445,3 +445,176 @@ fn five_hundred_notes_are_fast() {
         start.elapsed()
     );
 }
+
+#[test]
+fn a_move_that_captures_a_link_keeps_its_target() {
+    // `[[Other]]` in C/ meant C/Other. B/Other moves to the root, and the
+    // exact-path rule would now make `[[Other]]` mean the root note.
+    let files = ["B/Other.md", "C/Other.md", "C/n2.md"];
+    let out = run(
+        &files,
+        "C/n2.md",
+        "[[Other]] [[Other#H|a]] ![[Other]]",
+        &[("B/Other.md", "Other.md")],
+    );
+    assert_eq!(out, "[[C/Other]] [[C/Other#H|a]] ![[C/Other]]");
+    // Markdown links are captured the same way.
+    let files = ["B/Other.md", "C/Other.md", "C/n2.md"];
+    let out = run(
+        &files,
+        "C/n2.md",
+        "[x](Other.md)",
+        &[("B/Other.md", "C/sub/Other.md")],
+    );
+    assert_eq!(out, "[x](Other.md)");
+}
+
+#[test]
+fn new_names_lists_what_a_move_makes_reachable() {
+    let m = moves(&[
+        ("B/Other.md", "Other.md"),
+        ("pics", "img"),
+        ("x/Äpfel.md", "y/Äpfel.md"),
+    ]);
+    let files = [
+        "B/Other.md",
+        "pics/Cat.PNG",
+        "pics/s/Dog.png",
+        "x/Äpfel.md",
+        "k.md",
+    ];
+    let after = after_of(&files, &m);
+    assert_eq!(
+        m.new_names(&after),
+        vec!["cat.png", "dog.png", "other", "\u{e4}pfel"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn quoted_front_matter_strings_are_links() {
+    let files = ["Old.md", "n.md"];
+    let text = "---\nrelated: \"[[Old]]\"\nlist:\n  - \"[[Old|a]]\"\n  - '[[Old]]'\n\
+                inline: [\"[[Old]]\", plain]\nbare: [[Old]]\nnote: x [[Old]] # \"[[Old]]\"\n\
+                tags: [a]\n---\n[[Old]]\n";
+    let out = run(&files, "n.md", text, &[("Old.md", "New.md")]);
+    assert_eq!(
+        out,
+        "---\nrelated: \"[[New]]\"\nlist:\n  - \"[[New|a]]\"\n  - '[[New]]'\n\
+         inline: [\"[[New]]\", plain]\nbare: [[Old]]\nnote: x [[Old]] # \"[[Old]]\"\n\
+         tags: [a]\n---\n[[New]]\n"
+    );
+}
+
+#[test]
+fn front_matter_strings_never_get_quote_characters() {
+    let files = ["Old.md", "n.md"];
+    let text = "---\nr: \"[[Old]]\"\ns: '[[Old]]'\n---\n[[Old]]\n";
+    for name in ["a\"b.md", "it's.md", "a\\b.md"] {
+        let out = run(&files, "n.md", text, &[("Old.md", name)]);
+        let stem = name.trim_end_matches(".md");
+        assert_eq!(
+            out,
+            format!("---\nr: \"[[Old]]\"\ns: '[[Old]]'\n---\n[[{stem}]]\n"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn reference_definitions_are_rewritten() {
+    let files = ["Old.md", "Old note.md", "n.md", "d/img.png"];
+    let text = "[a]: Old.md \"Title\"\n[b]: <Old note.md>\n   [c]: Old.md#H\n[d]: d/img.png\n\
+                [^1]: Old.md\n    [e]: Old.md\n```\n[f]: Old.md\n```\n[g]: https://x.org/Old.md\n\
+                [h]: Old.md trailing junk\n";
+    let out = run(
+        &files,
+        "n.md",
+        text,
+        &[
+            ("Old.md", "New.md"),
+            ("Old note.md", "New note.md"),
+            ("d/img.png", "d/pic.png"),
+        ],
+    );
+    assert_eq!(
+        out,
+        "[a]: New.md \"Title\"\n[b]: <New note.md>\n   [c]: New.md#H\n[d]: d/pic.png\n\
+         [^1]: Old.md\n    [e]: Old.md\n```\n[f]: Old.md\n```\n[g]: https://x.org/Old.md\n\
+         [h]: Old.md trailing junk\n"
+    );
+}
+
+#[test]
+fn html_comments_and_blocks_are_left_alone() {
+    let files = ["Old.md", "n.md"];
+    let text = "<!-- [[Old]] -->\n<!--\n[[Old]]\n[x](Old.md)\n-->\n[[Old]] <!-- [[Old]] --> [[Old]]\n\n\
+                <div>\n[[Old]]\n\n[[Old]]\n<pre>\n[[Old]]\n\n[[Old]]\n</pre>\n[[Old]]\n";
+    let out = run(&files, "n.md", text, &[("Old.md", "New.md")]);
+    assert_eq!(
+        out,
+        "<!-- [[Old]] -->\n<!--\n[[Old]]\n[x](Old.md)\n-->\n[[New]] <!-- [[Old]] --> [[New]]\n\n\
+         <div>\n[[Old]]\n\n[[New]]\n<pre>\n[[Old]]\n\n[[Old]]\n</pre>\n[[New]]\n"
+    );
+}
+
+#[test]
+fn code_inside_link_text_and_brackets_in_code() {
+    let files = ["Old.md", "n.md"];
+    let text = "`[` x](Old.md) and [`code`](Old.md) and [a `]` b](Old.md)";
+    let out = run(&files, "n.md", text, &[("Old.md", "New.md")]);
+    assert_eq!(
+        out,
+        "`[` x](Old.md) and [`code`](New.md) and [a `]` b](New.md)"
+    );
+}
+
+#[test]
+fn link_text_may_wrap_but_not_across_a_blank_line() {
+    let files = ["Old.md", "n.md"];
+    let m = [("Old.md", "New.md")];
+    let out = run(&files, "n.md", "[a\nb](Old.md)", &m);
+    assert_eq!(out, "[a\nb](New.md)");
+    let out = run(&files, "n.md", "[a\r\nb](Old.md)", &m);
+    assert_eq!(out, "[a\r\nb](New.md)");
+    let text = "[a\n\nb](Old.md)";
+    assert_eq!(run(&files, "n.md", text, &m), text);
+    let text = "[a\n  \nb](Old.md)";
+    assert_eq!(run(&files, "n.md", text, &m), text);
+}
+
+#[test]
+fn a_wikilink_inside_a_markdown_links_text() {
+    let files = ["Old.md", "n.md"];
+    let out = run(
+        &files,
+        "n.md",
+        "[[[Old]]](Old.md) [see [[Old]]](Old.md)",
+        &[("Old.md", "New.md")],
+    );
+    assert_eq!(out, "[[[New]]](New.md) [see [[New]]](New.md)");
+}
+
+#[test]
+fn an_escaped_bang_makes_no_image() {
+    // `\![x](Old.md)` is a plain link (the note, not an image).
+    let files = ["Old.md", "n.md"];
+    let out = run(&files, "n.md", "\\![x](Old.md)", &[("Old.md", "New.md")]);
+    assert_eq!(out, "\\![x](New.md)");
+}
+
+#[test]
+fn edits_that_change_nothing_are_dropped() {
+    // `[[Same]]` can't be told apart from the other note by any text, so the
+    // rewrite would write what is already there.
+    let files = ["a/Same.md", "A/same.md", "n.md"];
+    let m = moves(&[("a/Same.md", "Same.md")]);
+    let before = Catalog::new(files.iter().map(|f| p(f)));
+    let after = after_of(&files, &m);
+    let e = rewrite("[[A/same]]", Path::new("n.md"), &m, &before, &after);
+    for e in &e {
+        assert_ne!(e.old, e.new);
+    }
+}

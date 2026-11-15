@@ -22,6 +22,7 @@
 //!   points into the linking note; the caller handles it).
 
 pub mod rewrite;
+pub mod scan;
 
 use crate::markdown::ImageSource;
 use std::collections::{BTreeSet, HashMap};
@@ -139,6 +140,11 @@ impl Catalog {
         if !aliases.is_empty() {
             self.aliases.insert(note.to_path_buf(), aliases);
         }
+    }
+
+    /// Every file, in path order.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().map(PathBuf::as_path)
     }
 
     pub fn contains(&self, path: &Path) -> bool {

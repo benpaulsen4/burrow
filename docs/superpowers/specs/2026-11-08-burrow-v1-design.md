@@ -188,7 +188,8 @@ the New Note items in **D2** and **D5**.
   autocomplete, or clicking an unresolved link) are *fixed* from the start.
 - **What fixes it:** an auto-titled note becomes fixed for good when:
   - the user commits a title (the title field, F2, or a menu's Rename), or
-  - any other note links to it (detected by the index).
+  - any other note links to it (detected by the index). Block-reference links
+    and note embeds count (Ben, 2026-11-15).
 
   Moving a note does not fix its title.
 - **While auto-titled:**
@@ -238,8 +239,22 @@ the name.
     `[x](<Old note.md>)`, keeping each link's original style of URL-encoding
     or angle brackets
   - Markdown images
+  - reference definitions (`[label]: Old.md "Title"`; only the destination
+    changes)
+  - wikilinks in quoted front-matter strings (`related: "[[Old]]"`); only
+    the `[[…]]` text changes, and never to text containing a quote or
+    backslash
   - for a folder, every reference to any note or image beneath it.
-- **What is left alone:** links inside inline code and code blocks.
+- **Moves protect other links** (Ben, 2026-11-15): for every link in a note,
+  take what it resolved to before (`old`), and where that item is after the
+  move (`want`). If the link's text, read from the note's new location,
+  doesn't resolve to `want`, it is rewritten per LINK-06. So a move that would
+  make an unrelated `[[Other]]` mean a different note (`B/Other.md` moves to
+  the root, and `[[Other]]` in `C/` meant `C/Other.md`) rewrites that link to
+  `[[C/Other]]`. Links that still resolve to `want` are left as written.
+  Unresolved links stay as they are.
+- **What is left alone:** links inside inline code, code blocks, HTML
+  comments and HTML blocks, and unquoted front matter.
 - **Link text:** every rewritten link uses the *link writing rule* (LINK-06).
   Only the link target text changes; the rest of each file is untouched
   byte-for-byte.
@@ -265,6 +280,8 @@ the vault's folders).
 - **Links inside the moved items** are rewritten if their resolution would
   change because of the new location: for example a relative path, or a
   shortest-path name that resolved through the same-folder preference.
+- **Links in other notes that the move would capture** are rewritten to keep
+  their target (see "Moves protect other links", NOTE-05).
 
 **NOTE-07 Delete** (board **E3**).
 - **Trashing a note** (**Move to Trash**: Delete in the sidebar tree, or the
@@ -1458,6 +1475,12 @@ with rabbit ears, in `design/icon/`).
   folder; a leading `/` anchors at the root. Burrow never writes either form.
 - **Milestone 4 is drafted from real code, as milestone 3 was**, with the
   `burrow-core` tasks in parallel worktrees (Ben).
+- **Moves protect other links**: a link that a move would make resolve to a
+  different note is rewritten to keep its target (Ben).
+- **Wikilinks in quoted front-matter strings are links** (backlinks,
+  rewriting) (Ben).
+- **Backlinks and NOTE-03's fixed-when-linked count block-reference links and
+  note embeds.**
 
 ## 21. Revision history
 
