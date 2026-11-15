@@ -439,10 +439,12 @@ impl Pane {
         self.rel = rel.to_path_buf();
         // Relative wikilinks resolve from the note's folder (LINK-01).
         *self.link_from.borrow_mut() = rel.to_path_buf();
+        self.full = vault.root().join(rel);
         if let Body::Live(e) = &self.body {
+            // Images found without the index are looked for next to the note.
+            e.set_base_dir(self.full.parent().map(PathBuf::from).unwrap_or_default());
             e.links_changed();
         }
-        self.full = vault.root().join(rel);
         self.doc.borrow_mut().set_path(self.full.clone());
         self.header.set_title(&stem(rel), vault.is_auto_titled(rel));
     }

@@ -88,6 +88,12 @@ impl Inner {
 
     /// The single-line unresolved wikilinks, for the dashed underline.
     pub(super) fn refresh_unresolved(&self) {
+        // Nothing to draw without a resolver. (The cache can't tell more: a
+        // line still queued for its restyle hasn't asked it yet.)
+        if self.link_resolver.borrow().is_none() {
+            self.view.set_unresolved(Vec::new());
+            return;
+        }
         let st = self.state.borrow();
         let ranges = st
             .index
@@ -111,7 +117,7 @@ impl Inner {
             .borrow()
             .as_ref()
             .and_then(|f| f(source))
-            .unwrap_or_else(|| images::locate(&self.base_dir, source));
+            .unwrap_or_else(|| images::locate(&self.base_dir.borrow(), source));
         let mut cache = self.image_located.borrow_mut();
         if cache.len() >= CACHE_CAP {
             cache.clear();

@@ -476,13 +476,18 @@ Margins are at least 18 px at narrow sizes and 56 px on desktop.
 **ED-10 Clicking rendered elements.**
 - **Links:** a click on a link or tag that isn't active follows it.
   - A wikilink opens its note in this window.
-  - An unresolved wikilink creates the note (fixed title, in the new-note
-    location) and opens it.
+  - An unresolved wikilink creates the note (fixed title) and opens it.
+    A bare name goes in the new-note location. A path
+    (`[[Projects/Plan]]`) creates that vault path, and any missing
+    folders, as Obsidian does. `./` and `../` targets resolve against the
+    linking note's folder, and one that lands outside the vault is
+    refused with a toast. A target with an extension other than `.md`
+    (`[[diagram.png]]`) creates nothing and gets a "Couldn't find" toast.
   - A web link opens with `gtk::UriLauncher`.
   - A relative link to a non-Markdown file opens with the default app.
 - **Tags:** a click on a tag opens the tag filter (**C3**).
 - **New windows:** Ctrl+click or middle-click opens a note in a new window
-  (WIN-01).
+  (WIN-01), including on an active link.
 - **Active elements:** a click on an active link or tag (cursor already in it,
   or next to it) just places the cursor. To edit a link, arrow into it or
   click beside it.
@@ -1481,6 +1486,15 @@ with rabbit ears, in `design/icon/`).
   rewriting) (Ben).
 - **Backlinks and NOTE-03's fixed-when-linked count block-reference links and
   note embeds.**
+- **An unresolved wikilink with a path creates that path** (Ben, Task 6):
+  `[[Projects/Plan]]` makes `Projects/Plan.md` and any missing folders, as
+  Obsidian does; a bare name still goes to the new-note location. `./` and
+  `../` targets resolve against the note's folder, and one that would land
+  outside the vault is refused with a toast. A target with an extension
+  other than `.md` gets a "Couldn't find" toast and creates nothing.
+- **Ctrl+click and middle-click follow a link even when it is active**
+  (WIN-01): they open it in a new window. A plain click on an active link
+  still only places the cursor (ED-10).
 
 ## 21. Revision history
 

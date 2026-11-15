@@ -700,8 +700,12 @@ impl Inner {
                             s.grid.set_visible(true);
                             let (_, nat, _, _) = s.grid.measure(gtk::Orientation::Vertical, column);
                             self.table_heights.borrow_mut().insert(key, nat);
-                            resized.push(wi);
                         }
+                        // Every table with this key gets the measured height,
+                        // not only the one measured: the others (bound now or
+                        // later) reserved the estimate. `refresh_space`
+                        // returns early where the space is right already.
+                        resized.push(wi);
                     }
                     (Widget::Image { .. }, Slot::Image(k)) => {
                         let (size, _) = self.image_size(w);

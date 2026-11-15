@@ -86,7 +86,7 @@ struct Inner {
     buffer: sourceview5::Buffer,
     tags: Tags,
     /// The note's folder, for resolving images (Task 15).
-    base_dir: PathBuf,
+    base_dir: RefCell<PathBuf>,
     state: RefCell<State>,
     overlays: RefCell<overlays::Pools>,
     /// Decoded images by path (ED-11).
@@ -188,7 +188,7 @@ impl LiveEditor {
             view,
             buffer,
             tags,
-            base_dir,
+            base_dir: RefCell::new(base_dir),
             state: RefCell::default(),
             overlays: RefCell::default(),
             textures: RefCell::default(),
@@ -530,8 +530,17 @@ impl LiveEditor {
         &self.inner.buffer
     }
 
-    pub fn base_dir(&self) -> &std::path::Path {
-        &self.inner.base_dir
+    pub fn base_dir(&self) -> PathBuf {
+        self.inner.base_dir.borrow().clone()
+    }
+
+    /// The note moved: images found by the fallback (no index) are looked
+    /// for next to its new place.
+    pub fn set_base_dir(&self, dir: PathBuf) {
+        if *self.inner.base_dir.borrow() != dir {
+            *self.inner.base_dir.borrow_mut() = dir;
+            self.inner.links_changed();
+        }
     }
 
     /// Replace the text (not undoable), style it, and put the cursor at the

@@ -126,16 +126,7 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
-            let m = column_margin(width, self.line_width.get());
-            if m != self.margin.get() {
-                self.margin.set(m);
-                let obj = self.obj();
-                obj.set_left_margin(m);
-                obj.set_right_margin(m);
-                if let Some(f) = self.on_margin.borrow().as_ref() {
-                    f(m);
-                }
-            }
+            self.obj().apply_margin(width);
             self.parent_size_allocate(width, height, baseline);
             if width != self.width.replace(width)
                 && let Some(f) = self.on_width.borrow().as_ref()
@@ -205,8 +196,31 @@ impl LiveView {
 
     pub fn set_line_width(&self, w: LineWidth) {
         self.imp().line_width.set(w);
-        self.imp().margin.set(-1);
+        // From the width the view has now, not a sentinel for the next
+        // allocation to notice (before the first allocation there is no
+        // width, and that allocation applies it).
+        let width = self.width();
+        if width > 0 {
+            self.apply_margin(width);
+        } else {
+            self.imp().margin.set(-1);
+        }
         self.queue_allocate();
+    }
+
+    /// The column margin for a view `width` wide, set on the view and
+    /// reported when it changed (also from inside an allocation, so tags
+    /// carrying margins can follow).
+    fn apply_margin(&self, width: i32) {
+        let m = column_margin(width, self.imp().line_width.get());
+        if m != self.imp().margin.get() {
+            self.imp().margin.set(m);
+            self.set_left_margin(m);
+            self.set_right_margin(m);
+            if let Some(f) = self.imp().on_margin.borrow().as_ref() {
+                f(m);
+            }
+        }
     }
 
     /// The current column margin (0 before the first allocation).

@@ -20,8 +20,15 @@ pub enum Plan {
         heading: Option<String>,
     },
     /// An unresolved wikilink: make a note with this title, fixed from the
-    /// start (NOTE-03, ED-10).
-    Create { title: String },
+    /// start (NOTE-03, ED-10). `folder` is the vault-relative folder the
+    /// link's path names (made if it is missing, as Obsidian does); `None`
+    /// for a bare name, which goes where new notes go (NOTE-02).
+    Create {
+        folder: Option<PathBuf>,
+        title: String,
+    },
+    /// A target that would land outside the vault: refused.
+    Outside(String),
     /// A file that isn't a note: the default app opens it (vault-relative).
     File(PathBuf),
     /// A web (or `mailto:`) link, for `gtk::UriLauncher`.
@@ -49,9 +56,7 @@ pub fn plan(ix: &Index, from: &Path, link: &LinkRef) -> Plan {
                     heading: link.heading.clone(),
                 },
                 Some(r) => Plan::File(r.path),
-                None => Plan::Create {
-                    title: title_of_target(target),
-                },
+                None => create_plan(from, target),
             }
         }
         LinkKind::Markdown => {
@@ -88,9 +93,68 @@ fn fragment_of(url: &str) -> Option<String> {
     (!frag.trim().is_empty()).then_some(frag)
 }
 
+/// Where the note for an unresolved wikilink goes (ED-10, Ben 2026-11-15):
+/// - a bare name: the new-note location;
+/// - `Projects/Plan` or `/Projects/Plan`: that vault path, folders made;
+/// - `./Plan`, `../x/Plan`: against the linking note's folder, and refused if
+///   that climbs out of the vault;
+/// - a file extension other than `.md` (`diagram.png`): nothing to create, so
+///   it is reported as not found.
+fn create_plan(from: &Path, target: &str) -> Plan {
+    let target = target.trim();
+    if has_other_extension(target) {
+        return Plan::Missing(target.to_string());
+    }
+    let title = title_of_target(target);
+    let relative = target.starts_with("./") || target.starts_with("../");
+    if !relative && !target.contains('/') {
+        return Plan::Create {
+            folder: None,
+            title,
+        };
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if relative {
+        parts.extend(
+            from.parent()
+                .into_iter()
+                .flat_map(Path::components)
+                .filter_map(|c| c.as_os_str().to_str()),
+        );
+    }
+    let dirs = target.rsplit_once('/').map_or("", |(d, _)| d);
+    for part in dirs.split('/') {
+        match part.trim() {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Plan::Outside(target.to_string());
+                }
+            }
+            p => parts.push(p),
+        }
+    }
+    Plan::Create {
+        folder: Some(parts.iter().collect()),
+        title,
+    }
+}
+
+/// A file extension that isn't `.md`: one to five letters or digits with a
+/// letter among them (so `v1.2 notes` and `Dr. Who` are still note names).
+fn has_other_extension(target: &str) -> bool {
+    let name = target.rsplit('/').next().unwrap_or(target);
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !ext.eq_ignore_ascii_case("md")
+        && (1..=5).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && ext.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
 /// The title of the note an unresolved wikilink makes: the last part of the
-/// target without a `.md` (the note goes where new notes go, NOTE-02, so a
-/// folder part is dropped).
+/// target without a `.md`.
 pub fn title_of_target(target: &str) -> String {
     let name = target.trim().rsplit('/').next().unwrap_or("").trim();
     let stem = match name.len().checked_sub(3) {
@@ -100,6 +164,14 @@ pub fn title_of_target(target: &str) -> String {
         _ => name,
     };
     stem.trim().to_string()
+}
+
+/// Whether `folder`'s parts can all be folder names (no hidden or invalid
+/// ones, so `.burrow` and `.obsidian` can't be made by a link).
+pub fn can_name_folders(folder: &Path) -> bool {
+    folder
+        .components()
+        .all(|c| c.as_os_str().to_str().is_some_and(can_name_a_note))
 }
 
 /// Whether `title` can name a note (NOTE-04's rules).
@@ -178,16 +250,66 @@ mod tests {
 
     #[test]
     fn an_unresolved_wikilink_makes_a_note_titled_by_its_target() {
-        let create = |t: &str| Plan::Create { title: t.into() };
+        let create = |t: &str| Plan::Create {
+            folder: None,
+            title: t.into(),
+        };
         assert_eq!(
             plan_of("x.md", link(LinkKind::Wiki, "Router manual", None)),
             create("Router manual")
         );
-        // A folder part and a `.md` don't make it into the title.
         assert_eq!(
-            plan_of("x.md", link(LinkKind::Wiki, "nowhere/Plan.MD", None)),
+            plan_of("x.md", link(LinkKind::Wiki, "Plan.MD", None)),
             create("Plan")
         );
+    }
+
+    #[test]
+    fn an_unresolved_path_makes_the_note_there() {
+        let at = |from: &str, t: &str| plan_of(from, link(LinkKind::Wiki, t, None));
+        let create = |f: &str, t: &str| Plan::Create {
+            folder: Some(f.into()),
+            title: t.into(),
+        };
+        assert_eq!(at("x.md", "Projects/Plan"), create("Projects", "Plan"));
+        assert_eq!(
+            at("a/b/x.md", "/Projects/Plan.md"),
+            create("Projects", "Plan")
+        );
+        assert_eq!(at("x.md", "A/B/Deep/Plan"), create("A/B/Deep", "Plan"));
+        assert_eq!(at("a/b/x.md", "./Plan"), create("a/b", "Plan"));
+        assert_eq!(at("a/b/x.md", "../Plan"), create("a", "Plan"));
+        assert_eq!(at("a/b/x.md", "../../Plan"), create("", "Plan"));
+        assert_eq!(at("x.md", "./Plan"), create("", "Plan"));
+        assert_eq!(
+            at("a/x.md", "../../Plan"),
+            Plan::Outside("../../Plan".into())
+        );
+        assert_eq!(at("x.md", "../Plan"), Plan::Outside("../Plan".into()));
+        assert_eq!(
+            at("a/x.md", "q/../../../Plan"),
+            Plan::Outside("q/../../../Plan".into())
+        );
+    }
+
+    #[test]
+    fn an_unresolved_file_name_with_an_extension_creates_nothing() {
+        let at = |t: &str| plan_of("x.md", link(LinkKind::Wiki, t, None));
+        assert_eq!(at("diagram.png"), Plan::Missing("diagram.png".into()));
+        assert_eq!(at("docs/other.PDF"), Plan::Missing("docs/other.PDF".into()));
+        // Dots in a note's name aren't an extension.
+        for name in ["v1.2 notes", "Dr. Who", "ver 2.0", "a.b c"] {
+            assert!(matches!(at(name), Plan::Create { .. }), "{name}");
+        }
+    }
+
+    #[test]
+    fn folders_made_by_a_link_must_be_ordinary_names() {
+        assert!(can_name_folders(Path::new("A/B")));
+        assert!(can_name_folders(Path::new("")));
+        assert!(!can_name_folders(Path::new(".burrow")));
+        assert!(!can_name_folders(Path::new("A/.obsidian")));
+        assert!(!can_name_folders(Path::new("a:b")));
     }
 
     #[test]

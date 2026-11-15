@@ -88,11 +88,15 @@ pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
     ed.load(original);
     placeholders(ed, &mut r);
     ed.load(original);
+    wide_image(ed, &mut r);
+    ed.load(original);
     links(ed, original, &mut r);
     ed.load(original);
     tables(ed, original, &mut r);
     ed.load(original);
     table_cells_raw(ed, &mut r);
+    ed.load(original);
+    identical_tables(ed, &mut r);
     ed.load(original);
     structural_edit(ed, original, &mut r);
     g11_guard(ed, "after the structural edits", &mut r);
@@ -113,10 +117,6 @@ pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
     overlays_after_load(ed, original, &mut r);
     ed.load(original);
     scrolled_into_queue(ed, &mut r);
-    ed.load(original);
-    // Last: it changes the line width and the image resolver, and the
-    // structural-edit checks above compare styling that depends on both.
-    wide_image(ed, &mut r);
     ed.load(original);
     r
 }
@@ -725,7 +725,7 @@ fn images(ed: &LiveEditor, r: &mut Report) {
         || format!("{states:?}"),
     );
     let local_ok = sources.iter().zip(&states).all(|(s, (_, picture))| {
-        let exists = crate::editor::images::resolve(ed.base_dir(), s).is_some_and(|p| p.exists());
+        let exists = crate::editor::images::resolve(&ed.base_dir(), s).is_some_and(|p| p.exists());
         *picture == exists
     });
     r.check(
@@ -1482,6 +1482,22 @@ fn placeholders(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
+/// ED-12: tables with the same rows and column width share one measured
+/// height, and every one of them reserves it, not only the first to be
+/// measured: the incremental state equals a full restyle.
+fn identical_tables(ed: &LiveEditor, r: &mut Report) {
+    let t = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+    ed.load(&format!("# T\n\n{t}\ntext\n\n{t}\ntext\n\n{t}\nend\n"));
+    pump(800);
+    settle();
+    let differs = differs_from_full(ed);
+    r.check(
+        "identical tables all reserve their measured height",
+        differs.is_none(),
+        || format!("first difference from a full restyle at {differs:?}"),
+    );
+}
+
 /// ED-11 and milestone 2's deferred item: a real image wider than the text
 /// column is shown at the column's width with its ratio kept, and the image
 /// resolver decides what a source points at (found, missing, remote).
@@ -1752,6 +1768,19 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
         "a click on an active link follows nothing",
         active_plain == 0,
         || format!("{active_plain} follows"),
+    );
+    // WIN-01 (Ben): Ctrl+click and middle-click follow an active link too.
+    let mut modified = Vec::new();
+    for (button, mods) in [(1, Mods::CONTROL_MASK), (2, none)] {
+        follows.borrow_mut().clear();
+        ed.press_at(button, mods, at.0, at.1);
+        ed.release(button);
+        modified.push(follows.borrow().iter().filter(|f| f.new_window).count());
+    }
+    r.check(
+        "Ctrl+click and middle-click open an active link in a new window",
+        modified == [1, 1],
+        || format!("new-window follows {modified:?}"),
     );
     // ED-06: in Show Markdown Syntax mode a plain click places the cursor.
     ed.place_cursor(away);

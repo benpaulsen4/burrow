@@ -1397,8 +1397,8 @@ impl Vault {
         Ok(rel)
     }
 
-    /// ED-10: a new, empty note called `title` in `folder` (an unresolved
-    /// wikilink's note), fixed from the start (NOTE-03). The title is the
+    /// ED-10: a new, empty note called `title` in `folder`, which is made if
+    /// it is missing (an unresolved wikilink's note), fixed from the start (NOTE-03). The title is the
     /// link's text, so it is never made unique: if the file is there
     /// already, that is `AlreadyExists` and the caller opens it. The title
     /// must be valid (`title::validate_title`).
@@ -1411,10 +1411,34 @@ impl Vault {
         }
         let root = self.root();
         let rel = folder.join(title::file_name(title));
+        // Folders the link's path names that aren't there yet, outermost
+        // first (a link like `[[Projects/2026/Plan]]` makes both).
+        let mut missing: Vec<PathBuf> = folder
+            .ancestors()
+            .filter(|a| !a.as_os_str().is_empty() && !root.join(a).is_dir())
+            .map(Path::to_path_buf)
+            .collect();
+        missing.reverse();
+        std::fs::create_dir_all(root.join(folder))?;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(root.join(&rel))?;
+        if !missing.is_empty() {
+            let tree = {
+                let mut b = self.0.borrow_mut();
+                for f in &missing {
+                    b.entries.push(Entry {
+                        path: f.clone(),
+                        kind: EntryKind::Folder,
+                        symlink: false,
+                    });
+                }
+                b.tree.clone()
+            };
+            // The first scan picks up everything below it, the note too.
+            tree.insert(&root, &missing[0], true);
+        }
         self.note_created(&root, &rel, false);
         Ok(rel)
     }
@@ -1836,6 +1860,25 @@ mod tests {
             assert!(v.new_named_note(Path::new(""), bad).is_err(), "{bad:?}");
         }
         assert_eq!(v.notes().len(), 2);
+    }
+
+    #[test]
+    fn a_named_note_makes_the_folders_its_path_names() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Projects/Old.md", "x");
+        let v = vault_in(dir.path());
+        let n = v
+            .new_named_note(Path::new("Projects/2026/Q1"), "Plan")
+            .unwrap();
+        assert_eq!(n, Path::new("Projects/2026/Q1/Plan.md"));
+        assert!(dir.path().join(&n).is_file());
+        assert!(v.tree().contains(&n));
+        assert!(v.tree().contains(Path::new("Projects/2026")));
+        assert!(v.tree().contains(Path::new("Projects/2026/Q1")));
+        assert!(v.notes().contains(&n));
+        // A bad title makes no folders.
+        assert!(v.new_named_note(Path::new("Z/Y"), "a:b").is_err());
+        assert!(!dir.path().join("Z").exists());
     }
 
     #[test]

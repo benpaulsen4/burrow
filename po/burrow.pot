@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-15 21:26+1000\n"
+"POT-Creation-Date: 2026-11-15 23:00+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -23,7 +23,7 @@ msgstr ""
 
 #: crates/burrow/src/app/app.rs:239 crates/burrow/src/app/welcome.rs:115
 #: crates/burrow/src/app/window/mod.rs:598
-#: crates/burrow/src/app/window/mod.rs:1468
+#: crates/burrow/src/app/window/mod.rs:1485
 msgid "Burrow"
 msgstr ""
 
@@ -164,33 +164,38 @@ msgstr ""
 msgid "Couldn't find “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:878
-#: crates/burrow/src/app/window/mod.rs:1409
+#: crates/burrow/src/app/window/mod.rs:861
+#, rust-format
+msgid "“{name}” is outside this vault"
+msgstr ""
+
+#: crates/burrow/src/app/window/mod.rs:884
+#: crates/burrow/src/app/window/mod.rs:1426
 #, rust-format
 msgid "Couldn't open “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:919
-#: crates/burrow/src/app/window/mod.rs:939
-#: crates/burrow/src/app/window/mod.rs:1220
+#: crates/burrow/src/app/window/mod.rs:936
+#: crates/burrow/src/app/window/mod.rs:956
+#: crates/burrow/src/app/window/mod.rs:1237
 msgid "Couldn't create a note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1235
+#: crates/burrow/src/app/window/mod.rs:1252
 msgid "A note with this name already exists"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1296
+#: crates/burrow/src/app/window/mod.rs:1313
 #, rust-format
 msgid "Couldn't rename “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1318
+#: crates/burrow/src/app/window/mod.rs:1335
 #, rust-format
 msgid "Couldn't save “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1320
+#: crates/burrow/src/app/window/mod.rs:1337
 msgid "Retry"
 msgstr ""
 

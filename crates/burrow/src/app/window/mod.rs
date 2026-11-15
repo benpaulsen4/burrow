@@ -855,7 +855,13 @@ impl NoteWindow {
                 self.toast(gettext_f("Couldn't find “{name}”", &[("name", &url)]));
             }
             Plan::Note { path, heading } => self.follow_note(path, heading, f.new_window, sender),
-            Plan::Create { title } => self.follow_create(title, f, sender),
+            Plan::Create { folder, title } => self.follow_create(folder, title, f, sender),
+            Plan::Outside(target) => {
+                self.toast(gettext_f(
+                    "“{name}” is outside this vault",
+                    &[("name", &target)],
+                ));
+            }
         }
     }
 
@@ -912,10 +918,21 @@ impl NoteWindow {
         }
     }
 
-    /// An unresolved wikilink makes its note, fixed, where new notes go, and
-    /// opens it (ED-10, NOTE-02, NOTE-03).
-    fn follow_create(&mut self, title: String, f: Followed, sender: &ComponentSender<Self>) {
-        if !follow::can_name_a_note(&title) {
+    /// An unresolved wikilink makes its note, fixed, and opens it (ED-10,
+    /// NOTE-03): at the vault path the link names, folders and all, or for a
+    /// bare name where new notes go (NOTE-02).
+    fn follow_create(
+        &mut self,
+        folder: Option<PathBuf>,
+        title: String,
+        f: Followed,
+        sender: &ComponentSender<Self>,
+    ) {
+        if !follow::can_name_a_note(&title)
+            || folder
+                .as_deref()
+                .is_some_and(|d| !follow::can_name_folders(d))
+        {
             self.toast(gettext("Couldn't create a note"));
             return;
         }
@@ -927,7 +944,7 @@ impl NoteWindow {
                 return;
             }
         }
-        let folder = self.new_note_folder();
+        let folder = folder.unwrap_or_else(|| self.new_note_folder());
         let rel = match self.vault.new_named_note(&folder, &title) {
             Ok(rel) => rel,
             // The index was behind the disk: the note is there, so open it.
