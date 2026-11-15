@@ -921,8 +921,11 @@ forward through the notes opened in it. There are no buttons in v1.
   window, unless it's already open.
 
 **WIN-02 Header bar.**
-- **Left:** the folder breadcrumb (the note's folder name, dim; the vault name
-  for root notes).
+- **Left:** the folder breadcrumb: the note's full folder path from the
+  vault root, starting with the vault name and joined with " / " ("Notes /
+  Projects / 2026"; just the vault name for root notes). Plain dim text, not
+  clickable yet; trimmed at the start when the window is narrow ("… / 2026"),
+  with the full path as its tooltip.
 - **Right:** the backlinks button, the main menu, and the window controls.
 - **Hidden sidebar:** a sidebar toggle appears at the start.
 
@@ -1301,6 +1304,8 @@ with rabbit ears, in `design/icon/`).
 - **The attachments folder is left out of the sidebar tree while it holds no
   `.md` files** (Ben, 2026-11-15; built with ED-18 in milestone 7). If notes
   are kept there, it shows.
+- **The breadcrumb shows the note's full folder path from the vault name**,
+  trimmed at the start when narrow (Ben, 2026-11-15).
 - **F2 focuses the title field with its text selected.** In the sidebar tree,
   F2 first opens the row's note.
 - **Content hashes are in-process only** (`DefaultHasher`), for own-write

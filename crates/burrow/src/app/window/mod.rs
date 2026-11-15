@@ -179,12 +179,14 @@ fn stem(rel: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// WIN-02: the name of the note's folder, or the vault's for a root note.
+/// WIN-02: the note's folder path from the vault, starting with the vault's
+/// name ("Notes / Projects / 2026"); just the vault's name for a root note.
 fn breadcrumb_for(rel: Option<&Path>, vault_name: &str) -> String {
-    rel.and_then(Path::parent)
-        .and_then(Path::file_name)
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| vault_name.to_owned())
+    let mut crumbs = vec![vault_name.to_owned()];
+    if let Some(dir) = rel.and_then(Path::parent) {
+        crumbs.extend(dir.iter().map(|c| c.to_string_lossy().into_owned()));
+    }
+    crumbs.join(" / ")
 }
 
 /// A path for display, with the home folder as `~`.
@@ -313,11 +315,19 @@ impl Component for NoteWindow {
                                     #[watch]
                                     set_visible: !model.sidebar_shown,
                                 },
+                                // Board A1's inset from the sidebar's edge;
+                                // after the sidebar toggle, the bar's own
+                                // spacing. Trimmed at the start when narrow,
+                                // so the note's own folder stays.
                                 pack_start = &gtk::Label {
                                     add_css_class: "dim-label",
-                                    set_ellipsize: gtk::pango::EllipsizeMode::End,
+                                    set_ellipsize: gtk::pango::EllipsizeMode::Start,
+                                    #[watch]
+                                    set_margin_start: if model.sidebar_shown { 12 } else { 0 },
                                     #[watch]
                                     set_label: &model.breadcrumb,
+                                    #[watch]
+                                    set_tooltip_text: Some(&model.breadcrumb),
                                 },
                                 pack_end = &gtk::MenuButton {
                                     set_icon_name: "open-menu-symbolic",
@@ -1259,15 +1269,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn breadcrumb_is_the_folder_or_the_vault() {
+    fn breadcrumb_is_the_folder_path_from_the_vault() {
         assert_eq!(breadcrumb_for(Some(Path::new("a.md")), "Notes"), "Notes");
         assert_eq!(
             breadcrumb_for(Some(Path::new("Homelab/NAS.md")), "Notes"),
-            "Homelab"
+            "Notes / Homelab"
         );
         assert_eq!(
-            breadcrumb_for(Some(Path::new("Work/2026/q1.md")), "Notes"),
-            "2026"
+            breadcrumb_for(Some(Path::new("Projects/2026/x.md")), "Notes"),
+            "Notes / Projects / 2026"
         );
         assert_eq!(breadcrumb_for(None, "Notes"), "Notes");
     }
