@@ -497,7 +497,7 @@ fn outside_path(base: &Path, rel: &str) -> PathBuf {
     std::iter::repeat_n("..", ups).chain(tail).collect()
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
