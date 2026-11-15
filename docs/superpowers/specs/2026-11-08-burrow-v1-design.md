@@ -1432,6 +1432,19 @@ with rabbit ears, in `design/icon/`).
     main menu follow the window's own state. The `show-markdown-syntax`
     setting only seeds a new window and is never written back.
 
+**Decided while planning milestone 4 (2026-11-15):**
+- **Folder rename and New Folder are a popover on the tree row**, as in
+  GNOME Files (Ben). The popover holds a name entry and a Rename or Create
+  button, and shows errors inline. For New Folder, a placeholder row stands
+  where the folder will go.
+- **Move To… is a filterable folder list** (Ben): an `AdwDialog` with a
+  filter entry over every folder by path. "Vault root" comes first, and the
+  item's current folder is dimmed.
+- **NAV-01's Tags section and tag clicks move to milestone 6**, with the tag
+  filter (C3) (Ben). Milestone 4 indexes tags, so they're ready.
+- **Milestone 4 is drafted from real code, as milestone 3 was**, with the
+  `burrow-core` tasks in parallel worktrees (Ben).
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
@@ -1453,16 +1466,3 @@ with rabbit ears, in `design/icon/`).
   images, LINK-04 table-cell tags.
 - **Rev 4** (2026-11-08): decisions while planning milestone 2 (§20): line
   width, raw-mode widgets, revealed table colour, large-note typing.
-
-**Decided while planning milestone 4 (2026-11-15):**
-- **Folder rename and New Folder are a popover on the tree row**, as in
-  GNOME Files (Ben). The popover holds a name entry and a Rename or Create
-  button, and shows errors inline. For New Folder, a placeholder row stands
-  where the folder will go.
-- **Move To… is a filterable folder list** (Ben): an `AdwDialog` with a
-  filter entry over every folder by path. "Vault root" comes first, and the
-  item's current folder is dimmed.
-- **NAV-01's Tags section and tag clicks move to milestone 6**, with the tag
-  filter (C3) (Ben). Milestone 4 indexes tags, so they're ready.
-- **Milestone 4 is drafted from real code, as milestone 3 was**, with the
-  `burrow-core` tasks in parallel worktrees (Ben).
