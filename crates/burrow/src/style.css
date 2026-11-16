@@ -122,3 +122,16 @@ popover.wikilink-complete box.complete-hints {
 popover.wikilink-complete list > row {
   border-radius: 8px;
 }
+
+/* The backlinks popover (LINK-03, B4): a little room around the list, rows
+   with a note's name over its snippets and folder. */
+popover.backlinks > contents {
+  padding: 8px 6px 6px 6px;
+}
+popover.backlinks > contents > box > label {
+  margin: 0 10px 2px 10px;
+}
+popover.backlinks list > row.backlink-row {
+  border-radius: 8px;
+  padding: 6px 10px;
+}

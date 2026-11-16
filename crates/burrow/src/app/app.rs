@@ -274,6 +274,7 @@ pub fn run() -> gtk::glib::ExitCode {
             ("win.new-window", &["<Control><Shift>n"]),
             ("win.new-note", &["<Control>n"]),
             ("win.show-syntax", &["<Control>m"]),
+            ("win.backlinks", &["<Control><Shift>b"]),
             ("win.toggle-sidebar", &["F9"]),
             ("window.close", &["<Control>w"]),
         ] {

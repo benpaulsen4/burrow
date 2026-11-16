@@ -346,6 +346,15 @@ impl Inner {
         self.view.scroll_to_pos(Pos::new(line, 0), 0.1);
         true
     }
+
+    /// LINK-03: put the cursor at `at` (a backlink's link) and scroll it
+    /// into view, a little below the top. `iter` clamps a position the text
+    /// no longer has (§6.1 G3), which is a note changed since the index.
+    pub(super) fn go_to_pos(&self, at: Pos) {
+        self.buffer.place_cursor(&self.iter(at));
+        // §6.1 G10, as `go_to_heading`.
+        self.view.scroll_to_pos(at, 0.3);
+    }
 }
 
 impl LiveEditor {
@@ -377,6 +386,11 @@ impl LiveEditor {
     /// LINK-01: scroll to the heading `wanted` and put the cursor on it.
     pub fn go_to_heading(&self, wanted: &str) -> bool {
         self.inner.go_to_heading(wanted)
+    }
+
+    /// LINK-03: put the cursor at `at` and scroll to it.
+    pub fn go_to_pos(&self, at: Pos) {
+        self.inner.go_to_pos(at)
     }
 
     /// For tests: the link drawn at (x, y) in widget coordinates.

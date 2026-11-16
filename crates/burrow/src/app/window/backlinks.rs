@@ -1,0 +1,647 @@
+//! The backlinks button and its popover (LINK-03, WIN-02, VLT-07; boards B4
+//! and A1).
+//!
+//! The button sits on the right of the note's header, before the main menu:
+//! a link icon and the number of notes that link to the shown note, only
+//! while that is above 0, or a spinner while the vault's index builds. The
+//! popover lists the linking notes by name (natural order), each with its
+//! folder and the line that links, the link highlighted. A note that links
+//! more than once is listed once, with a snippet per link under its name.
+//!
+//! The window tells this component which note is shown (`Msg::Note`) and
+//! when the index changed (`Msg::Refresh`, from `WinMsg::IndexReady` and
+//! `WinMsg::IndexChanged`); it reads the vault's index itself. Opening a
+//! backlink goes back to the window as `Output::Open`.
+
+use crate::app::vault::Vault;
+use crate::app::vault_index::Status;
+use crate::editor::palette;
+use crate::i18n::{gettext, gettext_f, ngettext_f};
+use burrow_core::index::Backlink;
+use burrow_core::markdown::Pos;
+use burrow_core::vault::natural_cmp;
+use relm4::factory::{DynamicIndex, FactoryComponent, FactorySender, FactoryVecDeque};
+use relm4::gtk;
+use relm4::gtk::{gdk, pango, prelude::*};
+use relm4::prelude::*;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+/// A snippet is cut to about this many characters around its link.
+const SNIPPET_CHARS: usize = 140;
+
+/// One snippet of the popover: a link in a note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The linking note.
+    pub from: PathBuf,
+    /// Its name (no `.md`); the name and folder show on a note's first entry.
+    pub name: String,
+    /// Its folder, empty at the vault's root.
+    pub folder: String,
+    /// The first entry of a note carries the name and folder.
+    pub first: bool,
+    /// Where the link starts, for opening the note scrolled to it.
+    pub at: Pos,
+    /// The line, tidied and cut (`snippet`).
+    pub text: String,
+    /// The link, in `text` (byte offsets).
+    pub link: Range<usize>,
+}
+
+/// The popover's entries for these backlinks, and how many notes they come
+/// from: by name with `natural_cmp`, then by folder, then in document order.
+pub fn entries(links: Vec<Backlink>) -> (Vec<Entry>, usize) {
+    let mut links = links;
+    let name_of = |p: &Path| {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    links.sort_by(|a, b| {
+        natural_cmp(&name_of(&a.from), &name_of(&b.from))
+            .then_with(|| a.from.cmp(&b.from))
+            .then_with(|| {
+                (a.range.start.line, a.range.start.col)
+                    .cmp(&(b.range.start.line, b.range.start.col))
+            })
+    });
+    let mut notes = 0;
+    let mut out: Vec<Entry> = Vec::with_capacity(links.len());
+    for b in links {
+        let first = out.last().is_none_or(|e| e.from != b.from);
+        notes += usize::from(first);
+        let (text, link) = snippet(&b.snippet, b.snippet_range.clone());
+        out.push(Entry {
+            name: name_of(&b.from),
+            folder: b
+                .from
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            from: b.from,
+            first,
+            at: b.range.start,
+            text,
+            link,
+        });
+    }
+    (out, notes)
+}
+
+/// The snippet as the popover shows it (B4): a wikilink without its
+/// brackets (an alias instead of the target), a Markdown link as its text,
+/// and a long line cut to the part around the link, with `…` where it was
+/// cut. `range` is the link in `text` (byte offsets); the result's is in the
+/// returned text.
+pub fn snippet(text: &str, range: Range<usize>) -> (String, Range<usize>) {
+    let (text, range) = unwrap_link(text, range);
+    clip(&text, range, SNIPPET_CHARS)
+}
+
+/// `[[Note|alias]]` shows as `alias`, `[[Note]]` as `Note`, `[text](url)`
+/// and `![alt](url)` as the text. Anything else is left alone.
+fn unwrap_link(text: &str, range: Range<usize>) -> (String, Range<usize>) {
+    let same = || (text.to_string(), range.clone());
+    let Some(link) = text.get(range.clone()) else {
+        return same();
+    };
+    let body = link.strip_prefix('!').unwrap_or(link);
+    let shown = if let Some(inner) = body.strip_prefix("[[").and_then(|b| b.strip_suffix("]]")) {
+        inner.rsplit('|').next().unwrap_or(inner)
+    } else if let Some(inner) = body.strip_prefix('[').and_then(|b| b.strip_suffix(')'))
+        && let Some(close) = inner.rfind("](")
+    {
+        &inner[..close]
+    } else {
+        return same();
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..range.start]);
+    out.push_str(shown);
+    out.push_str(&text[range.end..]);
+    (out, range.start..range.start + shown.len())
+}
+
+/// `text` cut to about `max` characters around `range`, with `…` at a cut.
+fn clip(text: &str, range: Range<usize>, max: usize) -> (String, Range<usize>) {
+    let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let total = chars.len();
+    if total <= max || !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
+        return (text.to_string(), range);
+    }
+    let at = |byte: usize| chars.partition_point(|c| *c < byte);
+    let (s, e) = (at(range.start), at(range.end).min(total));
+    // The link first, then a third of what is left before it, the rest after.
+    let link = (e - s).min(max);
+    let spare = max - link;
+    let mut from = s.saturating_sub(spare / 3);
+    let mut to = (from + max).min(total);
+    from = from.min(to.saturating_sub(max));
+    to = to.max(s + link);
+    let byte = |c: usize| chars.get(c).copied().unwrap_or(text.len());
+    let (lo, hi) = (byte(from), byte(to));
+    let mut out = String::new();
+    if from > 0 {
+        out.push('…');
+    }
+    let shift = out.len();
+    out.push_str(&text[lo..hi]);
+    if to < total {
+        out.push('…');
+    }
+    let start = shift + range.start.saturating_sub(lo);
+    let end = (shift + range.end.min(hi) - lo).max(start);
+    (out, start..end)
+}
+
+/// Pango attributes for the link in a snippet (B4): the accent as text, on
+/// the accent's tint, the way the editor draws a tag.
+fn highlight(link: &Range<usize>) -> pango::AttrList {
+    let p = palette::current();
+    let to16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let list = pango::AttrList::new();
+    let (start, end) = (link.start as u32, link.end as u32);
+    let mut fg = pango::AttrColor::new_foreground(
+        to16(p.accent_text.red()),
+        to16(p.accent_text.green()),
+        to16(p.accent_text.blue()),
+    );
+    let mut bg = pango::AttrColor::new_background(
+        to16(p.tag_bg.red()),
+        to16(p.tag_bg.green()),
+        to16(p.tag_bg.blue()),
+    );
+    let mut alpha = pango::AttrInt::new_background_alpha(to16(p.tag_bg.alpha()));
+    fg.set_start_index(start);
+    fg.set_end_index(end);
+    bg.set_start_index(start);
+    bg.set_end_index(end);
+    alpha.set_start_index(start);
+    alpha.set_end_index(end);
+    list.insert(fg);
+    list.insert(bg);
+    list.insert(alpha);
+    list
+}
+
+/// What a row says to a screen reader: the note, then the line.
+fn spoken(e: &Entry) -> String {
+    gettext_f(
+        "{name}: {snippet}",
+        &[("name", &e.name), ("snippet", &e.text)],
+    )
+}
+
+pub struct Row {
+    entry: Entry,
+}
+
+#[derive(Debug)]
+pub enum RowOut {
+    /// Ctrl+click: open in a new window.
+    NewWindow(DynamicIndex),
+}
+
+#[relm4::factory(pub)]
+impl FactoryComponent for Row {
+    type Init = Entry;
+    type Input = ();
+    type Output = RowOut;
+    type CommandOutput = ();
+    type ParentWidget = gtk::ListBox;
+
+    view! {
+        #[root]
+        gtk::ListBoxRow {
+            add_css_class: "backlink-row",
+            update_property: &[gtk::accessible::Property::Label(&spoken(&self.entry))],
+
+            // Plain clicks and Enter activate the row (`Msg::Activate`); a
+            // Ctrl+click is claimed here, before the list sees it.
+            add_controller = gtk::GestureClick {
+                set_button: gdk::BUTTON_PRIMARY,
+                connect_pressed[sender, index] => move |g, _, _, _| {
+                    if g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
+                        g.set_state(gtk::EventSequenceState::Claimed);
+                        sender.output(RowOut::NewWindow(index.clone())).ok();
+                    }
+                },
+            },
+
+            gtk::Box {
+                set_orientation: gtk::Orientation::Vertical,
+                set_spacing: 2,
+
+                gtk::Label {
+                    set_visible: self.entry.first,
+                    set_label: &self.entry.name,
+                    set_xalign: 0.0,
+                    set_ellipsize: pango::EllipsizeMode::End,
+                    add_css_class: "heading",
+                },
+                gtk::Label {
+                    set_label: &self.entry.text,
+                    set_attributes: Some(&highlight(&self.entry.link)),
+                    set_xalign: 0.0,
+                    set_wrap: true,
+                    set_wrap_mode: pango::WrapMode::WordChar,
+                    set_max_width_chars: 10,
+                    add_css_class: "dim-label",
+                },
+                gtk::Label {
+                    set_visible: self.entry.first && !self.entry.folder.is_empty(),
+                    set_label: &self.entry.folder,
+                    set_xalign: 0.0,
+                    set_ellipsize: pango::EllipsizeMode::Start,
+                    add_css_class: "caption",
+                    add_css_class: "dim-label",
+                },
+            },
+        }
+    }
+
+    fn init_model(entry: Entry, _: &DynamicIndex, _: FactorySender<Self>) -> Self {
+        Row { entry }
+    }
+}
+
+pub struct Backlinks {
+    vault: Vault,
+    /// The shown note, if one is.
+    note: Option<PathBuf>,
+    rows: FactoryVecDeque<Row>,
+    /// How many notes link to the shown one.
+    count: usize,
+    building: bool,
+    /// The popover is open: a change waits for it to close, so the list
+    /// doesn't move under the pointer or the keyboard focus.
+    open: bool,
+    stale: bool,
+    button: gtk::MenuButton,
+}
+
+#[derive(Debug)]
+pub enum Msg {
+    /// The window shows this note (or none).
+    Note(Option<PathBuf>),
+    /// The index is ready or changed: read the backlinks again.
+    Refresh,
+    /// Ctrl+Shift+B.
+    Popup,
+    /// A row was activated (Enter, or a plain click).
+    Activate(i32),
+    NewWindow(DynamicIndex),
+    Opened(bool),
+}
+
+/// The window opens `path` scrolled to `at`.
+#[derive(Debug)]
+pub struct Open {
+    pub path: PathBuf,
+    pub at: Pos,
+    pub new_window: bool,
+}
+
+impl Backlinks {
+    fn visible(&self) -> bool {
+        self.note.is_some() && (self.building || self.count > 0)
+    }
+
+    fn label(&self) -> String {
+        if self.building {
+            gettext("Indexing backlinks")
+        } else {
+            self.counted()
+        }
+    }
+
+    /// "3 backlinks": the notes that link here.
+    fn counted(&self) -> String {
+        ngettext_f(
+            "{n} backlink",
+            "{n} backlinks",
+            self.count as u32,
+            &[("n", &self.count.to_string())],
+        )
+    }
+
+    fn reload(&mut self) {
+        self.stale = false;
+        let Some(note) = self.note.clone() else {
+            self.building = false;
+            self.count = 0;
+            self.rows.guard().clear();
+            return;
+        };
+        self.building = self.vault.index_status() == Status::Building;
+        // Task 10: results that name a note in the pending trash are filtered
+        // here with `TrashQueue::hides`.
+        let links = self
+            .vault
+            .with_index(|ix| ix.backlinks(&note))
+            .unwrap_or_default();
+        let (list, count) = entries(links);
+        self.count = count;
+        let mut rows = self.rows.guard();
+        rows.clear();
+        for e in list {
+            rows.push_back(e);
+        }
+    }
+}
+
+#[relm4::component(pub)]
+impl SimpleComponent for Backlinks {
+    type Init = Vault;
+    type Input = Msg;
+    type Output = Open;
+
+    view! {
+        #[root]
+        gtk::MenuButton {
+            #[watch]
+            set_visible: model.visible(),
+            set_tooltip_text: Some(&gettext("Backlinks")),
+            // Focus stays in the note while the popover opens and closes by
+            // click, as the sidebar's header buttons do.
+            set_focus_on_click: false,
+            #[watch]
+            update_property: &[gtk::accessible::Property::Label(&model.label())],
+
+            #[wrap(Some)]
+            set_child = &gtk::Box {
+                set_spacing: 4,
+
+                gtk::Spinner {
+                    #[watch]
+                    set_visible: model.building,
+                    #[watch]
+                    set_spinning: model.building,
+                },
+                gtk::Image {
+                    set_icon_name: Some("burrow-link-symbolic"),
+                    #[watch]
+                    set_visible: !model.building,
+                },
+                gtk::Label {
+                    #[watch]
+                    set_visible: !model.building,
+                    #[watch]
+                    set_label: &model.count.to_string(),
+                    add_css_class: "numeric",
+                },
+            },
+
+            #[wrap(Some)]
+            set_popover = &gtk::Popover {
+                add_css_class: "backlinks",
+                connect_visible_notify[sender] => move |p| {
+                    sender.input(Msg::Opened(p.is_visible()));
+                },
+
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Vertical,
+                    set_spacing: 6,
+                    // B4: the popover is 330 px wide.
+                    set_width_request: 330,
+
+                    gtk::Label {
+                        #[watch]
+                        set_label: &ngettext_f(
+                            "Linked from {n} note",
+                            "Linked from {n} notes",
+                            model.count as u32,
+                            &[("n", &model.count.to_string())],
+                        ),
+                        set_xalign: 0.0,
+                        add_css_class: "caption-heading",
+                        add_css_class: "dim-label",
+                    },
+                    gtk::ScrolledWindow {
+                        set_hscrollbar_policy: gtk::PolicyType::Never,
+                        set_propagate_natural_height: true,
+                        set_max_content_height: 420,
+
+                        #[local_ref]
+                        list -> gtk::ListBox {
+                            set_selection_mode: gtk::SelectionMode::Single,
+                            set_activate_on_single_click: true,
+                            add_css_class: "navigation-sidebar",
+                            connect_row_activated[sender] => move |_, row| {
+                                sender.input(Msg::Activate(row.index()));
+                            },
+                        },
+                    },
+                },
+            },
+        }
+    }
+
+    fn init(vault: Vault, root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
+        let rows = FactoryVecDeque::<Row>::builder()
+            .launch(gtk::ListBox::default())
+            .forward(sender.input_sender(), |RowOut::NewWindow(i)| {
+                Msg::NewWindow(i)
+            });
+        let list = rows.widget().clone();
+        let model = Backlinks {
+            vault,
+            note: None,
+            rows,
+            count: 0,
+            building: false,
+            open: false,
+            stale: false,
+            button: root.clone(),
+        };
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, msg: Msg, sender: ComponentSender<Self>) {
+        match msg {
+            Msg::Note(note) => {
+                self.note = note;
+                // A new note: the open popover would show the old one's.
+                self.button.popdown();
+                self.reload();
+            }
+            Msg::Refresh if self.open => self.stale = true,
+            Msg::Refresh => self.reload(),
+            // Nothing to show while the count is 0.
+            Msg::Popup if self.visible() && self.count > 0 => self.button.popup(),
+            Msg::Popup => {}
+            Msg::Opened(open) => {
+                self.open = open;
+                if !open && self.stale {
+                    self.reload();
+                }
+            }
+            Msg::Activate(i) => self.open_row(i as usize, false, &sender),
+            Msg::NewWindow(index) => self.open_row(index.current_index(), true, &sender),
+        }
+    }
+}
+
+impl Backlinks {
+    fn open_row(&mut self, i: usize, new_window: bool, sender: &ComponentSender<Self>) {
+        let Some(row) = self.rows.get(i) else { return };
+        let open = Open {
+            path: row.entry.from.clone(),
+            at: row.entry.at,
+            new_window,
+        };
+        self.button.popdown();
+        sender.output(open).ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burrow_core::markdown::Range as MdRange;
+
+    fn link(from: &str, line: i32, col: i32, snippet: &str, link: Range<usize>) -> Backlink {
+        Backlink {
+            from: PathBuf::from(from),
+            line,
+            range: MdRange::new(Pos::new(line, col), Pos::new(line, col + 1)),
+            snippet: snippet.to_string(),
+            snippet_range: link,
+        }
+    }
+
+    fn names(e: &[Entry]) -> Vec<(&str, bool)> {
+        e.iter().map(|e| (e.name.as_str(), e.first)).collect()
+    }
+
+    #[test]
+    fn notes_are_listed_by_natural_name_with_a_note_s_links_together() {
+        let (list, notes) = entries(vec![
+            link("Journal/2026-W44 review.md", 3, 0, "x", 0..1),
+            link("Homelab/Note 10.md", 1, 0, "x", 0..1),
+            link("Homelab/Note 2.md", 5, 9, "x", 0..1),
+            link("Homelab/Note 2.md", 2, 4, "x", 0..1),
+            link("Homelab/NAS.md", 1, 0, "x", 0..1),
+        ]);
+        assert_eq!(notes, 4);
+        assert_eq!(
+            names(&list),
+            [
+                ("2026-W44 review", true),
+                ("NAS", true),
+                ("Note 2", true),
+                ("Note 2", false),
+                ("Note 10", true),
+            ]
+        );
+        // Document order within a note.
+        assert_eq!(list[2].at, Pos::new(2, 4));
+        assert_eq!(list[3].at, Pos::new(5, 9));
+        assert_eq!(list[0].folder, "Journal");
+    }
+
+    #[test]
+    fn two_notes_with_one_name_are_two_notes() {
+        let (list, notes) = entries(vec![
+            link("b/Plan.md", 1, 0, "x", 0..1),
+            link("a/Plan.md", 1, 0, "x", 0..1),
+            link("a/Plan.md", 2, 0, "x", 0..1),
+        ]);
+        assert_eq!(notes, 2);
+        assert_eq!(list[0].folder, "a");
+        assert_eq!(
+            names(&list),
+            [("Plan", true), ("Plan", false), ("Plan", true)]
+        );
+    }
+
+    #[test]
+    fn a_root_note_has_no_folder_and_none_means_none() {
+        let (list, notes) = entries(vec![link("Top.md", 0, 0, "x", 0..1)]);
+        assert_eq!((notes, list[0].folder.as_str()), (1, ""));
+        assert_eq!(entries(Vec::new()), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn a_wikilink_shows_without_its_brackets() {
+        let t = "Nightly restic target for [[Home server setup]].";
+        let (s, r) = snippet(t, 26..47);
+        assert_eq!(s, "Nightly restic target for Home server setup.");
+        assert_eq!(&s[r], "Home server setup");
+        let (s, r) = snippet("see [[Home server setup|the server]] now", 4..36);
+        assert_eq!(&s[r.clone()], "the server");
+        assert_eq!(s, "see the server now");
+        let (s, r) = snippet("![[Pic.png]]", 0..12);
+        assert_eq!((s.as_str(), r), ("Pic.png", 0..7));
+    }
+
+    #[test]
+    fn a_markdown_link_shows_its_text() {
+        let (s, r) = snippet("Read [the plan](Plan.md) soon", 5..24);
+        assert_eq!(s, "Read the plan soon");
+        assert_eq!(&s[r], "the plan");
+        // Not a link shape: untouched.
+        let (s, r) = snippet("a b c", 2..3);
+        assert_eq!((s.as_str(), r), ("a b c", 2..3));
+    }
+
+    #[test]
+    fn a_long_line_is_cut_around_the_link() {
+        let line = format!(
+            "{} [[Target]] {}",
+            "before ".repeat(40),
+            "after ".repeat(40)
+        );
+        let start = line.find("[[").unwrap();
+        let (s, r) = snippet(&line, start..start + 10);
+        assert_eq!(&s[r], "Target");
+        assert!(s.starts_with('…') && s.ends_with('…'), "{s}");
+        assert!(
+            s.chars().count() <= SNIPPET_CHARS + 2,
+            "{}",
+            s.chars().count()
+        );
+    }
+
+    #[test]
+    fn a_link_near_either_end_keeps_the_room() {
+        let line = format!("[[Target]] {}", "tail ".repeat(60));
+        let (s, r) = snippet(&line, 0..10);
+        assert!(!s.starts_with('…') && s.ends_with('…'));
+        assert_eq!(&s[r], "Target");
+        assert!(s.chars().count() > SNIPPET_CHARS - 5);
+        let line = format!("{}[[Target]]", "head ".repeat(60));
+        let start = line.find("[[").unwrap();
+        let (s, r) = snippet(&line, start..start + 10);
+        assert!(s.starts_with('…') && !s.ends_with('…'));
+        assert_eq!(&s[r], "Target");
+    }
+
+    #[test]
+    fn cutting_keeps_multibyte_characters_whole() {
+        let line = format!("{} [[Ünï]] {}", "é".repeat(150), "ü".repeat(150));
+        let start = line.find("[[").unwrap();
+        let (s, r) = snippet(&line, start..start + "[[Ünï]]".len());
+        assert_eq!(&s[r], "Ünï");
+    }
+
+    #[test]
+    fn a_range_outside_the_line_is_left_alone() {
+        let (s, r) = snippet("short", 9..12);
+        assert_eq!((s.as_str(), r), ("short", 9..12));
+    }
+
+    #[test]
+    fn row_speech_names_the_note_then_the_line() {
+        let (list, _) = entries(vec![link(
+            "a/NAS.md",
+            0,
+            0,
+            "Backups go to [[NAS]].",
+            14..21,
+        )]);
+        assert_eq!(spoken(&list[0]), "NAS: Backups go to NAS.");
+    }
+}

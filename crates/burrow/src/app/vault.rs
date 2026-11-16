@@ -209,6 +209,8 @@ struct Inner {
     catalog_gen: u64,
     /// A restyle is already scheduled.
     restyle_pending: bool,
+    /// An `IndexChanged` is already scheduled (LINK-03).
+    index_pending: bool,
     /// Tests: every message `send` was asked to deliver, as `Debug` text.
     #[cfg(test)]
     sent: Vec<(WinId, String)>,
@@ -269,6 +271,7 @@ impl Vault {
             reads_in_flight: 0,
             catalog_gen: 0,
             restyle_pending: false,
+            index_pending: false,
             #[cfg(test)]
             sent: Vec::new(),
         }))))
@@ -796,7 +799,37 @@ impl Vault {
         if changed {
             self.catalog_changed();
         }
+        if !ops.is_empty() {
+            self.index_touched();
+        }
         changed
+    }
+
+    /// LINK-03: the index took a change (any text, not only what links
+    /// resolve against): the backlinks may differ. Windows are told once the
+    /// burst is over.
+    fn index_touched(&self) {
+        if std::mem::replace(&mut self.0.borrow_mut().index_pending, true) {
+            return;
+        }
+        self.schedule_index_changed();
+    }
+
+    /// The unit tests run on many threads and have no main loop.
+    #[cfg(test)]
+    fn schedule_index_changed(&self) {
+        self.0.borrow_mut().index_pending = false;
+    }
+
+    #[cfg(not(test))]
+    fn schedule_index_changed(&self) {
+        let weak = Rc::downgrade(&self.0);
+        glib::timeout_add_local_once(RESTYLE_DEBOUNCE, move || {
+            let Some(inner) = weak.upgrade() else { return };
+            let v = Vault(inner);
+            v.0.borrow_mut().index_pending = false;
+            v.send_all(|| WinMsg::IndexChanged);
+        });
     }
 
     /// `push_index_ops`, then NOTE-03 for what the ops touched.

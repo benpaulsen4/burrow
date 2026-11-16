@@ -5,6 +5,7 @@
 //! The note is a `pane::Pane`: it loads after its first frame, autosaves
 //! (FILE-02) and is saved before the window or the note goes (FILE-04).
 
+pub mod backlinks;
 pub mod breadcrumb;
 pub mod notice;
 pub mod pane;
@@ -19,11 +20,12 @@ use crate::i18n::{gettext, gettext_f};
 use crate::note_header::TitleEvent;
 use burrow_core::history::{History, Step};
 use burrow_core::index::Index;
+use burrow_core::markdown::Pos;
 use burrow_core::title;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
 use notice::{NoticeAction, NoticeKind};
-use pane::{DiskOutcome, Pane, PaneSlot, SaveOutcome};
+use pane::{DiskOutcome, Goto, Pane, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
 use relm4::prelude::*;
@@ -59,6 +61,12 @@ pub enum WinMsg {
     Follow(u32, Followed),
     /// LINK-01: scroll the shown note to this heading.
     GoToHeading(String),
+    /// LINK-03: a backlink was chosen: open the note scrolled to the link.
+    OpenBacklink(backlinks::Open),
+    /// LINK-03: scroll the shown note to this position.
+    GoTo(Pos),
+    /// Ctrl+Shift+B: open the backlinks popover, if there are any.
+    ShowBacklinks,
     OpenInNewWindow(PathBuf),
     /// NOTE-02: New Note (Ctrl+N, the buttons).
     NewNote,
@@ -114,6 +122,9 @@ pub enum WinMsg {
     /// generation (`Vault::catalog_generation`). Sent once per burst of
     /// changes; Task 6 restyles the open note's links.
     CatalogChanged(u64),
+    /// LINK-03: the index took a change of any kind (debounced 150 ms):
+    /// the backlinks may differ.
+    IndexChanged,
 }
 
 pub struct NoteWindow {
@@ -159,6 +170,8 @@ pub struct NoteWindow {
     siblings: Option<(PathBuf, Vec<String>)>,
     /// The "can't be used" toast while it is up: a new one replaces it.
     char_toast: Option<adw::Toast>,
+    /// LINK-03: the header's backlinks button and its popover.
+    backlinks: Controller<backlinks::Backlinks>,
 }
 
 /// Focus to give once the widgets have caught up with the model.
@@ -390,6 +403,8 @@ impl Component for NoteWindow {
                                     set_tooltip_text: Some(&gettext("Main Menu")),
                                     set_primary: true,
                                 },
+                                // WIN-02: before the menu, to its left.
+                                pack_end = model.backlinks.widget(),
                             },
 
                             #[wrap(Some)]
@@ -545,6 +560,9 @@ impl Component for NoteWindow {
             ));
         }
         root.add_controller(nav);
+        // Ctrl+Shift+B (LINK-03): an application accelerator, like the other
+        // window actions: no widget in the window uses the key (§6.1 G16).
+        action("backlinks", || WinMsg::ShowBacklinks);
         let new_window = gio::SimpleAction::new("new-window", None);
         let v = init.vault.clone();
         new_window.connect_activate(move |_, _| {
@@ -584,6 +602,9 @@ impl Component for NoteWindow {
             glib::Propagation::Stop
         });
 
+        let backlinks = backlinks::Backlinks::builder()
+            .launch(init.vault.clone())
+            .forward(sender.input_sender(), WinMsg::OpenBacklink);
         let toasts = adw::ToastOverlay::new();
         let mut model = NoteWindow {
             id: init.id,
@@ -609,6 +630,7 @@ impl Component for NoteWindow {
             serial: 0,
             siblings: None,
             char_toast: None,
+            backlinks,
         };
         let mut widgets = view_output!();
         match init.note {
@@ -677,16 +699,29 @@ impl Component for NoteWindow {
             }
             // VLT-07, LINK-05: links resolve against something else now.
             WinMsg::IndexReady | WinMsg::CatalogChanged(_) => {
+                let ready = matches!(msg, WinMsg::IndexReady);
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.links_changed();
                 }
+                // The spinner goes, and the count appears (VLT-07).
+                if ready {
+                    self.backlinks.emit(backlinks::Msg::Refresh);
+                }
             }
+            WinMsg::IndexChanged => self.backlinks.emit(backlinks::Msg::Refresh),
+            WinMsg::ShowBacklinks => self.backlinks.emit(backlinks::Msg::Popup),
             WinMsg::OpenAt(rel, heading) => {
-                self.open_at(rel, heading, &sender);
+                self.open_at(rel, heading.map(Goto::Heading), &sender);
             }
+            WinMsg::OpenBacklink(o) => self.open_backlink(o, &sender),
             WinMsg::GoToHeading(heading) => {
                 if let Some(p) = self.shown.borrow().as_ref() {
-                    p.go_to_heading(&heading);
+                    p.go_to(Goto::Heading(heading));
+                }
+            }
+            WinMsg::GoTo(at) => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.go_to(Goto::Pos(at));
                 }
             }
             WinMsg::Follow(serial, f) if serial == self.serial => self.follow(f, &sender, root),
@@ -787,26 +822,29 @@ impl NoteWindow {
     /// `open`, then scroll to `heading` (LINK-01) once the note has loaded.
     /// A followed link takes the same path as a sidebar click (FILE-04: the
     /// note being left is saved first).
-    fn open_at(
-        &mut self,
-        rel: PathBuf,
-        heading: Option<String>,
-        sender: &ComponentSender<Self>,
-    ) -> bool {
+    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>, sender: &ComponentSender<Self>) -> bool {
         let cur = self.shown_rel();
         if cur.as_ref() == Some(&rel) {
             return false;
         }
-        let (again, h) = (rel.clone(), heading.clone());
-        if !self.leave_ok(sender, move || WinMsg::OpenAt(again, h)) {
+        let (again, goto) = (rel.clone(), to.clone());
+        if !self.leave_ok(sender, move || match goto {
+            Some(Goto::Pos(at)) => WinMsg::OpenBacklink(backlinks::Open {
+                path: again,
+                at,
+                new_window: false,
+            }),
+            Some(Goto::Heading(h)) => WinMsg::OpenAt(again, Some(h)),
+            None => WinMsg::OpenAt(again, None),
+        }) {
             // The sidebar already moved its selection to the row clicked.
             self.sidebar.select(cur.as_deref());
             return false;
         }
         if self.show(rel, sender) {
             self.history.visit(cur.as_deref());
-            if let (Some(h), Some(p)) = (heading, self.shown.borrow().as_ref()) {
-                p.go_to_heading(&h);
+            if let (Some(to), Some(p)) = (to, self.shown.borrow().as_ref()) {
+                p.go_to(to);
             }
             return true;
         }
@@ -914,7 +952,30 @@ impl NoteWindow {
             self.vault.present(owner);
             go(&self.vault, owner, heading);
         } else {
-            self.open_at(path, heading, sender);
+            self.open_at(path, heading.map(Goto::Heading), sender);
+        }
+    }
+
+    /// LINK-03: a backlink was chosen: the linking note opens here (or in a
+    /// new window for Ctrl+click), scrolled to the link. As a followed link
+    /// does (WIN-01): a note open in another window brings that one forward.
+    fn open_backlink(&mut self, o: backlinks::Open, sender: &ComponentSender<Self>) {
+        let backlinks::Open {
+            path,
+            at,
+            new_window,
+        } = o;
+        let go = |vault: &Vault, id: WinId| vault.send(id, WinMsg::GoTo(at));
+        if new_window {
+            let id = self.vault.new_window(Some(path));
+            go(&self.vault, id);
+        } else if self.shown_rel().as_ref() == Some(&path) {
+            go(&self.vault, self.id);
+        } else if let Some(owner) = self.vault.owner_of(&path) {
+            self.vault.present(owner);
+            go(&self.vault, owner);
+        } else {
+            self.open_at(path, Some(Goto::Pos(at)), sender);
         }
     }
 
@@ -1487,6 +1548,9 @@ impl NoteWindow {
     /// window's `view!` shows them.
     fn show_names(&mut self, rel: Option<&Path>) {
         self.breadcrumb = breadcrumb_for(rel, &self.vault.name());
+        // LINK-03: the backlinks are the shown note's.
+        self.backlinks
+            .emit(backlinks::Msg::Note(rel.map(Path::to_path_buf)));
         self.title = rel.map(stem).unwrap_or_else(|| gettext("Burrow"));
     }
 

@@ -22,6 +22,7 @@ use crate::note_header::{NoteHeader, TitleEvent};
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
 use burrow_core::links::ImageTarget;
+use burrow_core::markdown::Pos;
 use burrow_core::title::is_empty_note;
 use relm4::adw;
 use relm4::gtk::{self, gdk, glib, prelude::*};
@@ -130,13 +131,33 @@ impl LoadHooks {
     }
 }
 
+/// Where a followed link or a backlink leads inside a note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goto {
+    /// LINK-01: a `#Heading`.
+    Heading(String),
+    /// LINK-03: the line and column of a link.
+    Pos(Pos),
+}
+
+impl Goto {
+    fn go(&self, e: &LiveEditor) {
+        match self {
+            Goto::Heading(h) => {
+                e.go_to_heading(h);
+            }
+            Goto::Pos(p) => e.go_to_pos(*p),
+        }
+    }
+}
+
 pub struct Pane {
     rel: PathBuf,
     /// The note's path as the editor's resolvers see it: they outlive a
     /// rename (`set_rel` updates it).
     link_from: Rc<RefCell<PathBuf>>,
-    /// A heading to scroll to once the note has loaded (LINK-01).
-    heading: Rc<RefCell<Option<String>>>,
+    /// Where to scroll to once the note has loaded (LINK-01, LINK-03).
+    heading: Rc<RefCell<Option<Goto>>>,
     full: PathBuf,
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
@@ -484,14 +505,12 @@ impl Pane {
         }
     }
 
-    /// LINK-01: scroll to the heading `wanted` names, now, or once the note
-    /// has loaded.
-    pub fn go_to_heading(&self, wanted: &str) {
+    /// LINK-01, LINK-03: scroll to a heading or a position, now, or once the
+    /// note has loaded.
+    pub fn go_to(&self, to: Goto) {
         match &self.body {
-            Body::Live(e) if self.loaded.get() => {
-                e.go_to_heading(wanted);
-            }
-            _ => *self.heading.borrow_mut() = Some(wanted.to_string()),
+            Body::Live(e) if self.loaded.get() => to.go(e),
+            _ => *self.heading.borrow_mut() = Some(to),
         }
     }
 
@@ -849,7 +868,7 @@ struct LoadJob {
     body: WeakBody,
     loaded: Rc<Cell<bool>>,
     raw: Rc<Cell<bool>>,
-    heading: Rc<RefCell<Option<String>>>,
+    heading: Rc<RefCell<Option<Goto>>>,
     rel: PathBuf,
     /// The header's overlay, for the trace's clearance check.
     header: glib::WeakRef<gtk::Overlay>,
@@ -904,7 +923,7 @@ impl LoadJob {
                 // The note header sets the top margin from an idle after the
                 // load (§6.1 G17), which drops a scroll requested before it,
                 // so the scroll waits for the next frame.
-                if let Some(h) = self.heading.take() {
+                if let Some(to) = self.heading.take() {
                     let weak = e.downgrade();
                     let id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
                     let id2 = id.clone();
@@ -913,7 +932,7 @@ impl LoadJob {
                             c.disconnect(h);
                         }
                         if let Some(e) = weak.upgrade() {
-                            e.go_to_heading(&h);
+                            to.go(&e);
                         }
                     });
                     id.set(Some(handler));
