@@ -122,9 +122,9 @@ pub enum WinMsg {
     /// generation (`Vault::catalog_generation`). Sent once per burst of
     /// changes; Task 6 restyles the open note's links.
     CatalogChanged(u64),
-    /// LINK-03: the index took a change of any kind (debounced 150 ms):
+    /// LINK-03: the index took changes to these paths (debounced 150 ms):
     /// the backlinks may differ.
-    IndexChanged,
+    IndexChanged(std::sync::Arc<[PathBuf]>),
 }
 
 pub struct NoteWindow {
@@ -705,11 +705,18 @@ impl Component for NoteWindow {
                 }
                 // The spinner goes, and the count appears (VLT-07).
                 if ready {
-                    self.backlinks.emit(backlinks::Msg::Refresh);
+                    self.backlinks.sender().send(backlinks::Msg::Refresh).ok();
                 }
             }
-            WinMsg::IndexChanged => self.backlinks.emit(backlinks::Msg::Refresh),
-            WinMsg::ShowBacklinks => self.backlinks.emit(backlinks::Msg::Popup),
+            WinMsg::IndexChanged(paths) => {
+                self.backlinks
+                    .sender()
+                    .send(backlinks::Msg::Changed(paths))
+                    .ok();
+            }
+            WinMsg::ShowBacklinks => {
+                self.backlinks.sender().send(backlinks::Msg::Popup).ok();
+            }
             WinMsg::OpenAt(rel, heading) => {
                 self.open_at(rel, heading.map(Goto::Heading), &sender);
             }
@@ -1550,7 +1557,9 @@ impl NoteWindow {
         self.breadcrumb = breadcrumb_for(rel, &self.vault.name());
         // LINK-03: the backlinks are the shown note's.
         self.backlinks
-            .emit(backlinks::Msg::Note(rel.map(Path::to_path_buf)));
+            .sender()
+            .send(backlinks::Msg::Note(rel.map(Path::to_path_buf)))
+            .ok();
         self.title = rel.map(stem).unwrap_or_else(|| gettext("Burrow"));
     }
 

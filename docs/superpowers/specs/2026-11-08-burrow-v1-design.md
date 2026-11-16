@@ -1486,6 +1486,12 @@ with rabbit ears, in `design/icon/`).
   rewriting) (Ben).
 - **Backlinks and NOTE-03's fixed-when-linked count block-reference links and
   note embeds.**
+- **Backlinks are grouped by note, and the count counts notes** (Ben, Task 8).
+  A note that links twice is one entry with a snippet per link. The button's
+  accessible label is the popover's header, "Linked from {n} note" / "Linked
+  from {n} notes" (`ngettext`).
+- **Shift+Enter on a backlink row opens it in a new window** (Ben, Task 8),
+  the same as Ctrl+click: the keyboard route, as in the tree.
 - **An unresolved wikilink with a path creates that path** (Ben, Task 6):
   `[[Projects/Plan]]` makes `Projects/Plan.md` and any missing folders, as
   Obsidian does; a bare name still goes to the new-note location. `./` and

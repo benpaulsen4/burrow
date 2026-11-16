@@ -61,7 +61,7 @@ enum IndexMsg {
 }
 
 /// `BURROW_TRACE_INDEX=1` prints the index's build time (PERF-05).
-fn trace_index() -> bool {
+pub fn trace_index() -> bool {
     std::env::var_os("BURROW_TRACE_INDEX").is_some()
 }
 
@@ -211,6 +211,8 @@ struct Inner {
     restyle_pending: bool,
     /// An `IndexChanged` is already scheduled (LINK-03).
     index_pending: bool,
+    /// The paths the index's changes named since the last `IndexChanged`.
+    index_touched: BTreeSet<PathBuf>,
     /// Tests: every message `send` was asked to deliver, as `Debug` text.
     #[cfg(test)]
     sent: Vec<(WinId, String)>,
@@ -272,6 +274,7 @@ impl Vault {
             catalog_gen: 0,
             restyle_pending: false,
             index_pending: false,
+            index_touched: BTreeSet::new(),
             #[cfg(test)]
             sent: Vec::new(),
         }))))
@@ -800,7 +803,7 @@ impl Vault {
             self.catalog_changed();
         }
         if !ops.is_empty() {
-            self.index_touched();
+            self.index_touched(ops);
         }
         changed
     }
@@ -808,17 +811,32 @@ impl Vault {
     /// LINK-03: the index took a change (any text, not only what links
     /// resolve against): the backlinks may differ. Windows are told once the
     /// burst is over.
-    fn index_touched(&self) {
-        if std::mem::replace(&mut self.0.borrow_mut().index_pending, true) {
+    fn index_touched(&self, ops: &[IndexOp]) {
+        let mut b = self.0.borrow_mut();
+        for op in ops {
+            match op {
+                IndexOp::Update(p, _) | IndexOp::AddFile(p) | IndexOp::Remove(p) => {
+                    b.index_touched.insert(p.clone());
+                }
+                IndexOp::Rename(from, to) => {
+                    b.index_touched.insert(from.clone());
+                    b.index_touched.insert(to.clone());
+                }
+            }
+        }
+        if std::mem::replace(&mut b.index_pending, true) {
             return;
         }
+        drop(b);
         self.schedule_index_changed();
     }
 
     /// The unit tests run on many threads and have no main loop.
     #[cfg(test)]
     fn schedule_index_changed(&self) {
-        self.0.borrow_mut().index_pending = false;
+        let mut b = self.0.borrow_mut();
+        b.index_pending = false;
+        b.index_touched.clear();
     }
 
     #[cfg(not(test))]
@@ -827,8 +845,12 @@ impl Vault {
         glib::timeout_add_local_once(RESTYLE_DEBOUNCE, move || {
             let Some(inner) = weak.upgrade() else { return };
             let v = Vault(inner);
-            v.0.borrow_mut().index_pending = false;
-            v.send_all(|| WinMsg::IndexChanged);
+            let paths: std::sync::Arc<[PathBuf]> = {
+                let mut b = v.0.borrow_mut();
+                b.index_pending = false;
+                std::mem::take(&mut b.index_touched).into_iter().collect()
+            };
+            v.send_all(|| WinMsg::IndexChanged(paths.clone()));
         });
     }
 

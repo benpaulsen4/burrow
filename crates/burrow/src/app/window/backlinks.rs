@@ -20,12 +20,15 @@ use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::index::Backlink;
 use burrow_core::markdown::Pos;
 use burrow_core::vault::natural_cmp;
+use relm4::adw;
 use relm4::factory::{DynamicIndex, FactoryComponent, FactorySender, FactoryVecDeque};
 use relm4::gtk;
+use relm4::gtk::glib;
 use relm4::gtk::{gdk, pango, prelude::*};
 use relm4::prelude::*;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A snippet is cut to about this many characters around its link.
 const SNIPPET_CHARS: usize = 140;
@@ -87,6 +90,26 @@ pub fn entries(links: Vec<Backlink>) -> (Vec<Entry>, usize) {
         });
     }
     (out, notes)
+}
+
+/// Whether changes to `touched` can change the backlinks of `note`, whose
+/// list is `current`: what links resolve against changed (`generation`), a
+/// listed note changed, moved or went (a folder counts for what is under it),
+/// or another note now links here (`links_here`, which resolves that note's
+/// links only). Anything else, a note's text edited elsewhere, leaves the
+/// list as it is: the common autosave costs nothing.
+pub fn affects(
+    generation_changed: bool,
+    touched: &[PathBuf],
+    current: &[Entry],
+    note: &Path,
+    links_here: impl Fn(&Path) -> bool,
+) -> bool {
+    generation_changed
+        || touched
+            .iter()
+            .any(|t| current.iter().any(|e| e.from.starts_with(t)))
+        || touched.iter().any(|t| t != note && links_here(t))
 }
 
 /// The snippet as the popover shows it (B4): a wikilink without its
@@ -271,6 +294,14 @@ pub struct Backlinks {
     /// The shown note, if one is.
     note: Option<PathBuf>,
     rows: FactoryVecDeque<Row>,
+    /// What the rows show.
+    list: Vec<Entry>,
+    /// The catalog generation at the last reload.
+    generation: u64,
+    /// Paths changed while the popover was open.
+    pending: Vec<PathBuf>,
+    /// The style manager's handlers (the highlight's colours follow it).
+    style_ids: Vec<glib::SignalHandlerId>,
     /// How many notes link to the shown one.
     count: usize,
     building: bool,
@@ -285,8 +316,15 @@ pub struct Backlinks {
 pub enum Msg {
     /// The window shows this note (or none).
     Note(Option<PathBuf>),
-    /// The index is ready or changed: read the backlinks again.
+    /// The index is ready: read the backlinks again.
     Refresh,
+    /// The index took changes to these paths: read them again if they can
+    /// matter (`affects`).
+    Changed(Arc<[PathBuf]>),
+    /// The dark style or the accent changed: draw the rows again.
+    Restyle,
+    /// Shift+Enter: the focused row opens in a new window.
+    NewWindowFocused,
     /// Ctrl+Shift+B.
     Popup,
     /// A row was activated (Enter, or a plain click).
@@ -316,21 +354,29 @@ impl Backlinks {
         }
     }
 
-    /// "3 backlinks": the notes that link here.
+    /// The notes that link here, as the popover's header says it.
     fn counted(&self) -> String {
         ngettext_f(
-            "{n} backlink",
-            "{n} backlinks",
+            "Linked from {n} note",
+            "Linked from {n} notes",
             self.count as u32,
             &[("n", &self.count.to_string())],
         )
     }
 
-    fn reload(&mut self) {
+    /// Read the backlinks again. The rows are rebuilt only if the list
+    /// differs, or `redraw` (the colours changed).
+    fn reload(&mut self, redraw: bool) {
+        if crate::app::vault::trace_index() {
+            eprintln!("burrow: backlinks: reading {:?}", self.note);
+        }
         self.stale = false;
+        self.pending.clear();
+        self.generation = self.vault.catalog_generation();
         let Some(note) = self.note.clone() else {
             self.building = false;
             self.count = 0;
+            self.list.clear();
             self.rows.guard().clear();
             return;
         };
@@ -343,10 +389,31 @@ impl Backlinks {
             .unwrap_or_default();
         let (list, count) = entries(links);
         self.count = count;
+        if list == self.list && !redraw {
+            return;
+        }
         let mut rows = self.rows.guard();
         rows.clear();
-        for e in list {
-            rows.push_back(e);
+        for e in &list {
+            rows.push_back(e.clone());
+        }
+        drop(rows);
+        self.list = list;
+    }
+
+    /// `paths` changed in the index.
+    fn changed(&mut self, paths: &[PathBuf]) {
+        let Some(note) = self.note.clone() else {
+            return;
+        };
+        let generation = self.generation != self.vault.catalog_generation();
+        let hit = self.vault.with_index(|ix| {
+            affects(generation, paths, &self.list, &note, |t| {
+                ix.link_targets(t).contains(&note)
+            })
+        });
+        if hit == Some(true) {
+            self.reload(false);
         }
     }
 }
@@ -373,11 +440,9 @@ impl SimpleComponent for Backlinks {
             set_child = &gtk::Box {
                 set_spacing: 4,
 
-                gtk::Spinner {
+                adw::Spinner {
                     #[watch]
                     set_visible: model.building,
-                    #[watch]
-                    set_spinning: model.building,
                 },
                 gtk::Image {
                     set_icon_name: Some("burrow-link-symbolic"),
@@ -397,7 +462,7 @@ impl SimpleComponent for Backlinks {
             set_popover = &gtk::Popover {
                 add_css_class: "backlinks",
                 connect_visible_notify[sender] => move |p| {
-                    sender.input(Msg::Opened(p.is_visible()));
+                    sender.input_sender().send(Msg::Opened(p.is_visible())).ok();
                 },
 
                 gtk::Box {
@@ -429,7 +494,24 @@ impl SimpleComponent for Backlinks {
                             set_activate_on_single_click: true,
                             add_css_class: "navigation-sidebar",
                             connect_row_activated[sender] => move |_, row| {
-                                sender.input(Msg::Activate(row.index()));
+                                sender.input_sender().send(Msg::Activate(row.index())).ok();
+                            },
+                            // Shift+Enter is Ctrl+click's key (the tree's
+                            // too): the capture phase keeps the list's own
+                            // Enter from opening the note here.
+                            add_controller = gtk::EventControllerKey {
+                                set_propagation_phase: gtk::PropagationPhase::Capture,
+                                connect_key_pressed[sender] => move |_, key, _, mods| {
+                                    let enter = matches!(
+                                        key,
+                                        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
+                                    );
+                                    if enter && mods.contains(gdk::ModifierType::SHIFT_MASK) {
+                                        sender.input_sender().send(Msg::NewWindowFocused).ok();
+                                        return glib::Propagation::Stop;
+                                    }
+                                    glib::Propagation::Proceed
+                                },
                             },
                         },
                     },
@@ -449,14 +531,36 @@ impl SimpleComponent for Backlinks {
             vault,
             note: None,
             rows,
+            list: Vec::new(),
+            generation: 0,
+            pending: Vec::new(),
+            style_ids: Vec::new(),
             count: 0,
             building: false,
             open: false,
             stale: false,
             button: root.clone(),
         };
+        let mut model = model;
+        // THEME-01: the highlight's colours are read when a row is made.
+        let sm = adw::StyleManager::default();
+        for prop in ["dark", "accent-color"] {
+            let s = sender.input_sender().clone();
+            model
+                .style_ids
+                .push(sm.connect_notify_local(Some(prop), move |_, _| {
+                    s.send(Msg::Restyle).ok();
+                }));
+        }
         let widgets = view_output!();
         ComponentParts { model, widgets }
+    }
+
+    fn shutdown(&mut self, _: &mut Self::Widgets, _: relm4::Sender<Self::Output>) {
+        let sm = adw::StyleManager::default();
+        for id in self.style_ids.drain(..) {
+            sm.disconnect(id);
+        }
     }
 
     fn update(&mut self, msg: Msg, sender: ComponentSender<Self>) {
@@ -465,17 +569,34 @@ impl SimpleComponent for Backlinks {
                 self.note = note;
                 // A new note: the open popover would show the old one's.
                 self.button.popdown();
-                self.reload();
+                self.reload(false);
             }
             Msg::Refresh if self.open => self.stale = true,
-            Msg::Refresh => self.reload(),
+            Msg::Refresh => self.reload(false),
+            Msg::Changed(paths) if self.open => self.pending.extend(paths.iter().cloned()),
+            Msg::Changed(paths) => self.changed(&paths),
+            Msg::Restyle if self.open => self.stale = true,
+            Msg::Restyle => self.reload(true),
+            Msg::NewWindowFocused => {
+                let focused = self
+                    .rows
+                    .widget()
+                    .focus_child()
+                    .and_then(|w| w.downcast::<gtk::ListBoxRow>().ok());
+                if let Some(row) = focused {
+                    self.open_row(row.index().max(0) as usize, true, &sender);
+                }
+            }
             // Nothing to show while the count is 0.
             Msg::Popup if self.visible() && self.count > 0 => self.button.popup(),
             Msg::Popup => {}
             Msg::Opened(open) => {
                 self.open = open;
                 if !open && self.stale {
-                    self.reload();
+                    self.reload(true);
+                } else if !open && !self.pending.is_empty() {
+                    let paths = std::mem::take(&mut self.pending);
+                    self.changed(&paths);
                 }
             }
             Msg::Activate(i) => self.open_row(i as usize, false, &sender),
@@ -631,6 +752,33 @@ mod tests {
     fn a_range_outside_the_line_is_left_alone() {
         let (s, r) = snippet("short", 9..12);
         assert_eq!((s.as_str(), r), ("short", 9..12));
+    }
+
+    #[test]
+    fn only_changes_that_can_matter_reload_the_backlinks() {
+        let (list, _) = entries(vec![link("Homelab/NAS.md", 1, 0, "x", 0..1)]);
+        let note = Path::new("Homelab/Server.md");
+        let p = |s: &str| vec![PathBuf::from(s)];
+        let none = |_: &Path| false;
+        // An unrelated note's text: nothing.
+        assert!(!affects(false, &p("Other.md"), &list, note, none));
+        // The catalog changed.
+        assert!(affects(true, &p("Other.md"), &list, note, none));
+        // A listed note changed, moved or went, or its folder did.
+        assert!(affects(false, &p("Homelab/NAS.md"), &list, note, none));
+        assert!(affects(false, &p("Homelab"), &list, note, none));
+        // Another note now links here.
+        assert!(affects(false, &p("Other.md"), &list, note, |t| t
+            == Path::new("Other.md")));
+        // The shown note's own edits are never about itself.
+        assert!(!affects(
+            false,
+            &p("Homelab/Server.md"),
+            &list,
+            note,
+            |_| true
+        ));
+        assert!(!affects(false, &[], &list, note, |_| true));
     }
 
     #[test]

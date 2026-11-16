@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-16 21:59+1000\n"
+"POT-Creation-Date: 2026-11-16 22:07+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -24,7 +24,7 @@ msgstr ""
 
 #: crates/burrow/src/app/app.rs:239 crates/burrow/src/app/welcome.rs:115
 #: crates/burrow/src/app/window/mod.rs:619
-#: crates/burrow/src/app/window/mod.rs:1554
+#: crates/burrow/src/app/window/mod.rs:1563
 msgid "Burrow"
 msgstr ""
 
@@ -93,32 +93,26 @@ msgstr ""
 msgid "Try Again"
 msgstr ""
 
-#: crates/burrow/src/app/window/backlinks.rs:191
+#: crates/burrow/src/app/window/backlinks.rs:214
 #, rust-format
 msgid "{name}: {snippet}"
 msgstr ""
 
-#: crates/burrow/src/app/window/backlinks.rs:313
+#: crates/burrow/src/app/window/backlinks.rs:351
 msgid "Indexing backlinks"
 msgstr ""
 
-#: crates/burrow/src/app/window/backlinks.rs:322
-#, rust-format
-msgid "{n} backlink"
-msgid_plural "{n} backlinks"
-msgstr[0] ""
-msgstr[1] ""
-
-#: crates/burrow/src/app/window/backlinks.rs:365
-msgid "Backlinks"
-msgstr ""
-
-#: crates/burrow/src/app/window/backlinks.rs:412
+#: crates/burrow/src/app/window/backlinks.rs:360
+#: crates/burrow/src/app/window/backlinks.rs:477
 #, rust-format
 msgid "Linked from {n} note"
 msgid_plural "Linked from {n} notes"
 msgstr[0] ""
 msgstr[1] ""
+
+#: crates/burrow/src/app/window/backlinks.rs:432
+msgid "Backlinks"
+msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:271
 #, rust-format
@@ -179,51 +173,51 @@ msgstr ""
 msgid "Choose a note in the sidebar, or create a new one."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:876
+#: crates/burrow/src/app/window/mod.rs:883
 msgid "Links can't be followed in this vault"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:877
+#: crates/burrow/src/app/window/mod.rs:884
 msgid "Still indexing this vault. Try again in a moment."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:893
+#: crates/burrow/src/app/window/mod.rs:900
 #, rust-format
 msgid "Couldn't find “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:899
+#: crates/burrow/src/app/window/mod.rs:906
 #, rust-format
 msgid "“{name}” is outside this vault"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:922
-#: crates/burrow/src/app/window/mod.rs:1484
+#: crates/burrow/src/app/window/mod.rs:929
+#: crates/burrow/src/app/window/mod.rs:1491
 #, rust-format
 msgid "Couldn't open “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:997
-#: crates/burrow/src/app/window/mod.rs:1017
-#: crates/burrow/src/app/window/mod.rs:1295
+#: crates/burrow/src/app/window/mod.rs:1004
+#: crates/burrow/src/app/window/mod.rs:1024
+#: crates/burrow/src/app/window/mod.rs:1302
 msgid "Couldn't create a note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1310
+#: crates/burrow/src/app/window/mod.rs:1317
 msgid "A note with this name already exists"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1371
+#: crates/burrow/src/app/window/mod.rs:1378
 #, rust-format
 msgid "Couldn't rename “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1393
+#: crates/burrow/src/app/window/mod.rs:1400
 #, rust-format
 msgid "Couldn't save “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1395
+#: crates/burrow/src/app/window/mod.rs:1402
 msgid "Retry"
 msgstr ""
 
