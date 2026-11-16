@@ -1787,6 +1787,116 @@ fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("inline {in_code:?}, block {:?}", text()),
     );
 
+    // `]` steps over only the `]]` this session added (ED-16).
+    fresh("see [[a]] ");
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 6)));
+    ed.type_text("]");
+    let old = text();
+    fresh("x ");
+    ed.type_text("[[Net");
+    press(Key::Escape);
+    ed.type_text("]]");
+    r.check(
+        "completion: ] doesn't step over a closer that isn't this session's",
+        old == "see [[]a]] " && text() == "x [[Net]]]]",
+        || format!("existing {old:?}, after Esc {:?}", text()),
+    );
+
+    // Undo of the auto-inserted pair.
+    fresh("a ");
+    ed.type_text("[[");
+    let paired = text();
+    b.undo();
+    let one = text();
+    r.check(
+        "completion: one undo takes the typed [[ and the auto-inserted ]] back",
+        paired == "a [[]]" && one == "a ",
+        || format!("paired {paired:?}, after one undo {one:?}"),
+    );
+
+    // An input method's composition owns Enter, Esc, the arrows and
+    // Backspace until it commits (ED-16).
+    fresh("");
+    ed.type_text("[[Net");
+    ed.test_preedit("かな");
+    let keys = [
+        Key::Return,
+        Key::Tab,
+        Key::Escape,
+        Key::Down,
+        Key::BackSpace,
+    ]
+    .map(|k| ed.complete_key(k, Mods::empty()));
+    let still = rows().is_some() && text() == "[[Net]]";
+    ed.test_preedit("");
+    let after = press(Key::Down);
+    r.check(
+        "completion: keys pass through while an input method is composing",
+        keys == [false; 5] && still && after,
+        || format!("taken {keys:?}, still open {still}, after {after}"),
+    );
+    fresh("x ");
+    ed.type_text("[[");
+    ed.test_preedit("あ");
+    let bs = ed.complete_key(Key::BackSpace, Mods::empty());
+    ed.test_preedit("");
+    r.check(
+        "completion: Backspace after [[ leaves the pair alone during a preedit",
+        !bs && text() == "x [[]]",
+        || format!("taken {bs}, text {:?}", text()),
+    );
+
+    // `[[#`: the note's own headings.
+    ed.load("# Intro\n\n## Setup\n\nSee ");
+    b.place_cursor(&b.end_iter());
+    ed.reparse_now();
+    ed.type_text("[[#");
+    let own = rows();
+    r.check(
+        "completion: [[# lists this note's own headings",
+        text().ends_with("See [[#]]")
+            && own
+                .as_ref()
+                .is_some_and(|(v, _)| v == &["Intro".to_string(), "Setup".to_string()]),
+        || format!("text {:?}, rows {own:?}", text()),
+    );
+
+    // The list closes when the editor loses focus.
+    fresh("See ");
+    ed.type_text("[[Net");
+    let was = rows().is_some();
+    if let Some(win) = ed
+        .view()
+        .root()
+        .and_then(|r| r.downcast::<gtk::Window>().ok())
+    {
+        gtk::prelude::GtkWindowExt::set_focus(&win, None::<&gtk::Widget>);
+    }
+    pump(30);
+    r.check(
+        "completion: the list closes when the editor loses focus",
+        was && rows().is_none(),
+        || format!("was open {was}, open now {}", rows().is_some()),
+    );
+    ed.view().grab_focus();
+
+    // While indexing: a spinner row, and Enter and Tab pass through.
+    ed.set_completion(Source {
+        notes: Box::new(|_| None),
+        resolves: Box::new(|_| false),
+        headings: Box::new(|_| None),
+        create: Box::new(|_| None),
+    });
+    fresh("");
+    ed.type_text("[[Net");
+    let waiting = rows();
+    let took = press(Key::Return);
+    r.check(
+        "completion: while indexing Enter closes the list and isn't taken",
+        waiting.as_ref().is_some_and(|(v, _)| v.len() == 1) && !took && rows().is_none(),
+        || format!("rows {waiting:?}, taken {took}"),
+    );
+
     // The list closes when the cursor leaves the brackets.
     fresh("See ");
     ed.type_text("[[Net");

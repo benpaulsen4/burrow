@@ -12,47 +12,74 @@ use std::path::Path;
 /// The notes (titles and aliases) that match `query`, best first, as seen
 /// from the note `from`, and whether to offer "Create note “…”". `vault` is
 /// what a note at the vault root shows as its folder.
-pub fn notes(ix: &Index, from: &Path, query: &str, vault: &str) -> Notes {
-    let cat = ix.catalog();
-    let mut hits: Vec<(i32, bool, usize, &Path, Suggestion)> = Vec::new();
+pub fn notes<'a>(ix: &'a Index, from: &Path, query: &str, vault: &str) -> Notes {
+    // A hit, before anything is built for it: results are ranked first and
+    // only the few that show get their link text (`wiki_text` costs).
+    struct Hit<'a> {
+        score: i32,
+        alias: bool,
+        depth: usize,
+        path: &'a Path,
+        label: &'a str,
+        title: &'a str,
+        positions: Vec<usize>,
+    }
+    let mut hits: Vec<Hit> = Vec::new();
     for (path, title) in ix.titles() {
-        let folder = folder_of(path, vault);
-        let mut offer = |label: &str, alias: bool, detail: String| {
-            let Some(m) = fuzzy_match(query, label) else {
-                return;
-            };
-            hits.push((
-                m.score,
-                alias,
-                path.components().count(),
-                path,
-                Suggestion {
-                    label: label.to_string(),
+        let mut offer = |label: &'a str, alias: bool| {
+            if let Some(m) = fuzzy_match(query, label) {
+                hits.push(Hit {
+                    score: m.score,
+                    alias,
+                    depth: path.components().count(),
+                    path,
+                    label,
+                    title,
                     positions: m.positions,
-                    detail,
-                    insert: cat.wiki_text(from, path),
-                    alias: alias.then(|| label.to_string()),
-                },
-            ));
+                });
+            }
         };
-        offer(title, false, folder.clone());
+        offer(title, false);
         if let Some(info) = ix.note(path) {
             for a in &info.aliases {
                 if !a.trim().is_empty() && !a.eq_ignore_ascii_case(title) {
-                    offer(a, true, format!("{title} · {folder}"));
+                    offer(a, true);
                 }
             }
         }
     }
     // Best score; a title before an alias; shallower paths; then by path.
-    hits.sort_by(|a, b| {
-        (std::cmp::Reverse(a.0), a.1, a.2, a.3).cmp(&(std::cmp::Reverse(b.0), b.1, b.2, b.3))
-    });
+    let order = |a: &Hit, b: &Hit| {
+        (std::cmp::Reverse(a.score), a.alias, a.depth, a.path).cmp(&(
+            std::cmp::Reverse(b.score),
+            b.alias,
+            b.depth,
+            b.path,
+        ))
+    };
+    if hits.len() > MAX_RESULTS {
+        hits.select_nth_unstable_by(MAX_RESULTS, order);
+        hits.truncate(MAX_RESULTS);
+    }
+    hits.sort_by(order);
+    let cat = ix.catalog();
     let items = hits
         .into_iter()
-        .take(MAX_RESULTS)
-        .map(|h| h.4)
-        .collect::<Vec<_>>();
+        .map(|h| {
+            let folder = folder_of(h.path, vault);
+            Suggestion {
+                label: h.label.to_string(),
+                positions: h.positions,
+                detail: if h.alias {
+                    format!("{} · {folder}", h.title)
+                } else {
+                    folder
+                },
+                insert: cat.wiki_text(from, h.path),
+                alias: h.alias.then(|| h.label.to_string()),
+            }
+        })
+        .collect();
     Notes {
         items,
         create: creatable(ix, from, query),
@@ -197,5 +224,29 @@ mod tests {
         let n = notes(&ix(), Path::new("a.md"), "zzzq", "Notes");
         assert!(n.items.is_empty());
         assert_eq!(n.create.as_deref(), Some("zzzq"));
+    }
+
+    /// PERF-05: the popover asks on every key, so 5,000 notes rank in a few
+    /// milliseconds in release, for a query and for none (the link text is
+    /// only built for the six that show). The debug bound is loose.
+    #[test]
+    fn five_thousand_notes_rank_fast() {
+        let mut ix = Index::default();
+        for i in 0..5000 {
+            let folder = ["Homelab", "Work", "Journal", "Recipes"][i % 4];
+            ix.update(
+                Path::new(&format!("{folder}/Note number {i} about the network.md")),
+                "x\n",
+            );
+        }
+        let limit = if cfg!(debug_assertions) { 500.0 } else { 10.0 };
+        for query in ["", "net", "note number about the net"] {
+            let start = std::time::Instant::now();
+            let n = notes(&ix, Path::new("a.md"), query, "Notes");
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("suggest {query:?}: {ms:.2} ms");
+            assert_eq!(n.items.len(), MAX_RESULTS);
+            assert!(ms < limit, "{query:?}: {ms:.2} ms");
+        }
     }
 }

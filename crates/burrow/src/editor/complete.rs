@@ -17,7 +17,7 @@
 
 use super::{Inner, LiveEditor, palette, to_pos};
 use crate::i18n::{gettext, gettext_f};
-use burrow_core::fuzzy::fuzzy_match;
+use burrow_core::fuzzy::{fuzzy_match, highlight_ranges};
 use burrow_core::markdown::{Pos, Style};
 use relm4::adw;
 use relm4::gtk::{self, gdk, glib, pango, prelude::*};
@@ -308,6 +308,12 @@ pub(super) struct Completion {
     shown: RefCell<Shown>,
     /// An idle update is queued.
     pending: Cell<bool>,
+    /// An input method is composing text in the view (a preedit): the
+    /// popover's keys and the bracket rules stay out of its way.
+    preedit: Cell<bool>,
+    /// Where the `]]` this session added starts; `]` steps over it only
+    /// there (ED-16).
+    closer: RefCell<Option<gtk::TextMark>>,
 }
 
 #[derive(Default)]
@@ -405,6 +411,8 @@ impl Completion {
             active: Cell::new(false),
             shown: RefCell::default(),
             pending: Cell::new(false),
+            preedit: Cell::new(false),
+            closer: RefCell::new(None),
         }
     }
 
@@ -428,6 +436,7 @@ impl Completion {
 
     /// Before the view goes: a popover left parented to it would warn.
     pub(super) fn dispose(&self) {
+        self.closer.borrow_mut().take();
         self.popover.popdown();
         self.popover.unparent();
     }
@@ -435,6 +444,11 @@ impl Completion {
     fn close(&self) {
         self.active.set(false);
         self.hide();
+        if let Some(m) = self.closer.borrow_mut().take()
+            && let Some(b) = m.buffer()
+        {
+            b.delete_mark(&m);
+        }
     }
 
     fn hide(&self) {
@@ -536,24 +550,14 @@ fn row_for(entry: &Entry) -> gtk::ListBoxRow {
     row
 }
 
-/// Bold accent-coloured Pango attributes over the characters at `positions`.
+/// Bold accent-coloured Pango attributes over the characters at `positions`
+/// (and the combining marks after them).
 fn highlight(text: &str, positions: &[usize]) -> pango::AttrList {
     let list = pango::AttrList::new();
     let accent = palette::current().accent_text;
     let to16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
-    let bytes: Vec<usize> = text
-        .char_indices()
-        .map(|(b, _)| b)
-        .chain([text.len()])
-        .collect();
-    let mut i = 0;
-    while i < positions.len() {
-        // A run of consecutive characters is one attribute.
-        let mut j = i;
-        while j + 1 < positions.len() && positions[j + 1] == positions[j] + 1 {
-            j += 1;
-        }
-        let (start, end) = (bytes[positions[i]] as u32, bytes[positions[j] + 1] as u32);
+    for (start, end) in highlight_ranges(text, positions) {
+        let (start, end) = (start as u32, end as u32);
         let mut colour = pango::AttrColor::new_foreground(
             to16(accent.red()),
             to16(accent.green()),
@@ -566,7 +570,6 @@ fn highlight(text: &str, positions: &[usize]) -> pango::AttrList {
         weight.set_end_index(end);
         list.insert(colour);
         list.insert(weight);
-        i = j + 1;
     }
     list
 }
@@ -619,6 +622,63 @@ impl Inner {
             }
         });
         self.view.add_controller(focus);
+        // An input method's composition (Japanese and the like) owns Enter,
+        // Esc and the arrows until it commits.
+        let w = std::rc::Rc::downgrade(self);
+        self.view.connect_preedit_changed(move |_, text| {
+            if let Some(i) = w.upgrade() {
+                i.complete.preedit.set(!text.is_empty());
+            }
+        });
+        // Accessibility: the view says it has a list open, and which.
+        self.view
+            .update_relation(&[gtk::accessible::Relation::Controls(&[self
+                .complete
+                .list
+                .upcast_ref()])]);
+        self.view
+            .update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+        let w = self.view.downgrade();
+        self.complete.popover.connect_map(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.update_state(&[gtk::accessible::State::Expanded(Some(true))]);
+            }
+        });
+        let w = self.view.downgrade();
+        self.complete.popover.connect_unmap(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+            }
+        });
+        // The popover stays at the cursor when the view scrolls or rewraps:
+        // the scroll position and the content's height change.
+        let w = std::rc::Rc::downgrade(self);
+        let follow = move |a: &gtk::Adjustment| {
+            let w = w.clone();
+            a.connect_value_changed({
+                let w = w.clone();
+                move |_| {
+                    if let Some(i) = w.upgrade() {
+                        i.schedule_completion();
+                    }
+                }
+            });
+            a.connect_changed(move |_| {
+                if let Some(i) = w.upgrade() {
+                    i.schedule_completion();
+                }
+            });
+        };
+        if let Some(a) = self.view.vadjustment() {
+            follow(&a);
+        }
+        // A scrolled window gives the view its own adjustments later.
+        self.view
+            .connect_notify_local(Some("vadjustment"), move |v, _| {
+                if let Some(a) = v.vadjustment() {
+                    follow(&a);
+                }
+            });
         // The popover follows the text and the cursor.
         let w = std::rc::Rc::downgrade(self);
         self.buffer.connect_changed(move |_| {
@@ -639,7 +699,9 @@ impl Inner {
     /// the re-parse and GTK's line validation (§6.1 G9), so the cursor's
     /// rectangle is right.
     pub(super) fn schedule_completion(&self) {
-        if !self.complete.active.get() || self.complete.pending.replace(true) {
+        if (!self.complete.active.get() && self.complete.closer.borrow().is_none())
+            || self.complete.pending.replace(true)
+        {
             return;
         }
         let w = self.me.borrow().clone();
@@ -675,10 +737,21 @@ impl Inner {
         let c = &self.complete;
         if !c.active.get() {
             c.hide();
+            // The closer is only good for the `]` typed right at it.
+            if !self.cursor_at_closer() {
+                c.close();
+            }
             return;
         }
         let Some((ctx, at)) = self.link_context() else {
-            c.close();
+            if self.cursor_at_closer() {
+                // Between the two `]` of a step: the list is done, the
+                // second `]` may still step over (ED-16).
+                c.active.set(false);
+                c.hide();
+            } else {
+                c.close();
+            }
             return;
         };
         if ctx.stage == Stage::Alias {
@@ -893,6 +966,10 @@ impl Inner {
     /// A key on the view. True if the popover or a bracket rule took it.
     pub(super) fn complete_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         let mods = mods & gtk::accelerator_get_default_mod_mask();
+        // An input method is composing: its keys are its own.
+        if self.complete.preedit.get() {
+            return false;
+        }
         if self.complete.is_open() && mods.is_empty() {
             match key {
                 gdk::Key::Escape => {
@@ -909,6 +986,12 @@ impl Inner {
                     return true;
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
+                    // While the vault is indexing there is nothing to
+                    // choose: close, and the key does what it always does.
+                    if self.waiting() {
+                        self.complete.close();
+                        return false;
+                    }
                     self.complete_choose();
                     return true;
                 }
@@ -952,30 +1035,52 @@ impl Inner {
         let mut cur = b.iter_at_mark(&b.get_insert());
         cur.backward_chars(2);
         b.place_cursor(&cur);
+        self.complete.close();
+        *self.complete.closer.borrow_mut() = Some(b.create_mark(None, &cur, false));
         self.complete.active.set(true);
         self.schedule_completion();
         true
     }
 
-    /// `]` over the `]]` the editor added: step over it.
-    fn step_over(&self) -> bool {
-        let (line, col) = self.cursor_line();
-        if !line[col..].starts_with(']') {
+    /// The cursor is where the `]]` this session added starts (or, after
+    /// one `]`, between its two).
+    fn cursor_at_closer(&self) -> bool {
+        let mark = self.complete.closer.borrow();
+        let Some(m) = mark.as_ref() else {
             return false;
-        }
-        // At the first `]`, or between the two after one step.
-        let inside = context(&line, col).is_some_and(|c| c.close == Some(col))
-            || (col > 0
-                && line[..col].ends_with(']')
-                && context(&line, col - 1).is_some_and(|c| c.close == Some(col - 1)));
-        if !inside {
+        };
+        let b = &self.buffer;
+        b.iter_at_mark(m) == b.iter_at_mark(&b.get_insert())
+    }
+
+    /// `]` over the `]]` the editor added, and only that one (ED-16): step
+    /// over it. The first `]` moves the mark along, the second ends it.
+    fn step_over(&self) -> bool {
+        if !self.cursor_at_closer() {
             return false;
         }
         let b = &self.buffer;
         let mut cur = b.iter_at_mark(&b.get_insert());
+        if cur.char() != ']' {
+            return false;
+        }
         cur.forward_char();
         b.place_cursor(&cur);
+        let mark = self.complete.closer.borrow().clone();
+        if let Some(m) = mark {
+            if cur.char() == ']' {
+                b.move_mark(&m, &cur);
+            } else {
+                self.complete.close();
+            }
+        }
         true
+    }
+
+    /// The selected row is the "Indexing the vault…" one.
+    fn waiting(&self) -> bool {
+        let shown = self.complete.shown.borrow();
+        matches!(shown.entries.get(shown.selected), Some(Entry::Waiting))
     }
 
     /// Backspace straight after `[[` and before `]]` removes both pairs.
@@ -1034,7 +1139,8 @@ impl Inner {
         let Some((ctx, _)) = self.link_context() else {
             return false;
         };
-        if ctx.stage != Stage::Target {
+        // `[[#` is the note's own headings: nothing to complete first.
+        if ctx.stage != Stage::Target || ctx.query.trim().is_empty() {
             return false;
         }
         let complete = {
@@ -1094,7 +1200,7 @@ impl LiveEditor {
     /// For tests: run the popover's queued update now.
     pub fn flush_completion(&self) {
         let c = &self.inner.complete;
-        if c.pending.replace(false) || c.active.get() {
+        if c.pending.replace(false) || c.active.get() || c.closer.borrow().is_some() {
             self.inner.update_completion();
         }
     }
@@ -1111,6 +1217,14 @@ impl LiveEditor {
             shown.entries.iter().map(Entry::spoken).collect(),
             shown.selected,
         ))
+    }
+
+    /// For tests: an input method's preedit, as GTK reports it (an empty
+    /// string ends it).
+    pub fn test_preedit(&self, text: &str) {
+        self.inner
+            .view
+            .emit_by_name::<()>("preedit-changed", &[&text]);
     }
 
     /// For tests: the popover, to screenshot or measure.
