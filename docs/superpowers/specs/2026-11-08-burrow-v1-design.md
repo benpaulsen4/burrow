@@ -1531,9 +1531,13 @@ with rabbit ears, in `design/icon/`).
   the old path would recreate a note or raise the deleted banner. A held save
   is `SaveOutcome::Held` and counts as unsaved everywhere (`needs_decision`,
   the leave confirmation, Close), never as clean. While a move affects a
-  pane, closing the window, quitting and switching vaults are refused with
-  "Still updating links. Try again in a moment.", checked again after every
-  await in the confirmation, and the autosaves are re-armed when it ends.
+  pane, closing its window is refused with "Still updating links. Try again
+  in a moment.", checked again after every await in the confirmation. Quitting,
+  switching vaults and closing the last window are refused for as long as any
+  move runs, even with nothing unsaved, and the application is held until it
+  ends so the process can't exit mid-batch. Every closed note the batch may
+  write is held too, in case a window opens it meanwhile. The autosaves are
+  re-armed when the move ends.
   Watcher batches that arrive during a move are queued and replayed after it,
   so a rename is never applied twice. If the user typed in an affected
   open note while the worker ran, its edits are computed again from the

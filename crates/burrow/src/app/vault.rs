@@ -1388,6 +1388,19 @@ impl Vault {
     /// reloads it). It repeats until a whole pass asks nothing new, so edits
     /// made while a dialog was open are asked about too.
     pub async fn confirm_leave(&self, wins: Option<&[WinId]>) -> bool {
+        // Quitting, switching vaults and closing the last window end the
+        // process or its work: never while a move's batch is running, even
+        // with nothing unsaved. (Closing another window is judged by its own
+        // pane, below.)
+        if self.move_running() {
+            let all: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+            if wins.is_none() || all.len() <= 1 {
+                for id in all {
+                    self.send(id, WinMsg::MoveHeld);
+                }
+                return false;
+            }
+        }
         if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
             return false;
         }

@@ -99,12 +99,17 @@ pub enum MoveError {
 }
 
 /// What a running move keeps from being saved: the notes it affects.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MoveHold {
     from: PathBuf,
     to: PathBuf,
-    /// The notes open in a window that the move may edit.
+    /// The notes the move may write: the open ones it will edit, and every
+    /// closed one it plans to write in the batch (a pane opened on one of
+    /// those during the move must not autosave into the batch).
     open: BTreeSet<PathBuf>,
+    /// Keeps the application alive until the move is over.
+    #[cfg(not(test))]
+    _app: Option<gio::ApplicationHoldGuard>,
 }
 
 impl MoveHold {
@@ -524,6 +529,7 @@ impl Vault {
     fn release_move(&self) {
         let queued = {
             let mut b = self.0.borrow_mut();
+            // Dropping the hold lets the application exit again.
             b.moving = None;
             std::mem::take(&mut b.queued)
         };
@@ -752,7 +758,9 @@ impl Vault {
             .iter()
             .flat_map(|t| &t.cands)
             .filter(|c| {
-                c.open.as_deref().is_some_and(|text| {
+                // Closed candidates are all held: the worker decides which
+                // of them it writes, and a window may open one meanwhile.
+                c.open.as_deref().is_none_or(|text| {
                     prep.plan
                         .edits_for(&prep.moves, &c.path, text)
                         .is_some_and(|e| !e.is_empty())
@@ -764,6 +772,11 @@ impl Vault {
             from: prep.from.clone(),
             to: prep.to.clone(),
             open,
+            // The process must not exit mid-batch, whatever the windows say.
+            #[cfg(not(test))]
+            _app: Some(gio::prelude::ApplicationExtManual::hold(
+                &relm4::main_application(),
+            )),
         });
         prep.planned = prep.began.elapsed();
         Ok(prep)
@@ -1275,6 +1288,46 @@ mod tests {
         let done = prep.task.take().unwrap().run();
         v.finish(prep, done).unwrap();
         assert!(!v.save_held(Path::new("G/a.md")));
+    }
+
+    #[test]
+    fn a_closed_note_the_batch_writes_is_held_if_a_window_opens_it() {
+        let h = MoveHold {
+            from: "Old.md".into(),
+            to: "New.md".into(),
+            open: ["Linking.md".into(), "Dir/Other.md".into()].into(),
+        };
+        assert!(h.holds(Path::new("Linking.md")));
+        assert!(h.holds(Path::new("Dir/Other.md")));
+        assert!(!h.holds(Path::new("Dir/Else.md")));
+        // Through the vault: every closed candidate is held from planning.
+        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Z.md", "x\n"), ("Old.md", "")]);
+        let mut prep = v
+            .prepare_move(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        assert!(v.save_held(Path::new("A.md")));
+        assert!(!v.save_held(Path::new("Z.md")));
+        let done = prep.task.take().unwrap().run();
+        v.finish(prep, done).unwrap();
+        assert!(!v.save_held(Path::new("A.md")));
+    }
+
+    #[test]
+    fn quit_and_the_last_window_wait_for_a_running_move_even_with_nothing_dirty() {
+        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let ask = |v: &Vault, wins: Option<&[WinId]>| {
+            glib::MainContext::new().block_on(v.confirm_leave(wins))
+        };
+        assert!(ask(&v, None));
+        let mut prep = v
+            .prepare_move(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        // Quit or a vault switch (every window), and the only window.
+        assert!(!ask(&v, None));
+        assert!(!ask(&v, Some(&[WinId(1)])));
+        let done = prep.task.take().unwrap().run();
+        v.finish(prep, done).unwrap();
+        assert!(ask(&v, None));
     }
 
     #[test]
