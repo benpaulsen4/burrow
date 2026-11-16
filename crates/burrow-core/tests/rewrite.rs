@@ -618,3 +618,19 @@ fn edits_that_change_nothing_are_dropped() {
         assert_ne!(e.old, e.new);
     }
 }
+
+#[test]
+fn revert_never_matches_code_or_plain_text() {
+    // The rewritten link was deleted, but the same text sits in a code span,
+    // a code block and an HTML comment: none of them is a link, so Undo must
+    // skip the note rather than "revert" them.
+    let text = "a [[Old]] b [x](Old.md) c";
+    let (new, e) = revertible(text);
+    let edited = "a `[[New]]` b `[x](New.md)` c\n\n```\n[[New]] [x](New.md)\n```\n";
+    assert!(revert(edited, &e).is_none());
+    assert!(revert("<!-- [[New]] [x](New.md) -->\n", &e).is_none());
+    // The real links in place still revert, whatever else is around them.
+    let mixed = format!("`[[New]]` {new}");
+    let r = revert(&mixed, &e).unwrap();
+    assert_eq!(apply(&mixed, &r), format!("`[[New]]` {text}"));
+}

@@ -15,7 +15,7 @@ use super::sidebar::{Sidebar, SidebarEvent};
 use super::switcher::{Switcher, SwitcherInit};
 use super::vault::{
     MoveError, MoveOutcome, RenameFailure, Vault, WinId, failure_text, restored_size, skipped_text,
-    updated_text,
+    undo_failure_text, updated_text,
 };
 use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
@@ -113,6 +113,15 @@ pub enum WinMsg {
     /// `win.new-folder`: the New Folder popover in this folder (empty: the
     /// vault root). Task 9B.
     NewFolder(PathBuf),
+    /// A title rename's worker is done (NOTE-04). Boxed: `RenameFailure`
+    /// and the outcome are large.
+    TitleMoved {
+        from: PathBuf,
+        explicit: bool,
+        result: Box<Result<(PathBuf, MoveOutcome), RenameFailure>>,
+    },
+    /// A move has been running for half a second: "Updating links…".
+    MoveSlow,
     /// `win.copy-link` (NAV-02): the note's link on the clipboard (LINK-06).
     /// An empty path means the note shown in this window.
     CopyLink(PathBuf),
@@ -184,6 +193,8 @@ pub struct NoteWindow {
     siblings: Option<(PathBuf, Vec<String>)>,
     /// The "can't be used" toast while it is up: a new one replaces it.
     char_toast: Option<adw::Toast>,
+    /// "Updating links…" while a slow move runs.
+    progress_toast: Option<adw::Toast>,
     /// LINK-03: the header's backlinks button and its popover.
     backlinks: Controller<backlinks::Backlinks>,
 }
@@ -661,6 +672,7 @@ impl Component for NoteWindow {
             serial: 0,
             siblings: None,
             char_toast: None,
+            progress_toast: None,
             backlinks,
         };
         let mut widgets = view_output!();
@@ -785,7 +797,13 @@ impl Component for NoteWindow {
                 self.history.remove(&gone);
             }
             WinMsg::NewNote => self.new_note(&sender),
-            WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev),
+            WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev, &sender),
+            WinMsg::TitleMoved {
+                from,
+                explicit,
+                result,
+            } => self.title_moved(from, explicit, *result),
+            WinMsg::MoveSlow => self.move_is_slow(),
             WinMsg::Title(..) => {}
             WinMsg::Back => self.step_history(true, &sender),
             WinMsg::Forward => self.step_history(false, &sender),
@@ -1119,6 +1137,11 @@ impl NoteWindow {
     /// Unsaved Changes dialog is then up, and `redo()` is sent when the user
     /// has settled it with Discard or a successful Try Again.
     fn leave_ok(&mut self, sender: &ComponentSender<Self>, redo: impl FnOnce() -> WinMsg) -> bool {
+        // Saves are held while a move runs, so there is nothing to leave on.
+        if self.vault.move_running() {
+            self.toast(gettext("Still updating links. Try again in a moment."));
+            return false;
+        }
         self.save_current();
         let stuck = self
             .shown
@@ -1346,7 +1369,7 @@ impl NoteWindow {
     }
 
     /// NOTE-01, NOTE-04: what the title field asks for.
-    fn title_event(&mut self, ev: TitleEvent) {
+    fn title_event(&mut self, ev: TitleEvent, sender: &ComponentSender<Self>) {
         let Some(rel) = self.shown_rel() else { return };
         let header = match self.shown.borrow().as_ref() {
             Some(p) => p.header().clone(),
@@ -1396,19 +1419,32 @@ impl NoteWindow {
                     return;
                 }
                 // NOTE-04, NOTE-05: a title the user commits rewrites the
-                // links to the note (an auto-title rename never does).
-                match self.vault.rename_note_rewriting(&rel, &text) {
-                    Ok((to, outcome)) => {
-                        self.vault.fix_title(&to);
-                        self.apply_renamed(&[(rel.clone(), to)]);
-                        self.report_move(outcome);
-                        if explicit {
-                            body(self);
-                        }
-                    }
+                // links to the note (an auto-title rename never does). The
+                // work runs on a worker: `TitleMoved` finishes it.
+                let tx = sender.input_sender().clone();
+                let from = rel.clone();
+                let started = self
+                    .vault
+                    .rename_note_rewriting(&rel, &text, move |result| {
+                        tx.send(WinMsg::TitleMoved {
+                            from,
+                            explicit,
+                            result: Box::new(result),
+                        })
+                        .ok();
+                    });
+                match started {
+                    Ok(()) => self.watch_for_slow_move(sender),
                     // Enter on a taken name stays in the field to be fixed;
                     // leaving it reverts.
                     Err(RenameFailure::Taken) if explicit => header.set_error(Some(&taken)),
+                    // Enter while the vault is busy keeps what was typed and
+                    // says why, so it can be tried again.
+                    Err(e @ (RenameFailure::Indexing | RenameFailure::Busy)) if explicit => {
+                        if let Some(msg) = self.rename_failure_text(&e, &rel) {
+                            header.set_error(Some(&msg));
+                        }
+                    }
                     Err(e) => {
                         header.revert();
                         if let Some(msg) = self.rename_failure_text(&e, &rel) {
@@ -1423,6 +1459,62 @@ impl NoteWindow {
         }
     }
 
+    /// If the move is still running after half a second, say so.
+    pub(super) fn watch_for_slow_move(&self, sender: &ComponentSender<Self>) {
+        let tx = sender.input_sender().clone();
+        glib::timeout_add_local_once(Duration::from_millis(500), move || {
+            tx.send(WinMsg::MoveSlow).ok();
+        });
+    }
+
+    fn move_is_slow(&mut self) {
+        if self.vault.move_running() && self.progress_toast.is_none() {
+            let t = adw::Toast::builder()
+                .title(gettext("Updating links…"))
+                // Until the result replaces it.
+                .timeout(0)
+                .use_markup(false)
+                .build();
+            self.toasts.add_toast(t.clone());
+            self.progress_toast = Some(t);
+        }
+    }
+
+    pub(super) fn end_progress(&mut self) {
+        if let Some(t) = self.progress_toast.take() {
+            t.dismiss();
+        }
+    }
+
+    /// The worker is done with a title rename (NOTE-04).
+    fn title_moved(
+        &mut self,
+        from: PathBuf,
+        explicit: bool,
+        result: Result<(PathBuf, MoveOutcome), RenameFailure>,
+    ) {
+        self.end_progress();
+        let header = self.shown.borrow().as_ref().map(|p| p.header().clone());
+        match result {
+            Ok((to, outcome)) => {
+                self.vault.fix_title(&to);
+                self.apply_renamed(&[(from, to)]);
+                self.report_move(outcome);
+            }
+            Err(e) => {
+                if let Some(h) = &header {
+                    h.revert();
+                }
+                if let Some(msg) = self.rename_failure_text(&e, &from) {
+                    self.toast_for(msg, &e);
+                }
+            }
+        }
+        if explicit && let Some(p) = self.shown.borrow().as_ref() {
+            p.grab_focus();
+        }
+    }
+
     /// The toast for a refused or failed title rename, if it needs one (a
     /// taken name only reverts the field).
     fn rename_failure_text(&self, e: &RenameFailure, rel: &Path) -> Option<String> {
@@ -1434,6 +1526,13 @@ impl NoteWindow {
                 Some(gettext_f("Couldn't rename “{name}”", &[("name", &name)]))
             }
             RenameFailure::Indexing => Some(failure_text(&MoveError::Indexing, &name, true)),
+            RenameFailure::Busy => Some(failure_text(&MoveError::Busy, &name, true)),
+            RenameFailure::NoIndex => Some(failure_text(&MoveError::NoIndex, &name, true)),
+            RenameFailure::Partly { name } => Some(failure_text(
+                &MoveError::PartlyMoved { name: name.clone() },
+                name,
+                true,
+            )),
             RenameFailure::Links { name, unrestored } => Some(failure_text(
                 &MoveError::Links {
                     name: name.clone(),
@@ -1453,7 +1552,7 @@ impl NoteWindow {
             RenameFailure::Links {
                 unrestored: true,
                 ..
-            }
+            } | RenameFailure::Partly { .. }
         );
         self.toasts.add_toast(
             adw::Toast::builder()
@@ -1475,23 +1574,35 @@ impl NoteWindow {
             .timeout(10)
             .use_markup(false)
             .build();
-        let (vault, toasts) = (self.vault.clone(), self.toasts.downgrade());
+        let (vault, toasts) = (self.vault.downgrade(), self.toasts.downgrade());
         // The button can only be pressed once.
         let undo = RefCell::new(Some(undo));
         toast.connect_button_clicked(move |_| {
             let Some(undo) = undo.take() else { return };
-            let msg = match vault.undo_move(&undo) {
-                Ok(skipped) => skipped_text(skipped),
-                Err(e) => {
-                    eprintln!("burrow: can't undo the move: {e:?}");
-                    Some(match e {
-                        MoveError::Links { .. } | MoveError::Indexing => failure_text(&e, "", true),
-                        _ => gettext("Couldn't undo the rename"),
-                    })
+            let Some(vault) = vault.upgrade() else { return };
+            let say = {
+                let toasts = toasts.clone();
+                move |msg: String| {
+                    if let Some(t) = toasts.upgrade() {
+                        t.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+                    }
                 }
             };
-            if let (Some(msg), Some(toasts)) = (msg, toasts.upgrade()) {
-                toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+            let again = say.clone();
+            let started = vault.undo_move(&undo, move |result| match result {
+                Ok(o) => {
+                    if let Some(msg) = skipped_text(o.skipped) {
+                        again(msg);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("burrow: can't undo the move: {e:?}");
+                    again(undo_failure_text(&e));
+                }
+            });
+            if let Err(e) = started {
+                eprintln!("burrow: can't undo the move: {e:?}");
+                say(undo_failure_text(&e));
             }
         });
         self.toasts.add_toast(toast);

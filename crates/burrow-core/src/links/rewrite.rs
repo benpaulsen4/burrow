@@ -175,17 +175,27 @@ pub fn apply(text: &str, edits: &[Edit]) -> String {
 /// any rewritten link no longer matches. The caller skips that file and
 /// says so.
 ///
-/// Each edit is looked for nearest to where the shift so far predicts it,
-/// and never before the previous one, so repeated identical links pair up in
-/// order.
+/// Only a *link* counts as a match: the text must be the tail of a link
+/// `scan` finds in `current`, never the same characters in a code span, a
+/// code block, a comment or plain text. Each edit is looked for nearest to
+/// where the shift so far predicts it, and never before the previous one, so
+/// repeated identical links pair up in order.
 pub fn revert(current: &str, edits: &[Edit]) -> Option<Vec<Edit>> {
+    if edits.is_empty() {
+        return Some(Vec::new());
+    }
+    let model = markdown::parse(current);
+    let tails: Vec<Range<usize>> = scan(current, &excluded(current, &model))
+        .into_iter()
+        .map(|s| s.tail)
+        .collect();
     let mut out = Vec::with_capacity(edits.len());
     let mut floor = 0;
     // Where the previous edit's end is now, minus where it was.
     let mut shift: isize = 0;
     for e in edits {
         let expected = (e.range.start as isize + shift).max(0) as usize;
-        let at = locate(current, &e.new, expected, floor)?;
+        let at = locate(current, &tails, &e.new, expected, floor)?;
         out.push(Edit {
             range: at..at + e.new.len(),
             old: e.new.clone(),
@@ -197,21 +207,19 @@ pub fn revert(current: &str, edits: &[Edit]) -> Option<Vec<Edit>> {
     Some(out)
 }
 
-/// The occurrence of `needle` at or after `floor` nearest to `expected`.
-fn locate(hay: &str, needle: &str, expected: usize, floor: usize) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    let mut from = floor;
-    while let Some(i) = hay.get(from..)?.find(needle) {
-        let at = from + i;
-        if best.is_none_or(|b| at.abs_diff(expected) < b.abs_diff(expected)) {
-            best = Some(at);
-        }
-        if at >= expected {
-            break;
-        }
-        from = at + hay[at..].chars().next().map_or(1, char::len_utf8);
-    }
-    best
+/// The link tail equal to `needle`, at or after `floor`, nearest `expected`.
+fn locate(
+    hay: &str,
+    tails: &[Range<usize>],
+    needle: &str,
+    expected: usize,
+    floor: usize,
+) -> Option<usize> {
+    tails
+        .iter()
+        .filter(|t| t.start >= floor && hay.get(t.start..t.end) == Some(needle))
+        .map(|t| t.start)
+        .min_by_key(|at| at.abs_diff(expected))
 }
 
 struct Cx<'a> {

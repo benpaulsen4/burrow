@@ -4,6 +4,12 @@
 //! through [`Vault::move_item`], and Undo through [`Vault::undo_move`].
 //!
 //! How it divides the work (Task 9, decisions in spec §20):
+//! - **Planning and finishing are on the main thread; the disk work is on a
+//!   worker.** `prepare` reads the index and the open notes' buffers, the
+//!   worker reads the closed notes, runs `rewrite` and `apply_batch`, and
+//!   `finish` does Burrow's own bookkeeping when the result comes back over a
+//!   channel. A rename that touches hundreds of notes can take seconds on a
+//!   slow disk; the window stays alive meanwhile.
 //! - **Closed notes** (not in any window) are written by one
 //!   `fs::apply_batch` together with the rename: all or nothing. Each write
 //!   carries the hash of the bytes its edits were computed on, so a file
@@ -11,7 +17,13 @@
 //! - **Open notes** are never in the batch: their buffer is the truth, and
 //!   the autosave writes them (NOTE-05). Their edits go into the buffer
 //!   *after* the batch succeeded, as one undo step each, so a failed batch
-//!   leaves every buffer untouched and nothing needs undoing.
+//!   leaves every buffer untouched. The worker computes them from a
+//!   snapshot taken at planning; if the user typed meanwhile, `finish`
+//!   computes them again from the buffer as it is now.
+//! - **While a move runs, saves are held** (`Vault::move_running`): the
+//!   batch renames files, and an autosave to the old path would recreate or
+//!   lose a note. The held autosaves are re-armed when the move is done, and
+//!   leaving a note or closing a window waits for it (the window refuses).
 //! - **Nothing is written that did not change** (FILE-03): `rewrite` returns
 //!   no edits for a link that is still right, and a note with no edits is not
 //!   in the batch.
@@ -19,14 +31,21 @@
 use super::*;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::fs::{BatchError, BatchRename, BatchWrite, apply_batch};
+use burrow_core::links::Catalog;
 use burrow_core::links::rewrite::{Edit, Moves, apply, revert, rewrite};
 use burrow_core::vault::LARGE_NOTE_BYTES;
+use std::collections::HashMap;
+use std::sync::Arc;
 
-/// What a successful move did.
+/// What a successful move (or Undo) did.
 #[derive(Debug)]
 pub struct MoveOutcome {
-    /// How many notes had links rewritten (E2's N).
+    /// How many notes had links rewritten, counting only those whose edits
+    /// landed (E2's N). For Undo, how many were put back.
     pub updated: usize,
+    /// Undo only: notes left as they are because their links no longer read
+    /// as they did.
+    pub skipped: usize,
     /// What Undo needs; `None` when nothing was rewritten (no toast).
     pub undo: Option<MoveUndo>,
 }
@@ -36,13 +55,18 @@ pub struct MoveOutcome {
 pub struct MoveUndo {
     from: PathBuf,
     to: PathBuf,
+    /// The moved item's (device, inode) when the move finished: Undo refuses
+    /// if what is at `to` now is something else (it was replaced or renamed
+    /// and another file took the name).
+    ident: Option<(u64, u64)>,
     /// For each rewritten note, where it was before the move and the edits
     /// made to its text.
     edits: Vec<(PathBuf, Vec<Edit>)>,
 }
 
 /// Why a move was refused or failed. Whatever the variant, nothing has
-/// changed on disk (or `Links { unrestored: true }` says what might have).
+/// changed on disk, except `PartlyMoved` and `Links { unrestored: true }`,
+/// which say the vault may have.
 #[derive(Debug)]
 pub enum MoveError {
     /// The source is missing, or the target is inside the source, or the
@@ -53,29 +77,22 @@ pub enum MoveError {
     /// The index isn't built yet, so the links that need rewriting aren't
     /// known. Moving without it would break them.
     Indexing,
-    /// The rename itself failed.
+    /// The index failed and a second try to build it hasn't produced one:
+    /// the links can't be known, so nothing is renamed (never rename
+    /// without rewriting).
+    NoIndex,
+    /// Another move is still running.
+    Busy,
+    /// Undo: what is at the target now isn't the item that was moved.
+    Changed,
+    /// The rename itself failed, and nothing else was done.
     Rename(io::Error),
+    /// The rename failed and putting the earlier steps back failed too.
+    PartlyMoved { name: String },
     /// A note's links couldn't be written (or the note changed on disk since
     /// it was read): the rename was reverted too. `unrestored` is true when
     /// the batch's own rollback failed for some file.
     Links { name: String, unrestored: bool },
-}
-
-/// Where a candidate note's text comes from.
-enum Source {
-    /// In a window: the buffer is the truth, and the autosave writes it.
-    Open(PaneSlot),
-    /// Not open: the file, with the hash of the bytes read.
-    Closed(ContentHash),
-}
-
-/// One note whose links change.
-struct Job {
-    /// Where the note is before this operation's rename.
-    path: PathBuf,
-    text: String,
-    edits: Vec<Edit>,
-    source: Source,
 }
 
 fn stem_of(p: &Path) -> String {
@@ -85,7 +102,7 @@ fn stem_of(p: &Path) -> String {
 }
 
 /// The toast for a failed move or rename. `what` is the moved item's name;
-/// `verb` says which ("rename", "move", "undo" … as a finished sentence).
+/// `rename` says whether the user renamed it (else moved it).
 pub fn failure_text(e: &MoveError, what: &str, rename: bool) -> String {
     match e {
         MoveError::Links { name, unrestored } => {
@@ -98,11 +115,34 @@ pub fn failure_text(e: &MoveError, what: &str, rename: bool) -> String {
                 base
             }
         }
+        MoveError::PartlyMoved { name } => format!(
+            "{}. {}",
+            gettext_f("Couldn't move “{name}”", &[("name", name)]),
+            gettext("The vault may be partly changed.")
+        ),
         MoveError::Indexing => gettext("Burrow is still reading the vault. Try again in a moment."),
+        MoveError::NoIndex if rename => gettext_f(
+            "Couldn't read the vault's links, so “{name}” wasn't renamed",
+            &[("name", what)],
+        ),
+        MoveError::NoIndex => gettext_f(
+            "Couldn't read the vault's links, so “{name}” wasn't moved",
+            &[("name", what)],
+        ),
+        MoveError::Busy => gettext("Still updating links. Try again in a moment."),
         MoveError::Taken => gettext("An item with this name already exists there"),
         MoveError::Invalid => gettext_f("Couldn't move “{name}” there", &[("name", what)]),
+        MoveError::Changed => gettext("Couldn't undo the move"),
         MoveError::Rename(_) if rename => gettext_f("Couldn't rename “{name}”", &[("name", what)]),
         MoveError::Rename(_) => gettext_f("Couldn't move “{name}”", &[("name", what)]),
+    }
+}
+
+/// The toast when Undo itself fails.
+pub fn undo_failure_text(e: &MoveError) -> String {
+    match e {
+        MoveError::Links { .. } | MoveError::PartlyMoved { .. } => failure_text(e, "", false),
+        _ => gettext("Couldn't undo the move"),
     }
 }
 
@@ -128,94 +168,663 @@ pub fn updated_text(n: usize) -> String {
     )
 }
 
-impl Vault {
-    /// Move or rename `from` (a note or a folder) to `to`, both vault-relative
-    /// and `to` the item's full new path. Rewrites links (NOTE-05, NOTE-06):
-    /// see the module docs. On `Ok` the tree, claims, history, `state.json`,
-    /// index and windows follow, and the caller shows E2's toast for
-    /// `updated > 0`. On `Err` nothing has changed.
-    pub fn move_item(&self, from: &Path, to: &Path) -> Result<MoveOutcome, MoveError> {
-        self.check_move(from, to)?;
-        let moves = Moves::new(vec![(from.to_path_buf(), to.to_path_buf())]);
-        // While the index builds the links aren't known: refuse rather than
-        // break them. If the worker failed there are none to know, and the
-        // rename goes ahead (links are not rewritten; §20).
-        let status = self.index_status();
-        if status == Status::Building {
-            return Err(MoveError::Indexing);
+/// What to do with an open note's pane when links are rewritten.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenTake {
+    /// Edit its buffer.
+    Take,
+    /// Leave it alone and don't count it: Burrow never saves this pane (a
+    /// read-only note, such as one that isn't valid UTF-8, or one whose
+    /// changes the user discarded), exactly like a closed note that isn't
+    /// text Burrow edits (FILE-01).
+    Skip,
+    /// It can't take the edit now (not loaded yet, or stuck behind a disk
+    /// banner) but links to the moved item: the move fails.
+    Fail,
+}
+
+/// The pure part of choosing how an open note takes a rewrite. `required` is
+/// true for a note the index says links to the move.
+pub fn open_decision(
+    loaded: bool,
+    can_write: bool,
+    discarded: bool,
+    stuck: bool,
+    required: bool,
+) -> OpenTake {
+    if !can_write || discarded {
+        OpenTake::Skip
+    } else if !loaded || stuck {
+        if required {
+            OpenTake::Fail
+        } else {
+            OpenTake::Skip
+        }
+    } else {
+        OpenTake::Take
+    }
+}
+
+/// An open note's buffer, as far as the move needs it. The pane implements
+/// it through its slot; the tests use a fake.
+pub trait OpenBuffer {
+    fn text(&self) -> Option<String>;
+    /// Put the edits (byte ranges of `expected`) in as one undo step. False,
+    /// with nothing changed, if the buffer isn't exactly `expected`.
+    fn apply(&self, expected: &str, edits: &[(std::ops::Range<usize>, String)]) -> bool;
+}
+
+impl OpenBuffer for PaneSlot {
+    fn text(&self) -> Option<String> {
+        self.borrow().as_ref().and_then(Pane::text)
+    }
+    fn apply(&self, expected: &str, edits: &[(std::ops::Range<usize>, String)]) -> bool {
+        self.borrow()
+            .as_ref()
+            .is_some_and(|p| p.apply_link_edits(expected, edits))
+    }
+}
+
+/// How an open note's edits ended up.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Landed {
+    /// These edits went in; they are what Undo reverts.
+    Edits(Vec<Edit>),
+    /// Nothing to do any more (the user removed the link meanwhile).
+    Nothing,
+    /// Undo only: the note's links no longer read as they did.
+    Skipped,
+}
+
+/// Put an open note's planned `edits` (computed from `snapshot`) into its
+/// buffer. If the user typed since the snapshot, `again` computes the edits
+/// against the buffer as it is now instead of dropping them. `None` when the
+/// buffer can't take them at all.
+pub fn land_in_buffer(
+    buf: &dyn OpenBuffer,
+    snapshot: &str,
+    planned: Vec<Edit>,
+    again: impl Fn(&str) -> Option<Vec<Edit>>,
+) -> Option<Landed> {
+    let put = |text: &str, edits: &[Edit]| {
+        let ranges: Vec<_> = edits
+            .iter()
+            .map(|e| (e.range.clone(), e.new.clone()))
+            .collect();
+        buf.apply(text, &ranges)
+    };
+    let now = buf.text()?;
+    let (text, edits) = if now == snapshot {
+        (now, planned)
+    } else {
+        match again(&now) {
+            Some(e) => (now, e),
+            None => return Some(Landed::Skipped),
+        }
+    };
+    if edits.is_empty() {
+        return Some(Landed::Nothing);
+    }
+    put(&text, &edits).then_some(Landed::Edits(edits))
+}
+
+/// What the worker does to each note.
+#[derive(Clone)]
+enum Plan {
+    Rewrite {
+        before: Arc<Catalog>,
+        after: Arc<Catalog>,
+    },
+    /// Undo: the edits to take back, by where the note is now.
+    Revert(Arc<HashMap<PathBuf, Vec<Edit>>>),
+}
+
+/// A note to look at: where it is before this operation's rename, and its
+/// text if a window has it open (the snapshot taken at planning).
+struct Cand {
+    path: PathBuf,
+    open: Option<String>,
+    /// The index says it links to the move: failing to read it fails the move.
+    required: bool,
+}
+
+/// Everything the worker needs. All `Send`.
+struct Task {
+    root: PathBuf,
+    moves: Moves,
+    plan: Plan,
+    cands: Vec<Cand>,
+}
+
+struct Job {
+    path: PathBuf,
+    text: String,
+    edits: Vec<Edit>,
+    /// The hash of the bytes read: `Some` for a closed note (written by the
+    /// batch), `None` for an open one (edited in its buffer).
+    hash: Option<ContentHash>,
+}
+
+/// What the worker found and did.
+struct Done {
+    jobs: Vec<Job>,
+    skipped: usize,
+    result: Result<(), MoveError>,
+}
+
+impl Task {
+    /// The disk work: read the closed notes, compute the edits, and apply
+    /// the batch. No Vault, no GTK.
+    fn run(mut self) -> Done {
+        // Developer check: make the worker slow, to watch the window stay
+        // alive (`BURROW_TRACE_MOVE_DELAY_MS`).
+        if let Some(ms) = std::env::var("BURROW_TRACE_MOVE_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
         }
         let mut jobs = Vec::new();
-        if status == Status::Ready {
-            let (plan, before) = self
-                .with_index(|ix| (ix.plan_move(&moves), ix.catalog().clone()))
-                .ok_or(MoveError::Indexing)?;
-            // An open note's buffer can hold a link the index hasn't seen
-            // (typed, not yet saved): look at every open note too.
-            let mut candidates: BTreeSet<PathBuf> = plan.affected.iter().cloned().collect();
-            let open: Vec<PathBuf> = self.claimed().into_iter().map(|(_, n)| n).collect();
-            candidates.extend(open);
-            for path in candidates {
-                let required = plan.affected.contains(&path);
-                let Some((text, source)) = self.text_of(&path, required)? else {
-                    continue;
-                };
-                let edits = rewrite(&text, &path, &moves, &before, &plan.after);
-                if !edits.is_empty() {
-                    jobs.push(Job {
-                        path,
-                        text,
-                        edits,
-                        source,
-                    });
+        let mut skipped = 0;
+        for c in std::mem::take(&mut self.cands) {
+            let fail = || MoveError::Links {
+                name: stem_of(&c.path),
+                unrestored: false,
+            };
+            let (text, hash) = match c.open {
+                Some(text) => (text, None),
+                None => match read_closed(&self.root.join(&c.path)) {
+                    Ok(Some((text, hash))) => (text, Some(hash)),
+                    Ok(None) => continue,
+                    Err(_) if c.required => {
+                        return Done {
+                            jobs,
+                            skipped,
+                            result: Err(fail()),
+                        };
+                    }
+                    Err(_) => continue,
+                },
+            };
+            let edits = match &self.plan {
+                Plan::Rewrite { before, after } => {
+                    rewrite(&text, &c.path, &self.moves, before, after)
                 }
+                Plan::Revert(map) => match map.get(&c.path).and_then(|e| revert(&text, e)) {
+                    Some(rev) => rev,
+                    None => {
+                        skipped += 1;
+                        continue;
+                    }
+                },
+            };
+            if !edits.is_empty() {
+                jobs.push(Job {
+                    path: c.path,
+                    text,
+                    edits,
+                    hash,
+                });
             }
         }
-        let undo = MoveUndo {
-            from: from.to_path_buf(),
-            to: to.to_path_buf(),
-            edits: jobs
-                .iter()
-                .map(|j| (j.path.clone(), j.edits.clone()))
-                .collect(),
+        let result = self.batch(&jobs);
+        Done {
+            jobs,
+            skipped,
+            result,
+        }
+    }
+
+    fn batch(&self, jobs: &[Job]) -> Result<(), MoveError> {
+        let root = &self.root;
+        let Some((from, to)) = self.moves.pairs().first().cloned() else {
+            return Err(MoveError::Invalid);
         };
-        let updated = jobs.len();
-        self.run_move(&moves, jobs)?;
-        Ok(MoveOutcome {
-            updated,
-            undo: (updated > 0).then_some(undo),
+        let writes: Vec<BatchWrite> = jobs
+            .iter()
+            .filter_map(|j| {
+                j.hash.map(|hash| BatchWrite {
+                    path: root.join(&j.path),
+                    contents: apply(&j.text, &j.edits),
+                    expected: Some(hash),
+                })
+            })
+            .collect();
+        let renames = [BatchRename {
+            from: root.join(&from),
+            to: root.join(&to),
+        }];
+        let Err(e) = apply_batch(&writes, &renames) else {
+            return Ok(());
+        };
+        let name_of = |p: &Path| stem_of(p.strip_prefix(root).unwrap_or(p));
+        Err(match e {
+            BatchError::Write {
+                path, unrestored, ..
+            }
+            | BatchError::Conflict { path, unrestored } => MoveError::Links {
+                name: name_of(&path),
+                unrestored: !unrestored.is_empty(),
+            },
+            BatchError::Rename {
+                error, unrestored, ..
+            } => {
+                if !unrestored.is_empty() {
+                    MoveError::PartlyMoved {
+                        name: stem_of(&from),
+                    }
+                } else if error.kind() == io::ErrorKind::AlreadyExists {
+                    MoveError::Taken
+                } else {
+                    MoveError::Rename(error)
+                }
+            }
         })
+    }
+}
+
+/// A closed note's text and the hash of its bytes. `Ok(None)`: gone, or not
+/// text Burrow edits (too large, not UTF-8, FILE-01).
+fn read_closed(full: &Path) -> io::Result<Option<(String, ContentHash)>> {
+    let bytes = match std::fs::read(full) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if bytes.len() as u64 > LARGE_NOTE_BYTES {
+        return Ok(None);
+    }
+    let hash = content_hash(&bytes);
+    Ok(String::from_utf8(bytes)
+        .ok()
+        .filter(|t| !t.contains('\0'))
+        .map(|t| (t, hash)))
+}
+
+/// A planned operation: the worker's `task`, and what `finish` needs.
+struct Prepared {
+    /// For `BURROW_TRACE_MOVE`: when planning began, and how long it took.
+    began: std::time::Instant,
+    planned: std::time::Duration,
+    /// Taken by `start` (or the tests) to run.
+    task: Option<Task>,
+    /// What `finish` needs to compute an open note's edits again.
+    plan: Plan,
+    moves: Moves,
+    from: PathBuf,
+    to: PathBuf,
+    undoing: bool,
+}
+
+#[cfg(unix)]
+fn ident(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
+}
+
+impl Vault {
+    /// Whether a move is running on its worker. Saves are held and leaving a
+    /// note waits meanwhile (see the module docs).
+    pub fn move_running(&self) -> bool {
+        self.0.borrow().moving
+    }
+
+    /// Move or rename `from` (a note or a folder) to `to`, both vault-relative
+    /// and `to` the item's full new path. Rewrites links (NOTE-05, NOTE-06):
+    /// see the module docs. Refusals come back at once as `Err`; otherwise
+    /// the work runs on a worker and `done` is called on the main loop with
+    /// the result. On `Ok` the tree, claims, history, `state.json`, index and
+    /// windows have followed, and the caller shows E2's toast for
+    /// `updated > 0`. On `Err` nothing has changed.
+    pub fn move_item(
+        &self,
+        from: &Path,
+        to: &Path,
+        done: impl FnOnce(Result<MoveOutcome, MoveError>) + 'static,
+    ) -> Result<(), MoveError> {
+        let prep = self.prepare_move(from, to)?;
+        self.start(prep, Box::new(done));
+        Ok(())
     }
 
     /// E2's Undo: the inverse rename, and the inverse of each rewrite applied
     /// to the notes' *current* text, so later edits survive. A note whose
-    /// rewritten links no longer read as they did is skipped; the count comes
-    /// back so the caller can say so.
-    pub fn undo_move(&self, undo: &MoveUndo) -> Result<usize, MoveError> {
+    /// rewritten links no longer read as they did is skipped (counted in
+    /// `skipped`). Like `move_item`.
+    pub fn undo_move(
+        &self,
+        undo: &MoveUndo,
+        done: impl FnOnce(Result<MoveOutcome, MoveError>) + 'static,
+    ) -> Result<(), MoveError> {
+        let prep = self.prepare_undo(undo)?;
+        self.start(prep, Box::new(done));
+        Ok(())
+    }
+
+    /// The whole thing on this thread, for the tests (no main loop).
+    #[cfg(test)]
+    pub(super) fn move_item_now(&self, from: &Path, to: &Path) -> Result<MoveOutcome, MoveError> {
+        let mut prep = self.prepare_move(from, to)?;
+        let done = prep.task.take().map(Task::run).ok_or(MoveError::Invalid)?;
+        self.finish(prep, done)
+    }
+
+    #[cfg(test)]
+    pub(super) fn undo_move_now(&self, undo: &MoveUndo) -> Result<MoveOutcome, MoveError> {
+        let mut prep = self.prepare_undo(undo)?;
+        let done = prep.task.take().map(Task::run).ok_or(MoveError::Invalid)?;
+        self.finish(prep, done)
+    }
+
+    /// Run `prep.task` on a worker; `finish` on the main loop when it is
+    /// back.
+    fn start(&self, mut prep: Prepared, cb: Box<dyn FnOnce(Result<MoveOutcome, MoveError>)>) {
+        let (tx, rx) = relm4::channel::<Done>();
+        let Some(task) = prep.task.take() else { return };
+        // Generous stack: the Markdown parser recurses with the nesting.
+        let spawned = std::thread::Builder::new()
+            .name("burrow-move".into())
+            .stack_size(8 << 20)
+            .spawn(move || {
+                tx.send(task.run()).ok();
+            });
+        if let Err(e) = spawned {
+            self.0.borrow_mut().moving = false;
+            cb(Err(MoveError::Rename(e)));
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        relm4::spawn_local(async move {
+            let done = rx.recv().await;
+            let Some(inner) = weak.upgrade() else { return };
+            let v = Vault(inner);
+            let result = match done {
+                Some(d) => v.finish(prep, d),
+                None => {
+                    // The worker panicked.
+                    v.0.borrow_mut().moving = false;
+                    v.send_all(|| WinMsg::Edited);
+                    Err(MoveError::Rename(io::Error::other(
+                        "the move's worker failed",
+                    )))
+                }
+            };
+            cb(result);
+        });
+    }
+
+    /// Plan a move on the main thread: refusals, the index, the open notes.
+    fn prepare_move(&self, from: &Path, to: &Path) -> Result<Prepared, MoveError> {
+        let began = std::time::Instant::now();
+        if self.move_running() {
+            return Err(MoveError::Busy);
+        }
+        self.check_move(from, to)?;
+        let moves = Moves::new(vec![(from.to_path_buf(), to.to_path_buf())]);
+        // Never rename without rewriting: while the index builds the links
+        // aren't known, and if the worker failed, try once more.
+        let mut status = self.index_status();
+        if status == Status::Failed {
+            self.begin_build();
+            status = self.index_status();
+        }
+        match status {
+            Status::Ready => {}
+            Status::Building => return Err(MoveError::Indexing),
+            Status::Failed => return Err(MoveError::NoIndex),
+        }
+        let (plan, before) = self
+            .with_index(|ix| (ix.plan_move(&moves), ix.catalog().clone()))
+            .ok_or(MoveError::Indexing)?;
+        // An open note's buffer can hold a link the index hasn't seen
+        // (typed, not yet saved): look at every open note too.
+        let mut paths: BTreeSet<PathBuf> = plan.affected.iter().cloned().collect();
+        paths.extend(self.claimed().into_iter().map(|(_, n)| n));
+        let mut cands = Vec::new();
+        for path in paths {
+            let required = plan.affected.contains(&path);
+            match self.open_text(&path, required)? {
+                OpenState::Closed => cands.push(Cand {
+                    path,
+                    open: None,
+                    required,
+                }),
+                OpenState::Open(text) => cands.push(Cand {
+                    path,
+                    open: Some(text),
+                    required,
+                }),
+                OpenState::Skip => {}
+            }
+        }
+        let plan = Plan::Rewrite {
+            before: Arc::new(before),
+            after: Arc::new(plan.after),
+        };
+        self.begin(Prepared {
+            began,
+            planned: Default::default(),
+            task: Some(Task {
+                root: self.root(),
+                moves: moves.clone(),
+                plan: plan.clone(),
+                cands,
+            }),
+            plan,
+            moves,
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            undoing: false,
+        })
+    }
+
+    fn prepare_undo(&self, undo: &MoveUndo) -> Result<Prepared, MoveError> {
+        let began = std::time::Instant::now();
+        if self.move_running() {
+            return Err(MoveError::Busy);
+        }
         self.check_move(&undo.to, &undo.from)?;
+        // What is at the target must be the very item that was moved. A
+        // note Burrow saved since (the autosave replaces the file, so a new
+        // inode) still counts: it holds what Burrow last wrote there.
+        if let Some(id) = undo.ident
+            && ident(&self.root().join(&undo.to)) != Some(id)
+            && !self.is_own_write(&undo.to)
+        {
+            return Err(MoveError::Changed);
+        }
         let forward = Moves::new(vec![(undo.from.clone(), undo.to.clone())]);
         let back = forward.inverse();
-        let mut jobs = Vec::new();
-        let mut skipped = 0;
+        let mut by_now: HashMap<PathBuf, Vec<Edit>> = HashMap::new();
+        let mut cands = Vec::new();
         for (before, edits) in &undo.edits {
             // Where the note is now.
             let path = forward.map(before).unwrap_or_else(|| before.clone());
-            let Some((text, source)) = self.text_of(&path, true)? else {
-                skipped += 1;
-                continue;
-            };
-            match revert(&text, edits) {
-                Some(rev) if !rev.is_empty() => jobs.push(Job {
-                    path,
-                    text,
-                    edits: rev,
-                    source,
+            match self.open_text(&path, true)? {
+                OpenState::Closed => cands.push(Cand {
+                    path: path.clone(),
+                    open: None,
+                    required: true,
                 }),
-                Some(_) => {}
-                None => skipped += 1,
+                OpenState::Open(text) => cands.push(Cand {
+                    path: path.clone(),
+                    open: Some(text),
+                    required: true,
+                }),
+                OpenState::Skip => continue,
+            }
+            by_now.insert(path, edits.clone());
+        }
+        let plan = Plan::Revert(Arc::new(by_now));
+        self.begin(Prepared {
+            began,
+            planned: Default::default(),
+            task: Some(Task {
+                root: self.root(),
+                moves: back.clone(),
+                plan: plan.clone(),
+                cands,
+            }),
+            plan,
+            moves: back,
+            from: undo.to.clone(),
+            to: undo.from.clone(),
+            undoing: true,
+        })
+    }
+
+    /// The point of no return for planning: a move is running from here.
+    fn begin(&self, mut prep: Prepared) -> Result<Prepared, MoveError> {
+        self.0.borrow_mut().moving = true;
+        prep.planned = prep.began.elapsed();
+        Ok(prep)
+    }
+
+    /// Whether `path` is open in a window, and if so its buffer's text: the
+    /// snapshot the edits are computed from. A pane Burrow won't save, or
+    /// that can't take the edit, is `Skip` (or an error if the index says it
+    /// links to the move: its links would be left broken).
+    fn open_text(&self, path: &Path, required: bool) -> Result<OpenState, MoveError> {
+        let slot = {
+            let b = self.0.borrow();
+            b.claims
+                .owner(path)
+                .and_then(|w| b.windows.get(&w))
+                .map(|e| e.slot.clone())
+        };
+        let Some(slot) = slot else {
+            return Ok(OpenState::Closed);
+        };
+        let (text, can_write, discarded, stuck) = {
+            let pane = slot.borrow();
+            let Some(p) = pane.as_ref() else {
+                return Ok(OpenState::Closed);
+            };
+            (p.text(), p.can_write(), p.is_discarded(), p.is_stuck())
+        };
+        match open_decision(text.is_some(), can_write, discarded, stuck, required) {
+            OpenTake::Take => Ok(OpenState::Open(text.unwrap_or_default())),
+            OpenTake::Skip => Ok(OpenState::Skip),
+            OpenTake::Fail => Err(MoveError::Links {
+                name: stem_of(path),
+                unrestored: false,
+            }),
+        }
+    }
+
+    /// The worker is done: Burrow's own bookkeeping, on the main thread.
+    fn finish(&self, prep: Prepared, done: Done) -> Result<MoveOutcome, MoveError> {
+        let finishing = std::time::Instant::now();
+        let (began, planned) = (prep.began, prep.planned);
+        let r = self.finish_inner(prep, done);
+        if std::env::var_os("BURROW_TRACE_MOVE").is_some() {
+            eprintln!(
+                "burrow: move: planned on the main thread in {:.0} ms, worker and wait {:.0} ms, finished on the main thread in {:.0} ms",
+                planned.as_secs_f64() * 1000.0,
+                (finishing - began).saturating_sub(planned).as_secs_f64() * 1000.0,
+                finishing.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
+        r
+    }
+
+    fn finish_inner(&self, prep: Prepared, done: Done) -> Result<MoveOutcome, MoveError> {
+        self.0.borrow_mut().moving = false;
+        // Saves were held: re-arm every window's autosave.
+        let rearm = || self.send_all(|| WinMsg::Edited);
+        if let Err(e) = done.result {
+            rearm();
+            return Err(e);
+        }
+        let Prepared {
+            plan,
+            moves,
+            from,
+            to,
+            undoing,
+            ..
+        } = prep;
+        // The disk is done. The rest is Burrow's own bookkeeping.
+        self.path_renamed(&from, &to);
+        // The rename's own report from the watcher must not look like an
+        // outside change to an open note that moved with it (VLT-08): its
+        // bytes are what they were, so remember them as Burrow's.
+        for (_, note) in self.claimed() {
+            if note.starts_with(&to)
+                && self.last_written(&note).is_none()
+                && let Ok(bytes) = std::fs::read(self.root().join(&note))
+            {
+                self.note_written(&note, content_hash(&bytes));
             }
         }
-        self.run_move(&back, jobs)?;
-        Ok(skipped)
+        let mut skipped = done.skipped;
+        let mut edits_done: Vec<(PathBuf, Vec<Edit>)> = Vec::new();
+        for j in &done.jobs {
+            let now = moves.map(&j.path).unwrap_or_else(|| j.path.clone());
+            match j.hash {
+                Some(_) => {
+                    // Closed when read; a window may have opened it since,
+                    // and has the old text.
+                    let text = apply(&j.text, &j.edits);
+                    // Before the watcher sees the write (VLT-08).
+                    self.note_written(&now, content_hash(text.as_bytes()));
+                    self.note_saved(&now, &text);
+                    if let Some(w) = self.owner_of(&now) {
+                        self.send(w, WinMsg::ChangedOnDisk(now.clone()));
+                    }
+                    edits_done.push((j.path.clone(), j.edits.clone()));
+                }
+                None => {
+                    let slot = {
+                        let b = self.0.borrow();
+                        b.claims
+                            .owner(&now)
+                            .and_then(|w| b.windows.get(&w))
+                            .map(|e| e.slot.clone())
+                    };
+                    let Some(slot) = slot else {
+                        eprintln!("burrow: {} closed during the move", j.path.display());
+                        continue;
+                    };
+                    let again = |text: &str| match &plan {
+                        Plan::Rewrite { before, after } => {
+                            Some(rewrite(text, &j.path, &moves, before, after))
+                        }
+                        Plan::Revert(map) => map.get(&j.path).and_then(|e| revert(text, e)),
+                    };
+                    match land_in_buffer(&slot, &j.text, j.edits.clone(), again) {
+                        Some(Landed::Edits(edits)) => {
+                            let text = slot.text().unwrap_or_default();
+                            // The index follows the buffer now; the autosave
+                            // writes the same text a moment later.
+                            self.index_changed(vec![IndexOp::Update(now, text)]);
+                            edits_done.push((j.path.clone(), edits));
+                        }
+                        Some(Landed::Nothing) => {}
+                        Some(Landed::Skipped) => skipped += 1,
+                        None => eprintln!(
+                            "burrow: the open note {} couldn't take the rewrite",
+                            j.path.display()
+                        ),
+                    }
+                }
+            }
+        }
+        rearm();
+        let updated = edits_done.len();
+        let undo = (!undoing && updated > 0).then(|| MoveUndo {
+            from: from.clone(),
+            ident: ident(&self.root().join(&to)),
+            to: to.clone(),
+            edits: edits_done,
+        });
+        Ok(MoveOutcome {
+            updated,
+            skipped,
+            undo,
+        })
     }
 
     /// NAV-02: the link to the note at `rel`, brackets and all, written as
@@ -259,135 +868,12 @@ impl Vault {
         }
         Ok(())
     }
+}
 
-    /// A candidate note's text: its buffer if a window has it, else the file.
-    /// `None` skips the note (gone, not text Burrow edits, or an open note
-    /// that has nothing to rewrite). `required` is true for a note the index
-    /// says links to the move: one that can't be read or whose window can't
-    /// take the edit fails the move, since its links would be left broken.
-    fn text_of(&self, path: &Path, required: bool) -> Result<Option<(String, Source)>, MoveError> {
-        let fail = || MoveError::Links {
-            name: stem_of(path),
-            unrestored: false,
-        };
-        let slot = {
-            let b = self.0.borrow();
-            b.claims
-                .owner(path)
-                .and_then(|w| b.windows.get(&w))
-                .map(|e| e.slot.clone())
-        };
-        if let Some(slot) = slot {
-            // A note the pane hasn't loaded, or whose edits are stuck behind
-            // a disk banner, can't take the rewrite.
-            let text = {
-                let pane = slot.borrow();
-                pane.as_ref().filter(|p| !p.is_stuck()).and_then(Pane::text)
-            };
-            return match text {
-                Some(text) => Ok(Some((text, Source::Open(slot)))),
-                None if required => Err(fail()),
-                None => Ok(None),
-            };
-        }
-        let full = self.root().join(path);
-        let bytes = match std::fs::read(&full) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return if required { Err(fail()) } else { Ok(None) },
-        };
-        if bytes.len() as u64 > LARGE_NOTE_BYTES {
-            return Ok(None);
-        }
-        let hash = content_hash(&bytes);
-        // Burrow never rewrites a file that isn't valid UTF-8 text (FILE-01).
-        Ok(String::from_utf8(bytes)
-            .ok()
-            .filter(|t| !t.contains('\0'))
-            .map(|t| (t, Source::Closed(hash))))
-    }
-
-    /// Do it: the batch, then everything that follows from it.
-    fn run_move(&self, moves: &Moves, jobs: Vec<Job>) -> Result<(), MoveError> {
-        let root = self.root();
-        let (from, to) = moves.pairs().first().cloned().ok_or(MoveError::Invalid)?;
-        let writes: Vec<BatchWrite> = jobs
-            .iter()
-            .filter_map(|j| match j.source {
-                Source::Closed(hash) => Some(BatchWrite {
-                    path: root.join(&j.path),
-                    contents: apply(&j.text, &j.edits),
-                    expected: Some(hash),
-                }),
-                Source::Open(_) => None,
-            })
-            .collect();
-        let renames = [BatchRename {
-            from: root.join(&from),
-            to: root.join(&to),
-        }];
-        if let Err(e) = apply_batch(&writes, &renames) {
-            let name_of = |p: &Path| stem_of(p.strip_prefix(&root).unwrap_or(p));
-            return Err(match e {
-                BatchError::Write {
-                    path, unrestored, ..
-                }
-                | BatchError::Conflict { path, unrestored } => MoveError::Links {
-                    name: name_of(&path),
-                    unrestored: !unrestored.is_empty(),
-                },
-                BatchError::Rename {
-                    error, unrestored, ..
-                } => {
-                    if !unrestored.is_empty() {
-                        MoveError::Links {
-                            name: stem_of(&from),
-                            unrestored: true,
-                        }
-                    } else if error.kind() == io::ErrorKind::AlreadyExists {
-                        MoveError::Taken
-                    } else {
-                        MoveError::Rename(error)
-                    }
-                }
-            });
-        }
-        // The disk is done. The rest is Burrow's own bookkeeping.
-        self.path_renamed(&from, &to);
-        for j in &jobs {
-            let now = moves.map(&j.path).unwrap_or_else(|| j.path.clone());
-            let text = apply(&j.text, &j.edits);
-            match &j.source {
-                Source::Closed(_) => {
-                    // Before the watcher sees the write (VLT-08).
-                    self.note_written(&now, content_hash(text.as_bytes()));
-                    self.note_saved(&now, &text);
-                }
-                Source::Open(slot) => {
-                    let edits: Vec<(std::ops::Range<usize>, String)> = j
-                        .edits
-                        .iter()
-                        .map(|e| (e.range.clone(), e.new.clone()))
-                        .collect();
-                    let done = slot
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|p| p.apply_link_edits(&j.text, &edits));
-                    if done {
-                        // The index follows the buffer now; the autosave
-                        // writes the same text a moment later.
-                        self.index_changed(vec![IndexOp::Update(now, text)]);
-                    } else {
-                        eprintln!(
-                            "burrow: the open note {} changed under the rewrite",
-                            j.path.display()
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
+enum OpenState {
+    Closed,
+    Open(String),
+    Skip,
 }
 
 #[cfg(test)]
@@ -423,7 +909,7 @@ mod tests {
             .modified()
             .unwrap();
         let out = v
-            .move_item(Path::new("Old.md"), Path::new("New.md"))
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
         assert_eq!(out.updated, 1);
         assert_eq!(read(&v, "A.md"), "See [[New]] and [x](New.md).\n");
@@ -443,7 +929,7 @@ mod tests {
         let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("Dir/x.md", "")]);
         // Moving into a folder: [[Old]] still resolves by name.
         let out = v
-            .move_item(Path::new("Old.md"), Path::new("Dir/Old.md"))
+            .move_item_now(Path::new("Old.md"), Path::new("Dir/Old.md"))
             .unwrap();
         assert_eq!(out.updated, 0);
         assert!(out.undo.is_none());
@@ -457,7 +943,9 @@ mod tests {
             ("Out.md", "[[Inner]]\n"),
             ("Other/Out.md", ""),
         ]);
-        let out = v.move_item(Path::new("F"), Path::new("Other/F")).unwrap();
+        let out = v
+            .move_item_now(Path::new("F"), Path::new("Other/F"))
+            .unwrap();
         // `[[Out]]` is an exact vault path and keeps meaning the root note;
         // the relative link must climb one folder more (NOTE-06).
         assert_eq!(out.updated, 1);
@@ -473,11 +961,11 @@ mod tests {
     fn undo_puts_back_the_rename_and_the_links_but_keeps_later_edits() {
         let (_d, v) = vault_of(&[("A.md", "[[Old]] one\n"), ("Old.md", "x\n")]);
         let out = v
-            .move_item(Path::new("Old.md"), Path::new("New.md"))
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
         // The user edits A afterwards.
         write(&v.root(), "A.md", "[[New]] one\nand more\n");
-        let skipped = v.undo_move(out.undo.as_ref().unwrap()).unwrap();
+        let skipped = v.undo_move_now(out.undo.as_ref().unwrap()).unwrap().skipped;
         assert_eq!(skipped, 0);
         assert_eq!(read(&v, "A.md"), "[[Old]] one\nand more\n");
         assert!(v.root().join("Old.md").is_file());
@@ -491,11 +979,11 @@ mod tests {
             ("Old.md", "x\n"),
         ]);
         let out = v
-            .move_item(Path::new("Old.md"), Path::new("New.md"))
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
         assert_eq!(out.updated, 2);
         write(&v.root(), "A.md", "no link now\n");
-        let skipped = v.undo_move(out.undo.as_ref().unwrap()).unwrap();
+        let skipped = v.undo_move_now(out.undo.as_ref().unwrap()).unwrap().skipped;
         assert_eq!(skipped, 1);
         assert_eq!(read(&v, "A.md"), "no link now\n");
         assert_eq!(read(&v, "B.md"), "[[Old]]\n");
@@ -506,7 +994,7 @@ mod tests {
     fn a_taken_name_is_refused_in_any_case_and_nothing_changes() {
         let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("new.md", "mine\n")]);
         let e = v
-            .move_item(Path::new("Old.md"), Path::new("New.md"))
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap_err();
         assert!(matches!(e, MoveError::Taken), "{e:?}");
         assert_eq!(read(&v, "A.md"), "[[Old]]\n");
@@ -517,7 +1005,7 @@ mod tests {
     fn a_folder_into_itself_or_a_missing_folder_is_refused() {
         let (_d, v) = vault_of(&[("F/a.md", ""), ("F/G/b.md", "")]);
         for to in ["F/G/F", "F/F", "Nowhere/F"] {
-            let e = v.move_item(Path::new("F"), Path::new(to)).unwrap_err();
+            let e = v.move_item_now(Path::new("F"), Path::new(to)).unwrap_err();
             assert!(matches!(e, MoveError::Invalid), "{to}: {e:?}");
         }
     }
@@ -529,41 +1017,215 @@ mod tests {
         write(dir.path(), "Old.md", "");
         let v = vault_in(dir.path());
         let e = v
-            .move_item(Path::new("Old.md"), Path::new("New.md"))
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap_err();
         assert!(matches!(e, MoveError::Indexing), "{e:?}");
         assert!(v.root().join("Old.md").is_file());
     }
 
     #[test]
-    fn a_note_changed_on_disk_since_it_was_read_is_never_overwritten() {
-        // Planning reads A, then an outside program changes it before the
-        // batch: simulated by editing between `text_of` and `run_move`.
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
-        let moves = Moves::new(vec![("Old.md".into(), "New.md".into())]);
-        let (plan, before) = v
-            .with_index(|ix| (ix.plan_move(&moves), ix.catalog().clone()))
-            .unwrap();
-        let (text, source) = v.text_of(Path::new("A.md"), true).unwrap().unwrap();
-        let edits = rewrite(&text, Path::new("A.md"), &moves, &before, &plan.after);
-        write(&v.root(), "A.md", "[[Old]]\nsomeone else typed this\n");
+    fn a_failed_index_is_built_again_and_the_move_still_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "A.md", "[[Old]]");
+        write(dir.path(), "Old.md", "");
+        let v = vault_in(dir.path());
+        let fail = |v: &Vault| {
+            let mut b = v.0.borrow_mut();
+            let build = b.index.start();
+            b.index.fail(build);
+        };
+        // No worker channel: the second try can't start, so the honest
+        // refusal, and nothing was renamed.
+        fail(&v);
         let e = v
-            .run_move(
-                &moves,
-                vec![Job {
-                    path: "A.md".into(),
-                    text,
-                    edits,
-                    source,
-                }],
-            )
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap_err();
+        assert!(matches!(e, MoveError::NoIndex), "{e:?}");
+        assert!(v.root().join("Old.md").is_file());
+        assert_eq!(
+            failure_text(&e, "Old", true),
+            "Couldn't read the vault's links, so “Old” wasn't renamed"
+        );
+        // With a worker channel the status goes back to Building: the usual
+        // "still reading" refusal.
+        let (tx, _rx) = relm4::channel::<IndexMsg>();
+        v.0.borrow_mut().index_tx = Some(tx);
+        fail(&v);
+        let e = v
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap_err();
+        assert!(matches!(e, MoveError::Indexing), "{e:?}");
+        assert_eq!(v.index_status(), Status::Building);
+        assert!(v.root().join("Old.md").is_file());
+    }
+
+    #[test]
+    fn a_second_move_is_refused_while_one_runs_and_saves_are_held() {
+        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("Z.md", "")]);
+        assert!(!v.move_running());
+        let mut prep = v
+            .prepare_move(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        assert!(v.move_running());
+        let busy = v
+            .move_item_now(Path::new("Z.md"), Path::new("Zed.md"))
+            .unwrap_err();
+        assert!(matches!(busy, MoveError::Busy), "{busy:?}");
+        assert_eq!(
+            failure_text(&busy, "Z", true),
+            "Still updating links. Try again in a moment."
+        );
+        let done = prep.task.take().unwrap().run();
+        let out = v.finish(prep, done).unwrap();
+        assert_eq!(out.updated, 1);
+        assert!(!v.move_running());
+        // A failed one releases the hold too.
+        let e = v
+            .move_item_now(Path::new("Nope.md"), Path::new("X.md"))
+            .unwrap_err();
+        assert!(matches!(e, MoveError::Invalid));
+        assert!(!v.move_running());
+    }
+
+    #[test]
+    fn a_note_changed_on_disk_since_it_was_read_is_never_overwritten() {
+        // Planning reads nothing; the worker reads A, then an outside program
+        // changes it before the batch: simulated by running the worker's
+        // steps by hand with A's old bytes.
+        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let mut prep = v
+            .prepare_move(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        let task = prep.task.take().unwrap();
+        let (text, hash) = read_closed(&v.root().join("A.md")).unwrap().unwrap();
+        let Plan::Rewrite { before, after } = &task.plan else {
+            panic!("a rewrite")
+        };
+        let edits = rewrite(&text, Path::new("A.md"), &task.moves, before, after);
+        write(&v.root(), "A.md", "[[Old]]\nsomeone else typed this\n");
+        let job = Job {
+            path: "A.md".into(),
+            text,
+            edits,
+            hash: Some(hash),
+        };
+        let e = task.batch(&[job]).unwrap_err();
+        v.0.borrow_mut().moving = false;
         assert!(
             matches!(&e, MoveError::Links { name, unrestored: false } if name == "A"),
             "{e:?}"
         );
         assert_eq!(read(&v, "A.md"), "[[Old]]\nsomeone else typed this\n");
         assert!(v.root().join("Old.md").is_file());
+    }
+
+    #[test]
+    fn undo_refuses_when_the_moved_item_is_no_longer_there() {
+        let (_d, v) = vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
+        let out = v
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        // The moved note goes elsewhere and a different file takes its name.
+        std::fs::rename(v.root().join("New.md"), v.root().join("Elsewhere.md")).unwrap();
+        write(&v.root(), "New.md", "someone else's\n");
+        let e = v.undo_move_now(out.undo.as_ref().unwrap()).unwrap_err();
+        assert!(matches!(e, MoveError::Changed), "{e:?}");
+        assert_eq!(undo_failure_text(&e), "Couldn't undo the move");
+        assert_eq!(read(&v, "New.md"), "someone else's\n");
+        assert_eq!(read(&v, "A.md"), "[[New]] x\n");
+    }
+
+    #[test]
+    fn undo_accepts_a_moved_note_that_burrow_saved_since() {
+        let (_d, v) = vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
+        let out = v
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        // The autosave: a new file (new inode) at the new name, remembered.
+        let full = v.root().join("New.md");
+        burrow_core::fs::write_atomic(&full, "mine, edited\n").unwrap();
+        v.note_written(Path::new("New.md"), content_hash(b"mine, edited\n"));
+        v.undo_move_now(out.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(read(&v, "Old.md"), "mine, edited\n");
+        assert_eq!(read(&v, "A.md"), "[[Old]] x\n");
+    }
+
+    #[test]
+    fn the_watchers_report_of_a_note_move_changes_nothing() {
+        use burrow_core::vault::watch::Change;
+        let (_d, v) = vault_of(&[
+            ("A.md", "[[Old]] a\n"),
+            ("B.md", "[[Old]] b\n"),
+            ("Old.md", "# Old\n"),
+        ]);
+        // Both linking notes and the moved one are in windows.
+        v.claim(WinId(1), Path::new("A.md")).unwrap();
+        v.claim(WinId(2), Path::new("Old.md")).unwrap();
+        v.move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        let _ = sent(&v);
+        // What the debouncer reports: the rewritten notes, then the rename.
+        v.apply(vec![
+            Change::Present {
+                path: "A.md".into(),
+                is_dir: false,
+            },
+            Change::Present {
+                path: "B.md".into(),
+                is_dir: false,
+            },
+            Change::Renamed {
+                from: "Old.md".into(),
+                to: "New.md".into(),
+            },
+        ]);
+        let msgs = sent(&v);
+        assert!(
+            !msgs
+                .iter()
+                .any(|(_, m)| m.contains("ChangedOnDisk") || m.contains("DeletedOnDisk")),
+            "{msgs:?}"
+        );
+        // The index still holds the rewritten links, and the claim followed.
+        assert_eq!(links_of(&v, "A.md"), ["New"]);
+        assert_eq!(links_of(&v, "B.md"), ["New"]);
+        assert!(backlinked(&v, "New.md"));
+        assert_eq!(v.owner_of(Path::new("New.md")), Some(WinId(2)));
+    }
+
+    #[test]
+    fn the_watchers_report_of_a_folder_move_changes_nothing() {
+        use burrow_core::vault::watch::Change;
+        let (_d, v) = vault_of(&[
+            ("F/Inner.md", "[[Out]] and [r](../Out.md)\n"),
+            ("Out.md", "[[Inner]]\n"),
+            ("Other/x.md", ""),
+        ]);
+        v.claim(WinId(1), Path::new("F/Inner.md")).unwrap();
+        v.claim(WinId(2), Path::new("Out.md")).unwrap();
+        v.move_item_now(Path::new("F"), Path::new("Other/F"))
+            .unwrap();
+        let _ = sent(&v);
+        v.apply(vec![
+            Change::Present {
+                path: "F/Inner.md".into(),
+                is_dir: false,
+            },
+            Change::Renamed {
+                from: "F".into(),
+                to: "Other/F".into(),
+            },
+        ]);
+        let msgs = sent(&v);
+        assert!(
+            !msgs
+                .iter()
+                .any(|(_, m)| m.contains("ChangedOnDisk") || m.contains("DeletedOnDisk")),
+            "{msgs:?}"
+        );
+        assert_eq!(links_of(&v, "Other/F/Inner.md"), ["Out", "../../Out.md"]);
+        assert_eq!(v.owner_of(Path::new("Other/F/Inner.md")), Some(WinId(1)));
+        assert!(v.is_own_write(Path::new("Other/F/Inner.md")));
     }
 
     #[test]
@@ -582,7 +1244,7 @@ mod tests {
             return;
         }
         let e = v
-            .move_item(Path::new("Old.md"), Path::new("New.md"))
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap_err();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
@@ -612,7 +1274,7 @@ mod tests {
             return;
         }
         let e = v
-            .move_item(Path::new("Locked/Old.md"), Path::new("Locked/New.md"))
+            .move_item_now(Path::new("Locked/Old.md"), Path::new("Locked/New.md"))
             .unwrap_err();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(e, MoveError::Rename(_)), "{e:?}");
@@ -626,7 +1288,7 @@ mod tests {
     #[test]
     fn burrows_own_rewrites_and_rename_are_not_outside_changes() {
         let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
-        v.move_item(Path::new("Old.md"), Path::new("New.md"))
+        v.move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
         // A was written by Burrow, and its hash is remembered under its path.
         assert!(v.is_own_write(Path::new("A.md")));
@@ -652,6 +1314,95 @@ mod tests {
     }
 
     #[test]
+    fn an_open_pane_burrow_never_saves_is_skipped_not_counted() {
+        use OpenTake::*;
+        // (loaded, can_write, discarded, stuck, required)
+        assert_eq!(open_decision(true, true, false, false, true), Take);
+        // A read-only pane (not valid UTF-8, too large) and a discarded one
+        // are like closed notes Burrow doesn't edit, even when required.
+        assert_eq!(open_decision(true, false, false, false, true), Skip);
+        assert_eq!(open_decision(true, true, true, false, true), Skip);
+        assert_eq!(open_decision(false, false, false, false, true), Skip);
+        // One that can't take the edit now fails the move only if it links.
+        assert_eq!(open_decision(false, true, false, false, true), Fail);
+        assert_eq!(open_decision(true, true, false, true, true), Fail);
+        assert_eq!(open_decision(false, true, false, false, false), Skip);
+        assert_eq!(open_decision(true, true, false, true, false), Skip);
+    }
+
+    /// An open note's buffer.
+    struct Fake(std::cell::RefCell<String>);
+    impl OpenBuffer for Fake {
+        fn text(&self) -> Option<String> {
+            Some(self.0.borrow().clone())
+        }
+        fn apply(&self, expected: &str, edits: &[(std::ops::Range<usize>, String)]) -> bool {
+            if *self.0.borrow() != expected {
+                return false;
+            }
+            let edits: Vec<Edit> = edits
+                .iter()
+                .map(|(r, n)| Edit {
+                    range: r.clone(),
+                    old: String::new(),
+                    new: n.clone(),
+                })
+                .collect();
+            let new = apply(expected, &edits);
+            *self.0.borrow_mut() = new;
+            true
+        }
+    }
+
+    fn open_plan(text: &str) -> (Moves, Catalog, Catalog, Vec<Edit>) {
+        let moves = Moves::new(vec![("Old.md".into(), "New.md".into())]);
+        let before = Catalog::new(["Old.md".into(), "n.md".into()]);
+        let after = Catalog::new(["New.md".into(), "n.md".into()]);
+        let edits = rewrite(text, Path::new("n.md"), &moves, &before, &after);
+        (moves, before, after, edits)
+    }
+
+    #[test]
+    fn typing_while_the_worker_runs_recomputes_the_open_notes_edits() {
+        let snapshot = "see [[Old]] here\n";
+        let (moves, before, after, planned) = open_plan(snapshot);
+        // The user typed a line above, and another link, after the snapshot.
+        let typed = "new first line\nsee [[Old]] here and [[Old]]\n";
+        let buf = Fake(std::cell::RefCell::new(typed.into()));
+        let again = |t: &str| Some(rewrite(t, Path::new("n.md"), &moves, &before, &after));
+        let landed = land_in_buffer(&buf, snapshot, planned, again).unwrap();
+        assert!(
+            matches!(&landed, Landed::Edits(e) if e.len() == 2),
+            "{landed:?}"
+        );
+        assert_eq!(
+            buf.text().unwrap(),
+            "new first line\nsee [[New]] here and [[New]]\n"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_buffer_takes_the_planned_edits_and_a_removed_link_is_nothing() {
+        let snapshot = "see [[Old]]\n";
+        let (moves, before, after, planned) = open_plan(snapshot);
+        let again = |t: &str| Some(rewrite(t, Path::new("n.md"), &moves, &before, &after));
+        let buf = Fake(std::cell::RefCell::new(snapshot.into()));
+        let landed = land_in_buffer(&buf, snapshot, planned.clone(), again).unwrap();
+        assert_eq!(landed, Landed::Edits(planned.clone()));
+        assert_eq!(buf.text().unwrap(), "see [[New]]\n");
+        // The user deleted the link meanwhile: nothing to do, nothing counted.
+        let buf = Fake(std::cell::RefCell::new("no link now\n".into()));
+        let landed = land_in_buffer(&buf, snapshot, planned.clone(), again).unwrap();
+        assert_eq!(landed, Landed::Nothing);
+        assert_eq!(buf.text().unwrap(), "no link now\n");
+        // Undo's recompute failing: skipped, buffer untouched.
+        let buf = Fake(std::cell::RefCell::new("changed\n".into()));
+        let landed = land_in_buffer(&buf, snapshot, planned, |_| None).unwrap();
+        assert_eq!(landed, Landed::Skipped);
+        assert_eq!(buf.text().unwrap(), "changed\n");
+    }
+
+    #[test]
     fn failure_copy() {
         let e = MoveError::Links {
             name: "Plan".into(),
@@ -668,6 +1419,15 @@ mod tests {
         assert_eq!(
             failure_text(&e, "x", true),
             "Couldn't update links in “Plan”. The vault may be partly changed."
+        );
+        let e = MoveError::PartlyMoved { name: "Old".into() };
+        assert_eq!(
+            failure_text(&e, "x", true),
+            "Couldn't move “Old”. The vault may be partly changed."
+        );
+        assert_eq!(
+            undo_failure_text(&MoveError::Busy),
+            "Couldn't undo the move"
         );
         assert_eq!(updated_text(1), "Updated links in 1 note");
         assert_eq!(updated_text(3), "Updated links in 3 notes");

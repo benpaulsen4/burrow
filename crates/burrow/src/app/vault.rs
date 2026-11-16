@@ -34,7 +34,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod moving;
-pub use moving::{MoveError, MoveOutcome, failure_text, skipped_text, updated_text};
+pub use moving::{
+    MoveError, MoveOutcome, failure_text, skipped_text, undo_failure_text, updated_text,
+};
 
 /// The smallest window Burrow restores (WIN-04's minimum size). A stored
 /// size below it (an edited file, a bug) would give an unusable window.
@@ -129,6 +131,14 @@ pub enum RenameFailure {
         name: String,
         unrestored: bool,
     },
+    /// Another move is running.
+    Busy,
+    /// The index couldn't be read, so no rename without rewriting.
+    NoIndex,
+    /// The rename failed and its rollback did too.
+    Partly {
+        name: String,
+    },
 }
 
 impl From<MoveError> for RenameFailure {
@@ -139,6 +149,10 @@ impl From<MoveError> for RenameFailure {
             MoveError::Indexing => RenameFailure::Indexing,
             MoveError::Rename(e) => RenameFailure::Io(e),
             MoveError::Links { name, unrestored } => RenameFailure::Links { name, unrestored },
+            MoveError::Busy => RenameFailure::Busy,
+            MoveError::NoIndex => RenameFailure::NoIndex,
+            MoveError::PartlyMoved { name } => RenameFailure::Partly { name },
+            MoveError::Changed => RenameFailure::Io(io::ErrorKind::InvalidInput.into()),
         }
     }
 }
@@ -235,6 +249,8 @@ struct Inner {
     index_pending: bool,
     /// The paths the index's changes named since the last `IndexChanged`.
     index_touched: BTreeSet<PathBuf>,
+    /// A move runs on its worker: saves are held (`moving` module).
+    moving: bool,
     /// Tests: every message `send` was asked to deliver, as `Debug` text.
     #[cfg(test)]
     sent: Vec<(WinId, String)>,
@@ -297,6 +313,7 @@ impl Vault {
             restyle_pending: false,
             index_pending: false,
             index_touched: BTreeSet::new(),
+            moving: false,
             #[cfg(test)]
             sent: Vec::new(),
         }))))
@@ -1356,6 +1373,10 @@ impl Vault {
     /// reloads it). It repeats until a whole pass asks nothing new, so edits
     /// made while a dialog was open are asked about too.
     pub async fn confirm_leave(&self, wins: Option<&[WinId]>) -> bool {
+        // Saves are held while a move runs: nothing could be saved.
+        if self.move_running() {
+            return false;
+        }
         if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
             return false;
         }
@@ -1569,24 +1590,32 @@ impl Vault {
 
     /// NOTE-04, NOTE-05: the user committed a new title: rename `from` and
     /// rewrite the links to it, as one operation (`move_item`). Auto-title
-    /// renames never come here (NOTE-03): they use `rename_note`.
+    /// renames never come here (NOTE-03): they use `rename_note`. A refusal
+    /// comes back at once; otherwise `done` gets the new path and the
+    /// outcome once the worker is finished.
     pub fn rename_note_rewriting(
         &self,
         from: &Path,
         new_title: &str,
-    ) -> Result<(PathBuf, MoveOutcome), RenameFailure> {
+        done: impl FnOnce(Result<(PathBuf, MoveOutcome), RenameFailure>) + 'static,
+    ) -> Result<(), RenameFailure> {
         title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
         let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
         let to = from.with_file_name(format!("{new_title}.{ext}"));
         if to == from {
             let none = MoveOutcome {
                 updated: 0,
+                skipped: 0,
                 undo: None,
             };
-            return Ok((to, none));
+            done(Ok((to, none)));
+            return Ok(());
         }
-        let outcome = self.move_item(from, &to)?;
-        Ok((to, outcome))
+        let target = to.clone();
+        self.move_item(from, &to, move |r| {
+            done(r.map(|o| (target, o)).map_err(RenameFailure::from))
+        })?;
+        Ok(())
     }
 
     /// The one place a path change goes through (a rename here, an outside
@@ -1818,6 +1847,10 @@ mod tests_support {
                 .unwrap_or_default()
         })
         .unwrap()
+    }
+
+    pub(super) fn sent(v: &Vault) -> Vec<(WinId, String)> {
+        std::mem::take(&mut v.0.borrow_mut().sent)
     }
 
     pub(super) fn backlinked(v: &Vault, rel: &str) -> bool {
@@ -2370,9 +2403,6 @@ mod tests {
         // Gone is not a change of content.
         std::fs::remove_file(dir.path().join(a)).unwrap();
         assert!(!v.is_outside_write(a));
-    }
-    fn sent(v: &Vault) -> Vec<(WinId, String)> {
-        std::mem::take(&mut v.0.borrow_mut().sent)
     }
 
     #[test]

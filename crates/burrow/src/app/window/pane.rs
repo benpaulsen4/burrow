@@ -754,7 +754,7 @@ impl Pane {
     }
 
     /// Whether Burrow may write this note: the live editor, not read-only.
-    fn can_write(&self) -> bool {
+    pub(crate) fn can_write(&self) -> bool {
         matches!(self.body, Body::Live(_)) && self.doc.borrow().read_only().is_none()
     }
 
@@ -766,7 +766,10 @@ impl Pane {
     /// version this pane read or wrote immediately before writing, and never
     /// writes an unchanged note (FILE-03).
     pub fn save(&mut self, vault: &Vault) -> SaveOutcome {
-        if self.discarded {
+        // A move is renaming files: a write to the old path would recreate a
+        // note or raise the deleted banner. The vault re-arms the autosave
+        // when it is done, and leaving waits for it.
+        if self.discarded || vault.move_running() {
             return SaveOutcome::Clean;
         }
         let Some(text) = self.text_to_save() else {
@@ -812,7 +815,7 @@ impl Pane {
     /// without the disk checks, even if the note has no edits (a deleted
     /// note comes back as it is). Never for a note Burrow can't write.
     pub fn save_forced(&mut self, vault: &Vault) -> SaveOutcome {
-        if !self.loaded.get() {
+        if !self.loaded.get() || vault.move_running() {
             return SaveOutcome::Clean;
         }
         let Body::Live(e) = &self.body else {

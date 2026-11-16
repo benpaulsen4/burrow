@@ -1511,24 +1511,48 @@ with rabbit ears, in `design/icon/`).
   the autosave writes them (NOTE-05). Every open note is looked at, not only
   those the index lists, since a link typed but not yet saved isn't in the
   index.
-- **A rename or move needs the index.** While it is building, a title rename
-  is refused with a toast ("Burrow is still reading the vault. Try again in
-  a moment.") rather than breaking links. If the index worker failed, the
-  rename goes ahead without rewriting. Auto-title renames never rewrite and
-  never toast (NOTE-03).
+- **Never rename without rewriting links.** While the index is building, an
+  explicit rename is refused ("Burrow is still reading the vault. Try again in
+  a moment."), and the typed title stays in the field with that message
+  inline. If the index worker failed, the move starts one new build and is
+  refused the same way; if there is still no index: "Couldn't read the
+  vault's links, so “Name” wasn't renamed" (a move says "wasn't moved").
+  There is no "Rename Anyway". Auto-title renames never rewrite and never
+  toast (NOTE-03).
+- **The disk work runs on a worker** (review of Task 9A): planning and the
+  open notes' snapshots on the main thread; reading closed notes, `rewrite`
+  and `apply_batch` on a thread; bookkeeping (`path_renamed`, the index,
+  `note_written`, the toast) back on the main thread. A second move while one
+  runs is refused ("Still updating links. Try again in a moment."), and after
+  half a second an "Updating links…" toast shows until the result replaces
+  it. **Saves are held while a move runs** (the batch renames files, so an
+  autosave to the old path would recreate a note or raise the deleted
+  banner), the autosaves are re-armed when it ends, and leaving a note or
+  closing a window is refused meanwhile. If the user typed in an affected
+  open note while the worker ran, its edits are computed again from the
+  buffer as it is then. `fs::apply_batch` fsyncs each folder once per batch.
+- **Open panes Burrow never saves** (read-only, such as a note that isn't
+  valid UTF-8, or one whose changes were discarded) are skipped and not
+  counted, like closed notes Burrow doesn't edit (FILE-01).
+- **E2 counts only notes whose edits landed.** Undo is refused ("Couldn't
+  undo the move") if what is at the target is no longer the item that was
+  moved (same device and inode), and a rewritten link found again by Undo
+  must be a real link in the note's current text, never the same characters in
+  a code span or plain text.
 - **Failure copy.** A note that can't be written, or that changed on disk
   since it was read: "Couldn't update links in “Name”" (the rename is
   reverted). If the rollback itself failed for some file: "Couldn't update
   links in “Name”. The vault may be partly changed." (10 s instead of 5). A
-  refused rename on its own: "Couldn't rename “Name”".
+  refused rename on its own: "Couldn't rename “Name”"; if undoing the earlier
+  steps failed too: "Couldn't move “Name”. The vault may be partly changed."
 - **Undo toast copy.** "Updated links in N note(s)" stays up 10 s. Undo skips
   a note whose rewritten links no longer read as they did, and says
   "Undone. Links in N note(s) had changed since, so they were left as they
   are." Notes in a window are reverted in their buffer, as another undo step.
 - **Not rewritten:** a note over `LARGE_NOTE_BYTES` or not valid UTF-8
-  (FILE-01: Burrow doesn't edit them), and an open note whose edits are stuck
-  behind a disk banner or that hasn't loaded yet (the move fails with
-  "Couldn't update links in “Name”" if the index says it links to the item).
+  (FILE-01: Burrow doesn't edit them). An open note whose edits are stuck
+  behind a disk banner or that hasn't loaded yet fails the move with
+  "Couldn't update links in “Name”" if the index says it links to the item.
 - **Copy Link** (`win.copy-link`) copies `[[…]]` per LINK-06 from the vault
   root and shows no toast. Until the index is built it copies the vault path.
 - **Row actions have fixed names** for the menus (Task 10): `win.rename-folder`,

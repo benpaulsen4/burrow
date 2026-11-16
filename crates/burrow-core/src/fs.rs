@@ -163,6 +163,26 @@ fn sync_parent(path: &Path) {
     }
 }
 
+/// The folders to fsync for `paths`, each once, in order.
+fn parents_of<'a>(paths: impl Iterator<Item = &'a Path>) -> std::collections::BTreeSet<PathBuf> {
+    paths
+        .map(|p| match p.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => PathBuf::from("."),
+        })
+        .collect()
+}
+
+/// `sync_parent` for each folder of `paths`, once (a batch of many files in
+/// few folders costs a few fsyncs, not one per file).
+fn sync_parents<'a>(paths: impl Iterator<Item = &'a Path>) {
+    for d in parents_of(paths) {
+        if let Ok(f) = File::open(&d) {
+            let _ = f.sync_all();
+        }
+    }
+}
+
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = write_temp(path, bytes)?;
     if let Err(e) = fs::rename(&tmp, path) {
@@ -355,12 +375,11 @@ fn rollback_writes(replaced: &[Replaced]) -> Vec<PathBuf> {
             Some(bak) => fs::rename(bak, &r.target).is_ok(),
             None => fs::remove_file(&r.target).is_ok(),
         };
-        if ok {
-            sync_parent(&r.target);
-        } else {
+        if !ok {
             unrestored.push(r.target.clone());
         }
     }
+    sync_parents(replaced.iter().map(|r| r.target.as_path()));
     unrestored
 }
 
@@ -460,7 +479,6 @@ pub fn apply_batch(writes: &[BatchWrite], renames: &[BatchRename]) -> Result<(),
                 }
                 return Err(Step2::Io(e));
             }
-            sync_parent(&s.target);
             Ok(Replaced {
                 target: s.target.clone(),
                 backup,
@@ -486,25 +504,22 @@ pub fn apply_batch(writes: &[BatchWrite], renames: &[BatchRename]) -> Result<(),
         }
     }
 
+    // One fsync per folder, not per file.
+    sync_parents(replaced.iter().map(|r| r.target.as_path()));
+
     // Step 3: the renames.
     let mut done: Vec<&BatchRename> = Vec::new();
     for r in renames {
         match rename_no_replace(&r.from, &r.to) {
-            Ok(()) => {
-                sync_parent(&r.from);
-                sync_parent(&r.to);
-                done.push(r);
-            }
+            Ok(()) => done.push(r),
             Err(error) => {
                 let mut unrestored = Vec::new();
                 for d in done.iter().rev() {
-                    if rename_no_replace(&d.to, &d.from).is_ok() {
-                        sync_parent(&d.from);
-                        sync_parent(&d.to);
-                    } else {
+                    if rename_no_replace(&d.to, &d.from).is_err() {
                         unrestored.push(d.from.clone());
                     }
                 }
+                sync_parents(done.iter().flat_map(|d| [d.from.as_path(), d.to.as_path()]));
                 unrestored.extend(rollback_writes(&replaced));
                 return Err(BatchError::Rename {
                     from: r.from.clone(),
@@ -514,6 +529,8 @@ pub fn apply_batch(writes: &[BatchWrite], renames: &[BatchRename]) -> Result<(),
             }
         }
     }
+
+    sync_parents(done.iter().flat_map(|d| [d.from.as_path(), d.to.as_path()]));
 
     // Success: the originals are no longer needed.
     for r in &replaced {
@@ -527,4 +544,22 @@ pub fn apply_batch(writes: &[BatchWrite], renames: &[BatchRename]) -> Result<(),
 enum Step2 {
     Io(io::Error),
     Conflict,
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn each_folder_is_synced_once_per_batch() {
+        let paths = [
+            PathBuf::from("/v/a/1.md"),
+            PathBuf::from("/v/a/2.md"),
+            PathBuf::from("/v/b/3.md"),
+            PathBuf::from("rel.md"),
+        ];
+        let dirs = parents_of(paths.iter().map(PathBuf::as_path));
+        let dirs: Vec<&str> = dirs.iter().map(|d| d.to_str().unwrap()).collect();
+        assert_eq!(dirs, ["/v/a", "/v/b", "."]);
+    }
 }
