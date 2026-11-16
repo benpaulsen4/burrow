@@ -249,8 +249,18 @@ struct Inner {
     index_pending: bool,
     /// The paths the index's changes named since the last `IndexChanged`.
     index_touched: BTreeSet<PathBuf>,
-    /// A move runs on its worker: saves are held (`moving` module).
-    moving: bool,
+    /// A move runs on its worker: saves of the panes it affects are held
+    /// (`moving` module).
+    moving: Option<moving::MoveHold>,
+    /// Watcher batches that arrived during the move, replayed after it.
+    queued: Vec<Vec<Change>>,
+    /// Every path change `move_paths` made, newest last, with a number: a
+    /// move's Undo is void if a later one touched its paths.
+    rename_gen: u64,
+    renames: std::collections::VecDeque<(u64, PathBuf, PathBuf)>,
+    /// Tests: what an open note's pane would say it last read or wrote.
+    #[cfg(test)]
+    test_bases: HashMap<PathBuf, ContentHash>,
     /// Tests: every message `send` was asked to deliver, as `Debug` text.
     #[cfg(test)]
     sent: Vec<(WinId, String)>,
@@ -313,7 +323,12 @@ impl Vault {
             restyle_pending: false,
             index_pending: false,
             index_touched: BTreeSet::new(),
-            moving: false,
+            moving: None,
+            queued: Vec::new(),
+            rename_gen: 0,
+            renames: std::collections::VecDeque::new(),
+            #[cfg(test)]
+            test_bases: HashMap::new(),
             #[cfg(test)]
             sent: Vec::new(),
         }))))
@@ -1076,7 +1091,7 @@ impl Vault {
         relm4::spawn_local(async move {
             while let Some(batch) = rx.recv().await {
                 let Some(inner) = weak.upgrade() else { break };
-                Vault(inner).apply(batch);
+                Vault(inner).watch_batch(batch);
             }
         });
     }
@@ -1373,10 +1388,6 @@ impl Vault {
     /// reloads it). It repeats until a whole pass asks nothing new, so edits
     /// made while a dialog was open are asked about too.
     pub async fn confirm_leave(&self, wins: Option<&[WinId]>) -> bool {
-        // Saves are held while a move runs: nothing could be saved.
-        if self.move_running() {
-            return false;
-        }
         if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
             return false;
         }
@@ -1407,6 +1418,15 @@ impl Vault {
                         let mut s = slot.borrow_mut();
                         let Some(pane) = s.as_mut() else { break };
                         pane.save(self);
+                        // A move is renaming this note: its edits can't be
+                        // saved yet, and it is never closed silently. Checked
+                        // on every pass, so a move that began while a dialog
+                        // was open counts too.
+                        if pane.is_held() {
+                            drop(s);
+                            self.send(*win, WinMsg::MoveHeld);
+                            return false;
+                        }
                         if !pane.needs_decision() {
                             break;
                         }
@@ -1668,6 +1688,16 @@ impl Vault {
                 b.sidebars.values().cloned().collect::<Vec<_>>(),
             )
         };
+        {
+            let mut b = self.0.borrow_mut();
+            b.rename_gen += 1;
+            let gen_ = b.rename_gen;
+            b.renames
+                .push_back((gen_, from.to_path_buf(), to.to_path_buf()));
+            if b.renames.len() > 256 {
+                b.renames.pop_front();
+            }
+        }
         // Before the tree moves: collapsing rows must not forget these.
         for s in &sidebars {
             s.remap_expanded(from, to);

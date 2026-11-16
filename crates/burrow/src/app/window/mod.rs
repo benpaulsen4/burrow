@@ -120,6 +120,9 @@ pub enum WinMsg {
         explicit: bool,
         result: Box<Result<(PathBuf, MoveOutcome), RenameFailure>>,
     },
+    /// A leave or close was refused because a move is renaming this window's
+    /// note and its edits can't be saved yet.
+    MoveHeld,
     /// A move has been running for half a second: "Updating links…".
     MoveSlow,
     /// `win.copy-link` (NAV-02): the note's link on the clipboard (LINK-06).
@@ -804,6 +807,7 @@ impl Component for NoteWindow {
                 result,
             } => self.title_moved(from, explicit, *result),
             WinMsg::MoveSlow => self.move_is_slow(),
+            WinMsg::MoveHeld => self.toast(gettext("Still updating links. Try again in a moment.")),
             WinMsg::Title(..) => {}
             WinMsg::Back => self.step_history(true, &sender),
             WinMsg::Forward => self.step_history(false, &sender),
@@ -1137,11 +1141,6 @@ impl NoteWindow {
     /// Unsaved Changes dialog is then up, and `redo()` is sent when the user
     /// has settled it with Discard or a successful Try Again.
     fn leave_ok(&mut self, sender: &ComponentSender<Self>, redo: impl FnOnce() -> WinMsg) -> bool {
-        // Saves are held while a move runs, so there is nothing to leave on.
-        if self.vault.move_running() {
-            self.toast(gettext("Still updating links. Try again in a moment."));
-            return false;
-        }
         self.save_current();
         let stuck = self
             .shown
@@ -1177,6 +1176,7 @@ impl NoteWindow {
         match outcome {
             Some((name, SaveOutcome::Failed)) => self.show_save_failed(&name),
             Some((_, SaveOutcome::Saved | SaveOutcome::Clean)) => self.clear_save_toast(),
+            // Held by a move: silent; the autosave is re-armed when it ends.
             // The pane has put up its disk banner (VLT-08).
             _ => {}
         }

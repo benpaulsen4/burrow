@@ -39,6 +39,10 @@ pub enum SaveOutcome {
     Saved,
     /// Nothing to write: unchanged, read-only, or not loaded yet (FILE-03).
     Clean,
+    /// A move is renaming this note's file (or one it lives under), so the
+    /// save was held back. The edits are NOT on disk: this counts as unsaved
+    /// everywhere (`needs_decision`), never as `Clean`.
+    Held,
     /// The write failed; the note stays dirty (FILE-04).
     Failed,
     /// The file changed on disk: not written, and the conflict banner (E1)
@@ -172,6 +176,8 @@ pub struct Pane {
     /// The file changed or went while the note had edits: they aren't on disk
     /// and the user hasn't chosen (Keep Mine, Reload, Close Note) yet.
     stuck: bool,
+    /// The last save was held by a running move: the edits aren't on disk.
+    held: bool,
     /// The user chose Discard (FILE-04): the pane still holds the text that
     /// couldn't be saved, but it won't be written. Cleared when the pane is
     /// replaced (it drops) or reloaded from disk.
@@ -418,6 +424,7 @@ impl Pane {
             loaded,
             raw,
             stuck: false,
+            held: false,
             discarded: false,
             retitle: None,
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
@@ -600,7 +607,7 @@ impl Pane {
     /// them. A deleted note nobody edited needs no decision.
     pub fn needs_decision(&self) -> bool {
         let d = self.doc.borrow();
-        !self.discarded && d.is_dirty() && (d.save_failed() || self.stuck)
+        !self.discarded && d.is_dirty() && (d.save_failed() || self.stuck || self.held)
     }
 
     /// The edits are stuck behind a disk banner (a changed or deleted file):
@@ -766,11 +773,15 @@ impl Pane {
     /// version this pane read or wrote immediately before writing, and never
     /// writes an unchanged note (FILE-03).
     pub fn save(&mut self, vault: &Vault) -> SaveOutcome {
-        // A move is renaming files: a write to the old path would recreate a
-        // note or raise the deleted banner. The vault re-arms the autosave
-        // when it is done, and leaving waits for it.
-        if self.discarded || vault.move_running() {
+        if self.discarded {
             return SaveOutcome::Clean;
+        }
+        // A move is renaming this note's file: a write to the old path would
+        // recreate the note or raise the deleted banner. Held, and counted as
+        // unsaved; the vault re-arms the autosave when the move is done.
+        // Every other pane saves normally.
+        if let Some(held) = self.hold(vault) {
+            return held;
         }
         let Some(text) = self.text_to_save() else {
             return SaveOutcome::Clean;
@@ -815,8 +826,11 @@ impl Pane {
     /// without the disk checks, even if the note has no edits (a deleted
     /// note comes back as it is). Never for a note Burrow can't write.
     pub fn save_forced(&mut self, vault: &Vault) -> SaveOutcome {
-        if !self.loaded.get() || vault.move_running() {
+        if !self.loaded.get() {
             return SaveOutcome::Clean;
+        }
+        if let Some(held) = self.hold(vault) {
+            return held;
         }
         let Body::Live(e) = &self.body else {
             return SaveOutcome::Clean;
@@ -833,6 +847,33 @@ impl Pane {
             }
             _ => SaveOutcome::Clean,
         }
+    }
+
+    /// `Some(Held)` if a running move keeps this pane from saving and it has
+    /// edits; `Some(Clean)` if it has none; `None` to go ahead. Sets and
+    /// clears `held`.
+    fn hold(&mut self, vault: &Vault) -> Option<SaveOutcome> {
+        self.held = false;
+        if !vault.save_held(&self.rel) {
+            return None;
+        }
+        if self.doc.borrow().is_dirty() {
+            self.held = true;
+            Some(SaveOutcome::Held)
+        } else {
+            Some(SaveOutcome::Clean)
+        }
+    }
+
+    /// The last save was held by a move: the edits aren't on disk.
+    pub fn is_held(&self) -> bool {
+        self.held && self.doc.borrow().is_dirty()
+    }
+
+    /// The hash of the bytes this pane last read or wrote: what the file
+    /// holds as far as the pane knows.
+    pub fn saved_hash(&self) -> ContentHash {
+        self.doc.borrow().saved_hash()
     }
 
     /// The buffer's text if there is something that may need saving.

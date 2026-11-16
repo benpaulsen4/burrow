@@ -112,6 +112,11 @@ impl NoteDoc {
         self.read_only
     }
 
+    /// The hash of the bytes this document last read or wrote.
+    pub fn saved_hash(&self) -> ContentHash {
+        self.saved
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }

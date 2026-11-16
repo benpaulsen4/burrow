@@ -1525,10 +1525,17 @@ with rabbit ears, in `design/icon/`).
   `note_written`, the toast) back on the main thread. A second move while one
   runs is refused ("Still updating links. Try again in a moment."), and after
   half a second an "Updating links…" toast shows until the result replaces
-  it. **Saves are held while a move runs** (the batch renames files, so an
-  autosave to the old path would recreate a note or raise the deleted
-  banner), the autosaves are re-armed when it ends, and leaving a note or
-  closing a window is refused meanwhile. If the user typed in an affected
+  it. **Saves are held only for the panes the move affects** (the moved item
+  or anything under it, and the open notes whose links it rewrites; every
+  other pane autosaves normally): the batch renames files, so an autosave to
+  the old path would recreate a note or raise the deleted banner. A held save
+  is `SaveOutcome::Held` and counts as unsaved everywhere (`needs_decision`,
+  the leave confirmation, Close), never as clean. While a move affects a
+  pane, closing the window, quitting and switching vaults are refused with
+  "Still updating links. Try again in a moment.", checked again after every
+  await in the confirmation, and the autosaves are re-armed when it ends.
+  Watcher batches that arrive during a move are queued and replayed after it,
+  so a rename is never applied twice. If the user typed in an affected
   open note while the worker ran, its edits are computed again from the
   buffer as it is then. `fs::apply_batch` fsyncs each folder once per batch.
 - **Open panes Burrow never saves** (read-only, such as a note that isn't
@@ -1536,7 +1543,10 @@ with rabbit ears, in `design/icon/`).
   counted, like closed notes Burrow doesn't edit (FILE-01).
 - **E2 counts only notes whose edits landed.** Undo is refused ("Couldn't
   undo the move") if what is at the target is no longer the item that was
-  moved (same device and inode), and a rewritten link found again by Undo
+  moved (same device and inode, or a note holding what Burrow last wrote
+  there, since an autosave replaces the file), and is void once any later
+  rename touched the item's old or new path (another note may own the name
+  now). A rewritten link found again by Undo
   must be a real link in the note's current text, never the same characters in
   a code span or plain text.
 - **Failure copy.** A note that can't be written, or that changed on disk

@@ -59,6 +59,9 @@ pub struct MoveUndo {
     /// if what is at `to` now is something else (it was replaced or renamed
     /// and another file took the name).
     ident: Option<(u64, u64)>,
+    /// `Vault::rename_gen` after the move: Undo is void if a later path
+    /// change touched `from` or `to` (the name may be another note's now).
+    gen_: u64,
     /// For each rewritten note, where it was before the move and the edits
     /// made to its text.
     edits: Vec<(PathBuf, Vec<Edit>)>,
@@ -93,6 +96,25 @@ pub enum MoveError {
     /// it was read): the rename was reverted too. `unrestored` is true when
     /// the batch's own rollback failed for some file.
     Links { name: String, unrestored: bool },
+}
+
+/// What a running move keeps from being saved: the notes it affects.
+#[derive(Debug, Default)]
+pub struct MoveHold {
+    from: PathBuf,
+    to: PathBuf,
+    /// The notes open in a window that the move may edit.
+    open: BTreeSet<PathBuf>,
+}
+
+impl MoveHold {
+    /// Whether a save of the note at `rel` must wait: it is the moved item
+    /// or under it (its file is being renamed), at or under where it lands,
+    /// or an open note whose links are being rewritten. Every other note
+    /// saves normally.
+    pub fn holds(&self, rel: &Path) -> bool {
+        rel.starts_with(&self.from) || rel.starts_with(&self.to) || self.open.contains(rel)
+    }
 }
 
 fn stem_of(p: &Path) -> String {
@@ -279,6 +301,18 @@ enum Plan {
     Revert(Arc<HashMap<PathBuf, Vec<Edit>>>),
 }
 
+impl Plan {
+    /// The edits this plan makes to the note at `path` (where it is before
+    /// the rename) holding `text`. `None`: Undo can't find the links it
+    /// rewrote any more.
+    fn edits_for(&self, moves: &Moves, path: &Path, text: &str) -> Option<Vec<Edit>> {
+        match self {
+            Plan::Rewrite { before, after } => Some(rewrite(text, path, moves, before, after)),
+            Plan::Revert(map) => map.get(path).and_then(|e| revert(text, e)),
+        }
+    }
+}
+
 /// A note to look at: where it is before this operation's rename, and its
 /// text if a window has it open (the snapshot taken at planning).
 struct Cand {
@@ -346,17 +380,9 @@ impl Task {
                     Err(_) => continue,
                 },
             };
-            let edits = match &self.plan {
-                Plan::Rewrite { before, after } => {
-                    rewrite(&text, &c.path, &self.moves, before, after)
-                }
-                Plan::Revert(map) => match map.get(&c.path).and_then(|e| revert(&text, e)) {
-                    Some(rev) => rev,
-                    None => {
-                        skipped += 1;
-                        continue;
-                    }
-                },
+            let Some(edits) = self.plan.edits_for(&self.moves, &c.path, &text) else {
+                skipped += 1;
+                continue;
             };
             if !edits.is_empty() {
                 jobs.push(Job {
@@ -468,7 +494,43 @@ impl Vault {
     /// Whether a move is running on its worker. Saves are held and leaving a
     /// note waits meanwhile (see the module docs).
     pub fn move_running(&self) -> bool {
-        self.0.borrow().moving
+        self.0.borrow().moving.is_some()
+    }
+
+    /// Whether a save of `rel` is held by the move that is running.
+    pub fn save_held(&self, rel: &Path) -> bool {
+        self.0
+            .borrow()
+            .moving
+            .as_ref()
+            .is_some_and(|h| h.holds(rel))
+    }
+
+    /// A batch from the watcher: applied at once, or queued while a move
+    /// runs and replayed when it is done (so the vault never sees the move's
+    /// own renames before the move has finished, and `path_renamed` never
+    /// runs twice for one rename).
+    pub(super) fn watch_batch(&self, batch: Vec<Change>) {
+        if self.move_running() {
+            self.0.borrow_mut().queued.push(batch);
+        } else {
+            self.apply(batch);
+        }
+    }
+
+    /// The move is over (done or failed): saves are no longer held, the
+    /// autosaves are re-armed, and what the watcher reported meanwhile is
+    /// applied.
+    fn release_move(&self) {
+        let queued = {
+            let mut b = self.0.borrow_mut();
+            b.moving = None;
+            std::mem::take(&mut b.queued)
+        };
+        self.send_all(|| WinMsg::Edited);
+        for batch in queued {
+            self.apply(batch);
+        }
     }
 
     /// Move or rename `from` (a note or a folder) to `to`, both vault-relative
@@ -522,7 +584,11 @@ impl Vault {
     /// back.
     fn start(&self, mut prep: Prepared, cb: Box<dyn FnOnce(Result<MoveOutcome, MoveError>)>) {
         let (tx, rx) = relm4::channel::<Done>();
-        let Some(task) = prep.task.take() else { return };
+        let Some(task) = prep.task.take() else {
+            self.release_move();
+            cb(Err(MoveError::Invalid));
+            return;
+        };
         // Generous stack: the Markdown parser recurses with the nesting.
         let spawned = std::thread::Builder::new()
             .name("burrow-move".into())
@@ -531,7 +597,7 @@ impl Vault {
                 tx.send(task.run()).ok();
             });
         if let Err(e) = spawned {
-            self.0.borrow_mut().moving = false;
+            self.release_move();
             cb(Err(MoveError::Rename(e)));
             return;
         }
@@ -544,8 +610,7 @@ impl Vault {
                 Some(d) => v.finish(prep, d),
                 None => {
                     // The worker panicked.
-                    v.0.borrow_mut().moving = false;
-                    v.send_all(|| WinMsg::Edited);
+                    v.release_move();
                     Err(MoveError::Rename(io::Error::other(
                         "the move's worker failed",
                     )))
@@ -626,6 +691,9 @@ impl Vault {
             return Err(MoveError::Busy);
         }
         self.check_move(&undo.to, &undo.from)?;
+        if self.renamed_since(undo.gen_, &[&undo.from, &undo.to]) {
+            return Err(MoveError::Changed);
+        }
         // What is at the target must be the very item that was moved. A
         // note Burrow saved since (the autosave replaces the file, so a new
         // inode) still counts: it holds what Burrow last wrote there.
@@ -677,7 +745,26 @@ impl Vault {
 
     /// The point of no return for planning: a move is running from here.
     fn begin(&self, mut prep: Prepared) -> Result<Prepared, MoveError> {
-        self.0.borrow_mut().moving = true;
+        // Only the open notes the move will edit are held (those in its
+        // jobs); every other pane saves normally.
+        let open = prep
+            .task
+            .iter()
+            .flat_map(|t| &t.cands)
+            .filter(|c| {
+                c.open.as_deref().is_some_and(|text| {
+                    prep.plan
+                        .edits_for(&prep.moves, &c.path, text)
+                        .is_some_and(|e| !e.is_empty())
+                })
+            })
+            .map(|c| c.path.clone())
+            .collect();
+        self.0.borrow_mut().moving = Some(MoveHold {
+            from: prep.from.clone(),
+            to: prep.to.clone(),
+            open,
+        });
         prep.planned = prep.began.elapsed();
         Ok(prep)
     }
@@ -731,11 +818,8 @@ impl Vault {
     }
 
     fn finish_inner(&self, prep: Prepared, done: Done) -> Result<MoveOutcome, MoveError> {
-        self.0.borrow_mut().moving = false;
-        // Saves were held: re-arm every window's autosave.
-        let rearm = || self.send_all(|| WinMsg::Edited);
         if let Err(e) = done.result {
-            rearm();
+            self.release_move();
             return Err(e);
         }
         let Prepared {
@@ -748,15 +832,18 @@ impl Vault {
         } = prep;
         // The disk is done. The rest is Burrow's own bookkeeping.
         self.path_renamed(&from, &to);
+        let gen_ = self.0.borrow().rename_gen;
         // The rename's own report from the watcher must not look like an
-        // outside change to an open note that moved with it (VLT-08): its
-        // bytes are what they were, so remember them as Burrow's.
+        // outside change to an open note that moved with it (VLT-08). What
+        // the file holds, as far as Burrow knows, is what the pane last read
+        // or wrote: that, never a fresh read of the disk, which could hold an
+        // outside change made during the move.
         for (_, note) in self.claimed() {
             if note.starts_with(&to)
                 && self.last_written(&note).is_none()
-                && let Ok(bytes) = std::fs::read(self.root().join(&note))
+                && let Some(hash) = self.base_hash(&note)
             {
-                self.note_written(&note, content_hash(&bytes));
+                self.note_written(&note, hash);
             }
         }
         let mut skipped = done.skipped;
@@ -788,12 +875,7 @@ impl Vault {
                         eprintln!("burrow: {} closed during the move", j.path.display());
                         continue;
                     };
-                    let again = |text: &str| match &plan {
-                        Plan::Rewrite { before, after } => {
-                            Some(rewrite(text, &j.path, &moves, before, after))
-                        }
-                        Plan::Revert(map) => map.get(&j.path).and_then(|e| revert(text, e)),
-                    };
+                    let again = |text: &str| plan.edits_for(&moves, &j.path, text);
                     match land_in_buffer(&slot, &j.text, j.edits.clone(), again) {
                         Some(Landed::Edits(edits)) => {
                             let text = slot.text().unwrap_or_default();
@@ -812,10 +894,11 @@ impl Vault {
                 }
             }
         }
-        rearm();
+        self.release_move();
         let updated = edits_done.len();
         let undo = (!undoing && updated > 0).then(|| MoveUndo {
             from: from.clone(),
+            gen_,
             ident: ident(&self.root().join(&to)),
             to: to.clone(),
             edits: edits_done,
@@ -836,6 +919,37 @@ impl Vault {
             .with_index(|ix| ix.catalog().wiki_text(Path::new(""), rel))
             .unwrap_or_else(|| rel.with_extension("").to_string_lossy().into_owned());
         format!("[[{text}]]")
+    }
+
+    /// Whether a path change after generation `gen_` touched any of `paths`
+    /// (or, since only the newest are kept, may have).
+    fn renamed_since(&self, gen_: u64, paths: &[&Path]) -> bool {
+        let b = self.0.borrow();
+        if b.renames.front().is_some_and(|(g, _, _)| *g > gen_ + 1) {
+            return true;
+        }
+        let overlaps = |a: &Path, c: &Path| a.starts_with(c) || c.starts_with(a);
+        b.renames
+            .iter()
+            .filter(|(g, _, _)| *g > gen_)
+            .any(|(_, f, t)| paths.iter().any(|p| overlaps(p, f) || overlaps(p, t)))
+    }
+
+    /// What the pane open on `note` last read or wrote.
+    fn base_hash(&self, note: &Path) -> Option<ContentHash> {
+        #[cfg(test)]
+        if let Some(h) = self.0.borrow().test_bases.get(note) {
+            return Some(*h);
+        }
+        let slot = {
+            let b = self.0.borrow();
+            b.claims
+                .owner(note)
+                .and_then(|w| b.windows.get(&w))
+                .map(|e| e.slot.clone())
+        }?;
+        let pane = slot.borrow();
+        pane.as_ref().map(Pane::saved_hash)
     }
 
     /// The refusals that need no index.
@@ -1110,7 +1224,7 @@ mod tests {
             hash: Some(hash),
         };
         let e = task.batch(&[job]).unwrap_err();
-        v.0.borrow_mut().moving = false;
+        v.release_move();
         assert!(
             matches!(&e, MoveError::Links { name, unrestored: false } if name == "A"),
             "{e:?}"
@@ -1133,6 +1247,116 @@ mod tests {
         assert_eq!(undo_failure_text(&e), "Couldn't undo the move");
         assert_eq!(read(&v, "New.md"), "someone else's\n");
         assert_eq!(read(&v, "A.md"), "[[New]] x\n");
+    }
+
+    #[test]
+    fn a_move_holds_the_saves_of_the_notes_it_affects_and_no_others() {
+        let h = MoveHold {
+            from: "F".into(),
+            to: "Other/F".into(),
+            open: ["Links.md".into()].into(),
+        };
+        // The moved item and what is under it, before and after.
+        assert!(h.holds(Path::new("F")));
+        assert!(h.holds(Path::new("F/Inner.md")));
+        assert!(h.holds(Path::new("Other/F/Inner.md")));
+        // An open note whose links are rewritten.
+        assert!(h.holds(Path::new("Links.md")));
+        // Everything else saves normally.
+        assert!(!h.holds(Path::new("Unrelated.md")));
+        assert!(!h.holds(Path::new("Other/x.md")));
+        assert!(!h.holds(Path::new("Fx/a.md")));
+        // And through the vault, for as long as the move runs.
+        let (_d, v) = vault_of(&[("F/a.md", ""), ("Unrelated.md", "")]);
+        assert!(!v.save_held(Path::new("F/a.md")));
+        let mut prep = v.prepare_move(Path::new("F"), Path::new("G")).unwrap();
+        assert!(v.save_held(Path::new("F/a.md")));
+        assert!(!v.save_held(Path::new("Unrelated.md")));
+        let done = prep.task.take().unwrap().run();
+        v.finish(prep, done).unwrap();
+        assert!(!v.save_held(Path::new("G/a.md")));
+    }
+
+    #[test]
+    fn watcher_batches_wait_for_a_running_move_and_replay_after_it() {
+        use burrow_core::vault::watch::Change;
+        let (d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let mut prep = v
+            .prepare_move(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        // Something outside makes a note while the worker runs, and the
+        // watcher reports it, with the move's own rename.
+        write(d.path(), "Outside.md", "hi\n");
+        let done = prep.task.take().unwrap().run();
+        v.watch_batch(vec![
+            Change::Present {
+                path: "Outside.md".into(),
+                is_dir: false,
+            },
+            Change::Renamed {
+                from: "Old.md".into(),
+                to: "New.md".into(),
+            },
+        ]);
+        // Not applied yet: the vault doesn't know the note, and the rename
+        // hasn't been seen by `apply_renames` (it would run path_renamed).
+        assert!(!v.knows(Path::new("Outside.md")));
+        assert!(v.knows(Path::new("Old.md")));
+        v.finish(prep, done).unwrap();
+        // Replayed after the finish: the rename was already applied once by
+        // the move and wasn't repeated; the new note is known.
+        assert!(v.knows(Path::new("Outside.md")));
+        assert!(v.knows(Path::new("New.md")) && !v.knows(Path::new("Old.md")));
+        assert!(v.0.borrow().queued.is_empty());
+        // With no move running a batch goes straight in.
+        write(d.path(), "Later.md", "x\n");
+        v.watch_batch(vec![Change::Present {
+            path: "Later.md".into(),
+            is_dir: false,
+        }]);
+        assert!(v.knows(Path::new("Later.md")));
+    }
+
+    #[test]
+    fn undo_is_void_once_a_later_rename_touched_the_names() {
+        let (d, v) = vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
+        let out = v
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        // New -> Elsewhere, then a new note takes the name "New" (an
+        // auto-title, say), written by Burrow.
+        v.rename_note(Path::new("New.md"), "Elsewhere").unwrap();
+        write(d.path(), "New.md", "a different note\n");
+        v.note_written(Path::new("New.md"), content_hash(b"a different note\n"));
+        let e = v.undo_move_now(out.undo.as_ref().unwrap()).unwrap_err();
+        assert!(matches!(e, MoveError::Changed), "{e:?}");
+        assert_eq!(read(&v, "New.md"), "a different note\n");
+        assert_eq!(read(&v, "A.md"), "[[New]] x\n");
+        // A rename elsewhere doesn't void it.
+        let (_d, v) = vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", ""), ("Z.md", "")]);
+        let out = v
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        v.rename_note(Path::new("Z.md"), "Zed").unwrap();
+        v.undo_move_now(out.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(read(&v, "A.md"), "[[Old]] x\n");
+    }
+
+    #[test]
+    fn a_move_whose_task_is_gone_lets_go_instead_of_staying_running() {
+        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let mut prep = v
+            .prepare_move(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        prep.task = None;
+        let result = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let r = result.clone();
+        v.start(prep, Box::new(move |res| *r.borrow_mut() = Some(res)));
+        assert!(!v.move_running());
+        assert!(matches!(
+            result.borrow().as_ref(),
+            Some(Err(MoveError::Invalid))
+        ));
     }
 
     #[test]
@@ -1161,6 +1385,10 @@ mod tests {
         // Both linking notes and the moved one are in windows.
         v.claim(WinId(1), Path::new("A.md")).unwrap();
         v.claim(WinId(2), Path::new("Old.md")).unwrap();
+        // What the moved note's pane last read.
+        v.0.borrow_mut()
+            .test_bases
+            .insert("New.md".into(), content_hash(b"# Old\n"));
         v.move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
         let _ = sent(&v);
@@ -1203,6 +1431,10 @@ mod tests {
         ]);
         v.claim(WinId(1), Path::new("F/Inner.md")).unwrap();
         v.claim(WinId(2), Path::new("Out.md")).unwrap();
+        v.0.borrow_mut().test_bases.insert(
+            "Other/F/Inner.md".into(),
+            content_hash(b"[[Out]] and [r](../Out.md)\n"),
+        );
         v.move_item_now(Path::new("F"), Path::new("Other/F"))
             .unwrap();
         let _ = sent(&v);
