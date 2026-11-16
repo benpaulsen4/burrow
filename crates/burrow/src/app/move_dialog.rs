@@ -175,6 +175,11 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) {
                 }
                 if target.current {
                     row.add_css_class("dim-label");
+                    // Dimmed is not enough for everyone: say why it can't be
+                    // chosen.
+                    let note = gettext("Current folder");
+                    row.set_tooltip_text(Some(&note));
+                    row.update_property(&[gtk::accessible::Property::Description(&note)]);
                 }
                 list.append(&row);
                 Line { row, target, label }

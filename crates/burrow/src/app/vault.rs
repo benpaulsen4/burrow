@@ -1505,6 +1505,9 @@ impl Vault {
     /// The names (files and folders, whatever their kind) in `dir`, a
     /// vault-relative folder, read from disk: what a new folder name or a
     /// moved item's name must not match, in any case (NOTE-04, NOTE-06).
+    // Task 10: a note waiting to be trashed is still on disk, so this lists
+    // it. Once the trash queue exists, callers must `take_conflicting` (or
+    // filter with `hides`) before trusting the names.
     pub fn entry_names(&self, dir: &Path) -> io::Result<Vec<String>> {
         let abs = self.root().join(dir);
         Ok(std::fs::read_dir(abs)?
@@ -1520,6 +1523,8 @@ impl Vault {
         if self.move_running() {
             return Err(FolderError::Busy);
         }
+        // Task 10: a pending-trash item with this name is still on disk;
+        // `take_conflicting` it (commit the trash) before the taken check.
         let name = name.trim();
         let taken = self.entry_names(parent).map_err(FolderError::Io)?;
         title::check_rename(name, &taken).map_err(|e| match e {

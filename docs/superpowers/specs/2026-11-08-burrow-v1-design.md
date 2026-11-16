@@ -1607,8 +1607,7 @@ with rabbit ears, in `design/icon/`).
 - **Drag and drop (NOTE-06).** Notes and folders drag; folder rows and the
   tree's empty area (the vault root) take drops. The row under the pointer is
   tinted and outlined; the empty area outlines the list. A drop is refused (no
-  highlight) onto the item itself, below itself, into the folder it is in, or
-  onto a note row. A drop onto a collapsed folder opens it in the window that
+  highlight) onto the item itself, below itself, or into the folder it is in. A drop onto a collapsed folder opens it in the window that
   dropped (GtkTreeExpander also opens a folder you hover on).
   Only drags within Burrow are accepted (the payload is a row, not text).
 - **Every mutating operation checks the running move.** New Folder is
@@ -1616,8 +1615,22 @@ with rabbit ears, in `design/icon/`).
   the others go through `move_item`, which refuses itself.
 - **Failures** of a folder rename, Move To… or a drop use the same toasts as
   Task 9A (§11).
+- **A drop on a note row goes into that note's folder** (Ben, review of Task
+  9B), as in Obsidian and GNOME Files. The note's folder's row is highlighted
+  if it is showing, the list for the vault root. A drop into the folder the
+  item is in already is still refused. This replaces "onto a note row" in the
+  refusals above.
+- **Folders opened by hovering during a drag stay open and are remembered**
+  (Ben): that is GtkTreeExpander's behaviour, kept.
+- **A drag only counts within its own vault's tree.** A dragged row must be
+  the same object as the row in the sidebar it is dropped on, not only the
+  same path: an old vault's window can stay open (`App::retiring`), where the
+  same path is another file. Move To… is refused with the busy toast while a
+  move runs, like rename and New Folder; the drag icon is a still picture;
+  starting a popover closes any other; the dimmed current folder in Move To…
+  says "Current folder" in its tooltip and accessible description.
 - **Not built (concerns):** the list doesn't auto-scroll while a drag is held
-  near its edge; a drop onto a note row doesn't move into that note's folder.
+  near its edge.
 
 
 ## 21. Revision history

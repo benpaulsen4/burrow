@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-16 23:16+1000\n"
+"POT-Creation-Date: 2026-11-16 23:24+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -24,7 +24,7 @@ msgstr ""
 
 #: crates/burrow/src/app/app.rs:239 crates/burrow/src/app/welcome.rs:115
 #: crates/burrow/src/app/window/mod.rs:712
-#: crates/burrow/src/app/window/mod.rs:2060
+#: crates/burrow/src/app/window/mod.rs:2065
 msgid "Burrow"
 msgstr ""
 
@@ -211,7 +211,7 @@ msgid "“{name}” is outside this vault"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:1047
-#: crates/burrow/src/app/window/mod.rs:1988
+#: crates/burrow/src/app/window/mod.rs:1993
 #, rust-format
 msgid "Couldn't open “{name}”"
 msgstr ""
@@ -234,26 +234,26 @@ msgstr ""
 msgid "Couldn't rename the folder"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1737
+#: crates/burrow/src/app/window/mod.rs:1742
 msgid "Updating links…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1790
+#: crates/burrow/src/app/window/mod.rs:1795
 #: crates/burrow/src/app/vault/moving.rs:163
 #, rust-format
 msgid "Couldn't rename “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1836
+#: crates/burrow/src/app/window/mod.rs:1841
 msgid "Undo"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1897
+#: crates/burrow/src/app/window/mod.rs:1902
 #, rust-format
 msgid "Couldn't save “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1899
+#: crates/burrow/src/app/window/mod.rs:1904
 msgid "Retry"
 msgstr ""
 
@@ -269,7 +269,7 @@ msgstr ""
 msgid "New Folder"
 msgstr ""
 
-#: crates/burrow/src/app/sidebar.rs:915
+#: crates/burrow/src/app/sidebar.rs:975
 msgid "No notes yet"
 msgstr ""
 
@@ -400,7 +400,7 @@ msgid "Folder name"
 msgstr ""
 
 #: crates/burrow/src/app/move_dialog.rs:45
-#: crates/burrow/src/app/move_dialog.rs:201
+#: crates/burrow/src/app/move_dialog.rs:206
 msgid "Vault root"
 msgstr ""
 
@@ -417,7 +417,11 @@ msgstr ""
 msgid "Filter folders"
 msgstr ""
 
-#: crates/burrow/src/app/move_dialog.rs:207
+#: crates/burrow/src/app/move_dialog.rs:180
+msgid "Current folder"
+msgstr ""
+
+#: crates/burrow/src/app/move_dialog.rs:212
 #, rust-format
 msgid "“{folder}” already has an item with this name"
 msgstr ""

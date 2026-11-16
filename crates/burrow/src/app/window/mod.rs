@@ -1631,6 +1631,11 @@ impl NoteWindow {
         {
             return;
         }
+        // As rename and New Folder: not while a move runs.
+        if self.vault.move_running() {
+            self.toast(failure_text(&MoveError::Busy, "", false));
+            return;
+        }
         let file = rel
             .file_name()
             .map(|n| n.to_string_lossy().to_lowercase())
