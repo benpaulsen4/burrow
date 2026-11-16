@@ -3,6 +3,7 @@
 //! The buffer always holds exactly the file's text (ED-01). Styling is tags;
 //! syntax hides with an invisible tag unless its element is active (ED-03).
 
+pub mod complete;
 pub mod images;
 pub mod links;
 mod overlays;
@@ -132,6 +133,8 @@ struct Inner {
     /// Where the last button went down, on the surface, to tell a click
     /// from a drag.
     press_at: Cell<Option<(f64, f64)>>,
+    /// ED-16: the wikilink autocomplete popover.
+    complete: complete::Completion,
 }
 
 impl Inner {
@@ -146,6 +149,7 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        self.complete.dispose();
         let sm = adw::StyleManager::default();
         for h in self.style_handlers.take() {
             sm.disconnect(h);
@@ -184,6 +188,7 @@ impl LiveEditor {
         let tags = Tags::new(&buffer.tag_table());
         tags.set_monospace(&tags::monospace_family());
         let view = LiveView::new(&buffer);
+        let complete = complete::Completion::new(view.upcast_ref());
         let inner = Rc::new(Inner {
             view,
             buffer,
@@ -209,8 +214,10 @@ impl LiveEditor {
             on_follow: RefCell::default(),
             press: RefCell::default(),
             press_at: Cell::new(None),
+            complete,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
+        inner.install_completion();
         inner.apply_palette();
 
         // §6.1 G5: overlays never get clicks, so hit-test them here, before

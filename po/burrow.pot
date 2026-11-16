@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-15 23:00+1000\n"
+"POT-Creation-Date: 2026-11-16 21:31+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -23,7 +23,7 @@ msgstr ""
 
 #: crates/burrow/src/app/app.rs:239 crates/burrow/src/app/welcome.rs:115
 #: crates/burrow/src/app/window/mod.rs:598
-#: crates/burrow/src/app/window/mod.rs:1485
+#: crates/burrow/src/app/window/mod.rs:1490
 msgid "Burrow"
 msgstr ""
 
@@ -170,40 +170,40 @@ msgid "“{name}” is outside this vault"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:884
-#: crates/burrow/src/app/window/mod.rs:1426
+#: crates/burrow/src/app/window/mod.rs:1423
 #, rust-format
 msgid "Couldn't open “{name}”"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:936
 #: crates/burrow/src/app/window/mod.rs:956
-#: crates/burrow/src/app/window/mod.rs:1237
+#: crates/burrow/src/app/window/mod.rs:1234
 msgid "Couldn't create a note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1252
+#: crates/burrow/src/app/window/mod.rs:1249
 msgid "A note with this name already exists"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1313
+#: crates/burrow/src/app/window/mod.rs:1310
 #, rust-format
 msgid "Couldn't rename “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1335
+#: crates/burrow/src/app/window/mod.rs:1332
 #, rust-format
 msgid "Couldn't save “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1337
+#: crates/burrow/src/app/window/mod.rs:1334
 msgid "Retry"
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:82
+#: crates/burrow/src/app/window/pane.rs:84
 msgid "This note isn't valid UTF-8 text, so Burrow won't edit it."
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:88
+#: crates/burrow/src/app/window/pane.rs:90
 msgid "This note is too large to edit in Burrow."
 msgstr ""
 
@@ -233,4 +233,21 @@ msgstr ""
 
 #: crates/burrow/src/editor/overlays.rs:504
 msgid "Remote images aren't loaded"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:281
+msgid "Indexing the vault…"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:290
+#, rust-format
+msgid "Create note “{title}”"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:697
+msgid "Insert"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:698
+msgid "Link"
 msgstr ""

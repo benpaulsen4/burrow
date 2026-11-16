@@ -162,6 +162,11 @@ impl Inner {
         }
         self.refresh_unresolved();
         self.refresh_images();
+        // A popover that is up lists what the vault holds now (ED-16).
+        if self.complete.is_active() {
+            self.complete.forget_rows();
+            self.schedule_completion();
+        }
     }
 
     /// Images re-resolve: their space and overlays are made again, as when a

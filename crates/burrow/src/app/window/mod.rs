@@ -966,10 +966,7 @@ impl NoteWindow {
 
     /// NOTE-02: where a new note goes: the sidebar's folder, or the root.
     fn new_note_folder(&self) -> PathBuf {
-        match self.vault.settings().new_notes_in {
-            NewNotesIn::VaultRoot => PathBuf::new(),
-            NewNotesIn::CurrentFolder => self.sidebar.selected_folder().unwrap_or_default(),
-        }
+        new_note_folder(&self.vault, &self.sidebar)
     }
 
     /// NAV-07: Back (`back`) or Forward to the nearest note that can show.
@@ -1435,6 +1432,14 @@ impl NoteWindow {
         pane.connect_follow(move |f| {
             s4.send(WinMsg::Follow(serial, f)).ok();
         });
+        // NOTE-02: a note made from the link autocomplete goes where a new
+        // note does. The vault is held weakly: it owns this window.
+        let (weak, sidebar) = (self.vault.downgrade(), self.sidebar.clone());
+        pane.set_note_folder(move || {
+            weak.upgrade()
+                .map(|v| new_note_folder(&v, &sidebar))
+                .unwrap_or_default()
+        });
         // NOTE-03: the note being left, if it is empty, goes once the new
         // one shows (a failed open leaves it in place).
         let blank = self.blank_current();
@@ -1512,6 +1517,14 @@ impl NoteWindow {
         self.reset_content = true;
         self.vault
             .set_window_geometry(self.id, root.default_size(), shown);
+    }
+}
+
+/// NOTE-02: where a new note goes: the sidebar's folder, or the root.
+fn new_note_folder(vault: &Vault, sidebar: &Sidebar) -> PathBuf {
+    match vault.settings().new_notes_in {
+        NewNotesIn::VaultRoot => PathBuf::new(),
+        NewNotesIn::CurrentFolder => sidebar.selected_folder().unwrap_or_default(),
     }
 }
 

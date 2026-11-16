@@ -110,3 +110,15 @@ button.flat > label.vault-action { font-weight: normal; }
     box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);
   }
 }
+
+/* The wikilink autocomplete (ED-16, B3): the list sits in the popover with
+   a little room, and the key hints under it. */
+popover.wikilink-complete > contents {
+  padding: 6px;
+}
+popover.wikilink-complete box.complete-hints {
+  margin: 8px 6px 2px 6px;
+}
+popover.wikilink-complete list > row {
+  border-radius: 8px;
+}

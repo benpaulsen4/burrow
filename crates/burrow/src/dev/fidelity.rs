@@ -92,6 +92,8 @@ pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
     ed.load(original);
     links(ed, original, &mut r);
     ed.load(original);
+    completion(ed, original, &mut r);
+    ed.load(original);
     tables(ed, original, &mut r);
     ed.load(original);
     table_cells_raw(ed, &mut r);
@@ -1566,6 +1568,236 @@ fn wide_image(ed: &LiveEditor, r: &mut Report) {
     // Let the column go back before the next check loads its note.
     pump(600);
     settle();
+}
+
+/// ED-16: wikilink autocomplete, driven by key events on a stub vault: `[[`
+/// closes the link and opens the popover, the arrow keys and Enter choose,
+/// `|` and `#` move on to the alias and the headings, "Create note" makes a
+/// note, `]]` steps over the closer, Backspace removes the pair, Esc leaves
+/// the text, code gets no pairs, and each choice is one undo step.
+fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
+    use crate::editor::complete::{Notes, Source, Suggestion};
+    use gtk::gdk::{Key, ModifierType as Mods};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let note = |label: &str, detail: &str, insert: &str, alias: Option<&str>| Suggestion {
+        label: label.into(),
+        positions: vec![0, 1, 2],
+        detail: detail.into(),
+        insert: insert.into(),
+        alias: alias.map(String::from),
+    };
+    let made: Rc<RefCell<Vec<String>>> = Rc::default();
+    let made2 = made.clone();
+    ed.set_completion(Source {
+        notes: Box::new(move |q| {
+            let mut items = vec![
+                note("Network notes", "Homelab", "Network notes", None),
+                note("Network printer", "Work", "Network printer", None),
+            ];
+            if q.to_lowercase().starts_with("nic") {
+                items = vec![note("Nick", "Aliased · Notes", "Aliased", Some("Nick"))];
+            }
+            Some(Notes {
+                items,
+                create: (!q.trim().is_empty()).then(|| q.trim().to_string()),
+            })
+        }),
+        resolves: Box::new(|t| t == "Network notes"),
+        headings: Box::new(|t| {
+            (t == "Network notes").then(|| vec!["Setup".to_string(), "Wifi".to_string()])
+        }),
+        create: Box::new(move |t| {
+            made2.borrow_mut().push(t.to_string());
+            Some(t.to_string())
+        }),
+    });
+    let b = ed.buffer().clone();
+    let press = |k: Key| ed.complete_key(k, Mods::empty());
+    let fresh = |text: &str| {
+        ed.load(text);
+        let end = ed.view().iter_at(Pos::new(0, i32::MAX));
+        b.place_cursor(&end);
+        ed.reparse_now();
+        pump(20);
+    };
+    let rows = || ed.completion_rows();
+    let text = || ed.text();
+
+    // `[[` pairs, opens, and lists the notes then "Create note".
+    fresh("See ");
+    ed.type_text("[[Net");
+    let shown = rows();
+    r.check(
+        "completion: [[ closes the link and opens the list",
+        text() == "See [[Net]]"
+            && shown.as_ref().is_some_and(|(v, at)| {
+                *at == 0
+                    && v.len() == 3
+                    && v[0].starts_with("Network notes")
+                    && v[2] == "Create note “Net”"
+            }),
+        || format!("text {:?}, rows {shown:?}", text()),
+    );
+    // The popover is on screen next to the cursor, and keeps the focus off.
+    let pop = ed.completion_popover();
+    r.check(
+        "completion: the popover is up and never takes focus",
+        pop.is_visible() && !pop.is_focusable(),
+        || "the popover isn't visible".into(),
+    );
+
+    // Down, Down, Up: the selection moves and wraps.
+    press(Key::Down);
+    press(Key::Down);
+    let at = rows().map(|(_, a)| a);
+    press(Key::Down);
+    let wrapped = rows().map(|(_, a)| a);
+    r.check(
+        "completion: arrow keys move the selection and wrap",
+        at == Some(2) && wrapped == Some(0),
+        || format!("at {at:?}, after wrap {wrapped:?}"),
+    );
+    press(Key::Down);
+    ed.flush_completion();
+    // Enter inserts the second result, the cursor lands after `]]`, one undo.
+    let took = press(Key::Return);
+    let cursor = b.iter_at_mark(&b.get_insert()).line_index();
+    r.check(
+        "completion: Enter inserts the target and moves past ]]",
+        took && text() == "See [[Network printer]]" && cursor == 23 && rows().is_none(),
+        || format!("text {:?}, cursor {cursor}", text()),
+    );
+    b.undo();
+    r.check(
+        "completion: a choice is one undo step",
+        text() == "See [[Net]]",
+        || format!("after one undo: {:?}", text()),
+    );
+
+    // Tab chooses too; Esc leaves the text as it is.
+    fresh("See ");
+    ed.type_text("[[Net");
+    press(Key::Tab);
+    let tabbed = text();
+    fresh("See ");
+    ed.type_text("[[Net");
+    let esc = press(Key::Escape);
+    r.check(
+        "completion: Tab chooses, Esc closes and leaves the text",
+        tabbed == "See [[Network notes]]" && esc && text() == "See [[Net]]" && rows().is_none(),
+        || format!("tab {tabbed:?}, esc {:?}", text()),
+    );
+    ed.type_text("x");
+    r.check(
+        "completion: typing after Esc doesn't reopen it",
+        rows().is_none(),
+        || "the list came back".into(),
+    );
+
+    // An alias result writes `[[Target|alias]]`.
+    fresh("");
+    ed.type_text("[[nic");
+    press(Key::Return);
+    r.check(
+        "completion: an alias result writes [[Target|alias]]",
+        text() == "[[Aliased|Nick]]",
+        || format!("text {:?}", text()),
+    );
+
+    // `|` completes the selected target and moves on to the alias.
+    fresh("");
+    ed.type_text("[[Net|");
+    let piped = text();
+    let closed = rows().is_none();
+    ed.type_text("my");
+    r.check(
+        "completion: | completes the target and moves to the alias",
+        piped == "[[Network notes|]]" && closed && text() == "[[Network notes|my]]",
+        || format!("text {piped:?}, closed {closed}"),
+    );
+
+    // `#` after a target lists its headings; choosing one writes it.
+    fresh("");
+    ed.type_text("[[Net#");
+    let headings = rows();
+    r.check(
+        "completion: # lists the note's headings",
+        text() == "[[Network notes#]]"
+            && headings
+                .as_ref()
+                .is_some_and(|(v, _)| v == &["Setup".to_string(), "Wifi".to_string()]),
+        || format!("text {:?}, rows {headings:?}", text()),
+    );
+    ed.type_text("wi");
+    press(Key::Return);
+    r.check(
+        "completion: a heading is written as [[Target#Heading]]",
+        text() == "[[Network notes#Wifi]]",
+        || format!("text {:?}", text()),
+    );
+
+    // Create note: makes it, then writes the link.
+    fresh("");
+    ed.type_text("[[Brand new");
+    press(Key::Up);
+    let at_create = rows().map(|(_, a)| a);
+    press(Key::Return);
+    r.check(
+        "completion: Create note makes the note and links it",
+        at_create == Some(2)
+            && text() == "[[Brand new]]"
+            && *made.borrow() == ["Brand new".to_string()],
+        || {
+            format!(
+                "text {:?}, made {:?}, at {at_create:?}",
+                text(),
+                made.borrow()
+            )
+        },
+    );
+
+    // `]]` over the closer, Backspace after `[[`, no pairs in code.
+    fresh("");
+    ed.type_text("[[abc]]");
+    r.check(
+        "completion: typing ]] steps over the closer",
+        text() == "[[abc]]" && rows().is_none(),
+        || format!("text {:?}", text()),
+    );
+    fresh("x ");
+    ed.type_text("[[");
+    press(Key::BackSpace);
+    r.check(
+        "completion: Backspace after [[ removes both pairs",
+        text() == "x " && rows().is_none(),
+        || format!("text {:?}", text()),
+    );
+    fresh("`a b`");
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 3)));
+    ed.type_text("[[");
+    let in_code = text();
+    fresh("```\ncode\n```\n");
+    b.place_cursor(&ed.view().iter_at(Pos::new(1, 2)));
+    ed.type_text("[[");
+    r.check(
+        "completion: no pairs or list in inline code or a code block",
+        in_code == "`a [[b`" && text() == "```\nco[[de\n```\n" && rows().is_none(),
+        || format!("inline {in_code:?}, block {:?}", text()),
+    );
+
+    // The list closes when the cursor leaves the brackets.
+    fresh("See ");
+    ed.type_text("[[Net");
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 1)));
+    ed.flush_completion();
+    r.check(
+        "completion: the list closes when the cursor leaves the link",
+        rows().is_none(),
+        || "still open".into(),
+    );
+    ed.load(original);
 }
 
 /// ED-07, ED-10, LINK-01, LINK-05: unresolved wikilinks carry their style,

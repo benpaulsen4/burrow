@@ -12,7 +12,9 @@
 use super::notice::{DiskNotice, NoticeAction, NoticeKind};
 use crate::app::probe;
 use crate::app::vault::Vault;
+use crate::app::{follow, suggest};
 use crate::editor::LiveEditor;
+use crate::editor::complete::Source;
 use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
@@ -158,6 +160,9 @@ pub struct Pane {
     /// never a buffer that failed to save.
     retitle: Option<String>,
     hooks: Rc<RefCell<LoadHooks>>,
+    /// Where a note made from the autocomplete goes (NOTE-02): the window
+    /// knows (it has the sidebar).
+    note_folder: NoteFolder,
 }
 
 impl Drop for Pane {
@@ -201,6 +206,74 @@ fn install_resolvers(editor: &LiveEditor, vault: &Vault, from: &Rc<RefCell<PathB
     }));
 }
 
+/// NOTE-02: asks the window where a new note goes. Set after the pane is
+/// made; until then (and if the window is gone) the vault root.
+type NoteFolder = Rc<RefCell<Option<Box<dyn Fn() -> PathBuf>>>>;
+
+/// ED-16: the autocomplete asks the vault's index for notes, headings and
+/// whether a target resolves, and can make a note. Until the index is built
+/// the list is a spinner row (VLT-07). The vault is held weakly (see
+/// `install_resolvers`).
+fn install_completion(
+    editor: &LiveEditor,
+    vault: &Vault,
+    from: &Rc<RefCell<PathBuf>>,
+    folder: &NoteFolder,
+) {
+    let (w1, n1) = (vault.downgrade(), from.clone());
+    let (w2, n2) = (vault.downgrade(), from.clone());
+    let (w3, n3) = (vault.downgrade(), from.clone());
+    let (w4, n4, folder) = (vault.downgrade(), from.clone(), folder.clone());
+    editor.set_completion(Source {
+        notes: Box::new(move |query| {
+            let vault = w1.upgrade()?;
+            let (from, name) = (n1.borrow().clone(), vault.name());
+            vault.with_index(|ix| suggest::notes(ix, &from, query, &name))
+        }),
+        resolves: Box::new(move |target| {
+            let Some(vault) = w2.upgrade() else {
+                return false;
+            };
+            let from = n2.borrow().clone();
+            vault
+                .with_index(|ix| ix.catalog().resolve_wiki(&from, target).is_some())
+                .unwrap_or(false)
+        }),
+        headings: Box::new(move |target| {
+            let vault = w3.upgrade()?;
+            let from = n3.borrow().clone();
+            vault
+                .with_index(|ix| {
+                    let found = ix.catalog().resolve_wiki(&from, target)?;
+                    let info = ix.note(&found.path)?;
+                    Some(info.headings.iter().map(|h| h.text.clone()).collect())
+                })
+                .flatten()
+        }),
+        create: Box::new(move |target| {
+            let vault = w4.upgrade()?;
+            let from = n4.borrow().clone();
+            let plan =
+                vault.with_index(|ix| follow::plan(ix, &from, &suggest::wiki_link(target)))?;
+            let follow::Plan::Create { folder: dir, title } = plan else {
+                return None;
+            };
+            let dir =
+                dir.unwrap_or_else(|| folder.borrow().as_ref().map(|f| f()).unwrap_or_default());
+            match vault.new_named_note(&dir, &title) {
+                Ok(_) => {}
+                // The index was behind the disk: the note is there.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    eprintln!("burrow: can't create {title}: {e}");
+                    return None;
+                }
+            }
+            Some(target.trim().to_string())
+        }),
+    });
+}
+
 /// The pane's start, for the developer trace (`BURROW_TRACE_OPEN=1`).
 fn trace_open() -> bool {
     std::env::var_os("BURROW_TRACE_OPEN").is_some()
@@ -237,6 +310,7 @@ impl Pane {
         let loaded = Rc::new(Cell::new(false));
         let raw = Rc::new(Cell::new(raw));
         let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
+        let note_folder = NoteFolder::default();
 
         // The text area. A fresh editor, empty until the first paint.
         let (body, view): (Body, gtk::TextView) = match opened.read_only {
@@ -254,6 +328,7 @@ impl Pane {
             read_only => {
                 let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
                 install_resolvers(&editor, vault, &link_from);
+                install_completion(&editor, vault, &link_from, &note_folder);
                 let view: gtk::TextView = editor.view().clone().upcast();
                 if read_only.is_some() {
                     view.set_editable(false);
@@ -325,6 +400,7 @@ impl Pane {
             discarded: false,
             retitle: None,
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
+            note_folder,
         };
         pane.defer_load(opened, t0);
         Ok(pane)
@@ -393,6 +469,11 @@ impl Pane {
         if let Body::Live(e) = &self.body {
             e.connect_follow(f);
         }
+    }
+
+    /// NOTE-02: `f` says where a note made from the autocomplete goes.
+    pub fn set_note_folder(&self, f: impl Fn() -> PathBuf + 'static) {
+        *self.note_folder.borrow_mut() = Some(Box::new(f));
     }
 
     /// LINK-05, VLT-07: what links resolve against changed, or the index

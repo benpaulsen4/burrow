@@ -1,0 +1,1290 @@
+//! Wikilink autocomplete (spec ED-16, board B3).
+//!
+//! Typing `[[` closes the link with `]]` and opens Burrow's own popover at
+//! the cursor (never GtkSourceCompletion, §6.1 G2). Focus stays in the
+//! editor: a capture-phase key controller on the view routes Up, Down,
+//! Enter, Tab and Esc to the popover while it is open. The popover is
+//! pointed at the cursor with the view's cursor locations (§6.1 G1).
+//!
+//! The editor never sees the vault: the app supplies a `Source` that ranks
+//! notes, resolves a typed target, lists a note's headings and creates a
+//! note (`app/window/pane.rs`).
+//!
+//! What the cursor is in is worked out from the cursor's line alone
+//! (`context`), so the popover follows the text however the cursor got
+//! there. Only typing `[[` starts a session; it ends on a choice, Esc, the
+//! cursor leaving the brackets, or focus leaving the view.
+
+use super::{Inner, LiveEditor, palette, to_pos};
+use crate::i18n::{gettext, gettext_f};
+use burrow_core::fuzzy::fuzzy_match;
+use burrow_core::markdown::{Pos, Style};
+use relm4::adw;
+use relm4::gtk::{self, gdk, glib, pango, prelude::*};
+use std::cell::{Cell, RefCell};
+
+/// How many results the list shows.
+pub const MAX_RESULTS: usize = 6;
+
+/// One result row: a note, an alias of one, or a heading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The row's main text; `positions` (character indices) are highlighted.
+    pub label: String,
+    pub positions: Vec<usize>,
+    /// The dim second line: the folder (a note) or the folder and note (an
+    /// alias).
+    pub detail: String,
+    /// What a choice writes between the brackets (the link target, LINK-06,
+    /// or a heading's text).
+    pub insert: String,
+    /// An alias result writes `[[insert|alias]]`.
+    pub alias: Option<String>,
+}
+
+/// The notes that match what is typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+    pub items: Vec<Suggestion>,
+    /// The typed target when "Create note “…”" is offered.
+    pub create: Option<String>,
+}
+
+pub type NotesFn = Box<dyn Fn(&str) -> Option<Notes>>;
+pub type HeadingsFn = Box<dyn Fn(&str) -> Option<Vec<String>>>;
+pub type CreateFn = Box<dyn Fn(&str) -> Option<String>>;
+
+/// What the app tells the editor about the vault.
+pub struct Source {
+    /// The best notes for a typed target. `None`: the index isn't ready.
+    pub notes: NotesFn,
+    /// Does this typed target name a note already?
+    pub resolves: Box<dyn Fn(&str) -> bool>,
+    /// The headings of the note a target names, in order; `None` if it
+    /// names no note.
+    pub headings: HeadingsFn,
+    /// Create the note a typed target names now (NOTE-02), and say what the
+    /// link should read. `None`: it couldn't be made.
+    pub create: CreateFn,
+}
+
+/// Which part of a link the cursor is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Target,
+    Heading,
+    Alias,
+}
+
+/// The link the cursor is in, from its line's text. Columns are bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Context {
+    pub stage: Stage,
+    /// Just after `[[`.
+    pub start: usize,
+    /// What is typed for the part being completed, up to the cursor.
+    pub query: String,
+    /// The target typed so far (the part before `#` and `|`).
+    pub target: String,
+    /// The columns a choice replaces.
+    pub replace: (usize, usize),
+    /// Where `]]` starts, when the link is closed on this line.
+    pub close: Option<usize>,
+    /// There is a `|alias` after the target already.
+    pub has_alias: bool,
+    /// There is a `#heading` after the target already.
+    pub has_heading: bool,
+}
+
+/// The link the cursor at byte `cursor` of `line` is inside, if any: after a
+/// `[[` and before its `]]` (or the line's end).
+pub fn context(line: &str, cursor: usize) -> Option<Context> {
+    let before = line.get(..cursor)?;
+    let open = before.rfind("[[")?;
+    let start = open + 2;
+    if before[start..].contains([']', '[']) {
+        return None;
+    }
+    // The link's end: the next `]]`, unless another link opens first.
+    let close = line[cursor..]
+        .find("]]")
+        .map(|i| cursor + i)
+        .filter(|&c| !line[cursor..c].contains("[["));
+    let inner_end = close.unwrap_or(cursor);
+    let inner = &line[start..inner_end];
+    let rel = cursor - start;
+    let pipe = inner.find('|');
+    let hash = inner[..pipe.unwrap_or(inner.len())].find('#');
+    let (stage, query, target, replace) = match (pipe, hash) {
+        (Some(p), _) if rel > p => (
+            Stage::Alias,
+            &inner[p + 1..rel],
+            &inner[..hash.unwrap_or(p)],
+            (start + p + 1, inner_end),
+        ),
+        (_, Some(h)) if rel > h => (
+            Stage::Heading,
+            &inner[h + 1..rel],
+            &inner[..h],
+            (start + h + 1, start + pipe.unwrap_or(inner.len())),
+        ),
+        _ => {
+            let end = hash.or(pipe).unwrap_or(inner.len());
+            (
+                Stage::Target,
+                &inner[..rel],
+                &inner[..rel],
+                (start, start + end),
+            )
+        }
+    };
+    Some(Context {
+        stage,
+        start,
+        query: query.to_string(),
+        target: target.to_string(),
+        replace,
+        close,
+        has_alias: pipe.is_some(),
+        has_heading: hash.is_some(),
+    })
+}
+
+/// A change to one line, in byte columns: replace `from..to` with `text`,
+/// then put the cursor at `cursor` (after the edit).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Splice {
+    pub from: usize,
+    pub to: usize,
+    pub text: String,
+    pub cursor: usize,
+}
+
+/// What a choice writes: `insert` for the part being completed (plus
+/// `|alias` for an alias result, unless the link has an alias already), and
+/// the cursor after the closing `]]`, which is added if the link has none.
+pub fn splice_choice(ctx: &Context, insert: &str, alias: Option<&str>) -> Splice {
+    let (from, to) = ctx.replace;
+    let mut text = clean(insert, ctx.stage);
+    if ctx.stage == Stage::Target
+        && !ctx.has_alias
+        && let Some(a) = alias
+    {
+        text.push('|');
+        text.push_str(&clean(a, Stage::Alias));
+    }
+    let cursor = match ctx.close {
+        Some(close) => close + text.len() - (to - from) + 2,
+        None => {
+            text.push_str("]]");
+            from + text.len()
+        }
+    };
+    Splice {
+        from,
+        to,
+        text,
+        cursor,
+    }
+}
+
+/// Typing `|` over a target: write the chosen target, then the pipe, and
+/// leave the cursor after it for the alias. `None` when the link isn't
+/// plain `[[target…` (a `#heading` or an alias is already there).
+pub fn splice_pipe(ctx: &Context, insert: &str, cursor: usize) -> Option<Splice> {
+    if ctx.stage != Stage::Target || ctx.has_alias || ctx.has_heading {
+        return None;
+    }
+    let (from, to) = ctx.replace;
+    // The text after the cursor stays; a missing `]]` is added after it.
+    let mut text = format!("{}|", clean(insert, Stage::Target));
+    let end = text.len();
+    if ctx.close.is_none() && to == cursor {
+        text.push_str("]]");
+    }
+    Some(Splice {
+        from,
+        to,
+        cursor: from + end,
+        text,
+    })
+}
+
+/// Typing `#` over a target: write the chosen target and the `#`, with the
+/// cursor after it, for the heading.
+pub fn splice_hash(ctx: &Context, insert: &str) -> Option<Splice> {
+    if ctx.stage != Stage::Target || ctx.has_heading {
+        return None;
+    }
+    let (from, to) = ctx.replace;
+    let text = format!("{}#", clean(insert, Stage::Target));
+    Some(Splice {
+        from,
+        to,
+        cursor: from + text.len(),
+        text,
+    })
+}
+
+/// Text fit to go in a link: the characters that would end or split it are
+/// dropped from headings and aliases (Obsidian does the same), and runs of
+/// white space become one space.
+fn clean(text: &str, stage: Stage) -> String {
+    match stage {
+        Stage::Target => text.to_string(),
+        _ => text
+            .chars()
+            .filter(|c| !matches!(c, '[' | ']' | '|' | '#' | '^' | '\n' | '\r'))
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// Rank a note's headings against what is typed after `#`, best first.
+pub fn rank_headings(headings: &[String], query: &str) -> Vec<Suggestion> {
+    let mut hits: Vec<(i32, usize, Suggestion)> = headings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| {
+            let m = fuzzy_match(query, h)?;
+            Some((
+                m.score,
+                i,
+                Suggestion {
+                    label: h.clone(),
+                    positions: m.positions,
+                    detail: String::new(),
+                    insert: h.clone(),
+                    alias: None,
+                },
+            ))
+        })
+        .collect();
+    // Best first; document order among equals.
+    hits.sort_by_key(|(score, i, _)| (std::cmp::Reverse(*score), *i));
+    hits.into_iter()
+        .take(MAX_RESULTS)
+        .map(|(_, _, s)| s)
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    /// The index isn't ready (VLT-07).
+    Waiting,
+    Item(Suggestion),
+    Create(String),
+}
+
+impl Entry {
+    /// What a screen reader says for the row.
+    fn spoken(&self) -> String {
+        match self {
+            Entry::Waiting => gettext("Indexing the vault…"),
+            Entry::Item(s) if s.detail.is_empty() => s.label.clone(),
+            Entry::Item(s) => format!("{}, {}", s.label, s.detail),
+            Entry::Create(t) => create_label(t),
+        }
+    }
+}
+
+fn create_label(title: &str) -> String {
+    gettext_f("Create note “{title}”", &[("title", title)])
+}
+
+/// The popover and what it shows. Built with the view; wired to the editor
+/// by `Inner::install_completion`.
+pub(super) struct Completion {
+    popover: gtk::Popover,
+    list: gtk::ListBox,
+    /// `Enter Link` in the footer: it reads `Enter Insert` for headings.
+    enter_hint: gtk::Label,
+    alias_hint: gtk::Box,
+    source: RefCell<Option<Source>>,
+    /// A session is on: `[[` was typed and the cursor hasn't left it.
+    active: Cell<bool>,
+    shown: RefCell<Shown>,
+    /// An idle update is queued.
+    pending: Cell<bool>,
+}
+
+#[derive(Default)]
+struct Shown {
+    entries: Vec<Entry>,
+    selected: usize,
+    /// What the rows were made for, so a scroll doesn't reset the choice.
+    key: Option<(Stage, String)>,
+}
+
+impl Completion {
+    pub(super) fn new(view: &gtk::TextView) -> Self {
+        relm4::view! {
+            popover = gtk::Popover {
+                // The editor keeps the focus and the keys; the popover only
+                // shows (ED-16).
+                set_autohide: false,
+                set_has_arrow: false,
+                set_focusable: false,
+                set_position: gtk::PositionType::Bottom,
+                set_halign: gtk::Align::Start,
+                set_offset: (-18, 4),
+                add_css_class: "wikilink-complete",
+
+                #[wrap(Some)]
+                set_child = &gtk::Box {
+                    set_orientation: gtk::Orientation::Vertical,
+                    set_width_request: 330,
+
+                    #[name = "list"]
+                    gtk::ListBox {
+                        set_selection_mode: gtk::SelectionMode::Browse,
+                        set_focusable: false,
+                        add_css_class: "navigation-sidebar",
+                        update_property: &[gtk::accessible::Property::Label(&gettext("Link suggestions"))],
+                    },
+
+                    gtk::Box {
+                        add_css_class: "complete-hints",
+                        set_spacing: 14,
+
+                        gtk::Box {
+                            set_spacing: 6,
+                            gtk::Label {
+                                set_label: "↑↓",
+                                add_css_class: "keycap",
+                            },
+                            gtk::Label {
+                                set_label: &gettext("Choose"),
+                                add_css_class: "dim-label",
+                            },
+                        },
+                        gtk::Box {
+                            set_spacing: 6,
+                            gtk::Label {
+                                set_label: &gettext("Enter"),
+                                add_css_class: "keycap",
+                            },
+                            #[name = "enter_hint"]
+                            gtk::Label {
+                                set_label: &gettext("Link"),
+                                add_css_class: "dim-label",
+                            },
+                        },
+                        #[name = "alias_hint"]
+                        gtk::Box {
+                            set_spacing: 6,
+                            gtk::Label {
+                                set_label: "|",
+                                add_css_class: "keycap",
+                            },
+                            gtk::Label {
+                                set_label: &gettext("Add alias"),
+                                add_css_class: "dim-label",
+                            },
+                        },
+                    },
+                },
+            }
+        }
+        popover.set_parent(view);
+        // The separator above "Create note" is the list's header for that
+        // row.
+        list.set_header_func(|row, _| {
+            let create = row.widget_name() == "create";
+            let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+            row.set_header(create.then_some(&rule));
+        });
+        Self {
+            popover,
+            list,
+            enter_hint,
+            alias_hint,
+            source: RefCell::new(None),
+            active: Cell::new(false),
+            shown: RefCell::default(),
+            pending: Cell::new(false),
+        }
+    }
+
+    pub(super) fn set_source(&self, source: Source) {
+        *self.source.borrow_mut() = Some(source);
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.active.get()
+    }
+
+    /// The rows are stale: the next update makes them again.
+    pub(super) fn forget_rows(&self) {
+        self.shown.borrow_mut().key = None;
+    }
+
+    /// The popover is on screen.
+    fn is_open(&self) -> bool {
+        self.popover.is_visible()
+    }
+
+    /// Before the view goes: a popover left parented to it would warn.
+    pub(super) fn dispose(&self) {
+        self.popover.popdown();
+        self.popover.unparent();
+    }
+
+    fn close(&self) {
+        self.active.set(false);
+        self.hide();
+    }
+
+    fn hide(&self) {
+        if self.popover.is_visible() {
+            self.popover.popdown();
+        }
+        *self.shown.borrow_mut() = Shown::default();
+    }
+}
+
+/// A result row: the label with its matched characters in the accent colour
+/// and bold, and the dim second line.
+fn row_for(entry: &Entry) -> gtk::ListBoxRow {
+    let row = match entry {
+        Entry::Item(s) => {
+            relm4::view! {
+                row = gtk::ListBoxRow {
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_margin_top: 4,
+                        set_margin_bottom: 4,
+                        set_margin_start: 4,
+                        set_margin_end: 4,
+
+                        gtk::Label {
+                            set_xalign: 0.0,
+                            set_ellipsize: pango::EllipsizeMode::End,
+                            set_label: &s.label,
+                            set_attributes: Some(&highlight(&s.label, &s.positions)),
+                        },
+                        gtk::Label {
+                            set_xalign: 0.0,
+                            set_ellipsize: pango::EllipsizeMode::End,
+                            set_label: &s.detail,
+                            set_visible: !s.detail.is_empty(),
+                            add_css_class: "caption",
+                            add_css_class: "dim-label",
+                        },
+                    },
+                }
+            }
+            row
+        }
+        Entry::Create(title) => {
+            relm4::view! {
+                row = gtk::ListBoxRow {
+                    set_widget_name: "create",
+
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_spacing: 10,
+                        set_margin_top: 8,
+                        set_margin_bottom: 8,
+                        set_margin_start: 4,
+                        set_margin_end: 4,
+
+                        gtk::Image {
+                            set_icon_name: Some("list-add-symbolic"),
+                        },
+                        gtk::Label {
+                            set_xalign: 0.0,
+                            set_ellipsize: pango::EllipsizeMode::End,
+                            set_label: &create_label(title),
+                        },
+                    },
+                }
+            }
+            row
+        }
+        Entry::Waiting => {
+            relm4::view! {
+                row = gtk::ListBoxRow {
+                    set_activatable: false,
+                    set_selectable: false,
+
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_spacing: 10,
+                        set_margin_top: 8,
+                        set_margin_bottom: 8,
+                        set_margin_start: 4,
+                        set_margin_end: 4,
+
+                        adw::Spinner {},
+                        gtk::Label {
+                            set_xalign: 0.0,
+                            set_label: &gettext("Indexing the vault…"),
+                            add_css_class: "dim-label",
+                        },
+                    },
+                }
+            }
+            row
+        }
+    };
+    row.set_focusable(false);
+    row.update_property(&[gtk::accessible::Property::Label(&entry.spoken())]);
+    row
+}
+
+/// Bold accent-coloured Pango attributes over the characters at `positions`.
+fn highlight(text: &str, positions: &[usize]) -> pango::AttrList {
+    let list = pango::AttrList::new();
+    let accent = palette::current().accent_text;
+    let to16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let bytes: Vec<usize> = text
+        .char_indices()
+        .map(|(b, _)| b)
+        .chain([text.len()])
+        .collect();
+    let mut i = 0;
+    while i < positions.len() {
+        // A run of consecutive characters is one attribute.
+        let mut j = i;
+        while j + 1 < positions.len() && positions[j + 1] == positions[j] + 1 {
+            j += 1;
+        }
+        let (start, end) = (bytes[positions[i]] as u32, bytes[positions[j] + 1] as u32);
+        let mut colour = pango::AttrColor::new_foreground(
+            to16(accent.red()),
+            to16(accent.green()),
+            to16(accent.blue()),
+        );
+        colour.set_start_index(start);
+        colour.set_end_index(end);
+        let mut weight = pango::AttrInt::new_weight(pango::Weight::Bold);
+        weight.set_start_index(start);
+        weight.set_end_index(end);
+        list.insert(colour);
+        list.insert(weight);
+        i = j + 1;
+    }
+    list
+}
+
+impl Inner {
+    /// Wire the popover to this editor: row clicks, selection, focus, and
+    /// the key controller. Called once, after the editor is in its `Rc`.
+    pub(super) fn install_completion(self: &std::rc::Rc<Self>) {
+        let w = std::rc::Rc::downgrade(self);
+        self.complete.list.connect_row_activated(move |_, row| {
+            if let Some(i) = w.upgrade() {
+                i.complete.shown.borrow_mut().selected = row.index().max(0) as usize;
+                i.complete_choose();
+            }
+        });
+        let w = std::rc::Rc::downgrade(self);
+        self.complete.list.connect_row_selected(move |_, row| {
+            let (Some(i), Some(row)) = (w.upgrade(), row) else {
+                return;
+            };
+            let n = row.index().max(0) as usize;
+            let spoken = {
+                let mut shown = i.complete.shown.borrow_mut();
+                shown.selected = n;
+                shown.entries.get(n).map(Entry::spoken)
+            };
+            // The focus stays in the editor, so the selection is announced
+            // (ED-16, accessibility).
+            if let Some(s) = spoken {
+                i.complete
+                    .popover
+                    .announce(&s, gtk::AccessibleAnnouncementPriority::Medium);
+            }
+        });
+        // Keys: capture phase, so the popover sees them before the view.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = std::rc::Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, mods| match w.upgrade() {
+            Some(i) if i.complete_key(key, mods) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
+        });
+        self.view.add_controller(keys);
+        // The session ends when the editor loses focus.
+        let focus = gtk::EventControllerFocus::new();
+        let w = std::rc::Rc::downgrade(self);
+        focus.connect_leave(move |_| {
+            if let Some(i) = w.upgrade() {
+                i.complete.close();
+            }
+        });
+        self.view.add_controller(focus);
+        // The popover follows the text and the cursor.
+        let w = std::rc::Rc::downgrade(self);
+        self.buffer.connect_changed(move |_| {
+            if let Some(i) = w.upgrade() {
+                i.schedule_completion();
+            }
+        });
+        let w = std::rc::Rc::downgrade(self);
+        self.buffer
+            .connect_notify_local(Some("cursor-position"), move |_, _| {
+                if let Some(i) = w.upgrade() {
+                    i.schedule_completion();
+                }
+            });
+    }
+
+    /// Update the popover once the edit that asked for it has settled: after
+    /// the re-parse and GTK's line validation (§6.1 G9), so the cursor's
+    /// rectangle is right.
+    pub(super) fn schedule_completion(&self) {
+        if !self.complete.active.get() || self.complete.pending.replace(true) {
+            return;
+        }
+        let w = self.me.borrow().clone();
+        glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
+            if let Some(i) = w.upgrade() {
+                i.complete.pending.set(false);
+                i.update_completion();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// The link the (collapsed) cursor is in.
+    fn link_context(&self) -> Option<(Context, Pos)> {
+        let b = &self.buffer;
+        let cur = b.iter_at_mark(&b.get_insert());
+        if cur != b.iter_at_mark(&b.selection_bound()) {
+            return None;
+        }
+        let at = to_pos(&cur);
+        let mut start = cur;
+        start.set_line_offset(0);
+        let mut end = cur;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let line = b.text(&start, &end, true);
+        Some((context(line.as_str(), at.col as usize)?, at))
+    }
+
+    /// Re-read the cursor's link and show, move or hide the popover.
+    pub(super) fn update_completion(&self) {
+        let c = &self.complete;
+        if !c.active.get() {
+            c.hide();
+            return;
+        }
+        let Some((ctx, at)) = self.link_context() else {
+            c.close();
+            return;
+        };
+        if ctx.stage == Stage::Alias {
+            c.close();
+            return;
+        }
+        let key = (ctx.stage, ctx.query.clone());
+        if c.shown.borrow().key.as_ref() != Some(&key) {
+            let entries = self.entries_for(&ctx);
+            if entries.is_empty() {
+                // No results: nothing to show, but typing on may bring some.
+                c.hide();
+                return;
+            }
+            self.show_entries(entries, key);
+        } else if c.shown.borrow().entries.is_empty() {
+            return;
+        }
+        c.enter_hint.set_label(&match ctx.stage {
+            Stage::Heading => gettext("Insert"),
+            _ => gettext("Link"),
+        });
+        c.alias_hint.set_visible(ctx.stage == Stage::Target);
+        self.point_popover(at);
+    }
+
+    /// The rows for what is typed.
+    fn entries_for(&self, ctx: &Context) -> Vec<Entry> {
+        let src = self.complete.source.borrow();
+        let Some(src) = src.as_ref() else {
+            return Vec::new();
+        };
+        match ctx.stage {
+            Stage::Target => match (src.notes)(&ctx.query) {
+                None => vec![Entry::Waiting],
+                Some(n) => n
+                    .items
+                    .into_iter()
+                    .map(Entry::Item)
+                    .chain(n.create.map(Entry::Create))
+                    .collect(),
+            },
+            Stage::Heading => {
+                let headings = if ctx.target.trim().is_empty() {
+                    // `[[#`: this note's own headings, as typed now.
+                    self.reparse_if_stale();
+                    let st = self.state.borrow();
+                    Some(
+                        burrow_core::index::headings(&self.text(), &st.model)
+                            .into_iter()
+                            .map(|h| h.text)
+                            .collect(),
+                    )
+                } else {
+                    (src.headings)(ctx.target.trim())
+                };
+                headings
+                    .map(|h| rank_headings(&h, &ctx.query))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Entry::Item)
+                    .collect()
+            }
+            Stage::Alias => Vec::new(),
+        }
+    }
+
+    fn show_entries(&self, entries: Vec<Entry>, key: (Stage, String)) {
+        let c = &self.complete;
+        c.list.remove_all();
+        for e in &entries {
+            c.list.append(&row_for(e));
+        }
+        let first = entries
+            .iter()
+            .position(|e| !matches!(e, Entry::Waiting))
+            .unwrap_or(0);
+        *c.shown.borrow_mut() = Shown {
+            entries,
+            selected: first,
+            key: Some(key),
+        };
+        if let Some(row) = c.list.row_at_index(first as i32)
+            && row.is_selectable()
+        {
+            c.list.select_row(Some(&row));
+        }
+    }
+
+    /// Point the popover at the cursor (§6.1 G1: the cursor's own location,
+    /// never `iter_location`) and show it.
+    fn point_popover(&self, at: Pos) {
+        let it = self.view.iter_at(at);
+        let r = self.view.pos_rect(&it);
+        let (x, y) = self
+            .view
+            .buffer_to_window_coords(gtk::TextWindowType::Widget, r.x(), r.y());
+        let p = &self.complete.popover;
+        p.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, r.height())));
+        if p.is_visible() {
+            p.present();
+        } else {
+            p.popup();
+        }
+    }
+
+    /// Move the selection by `by` rows, wrapping, over the selectable ones.
+    fn complete_move(&self, by: i32) {
+        let c = &self.complete;
+        let n = c.shown.borrow().entries.len() as i32;
+        let waiting = matches!(c.shown.borrow().entries.first(), Some(Entry::Waiting));
+        if n == 0 || waiting {
+            return;
+        }
+        let at = c.shown.borrow().selected as i32;
+        let to = (at + by).rem_euclid(n);
+        if let Some(row) = c.list.row_at_index(to) {
+            c.list.select_row(Some(&row));
+        }
+    }
+
+    /// Choose the selected row.
+    fn complete_choose(&self) {
+        let (entry, ctx) = {
+            let shown = self.complete.shown.borrow();
+            let Some(entry) = shown.entries.get(shown.selected).cloned() else {
+                return;
+            };
+            drop(shown);
+            let Some((ctx, _)) = self.link_context() else {
+                self.complete.close();
+                return;
+            };
+            (entry, ctx)
+        };
+        let (insert, alias) = match entry {
+            Entry::Waiting => return,
+            Entry::Item(s) => (s.insert, s.alias),
+            Entry::Create(title) => {
+                let made = {
+                    let src = self.complete.source.borrow();
+                    src.as_ref().and_then(|s| (s.create)(&title))
+                };
+                match made {
+                    Some(text) => (text, None),
+                    None => {
+                        self.complete.close();
+                        return;
+                    }
+                }
+            }
+        };
+        self.apply_splice(&splice_choice(&ctx, &insert, alias.as_deref()));
+        self.complete.close();
+    }
+
+    /// Replace the columns a splice names on the cursor's line, as one
+    /// undo step, and put the cursor where it says (§6.1 G3: columns are
+    /// clamped by `iter_at`).
+    fn apply_splice(&self, s: &Splice) {
+        let b = &self.buffer;
+        let line = b.iter_at_mark(&b.get_insert()).line();
+        b.begin_user_action();
+        let mut from = self.view.iter_at(Pos::new(line, s.from as i32));
+        let mut to = self.view.iter_at(Pos::new(line, s.to as i32));
+        if from != to {
+            b.delete(&mut from, &mut to);
+        }
+        let mut at = self.view.iter_at(Pos::new(line, s.from as i32));
+        b.insert(&mut at, &s.text);
+        b.end_user_action();
+        b.place_cursor(&self.view.iter_at(Pos::new(line, s.cursor as i32)));
+    }
+
+    /// Is `p` inside inline code or a code block? (ED-16: no auto-brackets
+    /// there.)
+    fn in_code(&self, p: Pos) -> bool {
+        self.reparse_if_stale();
+        self.state
+            .borrow()
+            .model
+            .styles
+            .iter()
+            .any(|(s, r)| match s {
+                Style::InlineCode => r.start < p && p < r.end,
+                Style::CodeBlock => r.start.line <= p.line && p.line <= r.end.line,
+                _ => false,
+            })
+    }
+
+    /// The text of the cursor's line and the cursor's byte column.
+    fn cursor_line(&self) -> (String, usize) {
+        let b = &self.buffer;
+        let cur = b.iter_at_mark(&b.get_insert());
+        let mut start = cur;
+        start.set_line_offset(0);
+        let mut end = cur;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        (
+            b.text(&start, &end, true).to_string(),
+            cur.line_index() as usize,
+        )
+    }
+
+    fn collapsed(&self) -> bool {
+        let b = &self.buffer;
+        b.iter_at_mark(&b.get_insert()) == b.iter_at_mark(&b.selection_bound())
+    }
+
+    /// A key on the view. True if the popover or a bracket rule took it.
+    pub(super) fn complete_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
+        let mods = mods & gtk::accelerator_get_default_mod_mask();
+        if self.complete.is_open() && mods.is_empty() {
+            match key {
+                gdk::Key::Escape => {
+                    // Closes it and leaves the text as it is.
+                    self.complete.close();
+                    return true;
+                }
+                gdk::Key::Up | gdk::Key::KP_Up => {
+                    self.complete_move(-1);
+                    return true;
+                }
+                gdk::Key::Down | gdk::Key::KP_Down => {
+                    self.complete_move(1);
+                    return true;
+                }
+                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
+                    self.complete_choose();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        // Shift makes `|` and `#` on most layouts; nothing else may be held.
+        if !(mods - gdk::ModifierType::SHIFT_MASK).is_empty()
+            || !self.view.is_editable()
+            || !self.collapsed()
+        {
+            return false;
+        }
+        if key == gdk::Key::BackSpace && mods.is_empty() {
+            return self.backspace_pairs();
+        }
+        match key.to_unicode() {
+            Some('[') => self.open_brackets(),
+            Some(']') => self.step_over(),
+            Some('|') => self.complete_pipe(),
+            Some('#') => self.complete_hash(),
+            _ => false,
+        }
+    }
+
+    /// The second `[` of `[[`: close the link and open the popover.
+    fn open_brackets(&self) -> bool {
+        let (line, col) = self.cursor_line();
+        let (before, after) = (&line[..col], &line[col..]);
+        if !before.ends_with('[') || before.ends_with("[[") || after.starts_with("]]") {
+            return false;
+        }
+        let at = to_pos(&self.buffer.iter_at_mark(&self.buffer.get_insert()));
+        if self.in_code(at) {
+            return false;
+        }
+        let b = &self.buffer;
+        b.begin_user_action();
+        b.insert_at_cursor("[]]");
+        b.end_user_action();
+        let mut cur = b.iter_at_mark(&b.get_insert());
+        cur.backward_chars(2);
+        b.place_cursor(&cur);
+        self.complete.active.set(true);
+        self.schedule_completion();
+        true
+    }
+
+    /// `]` over the `]]` the editor added: step over it.
+    fn step_over(&self) -> bool {
+        let (line, col) = self.cursor_line();
+        if !line[col..].starts_with(']') {
+            return false;
+        }
+        // At the first `]`, or between the two after one step.
+        let inside = context(&line, col).is_some_and(|c| c.close == Some(col))
+            || (col > 0
+                && line[..col].ends_with(']')
+                && context(&line, col - 1).is_some_and(|c| c.close == Some(col - 1)));
+        if !inside {
+            return false;
+        }
+        let b = &self.buffer;
+        let mut cur = b.iter_at_mark(&b.get_insert());
+        cur.forward_char();
+        b.place_cursor(&cur);
+        true
+    }
+
+    /// Backspace straight after `[[` and before `]]` removes both pairs.
+    fn backspace_pairs(&self) -> bool {
+        let (line, col) = self.cursor_line();
+        if !(line[..col].ends_with("[[") && line[col..].starts_with("]]")) {
+            return false;
+        }
+        let b = &self.buffer;
+        let n = Pos::new(b.iter_at_mark(&b.get_insert()).line(), col as i32);
+        b.begin_user_action();
+        let mut from = self.view.iter_at(Pos::new(n.line, n.col - 2));
+        let mut to = self.view.iter_at(Pos::new(n.line, n.col + 2));
+        b.delete(&mut from, &mut to);
+        b.end_user_action();
+        self.complete.close();
+        true
+    }
+
+    /// The selected note's link target, for `|` and `#`.
+    fn selected_target(&self) -> Option<String> {
+        let shown = self.complete.shown.borrow();
+        match shown.entries.get(shown.selected)? {
+            Entry::Item(s) => Some(s.insert.clone()),
+            _ => None,
+        }
+    }
+
+    /// `|`: complete the selected target and move on to the alias.
+    fn complete_pipe(&self) -> bool {
+        if !self.complete.is_open() {
+            return false;
+        }
+        let Some((ctx, at)) = self.link_context() else {
+            return false;
+        };
+        let Some(target) = self.selected_target() else {
+            // Create is selected (or nothing): the typed text stays.
+            return false;
+        };
+        let Some(s) = splice_pipe(&ctx, &target, at.col as usize) else {
+            return false;
+        };
+        self.apply_splice(&s);
+        // The alias is free text: the popover has nothing for it.
+        self.complete.close();
+        true
+    }
+
+    /// `#`: after a complete target, list its headings. A target that isn't
+    /// complete yet is completed to the selected note first (as `|` does).
+    fn complete_hash(&self) -> bool {
+        if !self.complete.is_open() {
+            return false;
+        }
+        let Some((ctx, _)) = self.link_context() else {
+            return false;
+        };
+        if ctx.stage != Stage::Target {
+            return false;
+        }
+        let complete = {
+            let src = self.complete.source.borrow();
+            src.as_ref().is_some_and(|s| (s.resolves)(ctx.query.trim()))
+        };
+        if complete {
+            // The typed text names a note: just type the `#`.
+            return false;
+        }
+        let Some(target) = self.selected_target() else {
+            return false;
+        };
+        match splice_hash(&ctx, &target) {
+            Some(s) => {
+                self.apply_splice(&s);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl LiveEditor {
+    /// ED-16: where the popover gets its notes and headings.
+    pub fn set_completion(&self, source: Source) {
+        self.inner.complete.set_source(source);
+    }
+
+    /// For tests: a key press, as the view's key controller sees it. True if
+    /// the autocomplete or a bracket rule took it.
+    pub fn complete_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
+        self.inner.complete_key(key, mods)
+    }
+
+    /// For tests: type `text` at the cursor, one character at a time, as
+    /// the view would: the bracket and popover rules first, then the
+    /// character itself as one undo step.
+    pub fn type_text(&self, text: &str) {
+        for ch in text.chars() {
+            let key = {
+                use glib::translate::FromGlib;
+                // SAFETY: any keyval is a valid `Key`.
+                unsafe { gdk::Key::from_glib(gdk::unicode_to_keyval(ch as u32)) }
+            };
+            if !self.inner.complete_key(key, gdk::ModifierType::empty()) {
+                let b = &self.inner.buffer;
+                b.begin_user_action();
+                b.insert_at_cursor(&ch.to_string());
+                b.end_user_action();
+            }
+            // What GTK's idles would have done between two keys.
+            self.flush_completion();
+        }
+    }
+
+    /// For tests: run the popover's queued update now.
+    pub fn flush_completion(&self) {
+        let c = &self.inner.complete;
+        if c.pending.replace(false) || c.active.get() {
+            self.inner.update_completion();
+        }
+    }
+
+    /// For tests: the rows on show (what a screen reader would read) and
+    /// the selected one; `None` when the popover is closed.
+    pub fn completion_rows(&self) -> Option<(Vec<String>, usize)> {
+        let c = &self.inner.complete;
+        if !c.is_open() {
+            return None;
+        }
+        let shown = c.shown.borrow();
+        Some((
+            shown.entries.iter().map(Entry::spoken).collect(),
+            shown.selected,
+        ))
+    }
+
+    /// For tests: the popover, to screenshot or measure.
+    pub fn completion_popover(&self) -> gtk::Popover {
+        self.inner.complete.popover.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(line: &str) -> Context {
+        // The cursor is where `|` stands in the test's marked-up line... but
+        // `|` is also link syntax, so the cursor is marked with `^`.
+        let at = line.find('^').expect("a ^ for the cursor");
+        let line = line.replacen('^', "", 1);
+        context(&line, at).expect("inside a link")
+    }
+
+    #[test]
+    fn no_link_no_context() {
+        assert!(context("plain text", 5).is_none());
+        assert!(context("[[done]] after", 10).is_none());
+        // Inside the brackets of an earlier link, between `[[` and `]]`.
+        assert!(context("[[a]] and [b", 12).is_none());
+    }
+
+    #[test]
+    fn typing_a_target() {
+        let c = ctx("see [[Net^]] now");
+        assert_eq!(c.stage, Stage::Target);
+        assert_eq!(c.query, "Net");
+        assert_eq!(c.start, 6);
+        assert_eq!(c.replace, (6, 9));
+        assert_eq!(c.close, Some(9));
+        assert!(!c.has_alias && !c.has_heading);
+    }
+
+    #[test]
+    fn the_query_is_what_comes_before_the_cursor() {
+        let c = ctx("[[Ne^twork]]");
+        assert_eq!(c.query, "Ne");
+        // A choice replaces the whole target.
+        assert_eq!(c.replace, (2, 9));
+    }
+
+    #[test]
+    fn an_unclosed_link_replaces_only_up_to_the_cursor() {
+        let c = ctx("[[Net^ and more");
+        assert_eq!(c.close, None);
+        assert_eq!(c.replace, (2, 5));
+        // Another link opening after the cursor isn't this link's end.
+        let c = ctx("[[Net^ and [[other]]");
+        assert_eq!(c.close, None);
+    }
+
+    #[test]
+    fn a_heading_after_a_hash() {
+        let c = ctx("[[Network notes#Se^tup]]");
+        assert_eq!(c.stage, Stage::Heading);
+        assert_eq!(c.target, "Network notes");
+        assert_eq!(c.query, "Se");
+        assert_eq!(c.replace, (16, 21));
+        assert!(c.has_heading);
+    }
+
+    #[test]
+    fn the_hash_itself_is_still_the_target() {
+        let c = ctx("[[Network notes^#Setup]]");
+        assert_eq!(c.stage, Stage::Target);
+        assert_eq!(c.replace, (2, 15));
+        assert!(c.has_heading);
+    }
+
+    #[test]
+    fn after_a_pipe_it_is_the_alias() {
+        let c = ctx("[[Network notes|my ^alias]]");
+        assert_eq!(c.stage, Stage::Alias);
+        assert_eq!(c.query, "my ");
+        let c = ctx("[[Network notes#Setup|a^]]");
+        assert_eq!(c.stage, Stage::Alias);
+        assert_eq!(c.target, "Network notes");
+    }
+
+    #[test]
+    fn a_target_before_an_existing_alias() {
+        let c = ctx("[[Net^|alias]]");
+        assert_eq!(c.stage, Stage::Target);
+        assert!(c.has_alias);
+        assert_eq!(c.replace, (2, 5));
+    }
+
+    #[test]
+    fn choosing_a_target_puts_the_cursor_after_the_brackets() {
+        let c = ctx("a [[Net^]] b");
+        let s = splice_choice(&c, "Homelab/Network notes", None);
+        assert_eq!(s.text, "Homelab/Network notes");
+        assert_eq!((s.from, s.to), (4, 7));
+        // `a [[Homelab/Network notes]]`: the cursor is after `]]`.
+        assert_eq!(s.cursor, 4 + "Homelab/Network notes".len() + 2);
+    }
+
+    #[test]
+    fn an_alias_result_writes_the_alias() {
+        let c = ctx("[[Nic^]]");
+        let s = splice_choice(&c, "Aliased", Some("Nick"));
+        assert_eq!(s.text, "Aliased|Nick");
+        assert_eq!(s.cursor, 2 + "Aliased|Nick".len() + 2);
+        // Not over an alias that is there.
+        let c = ctx("[[Nic^|mine]]");
+        assert_eq!(splice_choice(&c, "Aliased", Some("Nick")).text, "Aliased");
+    }
+
+    #[test]
+    fn a_missing_closer_is_added() {
+        let c = ctx("[[Net^ and more");
+        let s = splice_choice(&c, "Network", None);
+        assert_eq!(s.text, "Network]]");
+        assert_eq!(s.cursor, 2 + "Network]]".len());
+    }
+
+    #[test]
+    fn a_heading_choice_replaces_the_heading_part() {
+        let c = ctx("[[Note#Se^]]");
+        let s = splice_choice(&c, "Setup  and\tusage", None);
+        assert_eq!(s.text, "Setup and usage");
+        assert_eq!((s.from, s.to), (7, 9));
+        assert_eq!(s.cursor, 7 + "Setup and usage".len() + 2);
+        // Characters that would break the link are dropped.
+        let s = splice_choice(&c, "A [b] | c#d^e", None);
+        assert_eq!(s.text, "A b cde");
+    }
+
+    #[test]
+    fn a_pipe_completes_the_target_and_moves_on() {
+        let c = ctx("[[Net^]]");
+        let s = splice_pipe(&c, "Network notes", 5).unwrap();
+        assert_eq!(s.text, "Network notes|");
+        assert_eq!(s.cursor, 2 + "Network notes|".len());
+        // Not once there is a heading or an alias.
+        assert!(splice_pipe(&ctx("[[Net^#H]]"), "Network", 5).is_none());
+        assert!(splice_pipe(&ctx("[[Net^|a]]"), "Network", 5).is_none());
+        // An unclosed link gets its `]]`, after the cursor.
+        let c = ctx("[[Net^");
+        assert_eq!(splice_pipe(&c, "Network", 5).unwrap().text, "Network|]]");
+    }
+
+    #[test]
+    fn a_hash_completes_the_target_for_its_headings() {
+        let c = ctx("[[Net^]]");
+        let s = splice_hash(&c, "Network notes").unwrap();
+        assert_eq!(s.text, "Network notes#");
+        assert_eq!(s.cursor, 2 + "Network notes#".len());
+        assert!(splice_hash(&ctx("[[Net^#H]]"), "Network").is_none());
+    }
+
+    #[test]
+    fn headings_rank_by_match_then_by_order() {
+        let hs: Vec<String> = ["Setup", "Services", "Notes on setup", "Usage"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let got: Vec<String> = rank_headings(&hs, "se")
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        // `Usage` has an s and then an e too: a fuzzy match, ranked last.
+        assert_eq!(got, ["Setup", "Services", "Notes on setup", "Usage"]);
+        // No query: all, in document order.
+        let got: Vec<String> = rank_headings(&hs, "")
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(got, hs);
+    }
+}

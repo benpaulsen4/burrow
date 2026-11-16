@@ -7,6 +7,7 @@ pub mod dialogs;
 pub mod follow;
 pub mod probe;
 pub mod sidebar;
+pub mod suggest;
 pub mod switcher;
 pub mod vault;
 pub mod vault_index;
