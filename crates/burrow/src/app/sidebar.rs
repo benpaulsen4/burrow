@@ -256,6 +256,9 @@ pub enum SidebarEvent {
     /// F2 with the tree focused: the window opens the note and focuses its
     /// title.
     Rename(PathBuf),
+    /// F2 with a folder row focused (NAV-03): the window opens the folder's
+    /// rename popover (Task 9B).
+    RenameFolder(PathBuf),
     /// A folder opened or closed: the window writes the set through to the
     /// vault.
     ExpandedChanged,
@@ -567,11 +570,12 @@ impl Sidebar {
                 }
                 return glib::Propagation::Stop;
             }
-            // F2 on a folder row does nothing (renaming folders is M4's):
-            // stopped here, or it would bubble up to the window's own F2 and
+            // F2 on a folder row renames the folder (NAV-03). Always stopped
+            // here: it would otherwise bubble up to the window's own F2 and
             // rename the open note.
             if item.is_folder() {
                 return if key == Key::F2 && mods.is_empty() {
+                    on(SidebarEvent::RenameFolder(item.rel()));
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed

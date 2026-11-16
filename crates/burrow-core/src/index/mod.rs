@@ -27,6 +27,7 @@
 //!   with `…` at the cut ends.
 
 pub mod front;
+pub mod moves;
 
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};

@@ -63,6 +63,11 @@ impl Moves {
             })
     }
 
+    /// The (from, to) pairs, as given.
+    pub fn pairs(&self) -> &[(PathBuf, PathBuf)] {
+        &self.pairs
+    }
+
     pub fn inverse(&self) -> Moves {
         Moves::new(
             self.pairs

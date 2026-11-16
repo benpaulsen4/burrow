@@ -594,6 +594,45 @@ impl LiveEditor {
         self.replace_keeping_position(text, true);
     }
 
+    /// NOTE-05: put `new` over each byte range of the buffer's text, as one
+    /// undo step (Ctrl+Z brings every link back at once). `expected` is the
+    /// text the ranges were computed from: if the buffer holds anything else
+    /// nothing is changed and this returns false. The ranges must be in
+    /// order and not overlap. The edits go through the front-matter guard
+    /// (ED-05) as an undo would, since a link in a quoted front-matter
+    /// string is rewritten too.
+    pub fn apply_edits(&self, expected: &str, edits: &[(std::ops::Range<usize>, String)]) -> bool {
+        if self.text() != expected {
+            return false;
+        }
+        // Character offsets, in one forward pass.
+        let mut spans: Vec<(i32, i32, &str)> = Vec::with_capacity(edits.len());
+        let (mut at, mut chars) = (0usize, 0i32);
+        for (r, new) in edits {
+            chars += expected[at..r.start].chars().count() as i32;
+            let len = expected[r.clone()].chars().count() as i32;
+            spans.push((chars, chars + len, new));
+            chars += len;
+            at = r.end;
+        }
+        let b = &self.inner.buffer;
+        self.inner.state.borrow_mut().undoing = true;
+        b.begin_user_action();
+        // Back to front, so earlier offsets stay valid.
+        for (s, e, new) in spans.into_iter().rev() {
+            let mut start = b.iter_at_offset(s);
+            let mut end = b.iter_at_offset(e);
+            b.delete(&mut start, &mut end);
+            let mut at = b.iter_at_offset(s);
+            b.insert(&mut at, new);
+        }
+        b.end_user_action();
+        self.inner.state.borrow_mut().undoing = false;
+        self.inner.reparse_now();
+        self.inner.leave_front_matter();
+        true
+    }
+
     fn replace_keeping_position(&self, text: &str, undoable: bool) {
         let b = &self.inner.buffer;
         let cursor = self.cursor_pos();

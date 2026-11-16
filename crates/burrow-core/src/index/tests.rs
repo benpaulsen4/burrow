@@ -521,3 +521,63 @@ fn the_public_headings_are_the_ones_the_index_stores() {
     );
     assert_eq!(headings(text, &model).len(), 3);
 }
+
+// ---- plan_move (NOTE-04, NOTE-05, NOTE-06) ----
+
+use crate::links::rewrite::Moves;
+
+fn moves_of(pairs: &[(&str, &str)]) -> Moves {
+    Moves::new(pairs.iter().map(|(a, b)| (p(a), p(b))).collect())
+}
+
+fn paths(v: &[PathBuf]) -> Vec<&str> {
+    v.iter().map(|p| p.to_str().unwrap()).collect()
+}
+
+#[test]
+fn a_plan_lists_the_notes_that_link_to_the_moved_one() {
+    let ix = index(&[
+        ("A.md", "See [[B]]."),
+        ("B.md", "# B"),
+        ("C.md", "Nothing."),
+    ]);
+    let plan = ix.plan_move(&moves_of(&[("B.md", "Bee.md")]));
+    assert_eq!(paths(&plan.moved), ["B.md"]);
+    assert_eq!(paths(&plan.affected), ["A.md"]);
+    assert!(plan.after.contains(Path::new("Bee.md")));
+    assert!(!plan.after.contains(Path::new("B.md")));
+}
+
+#[test]
+fn a_moved_note_with_links_is_affected_and_one_without_is_not() {
+    let ix = index(&[
+        ("F/Has.md", "[[Other]]"),
+        ("F/None.md", "plain"),
+        ("Other.md", ""),
+    ]);
+    let plan = ix.plan_move(&moves_of(&[("F", "G")]));
+    assert_eq!(paths(&plan.moved), ["F/Has.md", "F/None.md"]);
+    assert_eq!(paths(&plan.affected), ["F/Has.md"]);
+    assert!(plan.after.contains(Path::new("G/None.md")));
+}
+
+#[test]
+fn a_plan_includes_notes_a_moved_name_could_capture() {
+    // [[Other]] in C/ meant C/Other; B/Other moving to the root changes that.
+    let ix = index(&[
+        ("C/N.md", "[[Other]]"),
+        ("C/Other.md", ""),
+        ("B/Other.md", ""),
+        ("Z.md", "[[Zebra]]"),
+    ]);
+    let plan = ix.plan_move(&moves_of(&[("B/Other.md", "Other.md")]));
+    assert_eq!(paths(&plan.affected), ["C/N.md"]);
+}
+
+#[test]
+fn aliases_follow_a_moved_note_in_the_after_catalog() {
+    let ix = index(&[("A.md", "---\naliases: [Ay]\n---\n"), ("L.md", "[[Ay]]")]);
+    let plan = ix.plan_move(&moves_of(&[("A.md", "Sub/A.md")]));
+    let r = plan.after.resolve_wiki(Path::new("L.md"), "Ay").unwrap();
+    assert_eq!(r.path, p("Sub/A.md"));
+}

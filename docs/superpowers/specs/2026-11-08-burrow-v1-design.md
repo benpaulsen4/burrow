@@ -1502,6 +1502,40 @@ with rabbit ears, in `design/icon/`).
   (WIN-01): they open it in a new window. A plain click on an active link
   still only places the cursor (ED-10).
 
+**Decided while building rename and move (Task 9A, 2026-11-16):**
+- **One operation does every rename and move** (`Vault::move_item`). Closed
+  notes and the rename go into one `fs::apply_batch`, each write guarded by
+  the hash of the bytes it was computed on. **Open notes are never in the
+  batch:** their edits go into the buffer (one undo step) only after the
+  batch has succeeded, so a failed batch leaves every buffer untouched, and
+  the autosave writes them (NOTE-05). Every open note is looked at, not only
+  those the index lists, since a link typed but not yet saved isn't in the
+  index.
+- **A rename or move needs the index.** While it is building, a title rename
+  is refused with a toast ("Burrow is still reading the vault. Try again in
+  a moment.") rather than breaking links. If the index worker failed, the
+  rename goes ahead without rewriting. Auto-title renames never rewrite and
+  never toast (NOTE-03).
+- **Failure copy.** A note that can't be written, or that changed on disk
+  since it was read: "Couldn't update links in “Name”" (the rename is
+  reverted). If the rollback itself failed for some file: "Couldn't update
+  links in “Name”. The vault may be partly changed." (10 s instead of 5). A
+  refused rename on its own: "Couldn't rename “Name”".
+- **Undo toast copy.** "Updated links in N note(s)" stays up 10 s. Undo skips
+  a note whose rewritten links no longer read as they did, and says
+  "Undone. Links in N note(s) had changed since, so they were left as they
+  are." Notes in a window are reverted in their buffer, as another undo step.
+- **Not rewritten:** a note over `LARGE_NOTE_BYTES` or not valid UTF-8
+  (FILE-01: Burrow doesn't edit them), and an open note whose edits are stuck
+  behind a disk banner or that hasn't loaded yet (the move fails with
+  "Couldn't update links in “Name”" if the index says it links to the item).
+- **Copy Link** (`win.copy-link`) copies `[[…]]` per LINK-06 from the vault
+  root and shows no toast. Until the index is built it copies the vault path.
+- **Row actions have fixed names** for the menus (Task 10): `win.rename-folder`,
+  `win.move-to`, `win.new-folder`, `win.copy-link`, each with one string
+  parameter, the item's vault-relative path (empty: the vault root, or for
+  `copy-link` the open note).
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.

@@ -11,3 +11,4 @@ crates/burrow/src/app/sidebar.rs
 crates/burrow/src/app/switcher.rs
 crates/burrow/src/editor/overlays.rs
 crates/burrow/src/editor/complete.rs
+crates/burrow/src/app/vault/moving.rs

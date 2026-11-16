@@ -558,6 +558,21 @@ impl Pane {
         }
     }
 
+    /// NOTE-05: rewritten links go into the buffer as one undo step; the
+    /// autosave writes them. `expected` is the text the edits (byte ranges)
+    /// were computed from. False, with nothing changed, if the buffer
+    /// differs or the pane has no live editor.
+    pub fn apply_link_edits(
+        &self,
+        expected: &str,
+        edits: &[(std::ops::Range<usize>, String)],
+    ) -> bool {
+        match &self.body {
+            Body::Live(e) if self.loaded.get() => e.apply_edits(expected, edits),
+            _ => false,
+        }
+    }
+
     /// What a save wrote since this was last asked (NOTE-03).
     pub fn take_retitle(&mut self) -> Option<String> {
         self.retitle.take()

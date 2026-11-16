@@ -33,6 +33,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod moving;
+pub use moving::{MoveError, MoveOutcome, failure_text, skipped_text, updated_text};
+
 /// The smallest window Burrow restores (WIN-04's minimum size). A stored
 /// size below it (an edited file, a bug) would give an unusable window.
 pub const MIN_WINDOW: i32 = 360;
@@ -119,6 +122,25 @@ pub enum RenameFailure {
     /// A note with that name (any case) is in the folder.
     Taken,
     Io(io::Error),
+    /// The index is still building, so the links to rewrite aren't known.
+    Indexing,
+    /// A linking note couldn't be updated; the rename was reverted.
+    Links {
+        name: String,
+        unrestored: bool,
+    },
+}
+
+impl From<MoveError> for RenameFailure {
+    fn from(e: MoveError) -> Self {
+        match e {
+            MoveError::Taken => RenameFailure::Taken,
+            MoveError::Invalid => RenameFailure::Io(io::ErrorKind::InvalidInput.into()),
+            MoveError::Indexing => RenameFailure::Indexing,
+            MoveError::Rename(e) => RenameFailure::Io(e),
+            MoveError::Links { name, unrestored } => RenameFailure::Links { name, unrestored },
+        }
+    }
 }
 
 impl From<RenameError> for RenameFailure {
@@ -1522,7 +1544,9 @@ impl Vault {
 
     /// NOTE-04: rename `from` to `new_title` in its folder. On success the
     /// whole vault knows (`path_renamed`); the note stays auto-titled unless
-    /// the caller `fix_title`s it. No links are rewritten (M4).
+    /// the caller `fix_title`s it. No links are rewritten: this is the
+    /// auto-title path (NOTE-03). A title the user commits goes through
+    /// `rename_note_rewriting`.
     pub fn rename_note(&self, from: &Path, new_title: &str) -> Result<PathBuf, RenameFailure> {
         title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
         let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
@@ -1541,6 +1565,28 @@ impl Vault {
         })?;
         self.path_renamed(from, &to);
         Ok(to)
+    }
+
+    /// NOTE-04, NOTE-05: the user committed a new title: rename `from` and
+    /// rewrite the links to it, as one operation (`move_item`). Auto-title
+    /// renames never come here (NOTE-03): they use `rename_note`.
+    pub fn rename_note_rewriting(
+        &self,
+        from: &Path,
+        new_title: &str,
+    ) -> Result<(PathBuf, MoveOutcome), RenameFailure> {
+        title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
+        let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
+        let to = from.with_file_name(format!("{new_title}.{ext}"));
+        if to == from {
+            let none = MoveOutcome {
+                updated: 0,
+                undo: None,
+            };
+            return Ok((to, none));
+        }
+        let outcome = self.move_item(from, &to)?;
+        Ok((to, outcome))
     }
 
     /// The one place a path change goes through (a rename here, an outside
@@ -1728,12 +1774,61 @@ impl Vault {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests_support {
     use super::*;
 
-    fn vault_in(dir: &Path) -> Vault {
+    pub(super) fn vault_in(dir: &Path) -> Vault {
         Vault::open(dir.to_path_buf(), crate::settings::in_memory()).unwrap()
     }
+
+    pub(super) fn write(dir: &Path, rel: &str, text: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// Stand in for the worker: the index of what is on disk now, delivered
+    /// as the build in flight.
+    pub(super) fn finish_build(v: &Vault) {
+        let files: Vec<PathBuf> = vault::scan(&v.root())
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind != EntryKind::Folder)
+            .map(|e| e.path)
+            .collect();
+        finish_build_of(v, &files);
+    }
+
+    /// `finish_build` for a file list taken earlier than the disk is now.
+    pub(super) fn finish_build_of(v: &Vault, files: &[PathBuf]) {
+        let build = v.0.borrow().index.current();
+        let ix = Index::build(&v.root(), files);
+        let auto = v.0.borrow().state.auto_titled.clone();
+        let fixes = vix::fixed_by_links(&ix, &auto);
+        v.index_msg(IndexMsg::Built {
+            build,
+            result: Some(Box::new((ix, fixes, Duration::ZERO))),
+        });
+    }
+
+    pub(super) fn links_of(v: &Vault, rel: &str) -> Vec<String> {
+        v.with_index(|ix| {
+            ix.note(Path::new(rel))
+                .map(|n| n.links.iter().map(|l| l.target.clone()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap()
+    }
+
+    pub(super) fn backlinked(v: &Vault, rel: &str) -> bool {
+        v.with_index(|ix| ix.has_backlinks(Path::new(rel))).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::*;
+    use super::*;
 
     #[test]
     fn claims_are_one_per_note() {
@@ -1843,12 +1938,6 @@ mod tests {
         assert_eq!(s.windows[1].width, 700);
         assert!(!s.windows[1].sidebar_shown);
         assert_eq!(s.recent, [PathBuf::from("a.md")]);
-    }
-
-    fn write(dir: &Path, rel: &str, text: &str) {
-        let p = dir.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
     }
 
     #[test]
@@ -2355,43 +2444,6 @@ mod tests {
             to: "d.md".into(),
         }]);
         assert!(note_paths(&v).contains(&"unreported.md".to_string()));
-    }
-
-    /// Stand in for the worker: the index of what is on disk now, delivered
-    /// as the build in flight.
-    fn finish_build(v: &Vault) {
-        let files: Vec<PathBuf> = vault::scan(&v.root())
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.kind != EntryKind::Folder)
-            .map(|e| e.path)
-            .collect();
-        finish_build_of(v, &files);
-    }
-
-    /// `finish_build` for a file list taken earlier than the disk is now.
-    fn finish_build_of(v: &Vault, files: &[PathBuf]) {
-        let build = v.0.borrow().index.current();
-        let ix = Index::build(&v.root(), files);
-        let auto = v.0.borrow().state.auto_titled.clone();
-        let fixes = vix::fixed_by_links(&ix, &auto);
-        v.index_msg(IndexMsg::Built {
-            build,
-            result: Some(Box::new((ix, fixes, Duration::ZERO))),
-        });
-    }
-
-    fn links_of(v: &Vault, rel: &str) -> Vec<String> {
-        v.with_index(|ix| {
-            ix.note(Path::new(rel))
-                .map(|n| n.links.iter().map(|l| l.target.clone()).collect())
-                .unwrap_or_default()
-        })
-        .unwrap()
-    }
-
-    fn backlinked(v: &Vault, rel: &str) -> bool {
-        v.with_index(|ix| ix.has_backlinks(Path::new(rel))).unwrap()
     }
 
     #[test]

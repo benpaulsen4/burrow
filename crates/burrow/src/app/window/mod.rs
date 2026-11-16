@@ -13,7 +13,10 @@ pub mod pane;
 use super::follow::{self, Plan};
 use super::sidebar::{Sidebar, SidebarEvent};
 use super::switcher::{Switcher, SwitcherInit};
-use super::vault::{RenameFailure, Vault, WinId, restored_size};
+use super::vault::{
+    MoveError, MoveOutcome, RenameFailure, Vault, WinId, failure_text, restored_size, skipped_text,
+    updated_text,
+};
 use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
 use crate::i18n::{gettext, gettext_f};
@@ -102,6 +105,17 @@ pub enum WinMsg {
     SetRaw(bool),
     /// Rename Note… and F2: the title field takes focus.
     RenameNote,
+    /// `win.rename-folder`, and F2 on a folder row (NAV-03): the folder's
+    /// rename popover. Task 9B builds it.
+    RenameFolder(PathBuf),
+    /// `win.move-to`: the Move To… dialog for a note or folder. Task 9B.
+    MoveTo(PathBuf),
+    /// `win.new-folder`: the New Folder popover in this folder (empty: the
+    /// vault root). Task 9B.
+    NewFolder(PathBuf),
+    /// `win.copy-link` (NAV-02): the note's link on the clipboard (LINK-06).
+    /// An empty path means the note shown in this window.
+    CopyLink(PathBuf),
     /// FILE-02: the autosave timer ran out.
     Autosave,
     /// The note was edited: the autosave timer restarts.
@@ -543,6 +557,23 @@ impl Component for NoteWindow {
             Some(gtk::NamedAction::new("win.rename-note")),
         ));
         root.add_controller(f2);
+        // The row actions the sidebar menus call (Task 10: D1, D2, D5). Their
+        // names and parameter are fixed: a string, the item's vault-relative
+        // path (empty for the vault root or, for `copy-link`, the open note).
+        // Rename, Move To… and New Folder are filled in by Task 9B.
+        let item_action = |name: &str, msg: fn(PathBuf) -> WinMsg| {
+            let act = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            let s = sender.clone();
+            act.connect_activate(move |_, param| {
+                let rel = param.and_then(|p| p.get::<String>()).unwrap_or_default();
+                s.input_sender().send(msg(PathBuf::from(rel))).ok();
+            });
+            root.add_action(&act);
+        };
+        item_action("rename-folder", WinMsg::RenameFolder);
+        item_action("move-to", WinMsg::MoveTo);
+        item_action("new-folder", WinMsg::NewFolder);
+        item_action("copy-link", WinMsg::CopyLink);
         // Alt+Left and Alt+Right (NAV-07) are also GtkSourceView's
         // `move-words`: the focused view would take them. A capture-phase
         // window shortcut sees them first (not an app accelerator, which
@@ -686,6 +717,13 @@ impl Component for NoteWindow {
                 }
             }
             WinMsg::RenameNote => self.focus_title(),
+            WinMsg::Sidebar(SidebarEvent::RenameFolder(rel)) => {
+                sender.input_sender().send(WinMsg::RenameFolder(rel)).ok();
+            }
+            // Task 9B builds the popovers and the dialog; the actions that
+            // reach them exist already.
+            WinMsg::RenameFolder(_) | WinMsg::MoveTo(_) | WinMsg::NewFolder(_) => {}
+            WinMsg::CopyLink(rel) => self.copy_link(rel, root),
             WinMsg::Sidebar(SidebarEvent::ExpandedChanged) => {
                 self.vault.set_expanded(self.sidebar.expanded());
             }
@@ -1357,10 +1395,13 @@ impl NoteWindow {
                     }
                     return;
                 }
-                match self.vault.rename_note(&rel, &text) {
-                    Ok(to) => {
+                // NOTE-04, NOTE-05: a title the user commits rewrites the
+                // links to the note (an auto-title rename never does).
+                match self.vault.rename_note_rewriting(&rel, &text) {
+                    Ok((to, outcome)) => {
                         self.vault.fix_title(&to);
                         self.apply_renamed(&[(rel.clone(), to)]);
+                        self.report_move(outcome);
                         if explicit {
                             body(self);
                         }
@@ -1370,17 +1411,8 @@ impl NoteWindow {
                     Err(RenameFailure::Taken) if explicit => header.set_error(Some(&taken)),
                     Err(e) => {
                         header.revert();
-                        if let RenameFailure::Io(e) = &e {
-                            eprintln!("burrow: can't rename {}: {e}", rel.display());
-                            self.toasts.add_toast(
-                                adw::Toast::builder()
-                                    .title(gettext_f(
-                                        "Couldn't rename “{name}”",
-                                        &[("name", &stem(&rel))],
-                                    ))
-                                    .use_markup(false)
-                                    .build(),
-                            );
+                        if let Some(msg) = self.rename_failure_text(&e, &rel) {
+                            self.toast_for(msg, &e);
                         }
                         if explicit {
                             body(self);
@@ -1389,6 +1421,96 @@ impl NoteWindow {
                 }
             }
         }
+    }
+
+    /// The toast for a refused or failed title rename, if it needs one (a
+    /// taken name only reverts the field).
+    fn rename_failure_text(&self, e: &RenameFailure, rel: &Path) -> Option<String> {
+        let name = stem(rel);
+        match e {
+            RenameFailure::Invalid(_) | RenameFailure::Taken => None,
+            RenameFailure::Io(e) => {
+                eprintln!("burrow: can't rename {}: {e}", rel.display());
+                Some(gettext_f("Couldn't rename “{name}”", &[("name", &name)]))
+            }
+            RenameFailure::Indexing => Some(failure_text(&MoveError::Indexing, &name, true)),
+            RenameFailure::Links { name, unrestored } => Some(failure_text(
+                &MoveError::Links {
+                    name: name.clone(),
+                    unrestored: *unrestored,
+                },
+                name,
+                true,
+            )),
+        }
+    }
+
+    /// A failure toast. The one that says the vault may be partly changed
+    /// stays up longer.
+    fn toast_for(&self, msg: String, e: &RenameFailure) {
+        let long = matches!(
+            e,
+            RenameFailure::Links {
+                unrestored: true,
+                ..
+            }
+        );
+        self.toasts.add_toast(
+            adw::Toast::builder()
+                .title(msg)
+                .timeout(if long { 10 } else { 5 })
+                .use_markup(false)
+                .build(),
+        );
+    }
+
+    /// E2 (NOTE-05): "Updated links in N notes" with Undo, after a rename or
+    /// move that rewrote links. Nothing shows for N = 0.
+    pub(super) fn report_move(&self, outcome: MoveOutcome) {
+        let Some(undo) = outcome.undo else { return };
+        let toast = adw::Toast::builder()
+            .title(updated_text(outcome.updated))
+            .button_label(gettext("Undo"))
+            // Longer than a plain toast: Undo takes back many files.
+            .timeout(10)
+            .use_markup(false)
+            .build();
+        let (vault, toasts) = (self.vault.clone(), self.toasts.downgrade());
+        // The button can only be pressed once.
+        let undo = RefCell::new(Some(undo));
+        toast.connect_button_clicked(move |_| {
+            let Some(undo) = undo.take() else { return };
+            let msg = match vault.undo_move(&undo) {
+                Ok(skipped) => skipped_text(skipped),
+                Err(e) => {
+                    eprintln!("burrow: can't undo the move: {e:?}");
+                    Some(match e {
+                        MoveError::Links { .. } | MoveError::Indexing => failure_text(&e, "", true),
+                        _ => gettext("Couldn't undo the rename"),
+                    })
+                }
+            };
+            if let (Some(msg), Some(toasts)) = (msg, toasts.upgrade()) {
+                toasts.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+            }
+        });
+        self.toasts.add_toast(toast);
+    }
+
+    /// NAV-02: put the note's link on the clipboard, written as LINK-06
+    /// says, from the vault root. Until the index is built the vault path
+    /// (always unambiguous) stands in for the shortest name.
+    fn copy_link(&self, rel: PathBuf, root: &adw::ApplicationWindow) {
+        let rel = if rel.as_os_str().is_empty() {
+            match self.shown_rel() {
+                Some(r) => r,
+                None => return,
+            }
+        } else {
+            rel
+        };
+        let text = self.vault.link_text(&rel);
+        root.clipboard().set_text(&text);
     }
 
     /// FILE-04: a persistent toast with Retry. One at a time.
