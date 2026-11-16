@@ -1574,6 +1574,52 @@ with rabbit ears, in `design/icon/`).
   parameter, the item's vault-relative path (empty: the vault root, or for
   `copy-link` the open note).
 
+**Decided while building folder rename, Move To… and drag and drop (Task 9B,
+2026-11-16):**
+- **The folder popover is on the row.** Rename… and New Folder show a
+  popover over the row (a name entry and a Rename or Create button, Enter
+  commits, Esc cancels). Errors show inline under the entry as you type, with
+  the same rules as a note title (NOTE-04: no `/`, control characters, leading
+  dot, trailing dot or space; 250 bytes) and a case-insensitive taken check
+  against every file and folder name in the parent. The entry doesn't strip
+  forbidden characters (a note's title does); it names the one it found.
+  Refusals that come back from the vault (a busy move, a name taken since)
+  show in the same place.
+- **New Folder's placeholder row is per window.** It is in the shared tree
+  store, so it stays put while other windows rename folders around it, but
+  each sidebar filters out the ones other sidebars made: only the window that
+  asked sees it. It sorts first among the folders, reads "New Folder" and has
+  no expander. It goes when the popover closes, however it closes; a
+  successful Create selects the new folder (where the next New Note goes,
+  NOTE-02). The parent folder opens in that window to show it.
+- **A popover can't outlive its row.** If its row is bound to another widget,
+  scrolled out or removed (another window renamed or removed the folder), the
+  popover closes, and a New Folder placeholder goes with it. The user starts
+  again.
+- **Move To… (`app/move_dialog.rs`).** An `AdwDialog` titled “Move “Name””, a
+  filter entry (every word, any case, matched against the path), and the
+  folders by path with "Vault root" first. The item's current folder is
+  dimmed and can't be chosen; a folder's own folder and everything under it
+  aren't listed. Down and Up in the filter move the choice. Enter or Move
+  confirms. If the chosen folder already holds a name that matches in any
+  case, the dialog says "“Folder” already has an item with this name" and Move
+  stays off.
+- **Drag and drop (NOTE-06).** Notes and folders drag; folder rows and the
+  tree's empty area (the vault root) take drops. The row under the pointer is
+  tinted and outlined; the empty area outlines the list. A drop is refused (no
+  highlight) onto the item itself, below itself, into the folder it is in, or
+  onto a note row. A drop onto a collapsed folder opens it in the window that
+  dropped (GtkTreeExpander also opens a folder you hover on).
+  Only drags within Burrow are accepted (the payload is a row, not text).
+- **Every mutating operation checks the running move.** New Folder is
+  refused ("Still updating links. Try again in a moment.") while a move runs;
+  the others go through `move_item`, which refuses itself.
+- **Failures** of a folder rename, Move To… or a drop use the same toasts as
+  Task 9A (§11).
+- **Not built (concerns):** the list doesn't auto-scroll while a drag is held
+  near its edge; a drop onto a note row doesn't move into that note's folder.
+
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.

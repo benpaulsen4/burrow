@@ -4,7 +4,9 @@
 #[allow(clippy::module_inception)] // the brief's layout: app/app.rs holds App
 mod app;
 pub mod dialogs;
+pub mod folder_popover;
 pub mod follow;
+pub mod move_dialog;
 pub mod probe;
 pub mod sidebar;
 pub mod suggest;

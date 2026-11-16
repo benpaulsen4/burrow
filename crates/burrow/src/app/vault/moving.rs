@@ -1187,6 +1187,23 @@ mod tests {
     }
 
     #[test]
+    fn create_folder_waits_for_a_running_move() {
+        let (d, v) = vault_of(&[("a.md", "x")]);
+        let mut prep = v
+            .prepare_move(Path::new("a.md"), Path::new("b.md"))
+            .unwrap();
+        assert!(v.move_running());
+        assert!(matches!(
+            v.create_folder(Path::new(""), "F"),
+            Err(FolderError::Busy)
+        ));
+        assert!(!d.path().join("F").exists());
+        let done = prep.task.take().unwrap().run();
+        v.finish(prep, done).unwrap();
+        assert!(v.create_folder(Path::new(""), "F").is_ok());
+    }
+
+    #[test]
     fn a_second_move_is_refused_while_one_runs_and_saves_are_held() {
         let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("Z.md", "")]);
         assert!(!v.move_running());

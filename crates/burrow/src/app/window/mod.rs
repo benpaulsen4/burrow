@@ -10,12 +10,14 @@ pub mod breadcrumb;
 pub mod notice;
 pub mod pane;
 
+use super::folder_popover;
 use super::follow::{self, Plan};
-use super::sidebar::{Sidebar, SidebarEvent};
+use super::move_dialog;
+use super::sidebar::{Sidebar, SidebarEvent, can_drop};
 use super::switcher::{Switcher, SwitcherInit};
 use super::vault::{
-    MoveError, MoveOutcome, RenameFailure, Vault, WinId, failure_text, restored_size, skipped_text,
-    undo_failure_text, updated_text,
+    FolderError, MoveError, MoveOutcome, RenameFailure, Vault, WinId, failure_text, restored_size,
+    skipped_text, undo_failure_text, updated_text,
 };
 use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
@@ -106,13 +108,27 @@ pub enum WinMsg {
     /// Rename Note… and F2: the title field takes focus.
     RenameNote,
     /// `win.rename-folder`, and F2 on a folder row (NAV-03): the folder's
-    /// rename popover. Task 9B builds it.
+    /// rename popover, over its row.
     RenameFolder(PathBuf),
-    /// `win.move-to`: the Move To… dialog for a note or folder. Task 9B.
+    /// `win.move-to`: the Move To… dialog for a note or folder.
     MoveTo(PathBuf),
-    /// `win.new-folder`: the New Folder popover in this folder (empty: the
-    /// vault root). Task 9B.
+    /// `win.new-folder`: the New Folder popover, over a placeholder row in
+    /// this folder (empty: the vault root).
     NewFolder(PathBuf),
+    /// Move `from` (a note or folder) into the folder `into` (empty: the
+    /// vault root): Move To… and a drop on the tree (NOTE-06).
+    MoveInto {
+        from: PathBuf,
+        into: PathBuf,
+    },
+    /// A folder rename's or a move's worker is done. `into` is the folder
+    /// the item went into, to open it in this window's tree.
+    MoveDone {
+        what: String,
+        rename: bool,
+        into: Option<PathBuf>,
+        result: Box<Result<MoveOutcome, MoveError>>,
+    },
     /// A title rename's worker is done (NOTE-04). Boxed: `RenameFailure`
     /// and the outcome are large.
     TitleMoved {
@@ -259,6 +275,38 @@ impl Page {
             Page::Note => "note",
             Page::NoNotes => "no-notes",
             Page::NoneOpen => "none-open",
+        }
+    }
+}
+
+/// If the move is still running after half a second, say so.
+fn watch_slow(tx: relm4::Sender<WinMsg>) {
+    glib::timeout_add_local_once(Duration::from_millis(500), move || {
+        tx.send(WinMsg::MoveSlow).ok();
+    });
+}
+
+/// What a note or folder is called in a toast or a title: a note's stem, a
+/// folder's name.
+fn item_name(rel: &Path) -> String {
+    if burrow_core::vault::is_note_path(rel) {
+        stem(rel)
+    } else {
+        rel.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// Why New Folder failed, for under the popover's entry.
+fn folder_error_text(e: &FolderError) -> String {
+    match e {
+        FolderError::Busy => failure_text(&MoveError::Busy, "", false),
+        FolderError::Taken => gettext("This name is already taken"),
+        FolderError::Invalid => gettext("This name can't be used"),
+        FolderError::Io(e) => {
+            eprintln!("burrow: can't create the folder: {e}");
+            gettext("Couldn't create the folder")
         }
     }
 }
@@ -735,9 +783,19 @@ impl Component for NoteWindow {
             WinMsg::Sidebar(SidebarEvent::RenameFolder(rel)) => {
                 sender.input_sender().send(WinMsg::RenameFolder(rel)).ok();
             }
-            // Task 9B builds the popovers and the dialog; the actions that
-            // reach them exist already.
-            WinMsg::RenameFolder(_) | WinMsg::MoveTo(_) | WinMsg::NewFolder(_) => {}
+            WinMsg::RenameFolder(rel) => self.rename_folder(rel, &sender),
+            WinMsg::NewFolder(parent) => self.new_folder(parent),
+            WinMsg::MoveTo(rel) => self.move_to(rel, root, &sender),
+            WinMsg::MoveInto { from, into }
+            | WinMsg::Sidebar(SidebarEvent::MoveInto { from, into }) => {
+                self.start_move(from, into, &sender);
+            }
+            WinMsg::MoveDone {
+                what,
+                rename,
+                into,
+                result,
+            } => self.move_done(what, rename, into, *result),
             WinMsg::CopyLink(rel) => self.copy_link(rel, root),
             WinMsg::Sidebar(SidebarEvent::ExpandedChanged) => {
                 self.vault.set_expanded(self.sidebar.expanded());
@@ -1461,10 +1519,216 @@ impl NoteWindow {
 
     /// If the move is still running after half a second, say so.
     pub(super) fn watch_for_slow_move(&self, sender: &ComponentSender<Self>) {
-        let tx = sender.input_sender().clone();
-        glib::timeout_add_local_once(Duration::from_millis(500), move || {
-            tx.send(WinMsg::MoveSlow).ok();
+        watch_slow(sender.input_sender().clone());
+    }
+
+    /// NAV-03, NAV-02: the rename popover over a folder's row. The rename is
+    /// a move (`Vault::move_item`), so links to what is in the folder follow.
+    fn rename_folder(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+        let Some(item) = self.sidebar.folder_item(&rel) else {
+            return;
+        };
+        if self.vault.move_running() {
+            self.toast(failure_text(&MoveError::Busy, "", true));
+            return;
+        }
+        let old = item.name();
+        let parent = rel.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut siblings = self.vault.entry_names(&parent).unwrap_or_default();
+        // The folder's own name isn't a clash (a case-only rename is legal).
+        if let Some(at) = siblings.iter().position(|n| *n == old) {
+            siblings.remove(at);
+        }
+        let (vault, tx) = (self.vault.downgrade(), sender.input_sender().clone());
+        let (row, name) = (item.clone(), old.clone());
+        let side = self.sidebar.clone();
+        let popover = folder_popover::build(folder_popover::Init {
+            text: old.clone(),
+            button: gettext("Rename"),
+            siblings,
+            commit: Box::new(move |new| {
+                if new == name {
+                    return Ok(());
+                }
+                let Some(vault) = vault.upgrade() else {
+                    return Err(gettext("Couldn't rename the folder"));
+                };
+                // Where the folder is now: another window may have moved it.
+                let from = row.rel();
+                let to = from.with_file_name(new);
+                let (done, what) = (tx.clone(), name.clone());
+                vault
+                    .move_item(&from, &to, move |result| {
+                        done.send(WinMsg::MoveDone {
+                            what,
+                            rename: true,
+                            into: None,
+                            result: Box::new(result),
+                        })
+                        .ok();
+                    })
+                    .map_err(|e| failure_text(&e, &name, true))?;
+                watch_slow(tx.clone());
+                Ok(())
+            }),
+            closed: Box::new(move || side.popover_closed()),
         });
+        self.sidebar.popup_over(&item, &popover, || {});
+    }
+
+    /// NAV-02: the New Folder popover, over a stand-in row for the folder in
+    /// `parent`.
+    fn new_folder(&mut self, parent: PathBuf) {
+        if self.vault.move_running() {
+            self.toast(failure_text(&MoveError::Busy, "", false));
+            return;
+        }
+        let Some(placeholder) = self.sidebar.begin_new_folder(&parent) else {
+            return;
+        };
+        let placeholder = Rc::new(placeholder);
+        let item = self.sidebar.placeholder_item(&placeholder);
+        let siblings = self.vault.entry_names(&parent).unwrap_or_default();
+        let (vault, side, ph) = (
+            self.vault.downgrade(),
+            self.sidebar.clone(),
+            placeholder.clone(),
+        );
+        let popover = folder_popover::build(folder_popover::Init {
+            text: String::new(),
+            button: gettext("Create"),
+            siblings,
+            commit: Box::new(move |name| {
+                let Some(vault) = vault.upgrade() else {
+                    return Err(gettext("Couldn't create the folder"));
+                };
+                match vault.create_folder(&ph.parent(), name) {
+                    Ok(rel) => {
+                        // Where the next New Note goes (NOTE-02).
+                        side.select_row(&rel);
+                        Ok(())
+                    }
+                    Err(e) => Err(folder_error_text(&e)),
+                }
+            }),
+            closed: {
+                let (side, ph) = (self.sidebar.clone(), placeholder.clone());
+                Box::new(move || {
+                    side.end_new_folder(&ph);
+                    side.popover_closed();
+                })
+            },
+        });
+        let (side, ph) = (self.sidebar.clone(), placeholder);
+        self.sidebar
+            .popup_over(&item, &popover, move || side.end_new_folder(&ph));
+    }
+
+    /// NAV-02, NOTE-06: the Move To… dialog for a note or folder.
+    fn move_to(&self, rel: PathBuf, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
+        if rel.as_os_str().is_empty()
+            || std::fs::symlink_metadata(self.vault.root().join(&rel)).is_err()
+        {
+            return;
+        }
+        let file = rel
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let (vault, tx, from) = (
+            self.vault.downgrade(),
+            sender.input_sender().clone(),
+            rel.clone(),
+        );
+        move_dialog::present(
+            root,
+            move_dialog::Init {
+                name: item_name(&rel),
+                from: rel,
+                folders: self.vault.tree().folders(),
+                taken: Box::new(move |folder| {
+                    vault
+                        .upgrade()
+                        .and_then(|v| v.entry_names(folder).ok())
+                        .is_some_and(|names| names.iter().any(|n| n.to_lowercase() == file))
+                }),
+                on_move: Box::new(move |into| {
+                    tx.send(WinMsg::MoveInto {
+                        from: from.clone(),
+                        into,
+                    })
+                    .ok();
+                }),
+            },
+        );
+    }
+
+    /// NOTE-06: move `from` into the folder `into` (Move To…, a drop). The
+    /// worker's result comes back as `MoveDone`.
+    fn start_move(&mut self, from: PathBuf, into: PathBuf, sender: &ComponentSender<Self>) {
+        let Some(file) = from.file_name() else { return };
+        if !can_drop(&from, &into) {
+            return;
+        }
+        let to = into.join(file);
+        let what = item_name(&from);
+        let (tx, w, dir) = (sender.input_sender().clone(), what.clone(), into.clone());
+        let started = self.vault.move_item(&from, &to, move |result| {
+            tx.send(WinMsg::MoveDone {
+                what: w,
+                rename: false,
+                into: Some(dir),
+                result: Box::new(result),
+            })
+            .ok();
+        });
+        match started {
+            Ok(()) => self.watch_for_slow_move(sender),
+            Err(e) => self.move_failed(&e, &what, false),
+        }
+    }
+
+    /// A folder rename or a move is done: E2's toast, or why not.
+    fn move_done(
+        &mut self,
+        what: String,
+        rename: bool,
+        into: Option<PathBuf>,
+        result: Result<MoveOutcome, MoveError>,
+    ) {
+        self.end_progress();
+        match result {
+            Ok(outcome) => {
+                // Show where it went, in this window's tree.
+                if let Some(dir) = into {
+                    self.sidebar.expand_to(&dir);
+                }
+                self.report_move(outcome);
+            }
+            Err(e) => self.move_failed(&e, &what, rename),
+        }
+    }
+
+    /// The toast for a refused or failed move. The ones that say the vault
+    /// may be partly changed stay up longer.
+    fn move_failed(&self, e: &MoveError, what: &str, rename: bool) {
+        if let MoveError::Rename(io) = e {
+            eprintln!("burrow: can't move {what}: {io}");
+        }
+        let long = matches!(
+            e,
+            MoveError::Links {
+                unrestored: true,
+                ..
+            } | MoveError::PartlyMoved { .. }
+        );
+        self.toasts.add_toast(
+            adw::Toast::builder()
+                .title(failure_text(e, what, rename))
+                .timeout(if long { 10 } else { 5 })
+                .use_markup(false)
+                .build(),
+        );
     }
 
     fn move_is_slow(&mut self) {

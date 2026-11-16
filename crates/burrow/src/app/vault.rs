@@ -141,6 +141,18 @@ pub enum RenameFailure {
     },
 }
 
+/// Why a New Folder was refused.
+#[derive(Debug)]
+pub enum FolderError {
+    /// Another move is running.
+    Busy,
+    /// Something with that name (any case) is in the folder.
+    Taken,
+    /// `validate_title` said no (the popover says why as you type).
+    Invalid,
+    Io(io::Error),
+}
+
 impl From<MoveError> for RenameFailure {
     fn from(e: MoveError) -> Self {
         match e {
@@ -1490,6 +1502,53 @@ impl Vault {
         stems_in(&dir, rel.file_name())
     }
 
+    /// The names (files and folders, whatever their kind) in `dir`, a
+    /// vault-relative folder, read from disk: what a new folder name or a
+    /// moved item's name must not match, in any case (NOTE-04, NOTE-06).
+    pub fn entry_names(&self, dir: &Path) -> io::Result<Vec<String>> {
+        let abs = self.root().join(dir);
+        Ok(std::fs::read_dir(abs)?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect())
+    }
+
+    /// NAV-02: make the folder `name` in `parent` (vault-relative; empty for
+    /// the root). The tree, the scan and every window know it when this
+    /// returns. Refused while a move runs (its renames could race this).
+    pub fn create_folder(&self, parent: &Path, name: &str) -> Result<PathBuf, FolderError> {
+        if self.move_running() {
+            return Err(FolderError::Busy);
+        }
+        let name = name.trim();
+        let taken = self.entry_names(parent).map_err(FolderError::Io)?;
+        title::check_rename(name, &taken).map_err(|e| match e {
+            RenameError::Taken => FolderError::Taken,
+            RenameError::Invalid(_) => FolderError::Invalid,
+        })?;
+        let root = self.root();
+        let rel = parent.join(name);
+        // Never `create_dir_all`: a folder made since the check is refused.
+        std::fs::create_dir(root.join(&rel)).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                FolderError::Taken
+            } else {
+                FolderError::Io(e)
+            }
+        })?;
+        let tree = {
+            let mut b = self.0.borrow_mut();
+            b.entries.push(Entry {
+                path: rel.clone(),
+                kind: EntryKind::Folder,
+                symlink: false,
+            });
+            b.tree.clone()
+        };
+        tree.insert(&root, &rel, true);
+        Ok(rel)
+    }
+
     /// NOTE-03: the note's title still follows its first line.
     pub fn is_auto_titled(&self, rel: &Path) -> bool {
         self.0.borrow().state.auto_titled.contains(rel)
@@ -2799,5 +2858,55 @@ mod tests {
         assert!(!v.is_auto_titled(&one) && !v.is_auto_titled(&two));
         let saved = state::load_state(dir.path());
         assert!(saved.auto_titled.is_empty());
+    }
+
+    #[test]
+    fn create_folder_makes_it_everywhere_and_refuses_what_clashes() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Notes/a.md", "x");
+        write(dir.path(), "b.md", "x");
+        let v = vault_in(dir.path());
+        let rel = v.create_folder(Path::new(""), " Ideas ").unwrap();
+        assert_eq!(rel, Path::new("Ideas"));
+        assert!(dir.path().join("Ideas").is_dir());
+        assert!(v.tree().contains(Path::new("Ideas")));
+        // Inside a folder.
+        let inner = v.create_folder(Path::new("Notes"), "Deep").unwrap();
+        assert!(v.tree().contains(&inner));
+        // Any case, files and folders alike.
+        assert!(matches!(
+            v.create_folder(Path::new(""), "ideas"),
+            Err(FolderError::Taken)
+        ));
+        assert!(matches!(
+            v.create_folder(Path::new(""), "B.md"),
+            Err(FolderError::Taken)
+        ));
+        assert!(matches!(
+            v.create_folder(Path::new(""), "a/b"),
+            Err(FolderError::Invalid)
+        ));
+        assert!(matches!(
+            v.create_folder(Path::new(""), "  "),
+            Err(FolderError::Invalid)
+        ));
+        // The watcher reporting it again changes nothing.
+        v.apply(vec![Change::Present {
+            path: "Ideas".into(),
+            is_dir: true,
+        }]);
+        assert_eq!(v.tree().root().n_items(), 3); // Notes, Ideas, b
+    }
+
+    #[test]
+    fn entry_names_lists_files_and_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "F/a.md", "x");
+        write(dir.path(), "F/pic.png", "x");
+        std::fs::create_dir(dir.path().join("F/Sub")).unwrap();
+        let v = vault_in(dir.path());
+        let mut names = v.entry_names(Path::new("F")).unwrap();
+        names.sort();
+        assert_eq!(names, ["Sub", "a.md", "pic.png"]);
     }
 }
