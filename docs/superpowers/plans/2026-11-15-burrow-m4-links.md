@@ -25176,53 +25176,70 @@ index 518f846..276f8b7 100644
 
 **Ben's checklist** (TEST-05 and the roadmap's exit list):
 
+**Setup:**
+
 ```fish
 cd $HOME/source/burrow
 git switch m4-links
-cp -r $HOME/path/to/an/obsidian/vault $HOME/burrow-obsidian-copy   # a COPY of a real vault
+git pull
+tools/sample-vault.sh $HOME/burrow-sample-vault        # needs ImageMagick
+cargo run -q -p burrow-core --example fixtures -- target/fixtures
+cp -r target/fixture-vault $HOME/burrow-big-vault
 cargo run --release -p burrow
 ```
 
-Open `$HOME/burrow-obsidian-copy` from the vault switcher's Open Existing Folder…
+Open `$HOME/burrow-sample-vault` with Open Existing Folder…, and start at `Home`. Items 1–7 use it; item 8 and the big rename use `$HOME/burrow-big-vault` (5,000 notes). To start the sample vault over, delete it and run the script again.
 
-1. **Links (ED-10, LINK-01, LINK-02).**
-   - Links Obsidian resolves should look resolved. Unresolved ones are dashed.
-   - Click a link and it opens. Ctrl+click or middle-click opens a new window.
-   - Alt+Enter follows the link at the cursor, and `[[Note#Heading]]` scrolls to the heading.
-   - Click an unresolved `[[Folder/New]]` and it creates `Folder/New.md`.
-   - Click a web link and a PDF link. These open outside Burrow; the container couldn't check them.
-2. **Images (ED-11).**
-   - Local images show.
-   - Missing and remote images show their placeholders.
-   - A wide image fits a narrow window.
-3. **Autocomplete (ED-16).**
-   - Type `[[`, then pick with the arrows and Enter.
-   - Try an alias, `#` for headings, `|`, and Create note.
-   - Esc and Backspace after `[[` should leave the text sensible.
+1. **Links (ED-10, LINK-01, LINK-02).** On `Home`:
+   - **Styling:** existing links are solid; `Someday maybe` and `Travel/Ideas/Hokkaido` are dashed. The links in code stay plain, and so does the block reference (plain text in v1).
+   - **Clicks:** a click opens the link. Ctrl+click or middle-click opens a new window, and an already-open note's window comes forward.
+   - **Keys:** Alt+Enter follows the link at the cursor, and Ctrl+Alt+Enter opens it in a new window.
+   - **Headings:** `Sourdough#Feeding the starter` and `backup section` scroll to their headings.
+   - **Aliases:** `GP` and `the patch` both open `Garden plan`.
+   - **Creating notes:** click `Someday maybe` and it creates the note. Click `Travel/Ideas/Hokkaido` and it creates the folders too.
+   - **Outside Burrow:** the web links open your browser, and `router manual` opens the PDF viewer. The container couldn't check these.
+2. **Images (ED-11).** On `Images`:
+   - The local image and the `![[sourdough.jpg]]` embed show.
+   - The panorama fits a narrow window.
+   - The missing image shows the broken-image placeholder.
+   - The remote one shows the globe and "Remote images aren't loaded".
+   - `![[Home]]` shows the missing placeholder (note embeds aren't rendered in v1).
+3. **Autocomplete (ED-16).** In any note:
+   - Type `[[`: `]]` appears, and so does the list. Type `sour`, pick with the arrows and Enter.
+   - Type `[[GP`: the alias row writes `[[Garden plan|GP]]`.
+   - Type `[[Sourdough#` to get its headings.
+   - Type `[[Pancakes|` to move on to the alias.
+   - Type `[[Brand new` and choose Create note.
+   - Esc closes the list and leaves the text alone. Backspace straight after `[[` removes both pairs.
    - If you use an input method, try it inside `[[…]]`.
 4. **Backlinks (LINK-03).**
-   - The count, the popover, clicking a row, and Ctrl+Shift+B.
-   - Edit a linking note elsewhere and the count updates.
+   - Open `Weekly review`: the header shows the link icon and 7. Click it, or press Ctrl+Shift+B, for the popover.
+   - Clicking a row opens that note at the link; Shift+Enter on a row opens it in a new window.
+   - Edit `Journal/2026-11-17.md` in another editor to remove its link, and the count drops to 6.
 5. **Rename and move (NOTE-04 to NOTE-06).**
-   - Rename a note that many notes link to, through its title. You get the "Updated links in N notes" toast; then press Undo.
-   - Rename a folder (F2, or the menu), move a note with Move To…, and drag a note onto a folder and onto a note row (it lands in that note's folder).
-   - Check the links in a few notes afterwards (`git diff` in the copy, if it's a git repo).
-   - While a big rename runs, the "Updating links…" toast shows and Ctrl+Q waits.
-   - Ctrl+Z in an open note straight after a rename undoes its rewritten links in that buffer. That's by design; judge it.
+   - **Title rename:** rename `Weekly review` to `Sunday review`. You get "Updated links in 7 notes", and then `git -C $HOME/burrow-sample-vault diff` shows only the link changes. Press Undo, and the diff is empty again.
+   - **Folders and moves:**
+     - Rename the `Recipes` folder (F2, or the menu). `Home`'s Markdown links follow.
+     - Move `Travel/Packing list` with Move To….
+     - Drag a note onto a folder, and onto a note row (it lands in that note's folder).
+   - **A big rename:** in `$HOME/burrow-big-vault`, rename the `Work` folder. "Updating links…" shows; Ctrl+Q waits. Switching away from a note that links into `Work` gets the same toast. The tests can't drive that step.
+   - **Ctrl+Z:** in an open note straight after a rename, Ctrl+Z undoes its rewritten links in that buffer. That's by design; judge it.
 6. **Delete (NOTE-07).**
-   - Delete a note in the tree; the toast shows Undo. Delete twice in a row: only the first item goes, and the selection clears.
-   - Delete a folder: the E4 dialog, then Undo.
-   - Quit while a trash is pending: the item is in the Trash after quitting.
-   - Undo reopens a deleted open note but doesn't restore the window's back history.
+   - **A note:** delete one in the tree with the Delete key. The toast shows Undo, and Undo brings it back.
+   - **Twice in a row:** only the first item goes, and the selection clears.
+   - **A folder:** delete `Recipes`. The dialog says "Move “Recipes” to Trash?" and counts its files. Confirm, then Undo.
+   - **Quit:** quit while a delete is pending; the item is in the Trash afterwards.
+   - **The open note:** delete it, and the window shows the previous note. Undo brings it back, but not the window's back history.
+   - **Delete in the editor** never trashes anything.
 7. **Menus (NAV-02).**
-   - Right-click a note, a folder and empty space. Compare them with D1, D2 and D5.
+   - Right-click a note, a folder and the empty space under the tree, and compare them with D1, D2 and D5.
    - Shift+F10 and the Menu key open them too.
    - Right-click moves the highlight to the clicked row; the mockup keeps it on the open note. Judge it.
-   - Copy Link pastes `[[…]]`. Show in Files opens Files, which the container couldn't check.
+   - Copy Link, then paste: `[[…]]`. Show in Files opens Files with the item selected. The container couldn't check that.
 8. **Feel.**
-   - Dark mode across the popovers, the dialogs and the dashed links.
-   - Drag in the tree: folders hovered during a drag stay open. If you have a touchscreen, check that dragging doesn't fight scrolling the tree.
-   - Startup on a big vault: the UI is usable at once, and links style once indexing finishes.
+   - **Dark mode:** the popovers, the dialogs and the dashed links.
+   - **Dragging:** folders hovered during a drag stay open. With a touchscreen, dragging shouldn't fight scrolling the tree.
+   - **Startup:** open `$HOME/burrow-big-vault`. The window is usable at once, the backlinks button shows a spinner, and the links take their styles once indexing finishes.
 
 ## As built
 
