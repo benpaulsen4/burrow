@@ -1128,6 +1128,28 @@ mod tests {
     }
 
     #[test]
+    fn an_item_waiting_for_the_trash_can_not_be_moved_or_renamed() {
+        // A Move To… dialog left open while another window trashed the item.
+        let (dir, v) = vault_of(&[("Draft.md", "d"), ("G/b.md", "")]);
+        v.trash_item(WinId(1), Path::new("Draft.md")).unwrap();
+        for to in ["G/Draft.md", "Draft 2.md"] {
+            let e = v.move_item_now(Path::new("Draft.md"), Path::new(to));
+            assert!(matches!(e, Err(MoveError::Invalid)), "{to}: {e:?}");
+        }
+        assert!(dir.path().join("Draft.md").exists());
+        assert!(trashed().is_empty(), "a refusal commits nothing");
+        // A folder, and a note inside it.
+        let (dir, v) = vault_of(&[("F/a.md", "a"), ("G/b.md", "")]);
+        v.trash_item(WinId(1), Path::new("F")).unwrap();
+        for (from, to) in [("F", "G/F"), ("F/a.md", "G/a.md")] {
+            let e = v.move_item_now(Path::new(from), Path::new(to));
+            assert!(matches!(e, Err(MoveError::Invalid)), "{from}: {e:?}");
+        }
+        assert!(dir.path().join("F/a.md").exists());
+        assert!(trashed().is_empty());
+    }
+
+    #[test]
     fn undo_while_the_trash_is_in_flight_is_not_already_in_the_trash() {
         let (_dir, v) = vault_of(&[("A.md", "x")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();

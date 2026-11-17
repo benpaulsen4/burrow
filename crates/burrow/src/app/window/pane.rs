@@ -280,6 +280,11 @@ fn install_completion(
         create: Box::new(move |target| {
             let vault = w4.upgrade()?;
             let from = n4.borrow().clone();
+            // §20: no note is made while a move runs.
+            if vault.move_running() {
+                vault.say_move_held(&from);
+                return None;
+            }
             let plan =
                 vault.with_index(|ix| follow::plan(ix, &from, &suggest::wiki_link(target)))?;
             let follow::Plan::Create { folder: dir, title } = plan else {

@@ -73,7 +73,6 @@ enum Phase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Tasks 6 and 8 read it through `Vault::index_status`
 pub enum Status {
     Building,
     Ready,
@@ -97,7 +96,6 @@ impl Default for IndexState {
 }
 
 impl IndexState {
-    #[allow(dead_code)] // as `Status`
     pub fn status(&self) -> Status {
         match self.phase {
             Phase::Building(_) => Status::Building,

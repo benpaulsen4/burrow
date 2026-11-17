@@ -37,7 +37,8 @@ use std::time::{Duration, Instant};
 mod moving;
 mod trashing;
 pub use moving::{
-    MoveError, MoveOutcome, failure_text, skipped_text, undo_failure_text, updated_text,
+    MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
+    updated_text,
 };
 pub use trashing::{TrashError, UndoError, file_ident};
 
@@ -275,6 +276,9 @@ struct Inner {
     moving: Option<moving::MoveHold>,
     /// Watcher batches that arrived during the move, replayed after it.
     queued: Vec<Vec<Change>>,
+    /// NOTE-03 empty notes left during a move: deleted once it is done
+    /// (`delete_empty_note`), never while its renames run.
+    empty_later: Vec<PathBuf>,
     /// Every path change `move_paths` made, newest last, with a number: a
     /// move's Undo is void if a later one touched its paths.
     rename_gen: u64,
@@ -370,6 +374,7 @@ impl Vault {
             index_touched: BTreeSet::new(),
             moving: None,
             queued: Vec::new(),
+            empty_later: Vec::new(),
             rename_gen: 0,
             renames: std::collections::VecDeque::new(),
             trash: TrashQueue::new(),
@@ -696,7 +701,7 @@ impl Vault {
     }
 
     /// VLT-07: build the index on a worker thread, now. The windows work
-    /// meanwhile (links look resolved, `index_ready` is false); every change
+    /// meanwhile (links look resolved, the index isn't `Ready`); every change
     /// that arrives is queued and replayed on the built index. Results come
     /// back down a channel to a future on the main loop, which holds only a
     /// `Weak`, like the watcher's.
@@ -773,16 +778,15 @@ impl Vault {
         }
     }
 
-    /// Whether the index is built (VLT-07). While it isn't, link styling
-    /// treats everything as resolved and backlinks show a spinner.
-    #[allow(dead_code)] // Tasks 6 and 8 read the index
+    /// Tests: whether the index is built (VLT-07). The app asks
+    /// `index_status`, which also tells a failed build apart.
+    #[cfg(test)]
     pub fn index_ready(&self) -> bool {
         self.index_status() == Status::Ready
     }
 
     /// `Building`, `Ready`, or `Failed` (the worker panicked: nothing will be
     /// built, so a window shows no spinner and flags no link).
-    #[allow(dead_code)] // Tasks 6 and 8 read the index
     pub fn index_status(&self) -> Status {
         self.0.borrow().index.status()
     }
@@ -793,7 +797,6 @@ impl Vault {
     /// A note waiting to be trashed (NOTE-07) is not in the index: hiding it
     /// removes it, so no result names it and nobody needs to filter.
     /// The index's updates parse on the main thread (see `note_saved`).
-    #[allow(dead_code)] // Tasks 6 and 8 read the index
     pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> Option<R> {
         self.0.borrow().index.index().map(f)
     }
@@ -801,7 +804,6 @@ impl Vault {
     /// Bumped whenever what links resolve against changes: a file came, went
     /// or moved, a note's aliases or headings changed, or the index just
     /// became ready (LINK-05).
-    #[allow(dead_code)] // Task 6 restyles on it
     pub fn catalog_generation(&self) -> u64 {
         self.0.borrow().catalog_gen
     }
@@ -1528,11 +1530,12 @@ impl Vault {
                         let mut s = slot.borrow_mut();
                         let Some(pane) = s.as_mut() else { break };
                         pane.save(self);
-                        // A move is renaming this note: its edits can't be
-                        // saved yet, and it is never closed silently. Checked
+                        // A move affects this note (renames it, or rewrites
+                        // its links in the buffer): its window can't close
+                        // until the move is done, saved or not (§20). Checked
                         // on every pass, so a move that began while a dialog
                         // was open counts too.
-                        if pane.is_held() {
+                        if pane.is_held() || self.save_held(pane.rel()) {
                             drop(s);
                             self.send(*win, WinMsg::MoveHeld);
                             return false;
@@ -1665,6 +1668,10 @@ impl Vault {
     /// (vault-relative; empty for the root), auto-titled. The file exists
     /// when this returns.
     pub fn new_note(&self, folder: &Path) -> io::Result<PathBuf> {
+        // §20: every mutating operation checks the running move.
+        if self.move_running() {
+            return Err(move_busy());
+        }
         let root = self.root();
         let mut taken = self.stems_in_folder(folder, None)?;
         let rel = loop {
@@ -1695,6 +1702,11 @@ impl Vault {
     /// already, that is `AlreadyExists` and the caller opens it. The title
     /// must be valid (`title::validate_title`).
     pub fn new_named_note(&self, folder: &Path, title: &str) -> io::Result<PathBuf> {
+        // §20: every mutating operation checks the running move (its renames
+        // could pass under the folders this makes).
+        if self.move_running() {
+            return Err(move_busy());
+        }
         if title::validate_title(title).is_err() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1702,9 +1714,6 @@ impl Vault {
             ));
         }
         let root = self.root();
-        let rel = folder.join(title::file_name(title));
-        // NOTE-07: creating what waits for the trash commits it first.
-        self.commit_conflicting(&rel)?;
         // Folders the link's path names that aren't there yet, outermost
         // first (a link like `[[Projects/2026/Plan]]` makes both).
         let mut missing: Vec<PathBuf> = folder
@@ -1713,6 +1722,26 @@ impl Vault {
             .map(Path::to_path_buf)
             .collect();
         missing.reverse();
+        // §20: never in a hidden folder (`.git`, `.burrow`), which the tree
+        // doesn't show (VLT-02), and a folder made follows NOTE-04's rules.
+        let hidden = folder.components().any(|c| {
+            !matches!(c, std::path::Component::Normal(_))
+                || c.as_os_str().to_string_lossy().starts_with('.')
+        });
+        let bad_new = missing.iter().any(|m| {
+            m.file_name()
+                .and_then(OsStr::to_str)
+                .is_none_or(|n| title::validate_title(n).is_err())
+        });
+        if hidden || bad_new {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a folder a note can be made in",
+            ));
+        }
+        let rel = folder.join(title::file_name(title));
+        // NOTE-07: creating what waits for the trash commits it first.
+        self.commit_conflicting(&rel)?;
         std::fs::create_dir_all(root.join(folder))?;
         std::fs::OpenOptions::new()
             .write(true)
@@ -1735,6 +1764,27 @@ impl Vault {
         }
         self.note_created(&root, &rel, false);
         Ok(rel)
+    }
+
+    /// The empty notes left during a move, now that it is done: each is
+    /// deleted if it is still empty and no window has it open again.
+    pub(super) fn delete_empty_later(&self) {
+        let later = std::mem::take(&mut self.0.borrow_mut().empty_later);
+        for rel in later {
+            let open = self.0.borrow().claims.owner(&rel).is_some();
+            if !open && self.is_auto_titled(&rel) {
+                self.delete_empty_note(&rel);
+            }
+        }
+    }
+
+    /// A refusal shown in the window that has `note` open: a move is
+    /// running ("Still updating links").
+    pub fn say_move_held(&self, note: &Path) {
+        let owner = self.0.borrow().claims.owner(note);
+        if let Some(w) = owner {
+            self.send(w, WinMsg::MoveHeld);
+        }
     }
 
     /// The file `rel` was just created: the tree, the index and the state
@@ -1765,6 +1815,10 @@ impl Vault {
     /// auto-title path (NOTE-03). A title the user commits goes through
     /// `rename_note_rewriting`.
     pub fn rename_note(&self, from: &Path, new_title: &str) -> Result<PathBuf, RenameFailure> {
+        // §20: every mutating operation checks the running move.
+        if self.move_running() {
+            return Err(RenameFailure::Busy);
+        }
         title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
         let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
         let to = from.with_file_name(format!("{new_title}.{ext}"));
@@ -1803,6 +1857,7 @@ impl Vault {
             let none = MoveOutcome {
                 updated: 0,
                 skipped: 0,
+                missed: 0,
                 undo: None,
             };
             done(Ok((to, none)));
@@ -1893,6 +1948,11 @@ impl Vault {
             b.claims.renamed(from, to);
             // NOTE-07: a pending trash under a renamed folder follows it.
             b.trash.remap(from, to);
+            for p in &mut b.empty_later {
+                if let Some(n) = vault::reprefix(p, from, to) {
+                    *p = n;
+                }
+            }
             for m in &mut b.trash_meta {
                 m.remap(from, to);
             }
@@ -1928,6 +1988,12 @@ impl Vault {
     /// save failed and it isn't what the pane shows) is left alone. True if
     /// it was deleted.
     pub fn delete_empty_note(&self, rel: &Path) -> bool {
+        // §20: never while a move's renames run. It waits for the move
+        // (`release_move`), and follows it if the move renames it.
+        if self.move_running() {
+            self.0.borrow_mut().empty_later.push(rel.to_path_buf());
+            return false;
+        }
         let root = self.root();
         let full = root.join(rel);
         // Read and remove back to back. A write between the two (another
@@ -2281,6 +2347,16 @@ mod tests {
         assert!(v.notes().contains(&n));
         // A bad title makes no folders.
         assert!(v.new_named_note(Path::new("Z/Y"), "a:b").is_err());
+        // Nor does a hidden folder, there or not (§20), or a bad new one.
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        for f in [".git", ".burrow", "Projects/.hidden", "Bad:/X", "../Out"] {
+            let e = v.new_named_note(Path::new(f), "Plan").unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{f}");
+        }
+        assert!(!dir.path().join(".git/Plan.md").exists());
+        assert!(!dir.path().join(".burrow/Plan.md").exists());
+        assert!(!dir.path().join("Projects/.hidden").exists());
+        assert!(!dir.path().join("Bad:").exists());
         assert!(!dir.path().join("Z").exists());
     }
 

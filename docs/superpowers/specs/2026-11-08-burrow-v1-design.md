@@ -1706,6 +1706,26 @@ with rabbit ears, in `design/icon/`).
   says "Current folder" in its tooltip and accessible description.
 - **Not built (concerns):** the list doesn't auto-scroll while a drag is held
   near its edge.
+- **Final review fixes (2026-11-17).**
+  - A link whose folder path has a hidden part (`[[.git/Notes]]`,
+    `[[.burrow/Plan]]`, `[[Projects/.drafts/X]]`) never makes a note, whether
+    the folder exists or not: following it says "Couldn't create a note", like
+    any title NOTE-04 refuses, and the autocomplete's create does nothing. A
+    folder the link would make follows NOTE-04's rules too. Such a note would
+    be open but invisible in the tree, and inside `.burrow/` it would break
+    VLT-02.
+  - While a move affects a pane (it renames the note, or rewrites its links in
+    the buffer) the pane can't be left and its window can't be closed, saved or
+    not: "Still updating links. Try again in a moment." If an open note's
+    rewrite still can't land, a toast says "Links in N open notes couldn't be
+    updated"; nothing is dropped silently.
+  - New note, a note made from a link or the autocomplete, and the auto-title
+    rename are refused (or, for the retitle, wait) while a move runs. An empty
+    auto-titled note left during a move is deleted once it is over.
+  - Undo of a move follows a rewritten note through renames made since; a
+    rewritten note that is gone counts in "Links in N notes had changed since".
+  - An item waiting for the trash can't be moved or renamed (a stale Move To…
+    dialog): "Couldn't move “Name” there".
 
 
 ## 21. Revision history

@@ -18,7 +18,8 @@ use super::sidebar::{Sidebar, SidebarEvent, can_drop};
 use super::switcher::{Switcher, SwitcherInit};
 use super::vault::{
     FolderError, MoveError, MoveOutcome, RenameFailure, TrashError, UndoError, Vault, WinId,
-    failure_text, file_ident, restored_size, skipped_text, undo_failure_text, updated_text,
+    failure_text, file_ident, missed_text, restored_size, skipped_text, undo_failure_text,
+    updated_text,
 };
 use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
@@ -947,6 +948,12 @@ impl Component for NoteWindow {
                     p.save(&self.vault);
                     p.needs_decision()
                 });
+                // A move that began after the close was settled: the window
+                // stays until it is done (§20), and closes when asked again.
+                if self.move_holds_shown() {
+                    self.toast(gettext("Still updating links. Try again in a moment."));
+                    return;
+                }
                 if !unsaved {
                     // NOTE-03: the title follows the last edit.
                     self.retitle();
@@ -1177,6 +1184,11 @@ impl NoteWindow {
             self.toast(gettext("Couldn't create a note"));
             return;
         }
+        // §20: no note is made while a move runs.
+        if self.vault.move_running() {
+            self.toast(gettext("Still updating links. Try again in a moment."));
+            return;
+        }
         if !f.new_window {
             // FILE-04: the note being left is saved first, and if it can't
             // be, the question comes before anything is made.
@@ -1191,6 +1203,10 @@ impl NoteWindow {
             // The index was behind the disk: the note is there, so open it.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 folder.join(title::file_name(&title))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {
+                self.toast(gettext("Still updating links. Try again in a moment."));
+                return;
             }
             Err(e) => {
                 eprintln!("burrow: can't create {title}: {e}");
@@ -1254,6 +1270,13 @@ impl NoteWindow {
     /// has settled it with Discard or a successful Try Again.
     fn leave_ok(&mut self, sender: &ComponentSender<Self>, redo: impl FnOnce() -> WinMsg) -> bool {
         self.save_current();
+        // A running move affects this note (it is renaming it, or rewriting
+        // its links in the buffer): it can't be left until the move is done,
+        // saved or not, or the move's edits to it would be lost (§20).
+        if self.move_holds_shown() {
+            self.toast(gettext("Still updating links. Try again in a moment."));
+            return false;
+        }
         let stuck = self
             .shown
             .borrow()
@@ -1397,6 +1420,11 @@ impl NoteWindow {
     /// its first line. Silent: no toast, no links to rewrite. Never touches
     /// a fixed note, and does nothing unless a save wrote the file.
     fn retitle(&mut self) {
+        // §20: no rename while a move runs. The text stays pending, so the
+        // autosave that follows the move (`release_move`) retitles.
+        if self.vault.move_running() {
+            return;
+        }
         // From the text the save wrote, never the buffer: a later save that
         // failed leaves text on screen that isn't on disk.
         let (rel, text) = {
@@ -1419,6 +1447,12 @@ impl NoteWindow {
             Ok(to) => self.apply_renamed(&[(rel, to)]),
             Err(e) => eprintln!("burrow: can't retitle {}: {e:?}", rel.display()),
         }
+    }
+
+    /// Whether a running move affects the shown note: it holds its saves,
+    /// and the pane can't be left or closed meanwhile (§20).
+    fn move_holds_shown(&self) -> bool {
+        self.shown_rel().is_some_and(|r| self.vault.save_held(&r))
     }
 
     /// The shown note when it is an auto-titled one with nothing in it
@@ -1456,6 +1490,11 @@ impl NoteWindow {
     /// NOTE-02: a new note here, in `folder` (the context menus, D2 and D5)
     /// or, with none, in the sidebar's folder.
     fn new_note(&mut self, sender: &ComponentSender<Self>, folder: Option<PathBuf>) {
+        // §20: not while a move runs.
+        if self.vault.move_running() {
+            self.toast(gettext("Still updating links. Try again in a moment."));
+            return;
+        }
         let again = folder.clone();
         if !self.leave_ok(sender, move || match again {
             Some(f) => WinMsg::NewNoteIn(f),
@@ -1894,6 +1933,10 @@ impl NoteWindow {
     /// E2 (NOTE-05): "Updated links in N notes" with Undo, after a rename or
     /// move that rewrote links. Nothing shows for N = 0.
     pub(super) fn report_move(&self, outcome: MoveOutcome) {
+        // Never silent: an open note the move couldn't rewrite is said.
+        if let Some(msg) = missed_text(outcome.missed) {
+            self.toast(msg);
+        }
         let Some(undo) = outcome.undo else { return };
         let toast = adw::Toast::builder()
             .title(updated_text(outcome.updated))

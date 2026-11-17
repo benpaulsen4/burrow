@@ -46,6 +46,9 @@ pub struct MoveOutcome {
     /// Undo only: notes left as they are because their links no longer read
     /// as they did.
     pub skipped: usize,
+    /// A move only: open notes whose links the move should have rewritten
+    /// but couldn't (their pane went, or couldn't take the edit).
+    pub missed: usize,
     /// What Undo needs; `None` when nothing was rewritten (no toast).
     pub undo: Option<MoveUndo>,
 }
@@ -128,6 +131,12 @@ fn stem_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// An operation refused because a move is running (§20: every mutating
+/// operation checks it). The window says "Still updating links".
+pub fn move_busy() -> io::Error {
+    io::Error::new(io::ErrorKind::ResourceBusy, "a move is running")
+}
+
 /// The toast for a failed move or rename. `what` is the moved item's name;
 /// `rename` says whether the user renamed it (else moved it).
 pub fn failure_text(e: &MoveError, what: &str, rename: bool) -> String {
@@ -181,6 +190,19 @@ pub fn skipped_text(skipped: usize) -> Option<String> {
             "Undone. Links in {n} notes had changed since, so they were left as they are.",
             skipped as u32,
             &[("n", &skipped.to_string())],
+        )
+    })
+}
+
+/// The toast after a move when some open notes couldn't take the rewrite
+/// of their links.
+pub fn missed_text(missed: usize) -> Option<String> {
+    (missed > 0).then(|| {
+        ngettext_f(
+            "Links in {n} open note couldn't be updated",
+            "Links in {n} open notes couldn't be updated",
+            missed as u32,
+            &[("n", &missed.to_string())],
         )
     })
 }
@@ -374,6 +396,13 @@ impl Task {
                 Some(text) => (text, None),
                 None => match read_closed(&self.root.join(&c.path)) {
                     Ok(Some((text, hash))) => (text, Some(hash)),
+                    // Undo: a note whose links were rewritten is gone from
+                    // where it should be. Never left silently: counted, so
+                    // the toast says links in it were left as they are.
+                    Ok(None) if c.required && matches!(self.plan, Plan::Revert(_)) => {
+                        skipped += 1;
+                        continue;
+                    }
                     Ok(None) => continue,
                     Err(_) if c.required => {
                         return Done {
@@ -550,6 +579,8 @@ impl Vault {
         // An Undo of a trash asked for during the move (NOTE-07), after the
         // watcher's batches are in, and before the trash timer can fire.
         self.run_requested_undos();
+        // NOTE-03: empty notes left during the move go now.
+        self.delete_empty_later();
     }
 
     /// Move or rename `from` (a note or a folder) to `to`, both vault-relative
@@ -730,8 +761,13 @@ impl Vault {
         let mut by_now: HashMap<PathBuf, Vec<Edit>> = HashMap::new();
         let mut cands = Vec::new();
         for (before, edits) in &undo.edits {
-            // Where the note is now.
-            let path = forward.map(before).unwrap_or_else(|| before.clone());
+            // Where the note is now: after the move, and after any rename
+            // since that didn't touch the move itself (the user's, or an
+            // auto-title retitle).
+            let path = self.renamed_after(
+                undo.gen_,
+                forward.map(before).unwrap_or_else(|| before.clone()),
+            );
             match self.open_text(&path, true)? {
                 OpenState::Closed => cands.push(Cand {
                     path: path.clone(),
@@ -878,6 +914,8 @@ impl Vault {
             }
         }
         let mut skipped = done.skipped;
+        // Open notes whose rewrite couldn't land in their buffer.
+        let mut missed = 0;
         let mut edits_done: Vec<(PathBuf, Vec<Edit>)> = Vec::new();
         for j in &done.jobs {
             let now = moves.map(&j.path).unwrap_or_else(|| j.path.clone());
@@ -902,8 +940,12 @@ impl Vault {
                             .and_then(|w| b.windows.get(&w))
                             .map(|e| e.slot.clone())
                     };
+                    // A pane the move affects can't be left or closed while
+                    // it runs (§20), so these shouldn't happen; if one does,
+                    // it is counted, never dropped silently.
                     let Some(slot) = slot else {
                         eprintln!("burrow: {} closed during the move", j.path.display());
+                        missed += 1;
                         continue;
                     };
                     let again = |text: &str| plan.edits_for(&moves, &j.path, text);
@@ -917,10 +959,13 @@ impl Vault {
                         }
                         Some(Landed::Nothing) => {}
                         Some(Landed::Skipped) => skipped += 1,
-                        None => eprintln!(
-                            "burrow: the open note {} couldn't take the rewrite",
-                            j.path.display()
-                        ),
+                        None => {
+                            eprintln!(
+                                "burrow: the open note {} couldn't take the rewrite",
+                                j.path.display()
+                            );
+                            missed += 1;
+                        }
                     }
                 }
             }
@@ -934,9 +979,17 @@ impl Vault {
             to: to.clone(),
             edits: edits_done,
         });
+        // An Undo says these were left as they are, with the others it
+        // skipped; a move says its links weren't updated.
+        let (skipped, missed) = if undoing {
+            (skipped + missed, 0)
+        } else {
+            (skipped, missed)
+        };
         Ok(MoveOutcome {
             updated,
             skipped,
+            missed,
             undo,
         })
     }
@@ -966,6 +1019,19 @@ impl Vault {
             .any(|(_, f, t)| paths.iter().any(|p| overlaps(p, f) || overlaps(p, t)))
     }
 
+    /// Where `path` is now, following each path change logged after
+    /// generation `gen_` in order. A removal (logged as a rename to a name
+    /// that can't exist) leads nowhere, so the note isn't found.
+    fn renamed_after(&self, gen_: u64, mut path: PathBuf) -> PathBuf {
+        let b = self.0.borrow();
+        for (_, from, to) in b.renames.iter().filter(|(g, _, _)| *g > gen_) {
+            if let Some(p) = burrow_core::vault::reprefix(&path, from, to) {
+                path = p;
+            }
+        }
+        path
+    }
+
     /// What the pane open on `note` last read or wrote.
     fn base_hash(&self, note: &Path) -> Option<ContentHash> {
         #[cfg(test)]
@@ -991,6 +1057,9 @@ impl Vault {
             || to.as_os_str().is_empty()
             || to.starts_with(from)
             || std::fs::symlink_metadata(root.join(from)).is_err()
+            // NOTE-07: an item waiting for the trash is gone as far as the
+            // user knows (a Move To… dialog left open, say).
+            || self.0.borrow().is_hidden(from)
         {
             return Err(MoveError::Invalid);
         }
@@ -1137,6 +1206,65 @@ mod tests {
         assert_eq!(read(&v, "A.md"), "no link now\n");
         assert_eq!(read(&v, "B.md"), "[[Old]]\n");
         assert!(skipped_text(1).unwrap().contains("1 note"));
+    }
+
+    #[test]
+    fn undo_follows_a_rewritten_note_renamed_since() {
+        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "x\n")]);
+        let out = v
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        // The user (or an auto-title retitle) renames the linking note.
+        v.rename_note(Path::new("A.md"), "A2").unwrap();
+        let o = v.undo_move_now(out.undo.as_ref().unwrap()).unwrap();
+        assert_eq!((o.updated, o.skipped), (1, 0));
+        assert_eq!(read(&v, "A2.md"), "[[Old]]\n");
+        assert!(v.root().join("Old.md").is_file());
+    }
+
+    #[test]
+    fn undo_counts_a_rewritten_note_that_is_gone() {
+        let (_d, v) = vault_of(&[
+            ("A.md", "[[Old]]\n"),
+            ("B.md", "[[Old]]\n"),
+            ("Old.md", "x\n"),
+        ]);
+        let out = v
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        std::fs::remove_file(v.root().join("A.md")).unwrap();
+        let o = v.undo_move_now(out.undo.as_ref().unwrap()).unwrap();
+        // Never silent: the toast says links in one note were left.
+        assert_eq!(o.skipped, 1);
+        assert_eq!(read(&v, "B.md"), "[[Old]]\n");
+    }
+
+    #[test]
+    fn while_a_move_runs_notes_are_not_made_renamed_or_deleted() {
+        let (_d, v) = vault_of(&[("A.md", "a\n")]);
+        let blank = v.new_note(Path::new("")).unwrap();
+        v.hold_for_tests(true);
+        let busy = |e: std::io::Error| e.kind() == std::io::ErrorKind::ResourceBusy;
+        assert!(v.new_note(Path::new("")).is_err_and(busy));
+        assert!(v.new_named_note(Path::new("F"), "Plan").is_err_and(busy));
+        assert!(!v.root().join("F").exists());
+        assert!(matches!(
+            v.rename_note(Path::new("A.md"), "B"),
+            Err(RenameFailure::Busy)
+        ));
+        assert!(v.root().join("A.md").is_file());
+        // An empty note left meanwhile waits for the move, then goes.
+        assert!(!v.delete_empty_note(&blank));
+        assert!(v.root().join(&blank).is_file());
+        v.release_move();
+        assert!(!v.root().join(&blank).exists());
+        assert!(!v.tree().contains(&blank));
+    }
+
+    #[test]
+    fn a_dropped_open_rewrite_is_counted() {
+        assert_eq!(missed_text(0), None);
+        assert!(missed_text(2).unwrap().contains("2 open notes"));
     }
 
     #[test]
