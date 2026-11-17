@@ -118,7 +118,7 @@ Rules (Ben's rulings, 2026-11-15, are marked):
 
 **Verification:** unit-tested (`cargo test -p burrow-core --test links`: 29 tests including a proptest that checks the wiki round trip, that no shorter form resolves, and the Markdown round trip, over NFC/NFD twins, aliases, `.md` stems and extensionless files, and a 25,000-lookup speed check on 5,000 notes; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo fmt --check`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/burrow-core/tests/links.rs`:
 
@@ -700,11 +700,11 @@ fn resolves_a_big_catalog_quickly() {
 }
 ```
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Add `pub mod links;` to `lib.rs` first (with an empty `links/mod.rs`), then run `cargo test -p burrow-core --test links`. Expected: compile errors, `Catalog`, `markdown_url`, `find_heading` and the other items not found in `burrow_core::links`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `crates/burrow-core/src/lib.rs`, add `pub mod links;` after `pub mod history;`. Create `crates/burrow-core/src/links/mod.rs`:
 
@@ -1244,11 +1244,11 @@ fn percent_encode(s: &str) -> String {
 }
 ```
 
-- [ ] **Step 4: Run and see them pass**
+- [x] **Step 4: Run and see them pass**
 
 Run `cargo test -p burrow-core --test links`. Expected: `29 passed`. Then `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` are clean. (A failing proptest writes `tests/links.proptest-regressions`; delete it once the bug is fixed.)
 
-- [ ] **Step 5: Update the spec**
+- [x] **Step 5: Update the spec**
 
 In `docs/superpowers/specs/2026-11-08-burrow-v1-design.md`:
 - LINK-01 Ambiguity: "if several files match, prefer one whose whole vault-relative path is the target (so `[[A]]` means the root `A.md` from every folder), then one in the linking note's folder, then the shortest path, then the alphabetically first."
@@ -1256,7 +1256,7 @@ In `docs/superpowers/specs/2026-11-08-burrow-v1-design.md`:
 - LINK-02: add "If nothing is there, they resolve like a wikilink: by vault path, then by name, with the LINK-01 tie-break, never outside the vault."
 - §20, under "Decided while planning milestone 4 (2026-11-15)", add: "**Wikilink resolution matches Obsidian**: an exact vault path wins over the same-folder preference, so `[[A]]` means the same note everywhere (Ben).", "**Markdown links fall back like Obsidian**: relative first, then by vault path and name (Ben).", and "**Relative wikilinks** (`[[./A]]`, `[[../x/A]]`) resolve against the note's folder; a leading `/` anchors at the root. Burrow never writes either form."
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 `feat(core): link resolution and the writing rule (LINK-01, LINK-02, LINK-06, ED-11, TEST-01)` (as built this was two commits: the first without Ben's resolution-order rulings, the second `feat(core): Obsidian resolution order, relative wikilinks, Markdown link fallback`; one commit with the final code and the spec edits reproduces both).
 
@@ -1294,7 +1294,7 @@ pub fn revert(current, edits) -> Option<Vec<Edit>>;
 
 **Verification:** unit-tested (`cargo test -p burrow-core --test scan --test rewrite`: 8 + 41 tests; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo fmt --check`; `cargo doc -p burrow-core --no-deps` without warnings).
 
-- [ ] **Step 1: Spec and small supporting edits**
+- [x] **Step 1: Spec and small supporting edits**
 
 Apply this spec diff (`docs/superpowers/specs/2026-11-08-burrow-v1-design.md`):
 
@@ -1390,7 +1390,7 @@ and in `impl Catalog`, just above `pub fn contains`:
 
 ```
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 Create `crates/burrow-core/tests/scan.rs`:
 
@@ -2146,14 +2146,14 @@ fn edits_that_change_nothing_are_dropped() {
 }
 ```
 
-- [ ] **Step 3: Run and see them fail**
+- [x] **Step 3: Run and see them fail**
 
 Create `scan.rs` and `rewrite.rs` with the public items from Step 4 as `todo!()` stubs so the tests compile.
 
 Run: `cargo test -p burrow-core --test scan --test rewrite`
 Expected: every test fails (panic at `todo!()`).
 
-- [ ] **Step 4: Implement the scanner**
+- [x] **Step 4: Implement the scanner**
 
 Create `crates/burrow-core/src/links/scan.rs`:
 
@@ -2858,7 +2858,7 @@ fn html_block_end(text: &str, start: usize, line_end: usize) -> Option<usize> {
 }
 ```
 
-- [ ] **Step 5: Implement rewriting**
+- [x] **Step 5: Implement rewriting**
 
 Create `crates/burrow-core/src/links/rewrite.rs`:
 
@@ -3182,12 +3182,12 @@ fn has_escape(s: &str) -> bool {
 }
 ```
 
-- [ ] **Step 6: Run and see them pass**
+- [x] **Step 6: Run and see them pass**
 
 Run: `cargo fmt && cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings && cargo doc -p burrow-core --no-deps`
 Expected: all tests pass (8 in `scan`, 41 in `rewrite`), clippy clean, no doc warnings.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```
 git add -A
@@ -3241,7 +3241,7 @@ Behaviour the brief left open, all decided and documented in `index/mod.rs`'s mo
 
 **Verification:** unit-tested. `cargo test -p burrow-core` (the `index::` and `fixture::vault_tests` tests), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, and `cargo run --release -p burrow-core --example index_bench` for PERF-05 (5,012 files, 69.3 MB, 12 cores: scan + build median 137 ms, p95 147 ms against 3,000 ms (p95 within 1.5x); first run 137 ms; one thread 492 ms; `update` of a 2.6 KB note 0.03 ms; backlinks 6.5 ms; unresolved 91 ms).
 
-- [ ] **Step 1: Add the dependency and the module**
+- [x] **Step 1: Add the dependency and the module**
 
 `crates/burrow-core/Cargo.toml`, under `[dependencies]`:
 
@@ -3256,7 +3256,7 @@ saphyr-parser = "=0.3.4"
 
 `saphyr` is the maintained pure-Rust YAML 1.2 parser (successor to `yaml-rust2`, same author): it returns errors rather than panicking, and exposes source markers, which milestone 5's surgical property edits need. serde-based crates hide both.
 
-- [ ] **Step 2: Write the failing tests for the front matter reader**
+- [x] **Step 2: Write the failing tests for the front matter reader**
 
 Create `crates/burrow-core/src/index/front.rs` with only this (the `Front` and `read` items come in Step 4):
 
@@ -3360,12 +3360,12 @@ mod tests {
 
 Create `crates/burrow-core/src/index/mod.rs` containing `pub mod front;`.
 
-- [ ] **Step 3: Run and see them fail**
+- [x] **Step 3: Run and see them fail**
 
 Run: `cargo test -p burrow-core --lib index::front`
 Expected: compile errors (`cannot find function read`, `cannot find struct Front`).
 
-- [ ] **Step 4: Implement the front matter reader**
+- [x] **Step 4: Implement the front matter reader**
 
 Put this at the top of `crates/burrow-core/src/index/front.rs`, above the tests module:
 
@@ -3497,12 +3497,12 @@ fn scalar(v: &Yaml) -> Option<String> {
 }
 ```
 
-- [ ] **Step 5: Run and see them pass**
+- [x] **Step 5: Run and see them pass**
 
 Run: `cargo test -p burrow-core --lib index::front`
 Expected: 6 passed.
 
-- [ ] **Step 6: Write the failing index tests**
+- [x] **Step 6: Write the failing index tests**
 
 Create `crates/burrow-core/src/index/tests.rs`:
 
@@ -3910,12 +3910,12 @@ fn rename_across_note_and_other_extensions() {
 
 `index/mod.rs` gets `#[cfg(test)] mod tests;` after `pub mod front;`.
 
-- [ ] **Step 7: Run and see them fail**
+- [x] **Step 7: Run and see them fail**
 
 Run: `cargo test -p burrow-core --lib index::`
 Expected: compile errors (`cannot find type Index`, `Path`, `PathBuf`).
 
-- [ ] **Step 8: Implement the index**
+- [x] **Step 8: Implement the index**
 
 Replace `crates/burrow-core/src/index/mod.rs` with:
 
@@ -4539,12 +4539,12 @@ fn snippet(src: &Src, r: Range) -> (String, std::ops::Range<usize>) {
 mod tests;
 ```
 
-- [ ] **Step 9: Run and see them pass**
+- [x] **Step 9: Run and see them pass**
 
 Run: `cargo test -p burrow-core --lib index::`
 Expected: 23 passed and `prefilter_agrees_with_full_resolution` failing to compile-run: it calls `fixture::write_fixture_vault`, which Steps 10 and 11 add (until then the module does not compile; if you prefer, do Steps 10 and 11 first). After Step 11 all 24 pass.
 
-- [ ] **Step 10: Write the failing fixture vault tests**
+- [x] **Step 10: Write the failing fixture vault tests**
 
 Append to `crates/burrow-core/src/fixture.rs` (the file ends with `write_test_vault`):
 
@@ -4678,7 +4678,7 @@ mod vault_tests {
 Run: `cargo test -p burrow-core --lib vault_tests`
 Expected: compile error, `cannot find function write_fixture_vault`.
 
-- [ ] **Step 11: Implement the fixture vault**
+- [x] **Step 11: Implement the fixture vault**
 
 In `crates/burrow-core/src/fixture.rs`, change the module doc's second sentence to `//! (spec §6.2, TEST-02, TEST-03), and the PERF-05 vault.`, and insert this between `write_test_vault` and the `#[cfg(test)] mod vault_tests` block:
 
@@ -4955,12 +4955,12 @@ fn decoration(
 
 In `crates/burrow-core/examples/fixtures.rs`, add `write_fixture_vault` to the `use burrow_core::fixture::{…}` list and, before the final `println!`, add `write_fixture_vault(Path::new("target/fixture-vault"), 5000, 1)?;` (with `use std::path::Path;`); extend the doc comment with `//! and the PERF-05 vault (5,000 notes, seed 1) into `target/fixture-vault`, apart from DIR.`.
 
-- [ ] **Step 12: Run the core tests**
+- [x] **Step 12: Run the core tests**
 
 Run: `cargo test -p burrow-core`
 Expected: all pass (65 lib tests).
 
-- [ ] **Step 13: The PERF-05 benchmark**
+- [x] **Step 13: The PERF-05 benchmark**
 
 Create `crates/burrow-core/examples/index_bench.rs`:
 
@@ -5102,7 +5102,7 @@ fn main() {
 Run: `cargo run --release -p burrow-core --example index_bench`
 Expected, on the 12-core dev host: a `first run` line, then `PERF-05 scan + build (12 threads): median ~140 ms, p95 ~150 ms (target 3000 ms median, p95 within 1.5x): PASS`, one-thread build ~500 ms, `update` ~0.03 ms, backlinks a few ms.
 
-- [ ] **Step 14: Lint and commit**
+- [x] **Step 14: Lint and commit**
 
 Run: `cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
@@ -5111,7 +5111,7 @@ git add -A
 git commit -m "feat(core): vault index, front matter reader and the PERF-05 fixture vault (VLT-07, LINK-03, LINK-04, LINK-05, NOTE-03, PERF-05, TEST-03)"
 ```
 
-- [ ] **Step 15 (follow-up, after Tasks 1 to 4 merged): use the shared link scanner**
+- [x] **Step 15 (follow-up, after Tasks 1 to 4 merged): use the shared link scanner**
 
 Ben's rulings of 2026-11-15: block references and note embeds count as links and backlinks, wikilinks in quoted front matter strings are links. The index stops reading links from the parsed model and uses `links::scan` (Task 2).
 
@@ -5475,7 +5475,7 @@ impl TrashQueue {
 
 **Verification:** unit-tested (`cargo test -p burrow-core`; clippy and fmt clean).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/burrow-core/tests/batch.rs`:
 
@@ -5900,12 +5900,12 @@ fn conflicts_are_case_insensitive_like_note_04() {
 }
 ```
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run: `cargo test -p burrow-core --test batch --test trash`
 Expected: compile errors (`apply_batch`, `BatchWrite` and `burrow_core::trash` don't exist).
 
-- [ ] **Step 3: Split `write_atomic` into reusable parts**
+- [x] **Step 3: Split `write_atomic` into reusable parts**
 
 In `crates/burrow-core/src/fs.rs`, replace the whole `write_atomic` function (keep its doc comment above it) with:
 
@@ -5971,7 +5971,7 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 `tests/fs.rs` must still pass unchanged.
 
-- [ ] **Step 4: Implement `apply_batch`**
+- [x] **Step 4: Implement `apply_batch`**
 
 Append to `crates/burrow-core/src/fs.rs`:
 
@@ -6233,7 +6233,7 @@ enum Step2 {
 }
 ```
 
-- [ ] **Step 5: Implement the trash queue**
+- [x] **Step 5: Implement the trash queue**
 
 Add `pub mod trash;` after `pub mod title;` in `crates/burrow-core/src/lib.rs`. Create `crates/burrow-core/src/trash.rs`:
 
@@ -6337,12 +6337,12 @@ impl TrashQueue {
 }
 ```
 
-- [ ] **Step 6: Run and see them pass**
+- [x] **Step 6: Run and see them pass**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`
 Expected: all pass (14 batch tests, 9 trash tests, 24 fs tests). Tests that need permissions to be enforced skip themselves when run as root.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 Message: `feat(core): atomic batch writes and the delayed trash queue (NOTE-05, NOTE-07, FILE-02, FILE-03)`
 
@@ -6407,7 +6407,7 @@ Design in brief (decided here, beyond the brief):
 - An outside change re-reads on the main thread up to `MAIN_THREAD_READS` (16) notes, skipping files whose bytes are what Burrow last wrote; more than that go to a worker thread. A note that moved while a worker read it keeps what the index knows (its path is no longer known, so the texts are dropped).
 - Task 10's hook: `with_index`'s doc says results naming a note in the pending trash are filtered by the caller with `TrashQueue::hides`.
 
-- [ ] **Step 1: The pure half (write its tests first)**
+- [x] **Step 1: The pure half (write its tests first)**
 
 Create `crates/burrow/src/app/vault_index.rs`:
 
@@ -6963,7 +6963,7 @@ pub mod vault_index;
 
 Run `cargo test -p burrow vault_index`. Expect 17 passed.
 
-- [ ] **Step 1b: `Index::link_targets` in burrow-core (NOTE-03 after a save)**
+- [x] **Step 1b: `Index::link_targets` in burrow-core (NOTE-03 after a save)**
 
 Resolves only one note's links, so a save never needs `has_backlinks` or `linking_notes`. Test first, then the method:
 
@@ -7035,7 +7035,7 @@ index 79b0be9..71a104e 100644
 
 Run `cargo test -p burrow-core link_targets`. Expect 1 passed.
 
-- [ ] **Step 2: The service half in `vault.rs`**
+- [x] **Step 2: The service half in `vault.rs`**
 
 Apply this change to `crates/burrow/src/app/vault.rs` (a diff against the Task 4 tree; it adds the imports, `IndexMsg`, the `Inner` fields, the `Vault` methods, the hooks into `apply`, `sync_subtree`, `move_paths`, `path_renamed`, `path_renamed_all`, `delete_empty_note` and `new_note`, and the eight unit tests at the end of the file):
 
@@ -7922,7 +7922,7 @@ index 069a7a3..42c46f6 100644
  }
 ```
 
-- [ ] **Step 3: The hooks outside `vault.rs`**
+- [x] **Step 3: The hooks outside `vault.rs`**
 
 ```diff
 diff --git a/crates/burrow/src/app/window/pane.rs b/crates/burrow/src/app/window/pane.rs
@@ -7973,7 +7973,7 @@ index 2c922dd..5d67346 100644
                  self.vault.new_window(Some(rel));
 ```
 
-- [ ] **Step 4: Run the checks**
+- [x] **Step 4: Run the checks**
 
 ```sh
 cargo fmt
@@ -7984,7 +7984,7 @@ cargo fmt --check
 
 Expect `104 passed` in the `burrow` crate (74 before the task), no failures anywhere, clippy and fmt clean. The `vault` tests stand in for the worker with `finish_build` (a real `Index::build` delivered as the build in flight). The debounce timer is compiled out of the tests (`schedule_restyle` under `cfg(test)`): the default main context can be owned by one test thread only.
 
-- [ ] **Step 5: Container run on a small vault (NOTE-03, LINK-05)**
+- [x] **Step 5: Container run on a small vault (NOTE-03, LINK-05)**
 
 ```sh
 export BURROW_XVFB_CONTAINER=burrow-m4-draft
@@ -7998,7 +7998,7 @@ grep 'burrow:' shots/t5-small.log
 
 Expect the four `state` prints to show `auto-titled` as `["x.md","y.md"]`, then `["x.md"]` (the outside link to y fixed it), `["x.md"]`, then `[]` (the outside link to x fixed it). The log holds `burrow: index: 4 notes built in N ms (ready M ms after start, 0 queued changes replayed)` and `burrow: index: catalog generation 1, windows restyle` (the index becoming ready), then `generation 2` after `Later.md` appears (LINK-05). Saving a note with no new alias or heading doesn't bump the generation. A note linking to itself staying auto-titled is covered by the unit test `a_note_linking_to_itself_stays_auto_titled`.
 
-- [ ] **Step 6: Container run on the 5,000-note vault (VLT-07, PERF-05, bulk changes)**
+- [x] **Step 6: Container run on the 5,000-note vault (VLT-07, PERF-05, bulk changes)**
 
 ```sh
 cargo run -q -p burrow-core --example fixtures -- target/fixtures
@@ -8015,7 +8015,7 @@ tools/xvfb/run.sh --fidelity target/fixtures/r1.md   # every line PASS
 tools/xvfb/down.sh
 ```
 
-- [ ] **Step 7: Container run: a folder moved during the build**
+- [x] **Step 7: Container run: a folder moved during the build**
 
 ```sh
 export BURROW_XVFB_CONTAINER=burrow-m4-draft BURROW_PROFILE=release
@@ -8028,7 +8028,7 @@ grep 'burrow: index' shots/t5-move.log
 
 Expect `"auto-titled": []` (the moved note's link to `Untitled` was found, so the note was fixed) and the log lines `index: 5001 notes built ... 1 queued changes replayed`, `index: 793 notes moved during the build are read again`, `index: 793 notes re-read on a worker`. Without the fix the note would stay auto-titled, because the worker read the moved notes under their old names and got nothing.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```sh
 git add crates
@@ -8103,7 +8103,7 @@ Design in brief (decided here, beyond the brief):
 - **Table heights fix (found by the review, older than this task):** `position_overlays` now calls `refresh_space` for every bound table, so identical tables (same rows and column) all reserve the measured height, not just the one that was measured; `identical_tables` is the fidelity check. `LiveView::set_line_width` applies the margin from the current width. `LiveEditor::set_base_dir` follows `Pane::set_rel`. `refresh_unresolved` returns at once without a resolver.
 - Task 10's hook: `install_resolvers` (pane.rs) should drop results naming a note in the pending trash with `TrashQueue::hides`.
 
-- [ ] **Step 1: The heading rule, shared (TDD)**
+- [x] **Step 1: The heading rule, shared (TDD)**
 
 Expose the index's heading extraction so the editor finds a `#Heading` line with the rule the index uses. Apply this diff.
 
@@ -8183,7 +8183,7 @@ index 71a104e..5f0f5d9 100644
 
 Run `cargo test -p burrow-core`. Expect everything to pass, including `the_public_headings_are_the_ones_the_index_stores`.
 
-- [ ] **Step 2: The follow planner (write the tests first)**
+- [x] **Step 2: The follow planner (write the tests first)**
 
 Create `crates/burrow/src/app/follow.rs` whole, and add `pub mod follow;` after `pub mod dialogs;` in `crates/burrow/src/app/mod.rs`.
 
@@ -8559,7 +8559,7 @@ mod tests {
 
 Run `cargo test -p burrow follow`. Expect 8 tests to pass.
 
-- [ ] **Step 3: The vault: a weak handle and named notes**
+- [x] **Step 3: The vault: a weak handle and named notes**
 
 In `crates/burrow/src/app/vault.rs` add `WeakVault` and `downgrade` (below `Vault`), `new_named_note` and `note_created` (the tail of `new_note` moves into `note_created`), and the test. Apply this diff.
 
@@ -8744,7 +8744,7 @@ index 42c46f6..01a32ec 100644
 
 Run `cargo test -p burrow vault::tests::a_named_note`. Expect 1 test to pass.
 
-- [ ] **Step 4: Images, palette, tags and the view**
+- [x] **Step 4: Images, palette, tags and the view**
 
 Apply this diff: `images::Located` and `locate`; `Palette::unresolved`; `Tags::unresolved`; the view's dashed underline (the dashes sit 2 px above the line's bottom, as in R1) and a `pill_segments` the editor can call.
 
@@ -9063,7 +9063,7 @@ index 1cf0874..9df5655 100644
 
 Nothing to run yet: the editor wiring comes next.
 
-- [ ] **Step 5: The editor's links module**
+- [x] **Step 5: The editor's links module**
 
 Create `crates/burrow/src/editor/links.rs` whole.
 
@@ -9504,7 +9504,7 @@ impl LiveEditor {
 
 It compiles once the next step is in.
 
-- [ ] **Step 6: Wire the editor**
+- [x] **Step 6: Wire the editor**
 
 Apply this diff to `editor/mod.rs` (`pub mod links;`, the new `Inner` fields, the click gesture on every button, Alt+Enter and Ctrl+Alt+Enter in the key controller, the release in the legacy pointer controller, the tag in `restyle_lines`, the check in `style_mismatches`, `refresh_unresolved` in `refresh_decos`), `restyle.rs` (`LineIndex::links` and `all_links`, which leave out table cells; `restyle_spans` visible to the module) and `overlays.rs` (images through `locate_image`, the remote note through gettext, `refresh_space` visible to the module).
 
@@ -9963,7 +9963,7 @@ index 6654d8b..5a88b24 100644
 
 Run `cargo build -p burrow`. It builds (the test hooks in `links.rs` are used by step 8).
 
-- [ ] **Step 7: The pane and the window**
+- [x] **Step 7: The pane and the window**
 
 Apply this diff: the pane installs the resolvers, forwards follows and heading scrolls; the window plans and acts (`follow`, `follow_note`, `follow_create`, `launch`, `open_at`, the three new messages, `IndexReady` and `CatalogChanged` restyling the open note).
 
@@ -10524,7 +10524,7 @@ index 035f36f..c06a05d 100644
 
 Run `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check`. All clean once step 8 is in.
 
-- [ ] **Step 8: Fidelity checks, the pot and the driver**
+- [x] **Step 8: Fidelity checks, the pot and the driver**
 
 Apply this diff: the `links` and `wide_image` checks, `editor/overlays.rs` among the pot sources, the regenerated pot (`tools/i18n/update-pot.sh`), `mclick` in `tools/xvfb/app.sh`, and the spec: the ED-10 text and two §20 lines (paths create notes; modified clicks on active links).
 
@@ -11228,7 +11228,7 @@ index 129da4b..f104c85 100755
 
 Run `cargo run -q -p burrow-core --example fixtures -- target/fixtures`, then `export BURROW_XVFB_CONTAINER=burrow-m4-draft` and `tools/xvfb/run.sh --fidelity target/fixtures/r1.md` (and `target/fixtures/spacing.md`, `docs/spike/home-server.md`, and `--release` for `target/fixtures/long-5000.md`, which takes minutes in debug). Expect 0 FAIL. On r1, the 16 new PASS lines run from "unresolved wikilinks carry the style, resolved ones don't" to "a #Heading link puts the cursor on the heading, ignoring case", plus "a real image wider than the column…" and "the cap follows the column…". spacing.md SKIPs the links check (no wikilinks).
 
-- [ ] **Step 9: Container runs on a link vault**
+- [x] **Step 9: Container runs on a link vault**
 
 Make the vault `target/m4-links-vault`: `notes/Links.md`, `Network notes.md` (40 paragraphs, `## Backups`, 30 more paragraphs, `## Routing`), `sub/Deep.md`, `files/spec.txt`, `wide.png` (1600x400 at the vault root: found by the root fallback) and `img/small.png` (300x150: found by file name). `notes/Links.md` holds, each on its own paragraph: `[[Network notes]]`, `[[Network notes|the network notes]]`, `[[Network notes#Backups]]`, `[[Router manual]]` and `[[Missing|an alias]]` (unresolved), a last paragraph `Path: [[Projects/2026/Plan]] and [[../../Outside/X]] and [[diagram.png]] and bare [[Solo]].`, `[Podman docs](https://docs.podman.io)`, a bare `https://example.com/bare`, `[the spec](../files/spec.txt)`, `[gone](nothing.md)`, `[Network](../Network%20notes.md#Backups)`, `[Deep](../sub/Deep.md)`, then `![wide](wide.png)`, `![[small.png]]`, `![missing](nope.png)` and `![remote](https://example.com/x.png)`. Then run, with `export BURROW_XVFB_CONTAINER=burrow-m4-draft` (the pixel positions are for the 1000x760 window; read them off `l0-a.png` if the layout differs):
 
@@ -11244,7 +11244,7 @@ tools/xvfb/app.sh lF "wait 2; size 380,760; wait 2; wshot lF-narrow" target/m4-l
 
 Look at each screenshot (`shots/NAME.png`). Clicking `Projects/2026/Plan` creates `Projects/2026/Plan.md` with both folders in the sidebar; `../../Outside/X` toasts "“../../Outside/X” is outside this vault"; `diagram.png` toasts Couldn't find “diagram.png”; `Solo` goes into `notes/` (the selected folder). Expect: `l0-a`: resolved links in the accent colour, `Router manual` and `an alias` dimmed with a dashed underline just under the text (R1, row "Links"), `wide.png` scaled to the column (about 605 px wide, ratio kept), `small.png` at its natural 300 x 150, then `nope.png` and the remote image as 240 x 60 placeholders (scroll down). `lA`: Network notes, scrolled so `## Backups` (its `##` shown, the cursor is there) is near the top. `lB`: a new `Router manual` note open and selected under `notes`, empty, the file 0 bytes. `lC`: after Ctrl+click the window list has a second window, "Network notes"; the middle click on a link to the same note adds none (it presents that window). `lD`: the toast "Couldn't find “nothing.md”" (the web and file clicks only call the launcher). `lE`: the link revealed with dim brackets and dashed text, and after Alt+Enter the window is titled "Router manual". `lF`: the wide image is as wide as the column (about 157 px) with no horizontal overflow, and the wrapped unresolved link has its dashes on both lines.
 
-- [ ] **Step 10: Bench and commit**
+- [x] **Step 10: Bench and commit**
 
 Run `tools/xvfb/run.sh --release --bench target/fixtures/long-5000.md`. Expect every line PASS (keystroke median about 10 ms against the 16 ms target). Then commit.
 
@@ -11314,7 +11314,7 @@ Design in brief (decided here, beyond the brief):
 - **In the container** popovers are plain X windows with no window manager, so they aren't clipped to the window and a popover near the right edge extends past it in screenshots; in a real session GTK flips it.
 
 
-- [ ] **Step 1: The matcher**
+- [x] **Step 1: The matcher**
 
 `crates/burrow-core/src/fuzzy.rs` (commit 9a4576c) whole, written test-first, and `pub mod fuzzy;` in `crates/burrow-core/src/lib.rs`.
 
@@ -11723,7 +11723,7 @@ mod tests {
 
 Run `cargo test -p burrow-core fuzzy` and `cargo test --release -p burrow-core fuzzy`. Expect all 12 pass; the release run holds the 10 ms budget for 5,000 titles.
 
-- [ ] **Step 2: Ranking the vault's notes (write the tests first)**
+- [x] **Step 2: Ranking the vault's notes (write the tests first)**
 
 Create `crates/burrow/src/app/suggest.rs` whole, and add `pub mod suggest;` after `pub mod follow;` in `crates/burrow/src/app/mod.rs`. It needs `editor::complete::{MAX_RESULTS, Notes, Suggestion}` from Step 3, so write both before the first build.
 
@@ -11984,7 +11984,7 @@ mod tests {
 
 Run `cargo test -p burrow suggest`. Expect 7 pass.
 
-- [ ] **Step 3: The popover, the bracket rules and the key routing**
+- [x] **Step 3: The popover, the bracket rules and the key routing**
 
 Create `crates/burrow/src/editor/complete.rs` whole.
 
@@ -13490,7 +13490,7 @@ index 94d0c50..a911f12 100644
 
 Run `cargo test -p burrow complete`. Expect 15 pass (the line context, the splices, heading ranking).
 
-- [ ] **Step 4: The pane gives the editor its source; the window gives it a folder**
+- [x] **Step 4: The pane gives the editor its source; the window gives it a folder**
 
 Apply this diff (`app/window/pane.rs`, `app/window/mod.rs`).
 
@@ -13696,12 +13696,12 @@ index 1ca3ed4..3847d2b 100644
 
 Run `cargo build -p burrow`. Expect no warnings.
 
-- [ ] **Step 5: Strings**
+- [x] **Step 5: Strings**
 
 Add `crates/burrow/src/editor/complete.rs` to `po/POTFILES` (after `crates/burrow/src/editor/overlays.rs`) and run `sh tools/i18n/update-pot.sh`. Expect `po/burrow.pot` to gain the strings: "Link suggestions", "Choose", "Enter", "Link", "Insert", "Add alias", "Indexing the vault…" and "Create note “{title}”".
 
 
-- [ ] **Step 6: Fidelity checks**
+- [x] **Step 6: Fidelity checks**
 
 Add these 23 checks to `crates/burrow/src/dev/fidelity.rs`: call `completion(ed, original, &mut r);` (followed by `ed.load(original);`) after the `links` call in `run`, and add the function before `links`.
 
@@ -14070,7 +14070,7 @@ index 07732ac..1e078b6 100644
 
 Regenerate the fixtures (`cargo run -q -p burrow-core --example fixtures -- target/fixtures`), `export BURROW_XVFB_CONTAINER=burrow-m4-draft` and run `tools/xvfb/run.sh --fidelity target/fixtures/r1.md` (also `spacing.md` and `long-5000.md`; the last takes several minutes). Expect 0 FAIL, and 23 `PASS completion: …` lines.
 
-- [ ] **Step 7: Real app, real keys**
+- [x] **Step 7: Real app, real keys**
 
 Make the vault, then drive the app. `tools/xvfb/app.sh` gives the window X focus, so `xdotool` keys and typing arrive (no developer test mode is needed).
 
@@ -14132,7 +14132,7 @@ Design in brief (decided here, beyond the brief):
 - **Ctrl+Shift+B** is an application accelerator (`win.backlinks`), as Ctrl+Shift+N: no widget in the window uses that key (G16). It does nothing when the count is 0.
 - **Icon:** `burrow-link-symbolic` lives in `data/icons`, next to the app icon, which the app adds to the icon search path at startup. Installing it is the packaging milestone's.
 
-- [ ] **Step 1: The icon**
+- [x] **Step 1: The icon**
 
 Create `data/icons/hicolor/scalable/actions/burrow-link-symbolic.svg`:
 
@@ -14142,7 +14142,7 @@ Create `data/icons/hicolor/scalable/actions/burrow-link-symbolic.svg`:
 ```
 
 
-- [ ] **Step 2: The component (write its helpers' tests first)**
+- [x] **Step 2: The component (write its helpers' tests first)**
 
 Create `crates/burrow/src/app/window/backlinks.rs` and add `pub mod backlinks;` to `app/window/mod.rs`. The `tests` module at the end is the helpers' tests; write it first, then the code above it.
 
@@ -14947,7 +14947,7 @@ mod tests {
 Run `cargo test -p burrow backlinks` (expect 11 passed once `mod.rs` compiles with the later steps).
 
 
-- [ ] **Step 3: Scrolling to a position (editor and pane)**
+- [x] **Step 3: Scrolling to a position (editor and pane)**
 
 The editor and the pane learn to scroll to a position, and the pane's pending scroll becomes a `Goto`.
 
@@ -15097,7 +15097,7 @@ index a4c1829..a75ea11 100644
 ```
 
 
-- [ ] **Step 4: The vault says when the index changed**
+- [x] **Step 4: The vault says when the index changed**
 
 ```diff
 diff --git a/crates/burrow/src/app/vault.rs b/crates/burrow/src/app/vault.rs
@@ -15203,7 +15203,7 @@ index 01a32ec..0c1cb7f 100644
 ```
 
 
-- [ ] **Step 5: The window**
+- [x] **Step 5: The window**
 
 Add the component, the messages, the action, `open_backlink` and the `show_names` hook; `open_at` now takes a `Goto`.
 
@@ -15455,7 +15455,7 @@ index 5bc4a19..69805ac 100644
 ```
 
 
-- [ ] **Step 6: Accelerator, style, strings**
+- [x] **Step 6: Accelerator, style, strings**
 
 ```diff
 diff --git a/crates/burrow/src/app/app.rs b/crates/burrow/src/app/app.rs
@@ -15532,7 +15532,7 @@ index 3d8d1a0..fd552db 100644
 Run `tools/i18n/update-pot.sh`: the pot gains "Backlinks", "Indexing backlinks", "Linked from {n} note" / "Linked from {n} notes" and "{name}: {snippet}".
 
 
-- [ ] **Step 7: Check and commit**
+- [x] **Step 7: Check and commit**
 
 ```sh
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
@@ -15545,7 +15545,7 @@ git add -A && git commit -m "feat(app): backlinks button and popover (LINK-03, W
 ```
 
 
-- [ ] **Step 8: Container runs**
+- [x] **Step 8: Container runs**
 
 Make the test vault (in the checkout, so the container sees it):
 
@@ -15639,7 +15639,7 @@ pub fn undo_failure_text(e: &MoveError) -> String;
 How it works (read before the steps): planning and open-note snapshots on the main thread; closed-note reads, `rewrite` and one `fs::apply_batch` (per-file expected hashes, one fsync per folder) on a worker; open notes are edited in their buffer only after the batch succeeded, recomputed from the buffer if the user typed meanwhile; saves of the panes it affects are held (`SaveOutcome::Held`, counted as unsaved, so Close, quit and vault switch refuse with a toast), watcher batches are queued until it ends; Undo re-runs the same machinery with `Moves::inverse` and `revert` on the current text. The steps below show the cumulative result of two commits (ed08fd1, fix round 1 8a80a77 and fix round 2, the latest commit); the container runs in Step 8 include the review's hub test. Spec §20 records the decisions (the "Task 9A" list).
 
 
-- [ ] **Step 1: burrow-core (tests first)**
+- [x] **Step 1: burrow-core (tests first)**
 
 `Index::plan_move`, `Moves::pairs`, a stricter `revert`, one fsync per folder, `NoteDoc::saved_hash`. Run `cargo test -p burrow-core`.
 
@@ -16037,7 +16037,7 @@ index 65af6f1..8807c33 100644
 +}
 ```
 
-- [ ] **Step 2: the editor and pane**
+- [x] **Step 2: the editor and pane**
 
 `apply_edits`; `Pane::can_write` is `pub(crate)`; `SaveOutcome::Held`, `Pane::{is_held, saved_hash}`; `save`/`save_forced` hold only when `vault.save_held(rel)`, and `needs_decision` counts a held pane.
 
@@ -16224,7 +16224,7 @@ index 56895a2..9e0e274 100644
          let cursor = self.cursor_pos();
 ```
 
-- [ ] **Step 3: the vault operation (`vault/moving.rs`)**
+- [x] **Step 3: the vault operation (`vault/moving.rs`)**
 
 New file, whole (code and tests). `MoveHold` decides which panes are held; `watch_batch` queues the watcher while a move runs; `release_move` lets go, re-arms autosaves and replays; Undo is void after a later rename (`renamed_since`) and checks the item's identity; the moved note's watcher baseline is the pane's own saved hash (`base_hash`). Developer hooks: `BURROW_TRACE_MOVE=1`, `BURROW_TRACE_MOVE_DELAY_MS=N`.
 
@@ -17900,7 +17900,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 4: wire it into `vault.rs`**
+- [x] **Step 4: wire it into `vault.rs`**
 
 `Inner` gains `moving: Option<MoveHold>`, `queued`, `rename_gen`/`renames` (recorded in `move_paths`) and a test seam `test_bases`; the watcher future calls `watch_batch`; `confirm_leave_inner` sends `MoveHeld` and refuses whenever a pane's save is `Held` (checked every pass, so after each await); `RenameFailure` variants; async `rename_note_rewriting`; `tests_support`.
 
@@ -18219,7 +18219,7 @@ index 0c1cb7f..0818550 100644
          let dir = tempfile::tempdir().unwrap();
 ```
 
-- [ ] **Step 5: the window and sidebar**
+- [x] **Step 5: the window and sidebar**
 
 `TitleMoved`, `MoveSlow`, `MoveHeld` messages; inline error for a refused explicit rename; "Updating links…"; E2 toast with Undo (weak vault); `win.copy-link`, stub actions, F2 on a folder row. `Close` needs no change: a held pane's `needs_decision` makes it ask `confirm_leave`, which refuses.
 
@@ -18618,7 +18618,7 @@ index 69805ac..7a9d34f 100644
          if self.save_toast.borrow().is_some() {
 ```
 
-- [ ] **Step 6: strings and the spec**
+- [x] **Step 6: strings and the spec**
 
 Add `crates/burrow/src/app/vault/moving.rs` to `po/POTFILES`, run `tools/i18n/update-pot.sh` (73 entries), and add the "Decided while building rename and move (Task 9A)" list to spec §20:
 
@@ -18713,7 +18713,7 @@ index fd552db..a5b07da 100644
 +crates/burrow/src/app/vault/moving.rs
 ```
 
-- [ ] **Step 7: checks**
+- [x] **Step 7: checks**
 
 ```sh
 cargo fmt --check
@@ -18724,7 +18724,7 @@ cargo run -q -p burrow-core --example fixtures -- target/fixtures
 tools/xvfb/run.sh --fidelity target/fixtures/r1.md 2>&1 | grep -c '^FAIL'     # 0
 ```
 
-- [ ] **Step 8: container runs on a linked vault**
+- [x] **Step 8: container runs on a linked vault**
 
 Build the vault (a folder in the checkout, so `app.sh` can copy it): `target/vaults/m9a` with `Homelab/{Home server build,NAS,Network notes}.md`, `Journal/2026-11-14.md`, `Work/Plan.md` (a Markdown link `../Homelab/Home%20server%20build.md`, a reference definition and `![[Home server build]]`), `Recipes/Soup.md` (`related: "[[Home server build]]"` in front matter), `Gift ideas.md`, `Locked/Linker.md`, `Untouched.md`; `Home server build.md` also holds `Self: [[Home server build]] again.` Every note except `Untouched` links to Home server build.
 
@@ -18741,7 +18741,7 @@ Build the vault (a folder in the checkout, so `app.sh` can copy it): `target/vau
    Expect: toast "Couldn't update links in “Linker”", the title field back to "Home server build", `IDENTICAL`, no `.burrow-*.tmp` files, one process still alive.
 5. `tools/xvfb/down.sh` when done.
 
-- [ ] **Step 9: commit**
+- [x] **Step 9: commit**
 
 ```sh
 git add -A
@@ -18751,7 +18751,7 @@ git commit -m "feat(app): rename and move rewrite links, with Undo (NOTE-04, NOT
 
 #### Fix round 3 (third commit)
 
-- [ ] **Step 10: quit and the last window wait for a move; closed batch notes are held**
+- [x] **Step 10: quit and the last window wait for a move; closed batch notes are held**
 
 In `Vault::confirm_leave` (vault.rs), before the `confirming` check, refuse with `WinMsg::MoveHeld` whenever `move_running()` and (`wins` is `None` or at most one window exists). In `moving.rs`, `begin` puts every closed candidate path into `MoveHold::open` (open ones only if they have edits) and stores a `gio::ApplicationHoldGuard` (`#[cfg(not(test))] _app`) that drops with the hold in `release_move`. Tests first: `a_closed_note_the_batch_writes_is_held_if_a_window_opens_it` and `quit_and_the_last_window_wait_for_a_running_move_even_with_nothing_dirty` (run the confirmation with `glib::MainContext::new().block_on`). Container: `BURROW_APP_ENV="BURROW_TRACE_MOVE_DELAY_MS=8000" tools/xvfb/app.sh m9a-10 "wait 3; click 450,108; key ctrl+a; type Server build; key Return; wait 1; key ctrl+q; wait 1; wshot m9a-10-quit-refused; alive; wait 9; key ctrl+q; wait 2; alive" target/vaults/m9a` prints 1 process, then 0.
 
@@ -18780,7 +18780,7 @@ How it hangs together, so the steps make sense:
 - A popover is parented to a row's `TreeExpander`. When that row's list item is unbound (scrolled away, moved by another window) or the item is no longer in the model, the sidebar dismisses the popover (`dismiss`: popdown, unparent at once, run the close handling once). Without this a popover was left parented to a disposed row ("Finalizing GtkTreeExpander ... still has children") and the placeholder stayed.
 
 
-- [ ] **Step 1: Vault: `entry_names`, `create_folder`, `FolderError` (tests first)**
+- [x] **Step 1: Vault: `entry_names`, `create_folder`, `FolderError` (tests first)**
 
 Add the tests, see them fail, then add the code. The busy test lives in `vault/moving.rs` because only that module can call `prepare_move`.
 
@@ -18960,7 +18960,7 @@ index 474970c..6bf5786 100644
 Run `cargo test -p burrow create_folder` and `cargo test -p burrow entry_names`: pass.
 
 
-- [ ] **Step 2: The folder name popover**
+- [x] **Step 2: The folder name popover**
 
 New file, whole. `check_name` is pure and unit-tested; `build` is declared with `view!`. The close handling runs once (the sidebar can also close the popover by hand) and unparents at high priority, so the row's widget can't be disposed first.
 
@@ -19223,7 +19223,7 @@ Register it: `pub mod folder_popover;` and `pub mod move_dialog;` in `app/mod.rs
 Run `cargo test -p burrow folder_popover`: 2 pass.
 
 
-- [ ] **Step 3: The Move To… dialog**
+- [x] **Step 3: The Move To… dialog**
 
 New file, whole. `targets` and `matches` are pure and unit-tested; the dialog is declared with `view!`, with the rows (one per folder) built in a loop.
 
@@ -19609,7 +19609,7 @@ mod tests {
 Run `cargo test -p burrow move_dialog`: 3 pass.
 
 
-- [ ] **Step 4: The sidebar: placeholder, filter per window, drag and drop, popover anchoring**
+- [x] **Step 4: The sidebar: placeholder, filter per window, drag and drop, popover anchoring**
 
 Tests first (they are in the diff): `a_drop_must_move_something`, `folders_come_in_tree_order`, `a_placeholder_sorts_first_among_folders_and_goes_without_a_trace`, and two display-gated checks inside `expansion_survives_moves_and_collapses` (`a_placeholder_shows_in_its_own_window_only`, `expansion_survives_a_drop_into_a_folder_and_back_to_the_root`).
 
@@ -20469,7 +20469,7 @@ podman exec burrow-m4-draft sh -c 'cd /src && DISPLAY=:99 GDK_BACKEND=x11 GSK_RE
 Expect 10 passed (and not "skipped").
 
 
-- [ ] **Step 5: The window: popovers, dialog, moves**
+- [x] **Step 5: The window: popovers, dialog, moves**
 
 ```diff
 diff --git a/crates/burrow/src/app/window/mod.rs b/crates/burrow/src/app/window/mod.rs
@@ -20821,7 +20821,7 @@ index 7a9d34f..ea48873 100644
 ```
 
 
-- [ ] **Step 6: Wiring, CSS, translations, the harness verbs**
+- [x] **Step 6: Wiring, CSS, translations, the harness verbs**
 
 ```diff
 diff --git a/crates/burrow/src/app/mod.rs b/crates/burrow/src/app/mod.rs
@@ -20957,7 +20957,7 @@ index f104c85..4fb5a21 100755
 Add the spec §20 entry "Decided while building folder rename, Move To… and drag and drop (Task 9B, 2026-11-16)" (see the commit). Regenerate the catalogue: `tools/i18n/update-pot.sh` (90 entries).
 
 
-- [ ] **Step 7: Verify**
+- [x] **Step 7: Verify**
 
 Host: `cargo fmt --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`: all clean. Fidelity: `cargo run -q -p burrow-core --example fixtures -- target/fixtures` then `tools/xvfb/run.sh --fidelity target/fixtures/r1.md`: 0 FAIL.
 
@@ -20986,7 +20986,7 @@ Container, with the Task 9A vault copied: `cp -r target/vaults/m9a target/vaults
 
 Commit: `feat(app): folder rename and New Folder popovers, Move To…, drag and drop in the tree (NOTE-06, NAV-02, NAV-03)`.
 
-- [ ] **Step 8: Fix round 1 (review of Task 9B), commit 47098e9**
+- [x] **Step 8: Fix round 1 (review of Task 9B), commit 47098e9**
 
 Tests first: `a_drop_on_a_note_goes_to_its_folder` and `a_dragged_row_must_belong_to_this_tree` in `sidebar.rs`. Changes (full diff below): `add_drag_and_drop` takes the sidebar's `TreeStore` and the bound-row map; `over` and the drop handlers (rows and the empty area) require `is_live` (same object, not same path); `drop_into` sends a drop on a note row to the note's folder, highlighting that folder's row (`bound_widget`) or the list for the root; the drag icon is `WidgetPaintable::current_image()`; `popup_over` dismisses an anchored popover first; `move_to` refuses with the busy toast while a move runs; the dimmed current folder gets the tooltip and accessible description “Current folder”; `// Task 10:` comments in `create_folder` and `entry_names` (pending-trash items are still on disk: `take_conflicting` or `hides`). Spec §20 records the note-row and hover-expansion rulings. Run `tools/i18n/update-pot.sh` (91 entries).
 
@@ -21452,7 +21452,7 @@ WinMsg::{Trash, TrashConfirmed, DeleteConfirmed, Trashed, TrashUndone { reopen, 
 - **Committing.** Timer: asynchronous `trash_future`, application held. Second deletion, name conflict, quit: blocking. A failed trash restores the item.
 - **No trash.** `access::can-trash` first (no toast; the dialog), then the same question if the trash call says "not supported".
 
-- [ ] **Step 1: Core: `count_files` and the `remap` fix (tests first)**
+- [x] **Step 1: Core: `count_files` and the `remap` fix (tests first)**
 
 Append to `crates/burrow-core/tests/trash.rs` the two tests below, run `cargo test -p burrow-core --test trash` (they fail), then apply the change to `crates/burrow-core/src/trash.rs` and run it again (all pass).
 
@@ -21532,7 +21532,7 @@ index a3fb568..99cb5ce 100644
 +}
 ```
 
-- [ ] **Step 2: The vault side: `vault/trashing.rs` (new, whole)**
+- [x] **Step 2: The vault side: `vault/trashing.rs` (new, whole)**
 
 Create `crates/burrow/src/app/vault/trashing.rs`. Its tests (the `tests` module at the end) are the TDD spec for the vault: write them first if you want to see them fail; they need the edits of Step 3 to compile.
 
@@ -22520,7 +22520,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: Wire it into `vault.rs` and `moving.rs`**
+- [x] **Step 3: Wire it into `vault.rs` and `moving.rs`**
 
 Apply these changes (a diff against the Task 9B tree). They add the module and re-exports, the `Inner` fields (`trash`, `trash_meta`, `committing`, `commit_seq`), `Inner::is_hidden`, `Claims::removed_under`, `Vault::visible`, the hidden-path filters in `sync_subtree` and `apply`, `tree_changed`, the pending-rename branch in `apply_renames`, the remap in `move_paths`, the free-name lists (`siblings`, `stems_in_folder`, `entry_names`), the `commit_conflicting` hooks (`create_folder`, `new_note`, `new_named_note`, `rename_note`, `check_move`), the quit hooks (`close_all`, `window_closed`), and moves the two test helpers `present` and `note_paths` into `tests_support`.
 
@@ -22942,7 +22942,7 @@ index 6bf5786..e5a128d 100644
          let want = to.file_name().map(|n| n.to_string_lossy().to_lowercase());
 ```
 
-- [ ] **Step 4: Dialogs: E4 and the permanent delete**
+- [x] **Step 4: Dialogs: E4 and the permanent delete**
 
 ```diff
 diff --git a/crates/burrow/src/app/dialogs.rs b/crates/burrow/src/app/dialogs.rs
@@ -23016,7 +23016,7 @@ index 8e53741..41eb214 100644
          assert_eq!(choice_for("retry"), UnsavedChoice::TryAgain);
 ```
 
-- [ ] **Step 5: The context menus (new, whole)**
+- [x] **Step 5: The context menus (new, whole)**
 
 Create `crates/burrow/src/app/context_menu.rs`, and add `pub mod context_menu;` to `crates/burrow/src/app/mod.rs`:
 
@@ -23267,7 +23267,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 6: The sidebar: right click, Menu, Shift+F10 and Delete**
+- [x] **Step 6: The sidebar: right click, Menu, Shift+F10 and Delete**
 
 §6.1 G18 is why the popover is unparented from an idle and why the row keeps it in `Anchored` until then: unparenting it in `closed` made every click on a menu item do nothing, and removing the row while the menu was still parented crashed GTK. Add this row to the table in spec §6.1 after G17:
 
@@ -23498,7 +23498,7 @@ index 0775545..abd31f9 100644
              .label(gettext("No notes yet"))
 ```
 
-- [ ] **Step 7: The window: actions, messages and the flows**
+- [x] **Step 7: The window: actions, messages and the flows**
 
 ```diff
 diff --git a/crates/burrow/src/app/window/mod.rs b/crates/burrow/src/app/window/mod.rs
@@ -23908,7 +23908,7 @@ index 24e2ee3..1411823 100644
              .with_index(|ix| ix.backlinks(&note))
 ```
 
-- [ ] **Step 8: Spec §20, POTFILES and the pot**
+- [x] **Step 8: Spec §20, POTFILES and the pot**
 
 Add this block at the end of §20 (after Task 9B's), together with the G18 row of Step 6. It is the final text, as of Fix round 1 below (the first commit said "blocking" for the second deletion and recorded E4's stacked buttons as a deviation; both were wrong):
 
@@ -24034,7 +24034,7 @@ index d6a900d..2bfff7d 100644
 
 Run `sh tools/i18n/update-pot.sh`; expect `po/burrow.pot: 106 entries (including the header)`.
 
-- [ ] **Step 9: Check and commit**
+- [x] **Step 9: Check and commit**
 
 ```sh
 cargo fmt --check
@@ -24044,7 +24044,7 @@ cargo test --workspace
 
 Expect all clean and passing (218 tests in `burrow`, 89 + the integration tests in `burrow-core`). Commit: `feat(app): delayed trash, folder delete, context menus (NOTE-07, NAV-02, NAV-03)`.
 
-- [ ] **Step 10: Container runs**
+- [x] **Step 10: Container runs**
 
 `export BURROW_XVFB_CONTAINER=burrow-m4-draft`. The vault is a throwaway `target/vaults/m10`:
 
@@ -25164,14 +25164,14 @@ index 518f846..276f8b7 100644
 
 ### Task 11: Close out milestone 4
 
-- [ ] **Step 1: Merge.** With Ben's approval of this plan, merge `m4-draft` into `m4-links`.
-- [ ] **Step 2: Full verification.** Run:
+- [x] **Step 1: Merge.** With Ben's approval of this plan, merge `m4-draft` into `m4-links`.
+- [x] **Step 2: Full verification.** Run:
   - fmt, clippy and the tests
   - the fixtures and fidelity on r1, spacing, home-server and long-5000
   - the bench, including PERF-05 on the fixture vault
   - the pot.
-- [ ] **Step 3: Final review.** A whole-branch review on the most capable model, followed by one fix dispatch, one scoped re-review, and adjudication.
-- [ ] **Step 4: As built.** Ticks, rulings, deferrals and known limits.
+- [x] **Step 3: Final review.** A whole-branch review on the most capable model, followed by one fix dispatch, one scoped re-review, and adjudication.
+- [x] **Step 4: As built.** Ticks, rulings, deferrals and known limits.
 - [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist** (TEST-05 and the roadmap's exit list):
@@ -25223,3 +25223,59 @@ Open `$HOME/burrow-obsidian-copy` from the vault switcher's Open Existing Folder
    - Dark mode across the popovers, the dialogs and the dashed links.
    - Drag in the tree: folders hovered during a drag stay open. If you have a touchscreen, check that dragging doesn't fight scrolling the tree.
    - Startup on a big vault: the UI is usable at once, and links style once indexing finishes.
+
+## As built
+
+### Commits by task
+| Task | Commits |
+|---|---|
+| 0 Plan skeleton, Ben's decisions | 75a8af0, bde9614, bab4139 (plan) |
+| 1 Batch writes, trash queue | cbe1822, a350db1 |
+| 2 Link resolution | 029d15b, 4ecc9d8 |
+| 3 Index, front matter, PERF-05 fixture | f3e270f, b3cac67 |
+| 4 Link rewriting, shared scanner | 23f0cb5, 2769ad6, 8806563 |
+| 5 Index on a worker | e127967, 869c7d8 |
+| 6 Links and images in the editor | 3ab469c, 9719838 |
+| 7 Autocomplete | 9a4576c, e5d1cac, 8bc4cff |
+| 8 Backlinks | fc4fa0e, 69c2942 |
+| 9A Move operation, title rename, E2 Undo | ed08fd1, 8a80a77, 522f307, 211c780 |
+| 9B Folder popovers, Move To…, drag and drop | 2fac7e7, 47098e9 |
+| 10 Delete, context menus | 9c9365e, e585214 |
+| 11 Close out | 8720f84 (merge), f241e27 and 762ad5d (final review), 493aab2 (re-review) |
+
+### How it differs from the original plan
+- **Drafted from code.** As in M3, every task was built and reviewed on `m4-draft`, and this plan records that code. Execution was the merge (8720f84) plus Task 11.
+- **Task 9 was split** into 9A (the move operation, title renames, E2 Undo, Copy Link) and 9B (popovers, Move To…, drag and drop), so each had its own review.
+- **Moves run on a worker** (Task 9A review). Reads, rewriting and `apply_batch` happen off the main thread. While a move runs, the panes it affects hold their saves, can't be left or closed, and quit, a vault switch and the last window's close are refused with the "Updating links…" toast.
+- **Core tasks ran in parallel worktrees** (Tasks 1–4), per Ben's "Same, plus parallel core".
+
+### Rulings
+All rulings are in spec §20 under "Decided while planning milestone 4", with the reason and cost. The ones Ben is most likely to notice are in his checklist (items 5–7): a drop on a note row goes to its folder, right-click moves the highlight, backlinks are grouped by note, the shortcut label reads Shift+Return, and Undo of a trash doesn't restore back history. The final review added one: a link whose folder path has a hidden part (`[[.git/X]]`, `[[.burrow/X]]`) never creates a note.
+
+### Final review (Task 11 Step 3)
+- **Fixed:** a clean affected pane left mid-move missed its rewrite; `apply_batch` leaked a backup under a renamed folder; move Undo skipped renamed or trashed-and-restored notes; some operations didn't check the running move; Move To… could move an item pending trash; links could create notes in hidden folders; stale `dead_code` allows.
+- **Re-review:** quit could go ahead if a move started while an Unsaved Changes dialog was open. It now re-checks after the dialogs.
+- **Unchanged:** after that race, panes the user chose to discard stay marked discarded while the window stays open, and reload from disk. That's what the user chose.
+
+### Known limits
+- **A large move finishes on the main thread** for about 100 ms at 300 notes (tree, claims, index).
+- **The link scanner** misses links inside HTML blocks nested in lists or quotes, and inside multi-line YAML strings. Those links aren't indexed or rewritten.
+- **No drag auto-scroll** in the tree.
+- **A trash refused at quit** (the trash fails) leaves the item on disk, with no dialog. The process is ending.
+- **An auto-titled note whose window closes during a move** is retitled only when the move ends.
+- **Not driven automatically:** the window-level refusals to leave or close an affected pane during a move (no headless pane harness; read in review). Web and PDF links and Show in Files hand off to other apps, which the container can't check (Ben's checklist).
+
+### Deferred items
+| Item | Target |
+|---|---|
+| Sidebar Tags section, tag clicks (C3 filter) | M6 |
+| Callout type picker (B7); attachments folder hidden while it has no notes | M7 |
+| Backlinks bottom sheet (G5); sidebar collapsing at narrow widths | M8 |
+| Drag auto-scroll; the scanner gaps above | v1.x |
+
+### Final verification (493aab2)
+- **Checks:** `cargo fmt --check`, clippy `-D warnings` and `cargo test --workspace` (648 tests, 1 ignored) are clean.
+- **Fidelity:** r1 123/0, spacing 95/0 (5 SKIP), home-server 121/0, long-5000 (release) 123/0. r1 re-run after the final fixes: 123/0.
+- **Bench:** every check passes. Open, first screen styled: median 21.5 ms; keystroke median 7.16 ms.
+- **PERF-05:** scan and build of the 5,000-note vault, median 174 ms, p95 183 ms (target 3 s).
+- **pot:** regenerated with the final fixes' one new plural string.
