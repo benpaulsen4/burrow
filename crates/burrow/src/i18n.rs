@@ -52,7 +52,6 @@ pub fn gettext_f(msgid: &str, args: &[(&str, &str)]) -> String {
 
 /// Plural form for `n`, then fill `{key}` placeholders (`{n}` is not filled
 /// automatically: pass it).
-#[allow(dead_code)] // first used by milestone 4 ("Updated links in {n} notes")
 pub fn ngettext_f(msgid: &str, plural: &str, n: u32, args: &[(&str, &str)]) -> String {
     fill(gettextrs::ngettext(msgid, plural, n), args)
 }

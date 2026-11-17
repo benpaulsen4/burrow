@@ -367,6 +367,7 @@ impl Vault {
                 let meta = b.trash_meta.remove(i);
                 meta.restore(&mut b.state);
             }
+            b.log_restored(&pending.path);
             pending
         };
         self.resync(&pending.path);
@@ -659,13 +660,32 @@ impl Vault {
 }
 
 impl Inner {
-    /// Log the removal of `rel` as a rename to a name that can't exist, so a
-    /// move's Undo token that touches it is void (`renamed_since`).
+    /// Log the removal of `rel` as a rename to a name that can't exist (one
+    /// per removal), so a move's Undo token that touches it is void
+    /// (`renamed_since`).
     fn log_removed(&mut self, rel: &Path) {
+        let gone = PathBuf::from(format!(".burrow-trashed-{}", self.rename_gen + 1));
+        self.log_path_change(rel.to_path_buf(), gone);
+    }
+
+    /// An Undo of a trash: the last removal of `rel` is reversed, so a
+    /// move's Undo finds the note again (`renamed_after`).
+    fn log_restored(&mut self, rel: &Path) {
+        let gone = self
+            .renames
+            .iter()
+            .rev()
+            .find(|(_, f, t)| f == rel && t.to_string_lossy().starts_with(".burrow-trashed-"))
+            .map(|(_, _, t)| t.clone());
+        if let Some(gone) = gone {
+            self.log_path_change(gone, rel.to_path_buf());
+        }
+    }
+
+    fn log_path_change(&mut self, from: PathBuf, to: PathBuf) {
         self.rename_gen += 1;
         let gen_ = self.rename_gen;
-        self.renames
-            .push_back((gen_, rel.to_path_buf(), PathBuf::from(".burrow-trashed")));
+        self.renames.push_back((gen_, from, to));
         if self.renames.len() > 256 {
             self.renames.pop_front();
         }
@@ -1020,6 +1040,22 @@ mod tests {
             "someone else"
         );
         assert!(!dir.path().join("A.md").exists());
+    }
+
+    #[test]
+    fn a_trash_undone_leaves_the_move_undo_able_to_revert_the_note() {
+        let (dir, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "x\n")]);
+        let moved = v
+            .move_item_now(Path::new("Old.md"), Path::new("New.md"))
+            .unwrap();
+        let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
+        v.undo_trash(id).unwrap();
+        let o = v.undo_move_now(moved.undo.as_ref().unwrap()).unwrap();
+        assert_eq!((o.updated, o.skipped), (1, 0));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("A.md")).unwrap(),
+            "[[Old]]\n"
+        );
     }
 
     #[test]

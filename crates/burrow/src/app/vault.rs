@@ -1490,22 +1490,33 @@ impl Vault {
         // Quitting, switching vaults and closing the last window end the
         // process or its work: never while a move's batch is running, even
         // with nothing unsaved. (Closing another window is judged by its own
-        // pane, below.)
-        if self.move_running() {
-            let all: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
-            if wins.is_none() || all.len() <= 1 {
-                for id in all {
-                    self.send(id, WinMsg::MoveHeld);
-                }
-                return false;
-            }
+        // pane, below.) Asked again after the dialogs: a move may have
+        // started in another window while one was open.
+        if self.move_blocks_leaving(wins) {
+            return false;
         }
         if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
             return false;
         }
         let ok = self.confirm_leave_inner(wins).await;
         self.0.borrow_mut().confirming = false;
-        ok
+        ok && !self.move_blocks_leaving(wins)
+    }
+
+    /// A running move refuses leaving everything (quit, a vault switch, the
+    /// last window), with the busy toast in every window.
+    fn move_blocks_leaving(&self, wins: Option<&[WinId]>) -> bool {
+        if !self.move_running() {
+            return false;
+        }
+        let all: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        if wins.is_some() && all.len() > 1 {
+            return false;
+        }
+        for id in all {
+            self.send(id, WinMsg::MoveHeld);
+        }
+        true
     }
 
     async fn confirm_leave_inner(&self, wins: Option<&[WinId]>) -> bool {
