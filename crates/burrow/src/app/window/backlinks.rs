@@ -381,8 +381,8 @@ impl Backlinks {
             return;
         };
         self.building = self.vault.index_status() == Status::Building;
-        // Task 10: results that name a note in the pending trash are filtered
-        // here with `TrashQueue::hides`.
+        // NOTE-07: a note waiting for the trash is out of the index, so no
+        // result names it; hiding it sends `IndexChanged`, which gets us here.
         let links = self
             .vault
             .with_index(|ix| ix.backlinks(&note))

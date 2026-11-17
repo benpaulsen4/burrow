@@ -116,3 +116,33 @@ fn conflicts_are_case_insensitive_like_note_04() {
     q.push(p("Recipes"), Instant::now());
     assert_eq!(q.take_conflicting(Path::new("RECIPES/Soup.md")).len(), 1);
 }
+
+#[test]
+fn count_files_counts_every_file_below_a_folder() {
+    use burrow_core::trash::count_files;
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path().join("Recipes");
+    std::fs::create_dir_all(r.join("Soups/Cold")).unwrap();
+    std::fs::create_dir_all(r.join("Empty")).unwrap();
+    std::fs::write(r.join("Pie.md"), "x").unwrap();
+    std::fs::write(r.join("photo.jpg"), "x").unwrap();
+    std::fs::write(r.join(".hidden"), "x").unwrap();
+    std::fs::write(r.join("Soups/Gazpacho.md"), "x").unwrap();
+    std::fs::write(r.join("Soups/Cold/Vichyssoise.md"), "x").unwrap();
+    assert_eq!(count_files(&r).unwrap(), 5, "notes, images and dotfiles");
+    assert_eq!(count_files(&r.join("Empty")).unwrap(), 0);
+    // A symlink is one file; the folder it points at is not entered.
+    std::os::unix::fs::symlink(&r, r.join("loop")).unwrap();
+    assert_eq!(count_files(&r).unwrap(), 6);
+    assert!(count_files(&dir.path().join("missing")).is_err());
+}
+
+#[test]
+fn remap_of_the_item_itself_leaves_no_trailing_slash() {
+    let mut q = TrashQueue::default();
+    q.push(p("a.md"), Instant::now());
+    q.remap(Path::new("a.md"), Path::new("Z/b.md"));
+    let left = q.drain();
+    assert_eq!(left[0].path.as_os_str(), "Z/b.md");
+    assert_eq!(left[0].path.to_str().unwrap(), "Z/b.md");
+}

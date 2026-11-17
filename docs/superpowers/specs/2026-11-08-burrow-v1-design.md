@@ -701,6 +701,7 @@ comment at each workaround that points at this section.
 | G15 | Removing or moving a row in a `GListStore` under a `GtkTreeListModel` drops its `GtkTreeListRow`, so that folder and every folder under it collapse | Each sidebar keeps its own set of expanded folder paths and re-applies it after any structural change (NAV-01) |
 | G16 | Application accelerators run before the focused widget's key controllers, even capture-phase ones | A key that is both window-wide and widget-local (F2) is a bubble-phase `GtkShortcutController` on the window, never an app accelerator (NAV-03) |
 | G17 | A fresh `GtkTextView`'s first layout is slow when its buffer already holds long text (about 200 ms for 1 MB) | Attach the editor empty and load the note after the first `after-paint` (PERF-03). Once loaded, GTK measures the lines from idles that outrank `G_PRIORITY_DEFAULT_IDLE` (seconds on a huge note), so anything the first content frame depends on, such as the top margin reserving the note header's room (ED-24), is queued at `HIGH_IDLE` or the text paints under the header until they finish |
+| G18 | A `GtkPopoverMenu` closes before the clicked item's action has run, and one unparented in its `closed` signal no longer finds the window's `win.*` actions: the click does nothing. Disposing the row it is parented to while it is still parented crashes ("Finalizing GtkTreeExpander, but it still has children") | Unparent the menu from an idle after `closed`; the row that owns it keeps it in `Anchored` until then, so a row that goes in between (Move to Trash) dismisses it (NAV-02) |
 
 ### 6.2 Performance (MUST)
 
@@ -1622,6 +1623,63 @@ with rabbit ears, in `design/icon/`).
   refusals above.
 - **Folders opened by hovering during a drag stay open and are remembered**
   (Ben): that is GtkTreeExpander's behaviour, kept.
+
+**Decided while building delayed trash, folder delete and the context menus
+(Task 10, 2026-11-17):**
+- **Hidden means out of the vault, not off the disk.** Move to Trash queues the
+  path (`TrashQueue`) and rescans it as absent: the tree, `entries`, the index
+  (link resolution, autocomplete, backlinks, so nothing filters at the reader),
+  the recent list and every window's history lose it, as if deleted from
+  outside. Undo takes it out of the queue and rescans, which brings it all
+  back, together with the recent, auto-titled and expanded entries it took
+  with it. A window's back history isn't restored; the window that showed the
+  note reopens it if it still shows the note it moved on to.
+- **The watcher ignores hidden paths** (a pending item exists on disk the
+  whole time), so the tree never flickers it back; an outside rename of a
+  pending item, or of its folder, remaps the queue. Moves and folder renames
+  also remap it.
+- **One rule for names.** A pending item's name counts as free in every taken
+  check (new note, New Folder, title rename, Move To…, the folder popover), and
+  everything that then creates that name commits the pending trash first
+  (`commit_conflicting`): New Note, New Folder, a note made from a link, a
+  rename and a move. If the trash can't take it, the item comes back and the
+  operation fails with its usual error.
+- **Committing.** The timer (6 s) trashes with `gio::File::trash`
+  asynchronously, holding the application until it ends. A second deletion, a
+  name conflict and quit commit blocking. Quit and leaving the vault commit
+  everything pending (`close_all`, and the last window closing); a trash the
+  location refuses at that point leaves the item where it is: nothing is
+  deleted for good without the question.
+- **No trash.** `access::can-trash` is asked first: a location without one goes
+  straight to "Delete “Name” Permanently?" with no toast. If the trash call
+  itself later says "not supported", the same question is asked then (Cancel
+  keeps the item). Any other failure (permissions, full disk) brings the item
+  back with "Couldn't move “Name” to the trash". A folder is deleted
+  recursively. `BURROW_TRACE_NO_TRASH=1` makes every location look trashless,
+  for checking the dialog where no such filesystem exists.
+- **E4 counts every file** at any depth (not folders, not following links)
+  with `ngettext`; an empty folder or one holding only folders is trashed
+  without the question. libadwaita lays E4's two buttons out stacked at the
+  dialog's width; the mockup shows them side by side.
+- **Deleting the open note.** The window shows its most recently viewed other
+  note (its history, then the vault's recent list), or No Note Open. Unsaved
+  edits are discarded silently. Other windows showing a note in the deleted
+  item do the same.
+- **A move's Undo token is void once a trash touched its paths** (the trash is
+  logged in `renames`), and Undo of a trash and a new trash are refused while a
+  move runs; a move waits (Busy) while an item is on its way to the trash.
+- **Context menus (`app/context_menu.rs`)** are built per row with the path as
+  each action's string target (`win.open-in-new-window`, `win.copy-link`,
+  `win.rename-item`, `win.move-to`, `win.show-in-files`, `win.trash`,
+  `win.new-note-in`, `win.new-folder`). Right click selects the row first, as
+  Files does (so Delete and the menu act on what is highlighted), where the
+  mockup keeps the open note's highlight. The Menu key and Shift+F10 open the
+  selected row's menu (D5 near the top when nothing is selected). Accelerators
+  are shown, not bound: GTK shows Shift+Return where the mockup says
+  Shift+Enter. Show in Files uses `GtkFileLauncher` (the portal's `ShowItems`).
+- **Delete is the tree's key only**: a capture-phase controller on the list,
+  and only while focus is on the list or one of its rows (never in a row's
+  popover entry or the editor). §6.1 G18 records the popover-menu edge found.
 - **A drag only counts within its own vault's tree.** A dragged row must be
   the same object as the row in the sidebar it is dropped on, not only the
   same path: an old vault's window can stay open (`App::retiring`), where the

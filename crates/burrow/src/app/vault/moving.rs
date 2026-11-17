@@ -502,6 +502,16 @@ impl Vault {
         self.0.borrow().moving.is_some()
     }
 
+    /// Tests: pretend a move is (or isn't) running.
+    #[cfg(test)]
+    pub(super) fn hold_for_tests(&self, on: bool) {
+        self.0.borrow_mut().moving = on.then(|| MoveHold {
+            from: PathBuf::new(),
+            to: PathBuf::new(),
+            open: BTreeSet::new(),
+        });
+    }
+
     /// Whether a save of `rel` is held by the move that is running.
     pub fn save_held(&self, rel: &Path) -> bool {
         self.0
@@ -629,7 +639,7 @@ impl Vault {
     /// Plan a move on the main thread: refusals, the index, the open notes.
     fn prepare_move(&self, from: &Path, to: &Path) -> Result<Prepared, MoveError> {
         let began = std::time::Instant::now();
-        if self.move_running() {
+        if self.move_running() || self.trash_committing() {
             return Err(MoveError::Busy);
         }
         self.check_move(from, to)?;
@@ -693,7 +703,7 @@ impl Vault {
 
     fn prepare_undo(&self, undo: &MoveUndo) -> Result<Prepared, MoveError> {
         let began = std::time::Instant::now();
-        if self.move_running() {
+        if self.move_running() || self.trash_committing() {
             return Err(MoveError::Busy);
         }
         self.check_move(&undo.to, &undo.from)?;
@@ -980,6 +990,9 @@ impl Vault {
         if !dir.is_dir() {
             return Err(MoveError::Invalid);
         }
+        // NOTE-07: a name that waits for the trash is free; the trash
+        // commits before something takes the name.
+        self.commit_conflicting(to).map_err(MoveError::Rename)?;
         // Any case, as NOTE-04 says; the item's own name differing only in
         // case is a rename, not a clash.
         let want = to.file_name().map(|n| n.to_string_lossy().to_lowercase());

@@ -19,6 +19,7 @@ use super::window::{NoteWindow, WinInit, WinMsg};
 use burrow_core::fs::{ContentHash, content_hash};
 use burrow_core::index::Index;
 use burrow_core::title::{self, RenameError, TitleError};
+use burrow_core::trash::TrashQueue;
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
 use burrow_core::vault::watch::{Change, VaultWatcher};
 use burrow_core::vault::{self, Entry, EntryKind};
@@ -34,9 +35,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod moving;
+mod trashing;
 pub use moving::{
     MoveError, MoveOutcome, failure_text, skipped_text, undo_failure_text, updated_text,
 };
+pub use trashing::{TrashError, UndoError};
 
 /// The smallest window Burrow restores (WIN-04's minimum size). A stored
 /// size below it (an edited file, a bug) would give an unusable window.
@@ -111,6 +114,12 @@ impl Claims {
     /// The note is gone: nobody has it.
     fn removed(&mut self, note: &Path) {
         self.0.retain(|_, n| n != note);
+    }
+
+    /// `path` (a note or a folder) is gone: nobody has it, or anything under
+    /// it.
+    fn removed_under(&mut self, path: &Path) {
+        self.0.retain(|_, n| !n.starts_with(path));
     }
 }
 
@@ -270,12 +279,29 @@ struct Inner {
     /// move's Undo is void if a later one touched its paths.
     rename_gen: u64,
     renames: std::collections::VecDeque<(u64, PathBuf, PathBuf)>,
+    /// NOTE-07: items waiting to be trashed. Hidden everywhere (tree, index,
+    /// name checks, history) but still on disk (`trashing` module).
+    trash: TrashQueue,
+    /// What each pending item took out of `state.json`, for Undo.
+    trash_meta: Vec<trashing::Meta>,
+    /// Items on their way to the trash (or being deleted) on a worker: out
+    /// of the queue, still on disk, still hidden.
+    committing: Vec<(u64, PathBuf)>,
+    commit_seq: u64,
     /// Tests: what an open note's pane would say it last read or wrote.
     #[cfg(test)]
     test_bases: HashMap<PathBuf, ContentHash>,
     /// Tests: every message `send` was asked to deliver, as `Debug` text.
     #[cfg(test)]
     sent: Vec<(WinId, String)>,
+}
+
+impl Inner {
+    /// NOTE-07: the path is, or is under, an item waiting to be trashed or
+    /// on its way to the trash.
+    fn is_hidden(&self, rel: &Path) -> bool {
+        self.trash.hides(rel) || self.committing.iter().any(|(_, p)| rel.starts_with(p))
+    }
 }
 
 #[derive(Clone)]
@@ -339,6 +365,10 @@ impl Vault {
             queued: Vec::new(),
             rename_gen: 0,
             renames: std::collections::VecDeque::new(),
+            trash: TrashQueue::new(),
+            trash_meta: Vec::new(),
+            committing: Vec::new(),
+            commit_seq: 0,
             #[cfg(test)]
             test_bases: HashMap::new(),
             #[cfg(test)]
@@ -413,8 +443,11 @@ impl Vault {
         self.0.borrow_mut().state.expanded = expanded;
     }
 
-    fn note_exists(&self, rel: &Path) -> bool {
-        self.0.borrow().root.join(rel).is_file()
+    /// The note (or folder) is on disk and not waiting to be trashed
+    /// (NOTE-07): what a window may open or go back to.
+    pub fn visible(&self, rel: &Path) -> bool {
+        let b = self.0.borrow();
+        !b.is_hidden(rel) && b.root.join(rel).exists()
     }
 
     /// The most recently viewed note that still exists and isn't open in a
@@ -422,7 +455,9 @@ impl Vault {
     pub fn recent_unopened(&self) -> Option<PathBuf> {
         let b = self.0.borrow();
         b.state
-            .most_recent_except(&|p| b.claims.owner(p).is_some() || !b.root.join(p).is_file())
+            .most_recent_except(&|p| {
+                b.claims.owner(p).is_some() || b.is_hidden(p) || !b.root.join(p).is_file()
+            })
             .map(Path::to_path_buf)
     }
 
@@ -444,7 +479,7 @@ impl Vault {
             let note = ws
                 .note
                 .clone()
-                .filter(|n| self.note_exists(n) && self.0.borrow().claims.owner(n).is_none());
+                .filter(|n| self.visible(n) && self.0.borrow().claims.owner(n).is_none());
             self.open_window(note, ws);
         }
     }
@@ -585,6 +620,11 @@ impl Vault {
             }
             (e, sidebar, last)
         };
+        // NOTE-07: the last window going ends the app; what waits in the
+        // queue is trashed now, not left behind.
+        if last {
+            self.commit_all_now();
+        }
         // Quitting writes once, when the last window is gone. Closing one of
         // several writes now, so a crash keeps the others.
         if last || !self.0.borrow().quitting {
@@ -603,6 +643,9 @@ impl Vault {
     /// the window can still stay. The state of the whole session goes to
     /// `state.json` when the last one has gone.
     pub fn close_all(&self) {
+        // NOTE-07: quitting (or leaving the vault) commits the pending
+        // trash, before anything else can go wrong.
+        self.commit_all_now();
         let ids: Vec<WinId> = {
             let mut b = self.0.borrow_mut();
             b.quitting = true;
@@ -730,8 +773,8 @@ impl Vault {
     /// Read the index, if it is ready. `f` runs with the vault borrowed: keep
     /// it short and pure. It must not call GTK or any `Vault` method that
     /// writes (that would panic), so collect what you need and return it.
-    /// Task 10: results that name a note in the pending trash are dropped
-    /// with `TrashQueue::hides`, by the caller, since the queue lives there.
+    /// A note waiting to be trashed (NOTE-07) is not in the index: hiding it
+    /// removes it, so no result names it and nobody needs to filter.
     /// The index's updates parse on the main thread (see `note_saved`).
     #[allow(dead_code)] // Tasks 6 and 8 read the index
     pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> Option<R> {
@@ -1147,6 +1190,12 @@ impl Vault {
         rescan |= self.apply_renames(&renames, &mut paths);
         // What a rename landed on (a note it replaced) changed content too.
         present_files.extend(paths[before..].iter().cloned());
+        // NOTE-07: what waits for the trash is still on disk, and stays out
+        // of the vault until it is restored or gone.
+        {
+            let b = self.0.borrow();
+            present_files.retain(|p| !b.is_hidden(p));
+        }
         let mut changed = false;
         if rescan {
             changed |= self.sync_subtree(Path::new(""));
@@ -1182,12 +1231,15 @@ impl Vault {
             }
         }
         if changed {
-            let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
-            for id in ids {
-                self.send(id, WinMsg::TreeChanged);
-            }
-            self.save_state();
+            self.tree_changed();
         }
+    }
+
+    /// The tree changed: every window re-opens its folders and finds its
+    /// note again, and `state.json` follows.
+    fn tree_changed(&self) {
+        self.send_all(|| WinMsg::TreeChanged);
+        self.save_state();
     }
 
     /// The notes the windows have, by window.
@@ -1231,7 +1283,11 @@ impl Vault {
         let mut rescan = false;
         let mut live: Vec<(&PathBuf, &PathBuf)> = Vec::new();
         for (from, to) in renames {
-            if !self.knows(from) {
+            if self.0.borrow().trash.hides(from) {
+                // NOTE-07: an item waiting for the trash was renamed from
+                // outside: the pending trash follows it, and it stays hidden.
+                self.pending_renamed(from, to);
+            } else if !self.knows(from) {
                 // Burrow's own rename, already applied, or something the
                 // vault never saw: just look at where it is now.
                 look.push(to.clone());
@@ -1298,6 +1354,14 @@ impl Vault {
                 }
             }
             v
+        };
+        // NOTE-07: what waits for the trash isn't in the vault.
+        let fresh: Vec<Entry> = {
+            let b = self.0.borrow();
+            fresh
+                .into_iter()
+                .filter(|e| !b.is_hidden(&e.path))
+                .collect()
         };
         let is_folder = |e: &Entry| e.kind == EntryKind::Folder;
         let (added, removed, updated) = {
@@ -1494,25 +1558,34 @@ impl Vault {
     /// The stems of the other notes in `rel`'s folder, read from disk
     /// (NOTE-03's collision rule, NOTE-04).
     pub fn siblings(&self, rel: &Path) -> io::Result<Vec<String>> {
-        let dir = self
-            .0
-            .borrow()
-            .root
-            .join(rel.parent().unwrap_or(Path::new("")));
-        stems_in(&dir, rel.file_name())
+        self.stems_in_folder(rel.parent().unwrap_or(Path::new("")), rel.file_name())
+    }
+
+    /// `stems_in` for the vault-relative folder `dir`, without what waits
+    /// for the trash: that name is free (creating it commits the trash,
+    /// `commit_conflicting`).
+    fn stems_in_folder(&self, dir: &Path, except: Option<&OsStr>) -> io::Result<Vec<String>> {
+        let b = self.0.borrow();
+        let mut stems = stems_in(&b.root.join(dir), except)?;
+        // `stems_in` lists notes by stem: drop the ones whose file is pending.
+        stems.retain(|s| !b.trash.hides(&dir.join(title::file_name(s))));
+        Ok(stems)
     }
 
     /// The names (files and folders, whatever their kind) in `dir`, a
     /// vault-relative folder, read from disk: what a new folder name or a
     /// moved item's name must not match, in any case (NOTE-04, NOTE-06).
-    // Task 10: a note waiting to be trashed is still on disk, so this lists
-    // it. Once the trash queue exists, callers must `take_conflicting` (or
-    // filter with `hides`) before trusting the names.
+    ///
+    /// NOTE-07: an item waiting to be trashed is still on disk but isn't
+    /// listed: its name is free. Whatever then creates something with that
+    /// name calls `commit_conflicting` first (the one rule, in `trashing`).
     pub fn entry_names(&self, dir: &Path) -> io::Result<Vec<String>> {
-        let abs = self.root().join(dir);
-        Ok(std::fs::read_dir(abs)?
+        let b = self.0.borrow();
+        Ok(std::fs::read_dir(b.root.join(dir))?
             .filter_map(Result::ok)
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .map(|e| e.file_name())
+            .filter(|n| !b.trash.hides(&dir.join(n)))
+            .map(|n| n.to_string_lossy().into_owned())
             .collect())
     }
 
@@ -1523,8 +1596,6 @@ impl Vault {
         if self.move_running() {
             return Err(FolderError::Busy);
         }
-        // Task 10: a pending-trash item with this name is still on disk;
-        // `take_conflicting` it (commit the trash) before the taken check.
         let name = name.trim();
         let taken = self.entry_names(parent).map_err(FolderError::Io)?;
         title::check_rename(name, &taken).map_err(|e| match e {
@@ -1533,6 +1604,9 @@ impl Vault {
         })?;
         let root = self.root();
         let rel = parent.join(name);
+        // NOTE-07: the name is free, but a pending trash of it is still on
+        // disk: it commits first.
+        self.commit_conflicting(&rel).map_err(FolderError::Io)?;
         // Never `create_dir_all`: a folder made since the check is refused.
         std::fs::create_dir(root.join(&rel)).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
@@ -1571,12 +1645,14 @@ impl Vault {
     /// when this returns.
     pub fn new_note(&self, folder: &Path) -> io::Result<PathBuf> {
         let root = self.root();
-        let mut taken = stems_in(&root.join(folder), None)?;
+        let mut taken = self.stems_in_folder(folder, None)?;
         let rel = loop {
             let name = title::unique_name(title::UNTITLED, |n| {
                 taken.iter().any(|t| t.to_lowercase() == n.to_lowercase())
             });
             let rel = folder.join(title::file_name(&name));
+            // NOTE-07: creating what waits for the trash commits it first.
+            self.commit_conflicting(&rel)?;
             // `create_new`: never clobbers a note made since the listing.
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -1606,6 +1682,8 @@ impl Vault {
         }
         let root = self.root();
         let rel = folder.join(title::file_name(title));
+        // NOTE-07: creating what waits for the trash commits it first.
+        self.commit_conflicting(&rel)?;
         // Folders the link's path names that aren't there yet, outermost
         // first (a link like `[[Projects/2026/Plan]]` makes both).
         let mut missing: Vec<PathBuf> = folder
@@ -1672,6 +1750,7 @@ impl Vault {
         if to == from {
             return Ok(to);
         }
+        self.commit_conflicting(&to).map_err(RenameFailure::Io)?;
         let root = self.root();
         // Never replaces: a note made since the sibling check is refused.
         burrow_core::fs::rename_no_replace(&root.join(from), &root.join(&to)).map_err(|e| {
@@ -1791,6 +1870,11 @@ impl Vault {
             }
             vault::sort_entries(&mut b.entries);
             b.claims.renamed(from, to);
+            // NOTE-07: a pending trash under a renamed folder follows it.
+            b.trash.remap(from, to);
+            for m in &mut b.trash_meta {
+                m.remap(from, to);
+            }
             let written = std::mem::take(&mut b.written);
             b.written = written
                 .into_iter()
@@ -1958,6 +2042,20 @@ mod tests_support {
 
     pub(super) fn sent(v: &Vault) -> Vec<(WinId, String)> {
         std::mem::take(&mut v.0.borrow_mut().sent)
+    }
+
+    pub(super) fn present(path: &str, is_dir: bool) -> Change {
+        Change::Present {
+            path: path.into(),
+            is_dir,
+        }
+    }
+
+    pub(super) fn note_paths(v: &Vault) -> Vec<String> {
+        v.notes()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
     }
 
     pub(super) fn backlinked(v: &Vault, rel: &str) -> bool {
@@ -2280,20 +2378,6 @@ mod tests {
     }
 
     // VLT-08: `apply`, driven with the changes the watcher would report.
-
-    fn present(path: &str, is_dir: bool) -> Change {
-        Change::Present {
-            path: path.into(),
-            is_dir,
-        }
-    }
-
-    fn note_paths(v: &Vault) -> Vec<String> {
-        v.notes()
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect()
-    }
 
     #[test]
     fn outside_additions_reach_the_tree_and_has_notes() {

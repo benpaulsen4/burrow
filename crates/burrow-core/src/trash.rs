@@ -84,7 +84,12 @@ impl TrashQueue {
     pub fn remap(&mut self, from: &Path, to: &Path) {
         for p in &mut self.items {
             if let Ok(rest) = p.path.strip_prefix(from) {
-                p.path = to.join(rest);
+                // `join("")` would leave a trailing slash on the item itself.
+                p.path = if rest.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(rest)
+                };
             }
         }
     }
@@ -94,4 +99,20 @@ impl TrashQueue {
         self.items = kept;
         taken
     }
+}
+
+/// How many files are in `dir`, at any depth (NOTE-07's E4: "the N files in
+/// it"). Folders aren't counted, and a symlink counts as one file and is
+/// not followed. Any file counts, not only notes.
+pub fn count_files(dir: &Path) -> std::io::Result<u64> {
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            n += count_files(&entry.path())?;
+        } else {
+            n += 1;
+        }
+    }
+    Ok(n)
 }

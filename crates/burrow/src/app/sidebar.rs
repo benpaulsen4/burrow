@@ -7,6 +7,7 @@
 //! - [`Sidebar`] is one window's view of it: a `gtk::ListView` over its own
 //!   `gtk::TreeListModel`, so expansion and selection are per window.
 
+use super::context_menu;
 use crate::i18n::gettext;
 use burrow_core::vault::{self, Entry, EntryKind};
 use relm4::gtk::glib::subclass::prelude::*;
@@ -392,6 +393,9 @@ pub enum SidebarEvent {
     /// A folder opened or closed: the window writes the set through to the
     /// vault.
     ExpandedChanged,
+    /// Delete with the tree focused (NAV-03): move the row's note or folder
+    /// to the trash (NOTE-07).
+    Trash(PathBuf),
 }
 
 type Handler = Rc<dyn Fn(SidebarEvent)>;
@@ -676,6 +680,83 @@ fn dismiss(anchored: &RefCell<Option<Anchored>>) {
     a.popover.emit_by_name::<()>("closed", &[]);
 }
 
+/// The menu for a row: a folder's (D2) or a note's (D1).
+fn menu_for(item: &SidebarItem) -> gio::Menu {
+    if item.is_folder() {
+        context_menu::folder_menu(&item.rel())
+    } else {
+        context_menu::note_menu(&item.rel())
+    }
+}
+
+/// Whether the tree itself has keyboard focus: the list or one of its rows,
+/// and not an entry or popover inside a row (the rename popover's name
+/// field takes Delete as a character, never as "trash").
+fn plain_tree_focus(list: &gtk::ListView) -> bool {
+    let list: &gtk::Widget = list.upcast_ref();
+    let mut w = list.root().and_then(|r| r.focus());
+    while let Some(cur) = w {
+        if cur.is::<gtk::Popover>() || cur.is::<gtk::Editable>() {
+            return false;
+        }
+        if &cur == list {
+            return true;
+        }
+        w = cur.parent();
+    }
+    false
+}
+
+/// Pop `menu` up over `parent`, pointing at `at` (in `parent`'s
+/// coordinates) or, with none, at the whole widget. `item` is the row it
+/// belongs to, so the menu goes if the row's widget is recycled or removed
+/// (the same rule as the rename popover, `Anchored`).
+fn show_context_menu(
+    parent: &gtk::Widget,
+    at: Option<(f64, f64)>,
+    menu: gio::Menu,
+    item: Option<&SidebarItem>,
+    anchored: &Rc<RefCell<Option<Anchored>>>,
+) {
+    // One popover at a time.
+    dismiss(anchored);
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_has_arrow(true);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_parent(parent);
+    if let Some((x, y)) = at {
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    }
+    if let Some(item) = item {
+        *anchored.borrow_mut() = Some(Anchored {
+            item: item.clone(),
+            popover: popover.clone().upcast(),
+        });
+    }
+    let anchored = anchored.clone();
+    popover.connect_closed(move |p| {
+        // From an idle, not here: the menu closes before the clicked item's
+        // action has run, and an unparented popover no longer finds the
+        // window's actions (§6.1 G18). The row keeps its claim on the
+        // popover until then, so a row that goes in between (Move to Trash
+        // removes it) still dismisses it (`Anchored`, `dismiss`).
+        let (p, anchored) = (p.clone(), anchored.clone());
+        glib::idle_add_local_once(move || {
+            let ours = anchored
+                .borrow()
+                .as_ref()
+                .is_some_and(|a| a.popover == *p.upcast_ref::<gtk::Popover>());
+            if ours {
+                anchored.take();
+            }
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
+    });
+    popover.popup();
+}
+
 impl Sidebar {
     /// A tree over `store`, with `expanded` open. `on_event` is called from
     /// the main loop.
@@ -901,21 +982,52 @@ impl Sidebar {
             }
         });
 
-        // Enter, Shift+Enter and F2 go through a key controller on the list,
-        // so they only count while the tree has focus (NAV-03). Enter is
-        // here because the list items aren't activatable (the click gesture
-        // above). Delete is M4's and stays unbound.
+        // Enter, Shift+Enter, F2 and Delete go through a key controller on
+        // the list, so they only count while the tree has focus (NAV-03).
+        // Enter is here because the list items aren't activatable (the click
+        // gesture above). Delete is never a window shortcut: it would delete
+        // notes while you type. The Menu key and Shift+F10 open the row's
+        // context menu (NAV-02).
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (m, sel, on) = (model.clone(), selection.clone(), on_event.clone());
+        let (list_weak, bound_k, anchored_k) = (list.downgrade(), bound.clone(), anchored.clone());
         keys.connect_key_pressed(move |_, key, _, mods| {
             use gtk::gdk::{Key, ModifierType};
             let mods = mods & gtk::accelerator_get_default_mod_mask();
             let row = m.row(sel.selected());
             let item = row.as_ref().and_then(row_item);
+            let menu_key =
+                key == Key::Menu || (key == Key::F10 && mods == ModifierType::SHIFT_MASK);
+            let Some(list) = list_weak.upgrade().filter(plain_tree_focus) else {
+                return glib::Propagation::Proceed;
+            };
+            if menu_key {
+                let item = item.filter(|i| !i.is_placeholder());
+                match item.as_ref().and_then(|i| bound_widget(&bound_k, i)) {
+                    Some(w) => {
+                        let item = item.expect("a bound row has an item");
+                        show_context_menu(&w, None, menu_for(&item), Some(&item), &anchored_k);
+                    }
+                    // Nothing selected: the vault's own menu (D5), near the
+                    // top of the tree.
+                    None => show_context_menu(
+                        list.upcast_ref(),
+                        Some((12.0, 12.0)),
+                        context_menu::root_menu(),
+                        None,
+                        &anchored_k,
+                    ),
+                }
+                return glib::Propagation::Stop;
+            }
             let Some(item) = item.filter(|i| !i.is_placeholder()) else {
                 return glib::Propagation::Proceed;
             };
+            if matches!(key, Key::Delete | Key::KP_Delete) && mods.is_empty() {
+                on(SidebarEvent::Trash(item.rel()));
+                return glib::Propagation::Stop;
+            }
             let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
             if enter && mods.is_empty() {
                 // GTK's "activate", as a click does.
@@ -969,6 +1081,56 @@ impl Sidebar {
             }
         });
         list.add_controller(focus);
+
+        // NAV-02: a right click opens the context menu of the row under the
+        // pointer (D1, D2), or of the vault root on the empty space (D5).
+        // The row is selected first, as Files does.
+        let menu_click = gtk::GestureClick::new();
+        menu_click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let (list_weak, anchored_c) = (list.downgrade(), anchored.clone());
+        menu_click.connect_pressed(move |g, _, x, y| {
+            let Some(list) = list_weak.upgrade() else {
+                return;
+            };
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let row = list
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .and_then(|w| w.ancestor(gtk::TreeExpander::static_type()))
+                .and_downcast::<gtk::TreeExpander>();
+            let Some(ex) = row else {
+                show_context_menu(
+                    list.upcast_ref(),
+                    Some((x, y)),
+                    context_menu::root_menu(),
+                    None,
+                    &anchored_c,
+                );
+                return;
+            };
+            let Some(tree_row) = ex.list_row() else {
+                return;
+            };
+            let Some(item) = row_item(&tree_row).filter(|i| !i.is_placeholder()) else {
+                return;
+            };
+            ex.activate_action(
+                "list.select-item",
+                Some(&(tree_row.position(), false, false).to_variant()),
+            )
+            .ok();
+            list.grab_focus();
+            let at = list
+                .compute_point(&ex, &gtk::graphene::Point::new(x as f32, y as f32))
+                .map(|p| (f64::from(p.x()), f64::from(p.y())));
+            show_context_menu(
+                ex.upcast_ref(),
+                at,
+                menu_for(&item),
+                Some(&item),
+                &anchored_c,
+            );
+        });
+        list.add_controller(menu_click);
 
         // E5: an empty tree says so.
         let empty = gtk::Label::builder()
