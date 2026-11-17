@@ -18730,7 +18730,7 @@ Build the vault (a folder in the checkout, so `app.sh` can copy it): `target/vau
 
 1. Title rename, E2 (window 1 shows the note; click its title, select all, type the new name, Enter):
    `tools/xvfb/app.sh m9a-1 "wait 3; click 450,108; key ctrl+a; type Server build; key Return; wait 1; wshot m9a-1-renamed; sh grep -r 'Server build' --include=*.md ." target/vaults/m9a`
-   Expect: seven notes rewritten (`[[Server build]]`, `[[Server build|build]]`, the front-matter string, `![[Server build]]`, `Server%20build.md` in both the link and the definition), toast "Updated links in 7 notes" with Undo, matching E2 (`design/mockups/E2-Rename-toast.png`).
+   Expect: seven notes rewritten (`[[Server build]]`, `[[Server build|build]]`, the front-matter string, `![[Server build]]`, `Server%20build.md` in both the link and the definition), toast "Updated links in 8 notes" with Undo, matching E2 (`design/mockups/E2-Rename-toast.png`).
 2. An open linking note in a second window, then Undo, byte for byte:
    `tools/xvfb/app.sh m9a-3 "wait 3; sh cp -r . ../snap; click 100,379; wait 1; ctrlclick 140,113; wait 2; win 2; click 450,108; key ctrl+a; type Server build; key Return; wait 2; sh cat 'Homelab/Server build.md'; wshot m9a-3-toast; click 630,708; wait 2; wshot m9a-3-undone; win 1; wshot m9a-3-w1-undone; sh diff -r ../snap . -x .burrow && echo IDENTICAL" target/vaults/m9a`
    Expect: the self link in `Server build.md` reads `[[Server build]]`; window 1 (Gift ideas, open) shows the new link before Undo and the old one after; `IDENTICAL`; the file is back at `Homelab/Home server build.md`. (A new window opens on top of the old one, so the rename is done in the newest window: there is no window manager to raise the other.)
@@ -25213,11 +25213,11 @@ Open `$HOME/burrow-sample-vault` with Open Existing Folder…, and start at `Hom
    - Esc closes the list and leaves the text alone. Backspace straight after `[[` removes both pairs.
    - If you use an input method, try it inside `[[…]]`.
 4. **Backlinks (LINK-03).**
-   - Open `Weekly review`: the header shows the link icon and 7. Click it, or press Ctrl+Shift+B, for the popover.
+   - Open `Weekly review`: the header shows the link icon and 8. Click it, or press Ctrl+Shift+B, for the popover.
    - Clicking a row opens that note at the link; Shift+Enter on a row opens it in a new window.
-   - Edit `Journal/2026-11-17.md` in another editor to remove its link, and the count drops to 6.
+   - Edit `Journal/2026-11-17.md` in another editor to remove its link, and the count drops to 7.
 5. **Rename and move (NOTE-04 to NOTE-06).**
-   - **Title rename:** rename `Weekly review` to `Sunday review`. You get "Updated links in 7 notes", and then `git -C $HOME/burrow-sample-vault diff` shows only the link changes. Press Undo, and the diff is empty again.
+   - **Title rename:** rename `Weekly review` to `Sunday review`. You get "Updated links in 8 notes", and then `git -C $HOME/burrow-sample-vault diff` shows only the link changes. Press Undo, and the diff is empty again.
    - **Folders and moves:**
      - Rename the `Recipes` folder (F2, or the menu). `Home`'s Markdown links follow.
      - Move `Travel/Packing list` with Move To….

@@ -34,7 +34,7 @@ Start here. This vault exercises Burrow's links.
 ## Projects
 - [[Garden plan]]: the veg patch (also reachable by its aliases: [[GP]] and [[Veg patch|the patch]])
 - [[Projects/Home server]] and its [[Home server#Backups|backup section]]
-- [[Weekly review]] is linked from many notes; rename it to test rewriting.
+- [[Weekly review]] is linked from eight notes; rename it to test rewriting.
 
 ## Recipes
 - [[Sourdough#Feeding the starter]] scrolls to a heading.
