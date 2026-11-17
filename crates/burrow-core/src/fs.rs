@@ -509,17 +509,35 @@ pub fn apply_batch(writes: &[BatchWrite], renames: &[BatchRename]) -> Result<(),
 
     // Step 3: the renames.
     let mut done: Vec<&BatchRename> = Vec::new();
+    // Each done rename as resolved paths, so the backups (named beside the
+    // resolved targets in step 2) can be followed into a renamed folder.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     for r in renames {
+        let resolved = (resolve_parent(&r.from), resolve_parent(&r.to));
         match rename_no_replace(&r.from, &r.to) {
-            Ok(()) => done.push(r),
+            Ok(()) => {
+                done.push(r);
+                moved.push(resolved);
+            }
             Err(error) => {
                 let mut unrestored = Vec::new();
-                for d in done.iter().rev() {
+                // Renames that couldn't be undone, in the order they ran: a
+                // written file (and its backup) inside one is still there.
+                let mut stuck: Vec<(PathBuf, PathBuf)> = Vec::new();
+                for (d, m) in done.iter().zip(&moved).rev() {
                     if rename_no_replace(&d.to, &d.from).is_err() {
                         unrestored.push(d.from.clone());
+                        stuck.insert(0, m.clone());
                     }
                 }
                 sync_parents(done.iter().flat_map(|d| [d.from.as_path(), d.to.as_path()]));
+                let replaced: Vec<Replaced> = replaced
+                    .iter()
+                    .map(|r| Replaced {
+                        target: follow_renames(&r.target, &stuck),
+                        backup: r.backup.as_deref().map(|b| follow_renames(b, &stuck)),
+                    })
+                    .collect();
                 unrestored.extend(rollback_writes(&replaced));
                 return Err(BatchError::Rename {
                     from: r.from.clone(),
@@ -532,13 +550,47 @@ pub fn apply_batch(writes: &[BatchWrite], renames: &[BatchRename]) -> Result<(),
 
     sync_parents(done.iter().flat_map(|d| [d.from.as_path(), d.to.as_path()]));
 
-    // Success: the originals are no longer needed.
+    // Success: the originals are no longer needed. A backup inside a folder
+    // the batch renamed moved with it, so follow it through each rename.
     for r in &replaced {
         if let Some(b) = &r.backup {
-            let _ = fs::remove_file(b);
+            let _ = fs::remove_file(follow_renames(b, &moved));
         }
     }
     Ok(())
+}
+
+/// `path` with its parent folder resolved (symlinks, `..`), keeping the last
+/// component as is: a rename moves a symlink itself, not what it points to.
+/// Falls back to `path` when the parent can't be resolved.
+fn resolve_parent(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            fs::canonicalize(parent).map_or_else(|_| path.to_path_buf(), |p| p.join(name))
+        }
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Where `path` is after `moved` (resolved `(from, to)` pairs, in the order
+/// they ran).
+fn follow_renames(path: &Path, moved: &[(PathBuf, PathBuf)]) -> PathBuf {
+    let mut path = path.to_path_buf();
+    for (from, to) in moved {
+        if let Ok(rest) = path.strip_prefix(from) {
+            path = if rest.as_os_str().is_empty() {
+                to.clone()
+            } else {
+                to.join(rest)
+            };
+        }
+    }
+    path
 }
 
 enum Step2 {

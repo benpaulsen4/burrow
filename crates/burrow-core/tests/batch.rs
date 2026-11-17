@@ -293,3 +293,89 @@ fn a_write_equal_to_the_disk_contents_is_skipped() {
     );
     assert_eq!(names(dir.path()), ["a.md"]);
 }
+
+/// Every file under `dir`, recursively, relative to it.
+fn tree(dir: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                out.push(p.strip_prefix(root).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(dir, dir, &mut v);
+    v.sort();
+    v
+}
+
+#[test]
+fn a_folder_rename_leaves_no_backup_of_a_file_written_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n);
+    fs::create_dir_all(p("Projects")).unwrap();
+    fs::create_dir_all(p("Archive")).unwrap();
+    fs::write(p("Projects/Plan.md"), "[x](../a.md)").unwrap();
+    apply_batch(
+        &[w(&p("Projects/Plan.md"), "[x](../../a.md)")],
+        &[mv(&p("Projects"), &p("Archive/Projects"))],
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(p("Archive/Projects/Plan.md")).unwrap(),
+        "[x](../../a.md)"
+    );
+    assert_eq!(tree(dir.path()), ["Archive/Projects/Plan.md"]);
+}
+
+#[test]
+fn chained_renames_leave_no_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n);
+    fs::create_dir_all(p("F/Sub")).unwrap();
+    fs::write(p("F/Sub/n.md"), "before").unwrap();
+    apply_batch(
+        &[w(&p("F/Sub/n.md"), "after")],
+        &[mv(&p("F/Sub"), &p("F/Sub2")), mv(&p("F"), &p("G"))],
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(p("G/Sub2/n.md")).unwrap(), "after");
+    assert_eq!(tree(dir.path()), ["G/Sub2/n.md"]);
+}
+
+#[test]
+fn a_folder_rename_through_a_symlinked_root_leaves_no_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    fs::create_dir_all(real.join("F")).unwrap();
+    fs::write(real.join("F/n.md"), "before").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    apply_batch(
+        &[w(&link.join("F/n.md"), "after")],
+        &[mv(&link.join("F"), &link.join("G"))],
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(real.join("G/n.md")).unwrap(), "after");
+    assert_eq!(tree(&real), ["G/n.md"]);
+}
+
+#[test]
+fn a_failed_folder_rename_restores_the_file_inside_it_and_leaves_no_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n);
+    fs::create_dir_all(p("F")).unwrap();
+    fs::write(p("F/n.md"), "before").unwrap();
+    fs::write(p("taken.md"), "taken").unwrap();
+    fs::write(p("b.md"), "b").unwrap();
+    let r = apply_batch(
+        &[w(&p("F/n.md"), "after")],
+        &[mv(&p("F"), &p("G")), mv(&p("b.md"), &p("taken.md"))],
+    );
+    assert!(matches!(r, Err(BatchError::Rename { ref unrestored, .. }) if unrestored.is_empty()));
+    assert_eq!(fs::read_to_string(p("F/n.md")).unwrap(), "before");
+    assert_eq!(tree(dir.path()), ["F/n.md", "b.md", "taken.md"]);
+}
