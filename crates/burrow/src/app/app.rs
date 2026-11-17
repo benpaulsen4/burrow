@@ -120,6 +120,8 @@ impl App {
     /// The switch itself, once the old vault (if any) has been settled.
     fn switch_vault(&mut self, vault: Vault) {
         crate::settings::remember_vault(&self.settings, &vault.root());
+        // Before the windows: they ask whether the index is ready (VLT-07).
+        vault.start_indexing();
         vault.restore_windows();
         vault.start_watching();
         if let Some(n) = super::probe::requested() {
@@ -272,6 +274,7 @@ pub fn run() -> gtk::glib::ExitCode {
             ("win.new-window", &["<Control><Shift>n"]),
             ("win.new-note", &["<Control>n"]),
             ("win.show-syntax", &["<Control>m"]),
+            ("win.backlinks", &["<Control><Shift>b"]),
             ("win.toggle-sidebar", &["F9"]),
             ("window.close", &["<Control>w"]),
         ] {

@@ -12,6 +12,9 @@
 use burrow_core::markdown::CalloutKind;
 use relm4::gtk::gdk::RGBA;
 
+/// Opacity of an unresolved wikilink (R1's `.wl.unres`).
+const UNRESOLVED_ALPHA: f32 = 0.62;
+
 const fn rgb(hex: u32) -> RGBA {
     rgba(hex, 1.0)
 }
@@ -53,6 +56,9 @@ pub struct Palette {
     pub accent_text: RGBA,
     /// Tag pill tint: the accent at low alpha.
     pub tag_bg: RGBA,
+    /// An unresolved wikilink: the accent text dimmed (ED-07, board R1's
+    /// `.wl.unres` is the accent at 62% opacity), and its dashed underline.
+    pub unresolved: RGBA,
     callouts: [CalloutColors; 4],
 }
 
@@ -63,6 +69,12 @@ impl Palette {
     pub fn new(dark: bool, accent: RGBA, accent_text: RGBA) -> Self {
         let tag_alpha = if dark { 0.30 } else { 0.14 };
         let tag_bg = RGBA::new(accent.red(), accent.green(), accent.blue(), tag_alpha);
+        let unresolved = RGBA::new(
+            accent_text.red(),
+            accent_text.green(),
+            accent_text.blue(),
+            UNRESOLVED_ALPHA,
+        );
         if dark {
             Self {
                 dark,
@@ -77,6 +89,7 @@ impl Palette {
                 image_bg: rgb(0x2a2a2e),
                 accent_text,
                 tag_bg,
+                unresolved,
                 callouts: [
                     CalloutColors {
                         bg: rgba(0x3584e4, 0.17),
@@ -110,6 +123,7 @@ impl Palette {
                 image_bg: rgb(0xf4f4f5),
                 accent_text,
                 tag_bg,
+                unresolved,
                 callouts: [
                     CalloutColors {
                         bg: rgb(0xe6effb),

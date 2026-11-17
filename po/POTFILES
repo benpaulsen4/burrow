@@ -4,7 +4,15 @@ crates/burrow/src/app/mod.rs
 crates/burrow/src/app/app.rs
 crates/burrow/src/app/welcome.rs
 crates/burrow/src/app/dialogs.rs
+crates/burrow/src/app/window/backlinks.rs
 crates/burrow/src/app/window/mod.rs
 crates/burrow/src/app/window/pane.rs
 crates/burrow/src/app/sidebar.rs
 crates/burrow/src/app/switcher.rs
+crates/burrow/src/editor/overlays.rs
+crates/burrow/src/editor/complete.rs
+crates/burrow/src/app/vault/moving.rs
+crates/burrow/src/app/folder_popover.rs
+crates/burrow/src/app/move_dialog.rs
+crates/burrow/src/app/context_menu.rs
+crates/burrow/src/app/vault/trashing.rs

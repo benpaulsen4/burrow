@@ -13,10 +13,13 @@
 
 use super::dialogs::{UnsavedChoice, unsaved_changes};
 use super::sidebar::{Sidebar, TreeStore};
+use super::vault_index::{self as vix, IndexOp, IndexState, MAIN_THREAD_READS, Status};
 use super::window::pane::{Pane, PaneSlot};
 use super::window::{NoteWindow, WinInit, WinMsg};
 use burrow_core::fs::{ContentHash, content_hash};
+use burrow_core::index::Index;
 use burrow_core::title::{self, RenameError, TitleError};
+use burrow_core::trash::TrashQueue;
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
 use burrow_core::vault::watch::{Change, VaultWatcher};
 use burrow_core::vault::{self, Entry, EntryKind};
@@ -29,10 +32,46 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+mod moving;
+mod trashing;
+pub use moving::{
+    MoveError, MoveOutcome, failure_text, skipped_text, undo_failure_text, updated_text,
+};
+pub use trashing::{TrashError, UndoError, file_ident};
 
 /// The smallest window Burrow restores (WIN-04's minimum size). A stored
 /// size below it (an edited file, a bug) would give an unusable window.
 pub const MIN_WINDOW: i32 = 360;
+
+/// How long a burst of catalog changes is gathered before the windows are
+/// told to restyle their links (LINK-05).
+#[cfg_attr(test, allow(dead_code))] // the tests have no main loop
+const RESTYLE_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// What the index's worker threads send back to the main loop.
+enum IndexMsg {
+    /// The build finished: the index, the auto-titled notes that are already
+    /// linked to (NOTE-03), and the build's own time. `None` is a panic.
+    Built {
+        build: u64,
+        result: Option<Box<(Index, Vec<PathBuf>, Duration)>>,
+    },
+    /// Notes re-read for an outside change too big for the main thread.
+    /// `stamp` is `Clock::stamp` when the batch was sent: what changed since
+    /// is newer than what the worker read.
+    Texts {
+        build: u64,
+        stamp: u64,
+        ops: Vec<IndexOp>,
+    },
+}
+
+/// `BURROW_TRACE_INDEX=1` prints the index's build time (PERF-05).
+pub fn trace_index() -> bool {
+    std::env::var_os("BURROW_TRACE_INDEX").is_some()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WinId(pub u32);
@@ -76,6 +115,12 @@ impl Claims {
     fn removed(&mut self, note: &Path) {
         self.0.retain(|_, n| n != note);
     }
+
+    /// `path` (a note or a folder) is gone: nobody has it, or anything under
+    /// it.
+    fn removed_under(&mut self, path: &Path) {
+        self.0.retain(|_, n| !n.starts_with(path));
+    }
 }
 
 /// Why a rename was refused (NOTE-04).
@@ -88,6 +133,49 @@ pub enum RenameFailure {
     /// A note with that name (any case) is in the folder.
     Taken,
     Io(io::Error),
+    /// The index is still building, so the links to rewrite aren't known.
+    Indexing,
+    /// A linking note couldn't be updated; the rename was reverted.
+    Links {
+        name: String,
+        unrestored: bool,
+    },
+    /// Another move is running.
+    Busy,
+    /// The index couldn't be read, so no rename without rewriting.
+    NoIndex,
+    /// The rename failed and its rollback did too.
+    Partly {
+        name: String,
+    },
+}
+
+/// Why a New Folder was refused.
+#[derive(Debug)]
+pub enum FolderError {
+    /// Another move is running.
+    Busy,
+    /// Something with that name (any case) is in the folder.
+    Taken,
+    /// `validate_title` said no (the popover says why as you type).
+    Invalid,
+    Io(io::Error),
+}
+
+impl From<MoveError> for RenameFailure {
+    fn from(e: MoveError) -> Self {
+        match e {
+            MoveError::Taken => RenameFailure::Taken,
+            MoveError::Invalid => RenameFailure::Io(io::ErrorKind::InvalidInput.into()),
+            MoveError::Indexing => RenameFailure::Indexing,
+            MoveError::Rename(e) => RenameFailure::Io(e),
+            MoveError::Links { name, unrestored } => RenameFailure::Links { name, unrestored },
+            MoveError::Busy => RenameFailure::Busy,
+            MoveError::NoIndex => RenameFailure::NoIndex,
+            MoveError::PartlyMoved { name } => RenameFailure::Partly { name },
+            MoveError::Changed => RenameFailure::Io(io::ErrorKind::InvalidInput.into()),
+        }
+    }
 }
 
 impl From<RenameError> for RenameFailure {
@@ -162,13 +250,80 @@ struct Inner {
     sidebars: BTreeMap<WinId, Sidebar>,
     /// Dropping it stops the watch (VLT-08).
     watcher: Option<VaultWatcher>,
+    /// The vault index (VLT-07): building until the worker is done.
+    index: IndexState,
+    /// How the workers reach the main loop; set by `start_indexing`.
+    index_tx: Option<relm4::Sender<IndexMsg>>,
+    /// When the build in flight began, for the trace.
+    index_started: Instant,
+    /// Notes `apply` found new or changed, read at its end.
+    index_reads: BTreeSet<PathBuf>,
+    /// Orders changes against re-reads in flight on a worker.
+    clock: vix::Clock,
+    /// Re-read batches on a worker that haven't come back.
+    reads_in_flight: usize,
+    /// Bumped whenever what links resolve against changes (LINK-05).
+    catalog_gen: u64,
+    /// A restyle is already scheduled.
+    restyle_pending: bool,
+    /// An `IndexChanged` is already scheduled (LINK-03).
+    index_pending: bool,
+    /// The paths the index's changes named since the last `IndexChanged`.
+    index_touched: BTreeSet<PathBuf>,
+    /// A move runs on its worker: saves of the panes it affects are held
+    /// (`moving` module).
+    moving: Option<moving::MoveHold>,
+    /// Watcher batches that arrived during the move, replayed after it.
+    queued: Vec<Vec<Change>>,
+    /// Every path change `move_paths` made, newest last, with a number: a
+    /// move's Undo is void if a later one touched its paths.
+    rename_gen: u64,
+    renames: std::collections::VecDeque<(u64, PathBuf, PathBuf)>,
+    /// NOTE-07: items waiting to be trashed. Hidden everywhere (tree, index,
+    /// name checks, history) but still on disk (`trashing` module).
+    trash: TrashQueue,
+    /// What each pending item took out of `state.json`, for Undo.
+    trash_meta: Vec<trashing::Meta>,
+    /// Items on their way to the trash (or being deleted) on a worker: out
+    /// of the queue, still on disk, still hidden.
+    committing: Vec<(u64, PathBuf)>,
+    commit_seq: u64,
+    /// The window that asked for each commit (by key), for its question.
+    commit_win: HashMap<u64, WinId>,
+    /// The queue id of each commit that came from the queue (by key), so an
+    /// Undo can tell "on its way" from "done".
+    commit_ids: HashMap<u64, u64>,
+    /// Undos asked for during a move, run when it is over.
+    undo_requested: Vec<trashing::DeferredUndo>,
+    /// Tests: what an open note's pane would say it last read or wrote.
+    #[cfg(test)]
+    test_bases: HashMap<PathBuf, ContentHash>,
     /// Tests: every message `send` was asked to deliver, as `Debug` text.
     #[cfg(test)]
     sent: Vec<(WinId, String)>,
 }
 
+impl Inner {
+    /// NOTE-07: the path is, or is under, an item waiting to be trashed or
+    /// on its way to the trash.
+    fn is_hidden(&self, rel: &Path) -> bool {
+        self.trash.hides(rel) || self.committing.iter().any(|(_, p)| rel.starts_with(p))
+    }
+}
+
 #[derive(Clone)]
 pub struct Vault(Rc<RefCell<Inner>>);
+
+/// A handle that doesn't keep the vault alive, for callbacks an editor holds:
+/// the vault owns the windows, which own the editors.
+#[derive(Clone)]
+pub struct WeakVault(std::rc::Weak<RefCell<Inner>>);
+
+impl WeakVault {
+    pub fn upgrade(&self) -> Option<Vault> {
+        self.0.upgrade().map(Vault)
+    }
+}
 
 /// The size to open a stored window at (never below `MIN_WINDOW`).
 pub fn restored_size(ws: &WindowState) -> (i32, i32) {
@@ -203,9 +358,36 @@ impl Vault {
             confirming: false,
             sidebars: BTreeMap::new(),
             watcher: None,
+            index: IndexState::default(),
+            index_tx: None,
+            index_started: Instant::now(),
+            index_reads: BTreeSet::new(),
+            clock: vix::Clock::default(),
+            reads_in_flight: 0,
+            catalog_gen: 0,
+            restyle_pending: false,
+            index_pending: false,
+            index_touched: BTreeSet::new(),
+            moving: None,
+            queued: Vec::new(),
+            rename_gen: 0,
+            renames: std::collections::VecDeque::new(),
+            trash: TrashQueue::new(),
+            trash_meta: Vec::new(),
+            committing: Vec::new(),
+            commit_seq: 0,
+            commit_win: HashMap::new(),
+            commit_ids: HashMap::new(),
+            undo_requested: Vec::new(),
+            #[cfg(test)]
+            test_bases: HashMap::new(),
             #[cfg(test)]
             sent: Vec::new(),
         }))))
+    }
+
+    pub fn downgrade(&self) -> WeakVault {
+        WeakVault(Rc::downgrade(&self.0))
     }
 
     pub fn root(&self) -> PathBuf {
@@ -271,8 +453,11 @@ impl Vault {
         self.0.borrow_mut().state.expanded = expanded;
     }
 
-    fn note_exists(&self, rel: &Path) -> bool {
-        self.0.borrow().root.join(rel).is_file()
+    /// The note (or folder) is on disk and not waiting to be trashed
+    /// (NOTE-07): what a window may open or go back to.
+    pub fn visible(&self, rel: &Path) -> bool {
+        let b = self.0.borrow();
+        !b.is_hidden(rel) && b.root.join(rel).exists()
     }
 
     /// The most recently viewed note that still exists and isn't open in a
@@ -280,7 +465,9 @@ impl Vault {
     pub fn recent_unopened(&self) -> Option<PathBuf> {
         let b = self.0.borrow();
         b.state
-            .most_recent_except(&|p| b.claims.owner(p).is_some() || !b.root.join(p).is_file())
+            .most_recent_except(&|p| {
+                b.claims.owner(p).is_some() || b.is_hidden(p) || !b.root.join(p).is_file()
+            })
             .map(Path::to_path_buf)
     }
 
@@ -302,7 +489,7 @@ impl Vault {
             let note = ws
                 .note
                 .clone()
-                .filter(|n| self.note_exists(n) && self.0.borrow().claims.owner(n).is_none());
+                .filter(|n| self.visible(n) && self.0.borrow().claims.owner(n).is_none());
             self.open_window(note, ws);
         }
     }
@@ -443,6 +630,11 @@ impl Vault {
             }
             (e, sidebar, last)
         };
+        // NOTE-07: the last window going ends the app; what waits in the
+        // queue is trashed now, not left behind.
+        if last {
+            self.commit_all_now();
+        }
         // Quitting writes once, when the last window is gone. Closing one of
         // several writes now, so a crash keeps the others.
         if last || !self.0.borrow().quitting {
@@ -461,9 +653,16 @@ impl Vault {
     /// the window can still stay. The state of the whole session goes to
     /// `state.json` when the last one has gone.
     pub fn close_all(&self) {
+        // NOTE-07: quitting (or leaving the vault) commits the pending
+        // trash, before anything else can go wrong.
+        self.commit_all_now();
         let ids: Vec<WinId> = {
             let mut b = self.0.borrow_mut();
             b.quitting = true;
+            // This instance is going away (quit, or another vault took
+            // over): stop indexing, so it can't write stale state.
+            b.index_tx = None;
+            b.index.retire();
             b.windows.keys().copied().collect()
         };
         for id in ids {
@@ -481,12 +680,474 @@ impl Vault {
 
     /// Burrow wrote `rel` and the file now hashes to `hash` (VLT-08).
     pub fn note_written(&self, rel: &Path, hash: ContentHash) {
-        self.0.borrow_mut().written.insert(rel.to_path_buf(), hash);
+        let mut b = self.0.borrow_mut();
+        // NOTE-07: a note waiting for the trash is out of the vault; a save
+        // that raced the delete mustn't bring it back (the index, the
+        // watcher's own-write record).
+        if b.is_hidden(rel) {
+            return;
+        }
+        b.written.insert(rel.to_path_buf(), hash);
     }
 
     /// The hash of what Burrow last wrote to `rel`, if it has.
     pub fn last_written(&self, rel: &Path) -> Option<ContentHash> {
         self.0.borrow().written.get(rel).copied()
+    }
+
+    /// VLT-07: build the index on a worker thread, now. The windows work
+    /// meanwhile (links look resolved, `index_ready` is false); every change
+    /// that arrives is queued and replayed on the built index. Results come
+    /// back down a channel to a future on the main loop, which holds only a
+    /// `Weak`, like the watcher's.
+    pub fn start_indexing(&self) {
+        let (tx, rx) = relm4::channel::<IndexMsg>();
+        self.0.borrow_mut().index_tx = Some(tx);
+        let weak = Rc::downgrade(&self.0);
+        relm4::spawn_local(async move {
+            while let Some(msg) = rx.recv().await {
+                let Some(inner) = weak.upgrade() else { break };
+                Vault(inner).index_msg(msg);
+            }
+        });
+        self.begin_build();
+    }
+
+    /// Start a build from the scan in `entries`. A worker that can't start
+    /// or panics leaves `Failed`: links stay unflagged, and the app lives.
+    fn begin_build(&self) {
+        let (build, tx, root, files, auto) = {
+            let mut b = self.0.borrow_mut();
+            let Some(tx) = b.index_tx.clone() else { return };
+            b.index_started = Instant::now();
+            let build = b.index.start();
+            let files: Vec<PathBuf> = b
+                .entries
+                .iter()
+                .filter(|e| e.kind != EntryKind::Folder)
+                .map(|e| e.path.clone())
+                .collect();
+            (
+                build,
+                tx,
+                b.root.clone(),
+                files,
+                b.state.auto_titled.clone(),
+            )
+        };
+        let job = {
+            let tx = tx.clone();
+            move || {
+                // Developer check: hold the build back so a test can change
+                // the vault while it waits (the file list is already taken).
+                if let Some(ms) = std::env::var("BURROW_TRACE_INDEX_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+                let t = Instant::now();
+                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let ix = Index::build(&root, &files);
+                    // NOTE-03 for the notes already linked, off the main thread.
+                    let fixes = vix::fixed_by_links(&ix, &auto);
+                    (ix, fixes, t.elapsed())
+                }));
+                tx.send(IndexMsg::Built {
+                    build,
+                    result: built.ok().map(Box::new),
+                })
+                .ok();
+            }
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name("burrow-index".into())
+            .spawn(job)
+        {
+            eprintln!("burrow: can't start the index worker: {e}");
+            tx.send(IndexMsg::Built {
+                build,
+                result: None,
+            })
+            .ok();
+        }
+    }
+
+    /// Whether the index is built (VLT-07). While it isn't, link styling
+    /// treats everything as resolved and backlinks show a spinner.
+    #[allow(dead_code)] // Tasks 6 and 8 read the index
+    pub fn index_ready(&self) -> bool {
+        self.index_status() == Status::Ready
+    }
+
+    /// `Building`, `Ready`, or `Failed` (the worker panicked: nothing will be
+    /// built, so a window shows no spinner and flags no link).
+    #[allow(dead_code)] // Tasks 6 and 8 read the index
+    pub fn index_status(&self) -> Status {
+        self.0.borrow().index.status()
+    }
+
+    /// Read the index, if it is ready. `f` runs with the vault borrowed: keep
+    /// it short and pure. It must not call GTK or any `Vault` method that
+    /// writes (that would panic), so collect what you need and return it.
+    /// A note waiting to be trashed (NOTE-07) is not in the index: hiding it
+    /// removes it, so no result names it and nobody needs to filter.
+    /// The index's updates parse on the main thread (see `note_saved`).
+    #[allow(dead_code)] // Tasks 6 and 8 read the index
+    pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> Option<R> {
+        self.0.borrow().index.index().map(f)
+    }
+
+    /// Bumped whenever what links resolve against changes: a file came, went
+    /// or moved, a note's aliases or headings changed, or the index just
+    /// became ready (LINK-05).
+    #[allow(dead_code)] // Task 6 restyles on it
+    pub fn catalog_generation(&self) -> u64 {
+        self.0.borrow().catalog_gen
+    }
+
+    /// A worker's result, on the main loop. A retired vault (`close_all`)
+    /// ignores it: an old instance must not write state any more.
+    fn index_msg(&self, msg: IndexMsg) {
+        let texts = matches!(msg, IndexMsg::Texts { .. });
+        if !self.0.borrow().quitting {
+            self.index_msg_inner(msg);
+        }
+        if texts {
+            // The history is only for batches in flight.
+            let mut b = self.0.borrow_mut();
+            b.reads_in_flight = b.reads_in_flight.saturating_sub(1);
+            if b.reads_in_flight == 0 {
+                b.clock.settle();
+            }
+        }
+    }
+
+    fn index_msg_inner(&self, msg: IndexMsg) {
+        match msg {
+            IndexMsg::Built { build, result } => {
+                let Some((ix, fixes, took)) = result.map(|r| *r) else {
+                    if self.0.borrow_mut().index.fail(build) {
+                        eprintln!("burrow: the index worker panicked; links won't be flagged");
+                        self.send_all(|| WinMsg::IndexReady);
+                    }
+                    return;
+                };
+                let n = ix.catalog().notes().count();
+                let (replayed, since) = {
+                    let mut b = self.0.borrow_mut();
+                    (b.index.finish(build, ix), b.index_started.elapsed())
+                };
+                let Some(replayed) = replayed else { return };
+                if trace_index() {
+                    eprintln!(
+                        "burrow: index: {n} notes built in {:.0} ms (ready {:.0} ms after start, {} queued changes replayed)",
+                        took.as_secs_f64() * 1000.0,
+                        since.as_secs_f64() * 1000.0,
+                        replayed.len(),
+                    );
+                }
+                self.fix_titles(&fixes);
+                let (updated, arrived) = vix::touched(&replayed);
+                self.check_fixes(&updated, &arrived);
+                // The worker may have read a note under its old name, before
+                // or after a replayed rename moved it: read those again.
+                self.queue_reads_under(&vix::renamed_to(&replayed));
+                if trace_index() && !self.0.borrow().index_reads.is_empty() {
+                    eprintln!(
+                        "burrow: index: {} notes moved during the build are read again",
+                        self.0.borrow().index_reads.len()
+                    );
+                }
+                self.flush_index_reads(&[]);
+                self.catalog_changed();
+                self.send_all(|| WinMsg::IndexReady);
+            }
+            IndexMsg::Texts { build, stamp, ops } => {
+                if build != self.0.borrow().index.current() {
+                    return;
+                }
+                // Text for a note that changed since the batch was sent is
+                // older than what the index has. One that moved is read
+                // again at its new name.
+                let mut keep = Vec::new();
+                let mut again = Vec::new();
+                {
+                    let b = self.0.borrow();
+                    for op in ops {
+                        let IndexOp::Update(p, _) = &op else { continue };
+                        let now = b.clock.current_path(p, stamp);
+                        if now != *p {
+                            again.push(now);
+                        } else if b.entries.iter().any(|e| e.path == *p)
+                            && b.clock.is_fresh(p, stamp)
+                        {
+                            keep.push(op);
+                        }
+                    }
+                }
+                self.index_changed(keep);
+                self.queue_reads_under(&again);
+                self.flush_index_reads(&[]);
+            }
+        }
+    }
+
+    /// The notes at or under `paths` (as `entries` has them now) are read
+    /// at the next `flush_index_reads`.
+    fn queue_reads_under(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut b = self.0.borrow_mut();
+        let notes: Vec<PathBuf> = b
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
+            .filter(|e| paths.iter().any(|p| e.path.starts_with(p)))
+            .map(|e| e.path.clone())
+            .collect();
+        b.index_reads.extend(notes);
+    }
+
+    /// Apply `ops`: at once if the index is ready, queued if it is building.
+    /// Returns true if the catalog changed (the windows are told, debounced).
+    fn push_index_ops(&self, ops: &[IndexOp]) -> bool {
+        let mut changed = false;
+        {
+            let mut b = self.0.borrow_mut();
+            for op in ops {
+                match op {
+                    IndexOp::Update(p, _) => b.clock.updated(p),
+                    IndexOp::Rename(from, to) => b.clock.renamed(from, to),
+                    _ => {}
+                }
+                changed |= b.index.push(op.clone());
+            }
+        }
+        if changed {
+            self.catalog_changed();
+        }
+        if !ops.is_empty() {
+            self.index_touched(ops);
+        }
+        changed
+    }
+
+    /// LINK-03: the index took a change (any text, not only what links
+    /// resolve against): the backlinks may differ. Windows are told once the
+    /// burst is over.
+    fn index_touched(&self, ops: &[IndexOp]) {
+        let mut b = self.0.borrow_mut();
+        for op in ops {
+            match op {
+                IndexOp::Update(p, _) | IndexOp::AddFile(p) | IndexOp::Remove(p) => {
+                    b.index_touched.insert(p.clone());
+                }
+                IndexOp::Rename(from, to) => {
+                    b.index_touched.insert(from.clone());
+                    b.index_touched.insert(to.clone());
+                }
+            }
+        }
+        if std::mem::replace(&mut b.index_pending, true) {
+            return;
+        }
+        drop(b);
+        self.schedule_index_changed();
+    }
+
+    /// The unit tests run on many threads and have no main loop.
+    #[cfg(test)]
+    fn schedule_index_changed(&self) {
+        let mut b = self.0.borrow_mut();
+        b.index_pending = false;
+        b.index_touched.clear();
+    }
+
+    #[cfg(not(test))]
+    fn schedule_index_changed(&self) {
+        let weak = Rc::downgrade(&self.0);
+        glib::timeout_add_local_once(RESTYLE_DEBOUNCE, move || {
+            let Some(inner) = weak.upgrade() else { return };
+            let v = Vault(inner);
+            let paths: std::sync::Arc<[PathBuf]> = {
+                let mut b = v.0.borrow_mut();
+                b.index_pending = false;
+                std::mem::take(&mut b.index_touched).into_iter().collect()
+            };
+            v.send_all(|| WinMsg::IndexChanged(paths.clone()));
+        });
+    }
+
+    /// `push_index_ops`, then NOTE-03 for what the ops touched.
+    fn index_changed(&self, ops: Vec<IndexOp>) {
+        self.push_index_ops(&ops);
+        let (updated, arrived) = vix::touched(&ops);
+        self.check_fixes(&updated, &arrived);
+    }
+
+    /// Burrow saved `rel` with this text: the index follows (VLT-08, LINK-05,
+    /// NOTE-03). Call it with `note_written`. `Index::update` parses the text
+    /// here, on the main thread, and has no panic guard of its own: it relies
+    /// on the core parser's depth guards (the same ones the build's workers
+    /// rely on), and a panic here would take the app down like any other.
+    pub fn note_saved(&self, rel: &Path, text: &str) {
+        // NOTE-07: see `note_written`.
+        if self.0.borrow().is_hidden(rel) {
+            return;
+        }
+        self.index_changed(vec![IndexOp::Update(rel.to_path_buf(), text.to_string())]);
+    }
+
+    /// NOTE-03: auto-titled notes that another note links to become fixed.
+    /// `updated` are notes with new text: the auto-titled notes they link to
+    /// (not themselves) are fixed, from `Index::link_targets`, which resolves
+    /// only those notes' links. `arrived` are notes that are new or moved:
+    /// an auto-titled one is checked with `has_backlinks`, since links
+    /// elsewhere may now resolve to it. A no-op until the index is ready;
+    /// the worker checks every auto-titled note once when it is, and the
+    /// queue replay covers the rest.
+    fn check_fixes(&self, updated: &[PathBuf], arrived: &[PathBuf]) {
+        let fixes = {
+            let b = self.0.borrow();
+            let Some(ix) = b.index.index() else { return };
+            let auto = &b.state.auto_titled;
+            let mut v = vix::fixed_by_saved(ix, auto, updated);
+            let arr: Vec<PathBuf> = arrived
+                .iter()
+                .filter(|a| auto.contains(*a) && !v.contains(a))
+                .cloned()
+                .collect();
+            v.extend(vix::linked_among(ix, &arr));
+            v
+        };
+        self.fix_titles(&fixes);
+    }
+
+    /// `fix_title` for several notes, with one write of `state.json`.
+    fn fix_titles(&self, rels: &[PathBuf]) {
+        let changed = {
+            let mut b = self.0.borrow_mut();
+            let mut changed = false;
+            for r in rels {
+                changed |= b.state.auto_titled.remove(r);
+            }
+            changed
+        };
+        if changed {
+            self.save_state();
+        }
+    }
+
+    /// LINK-05: what links resolve against changed. Windows are told once
+    /// the burst is over, so a folder of notes arriving restyles once.
+    fn catalog_changed(&self) {
+        {
+            let mut b = self.0.borrow_mut();
+            b.catalog_gen += 1;
+            if std::mem::replace(&mut b.restyle_pending, true) {
+                return;
+            }
+        }
+        self.schedule_restyle();
+    }
+
+    /// The unit tests run on many threads and have no main loop.
+    #[cfg(test)]
+    fn schedule_restyle(&self) {
+        self.0.borrow_mut().restyle_pending = false;
+    }
+
+    #[cfg(not(test))]
+    fn schedule_restyle(&self) {
+        let weak = Rc::downgrade(&self.0);
+        glib::timeout_add_local_once(RESTYLE_DEBOUNCE, move || {
+            let Some(inner) = weak.upgrade() else { return };
+            let v = Vault(inner);
+            let generation = {
+                let mut b = v.0.borrow_mut();
+                b.restyle_pending = false;
+                b.catalog_gen
+            };
+            if trace_index() {
+                eprintln!("burrow: index: catalog generation {generation}, windows restyle");
+            }
+            v.send_all(|| WinMsg::CatalogChanged(generation));
+        });
+    }
+
+    /// The scan found these entries new and those gone (VLT-08): the index
+    /// follows. New notes are read at the end of `apply`.
+    fn index_synced(&self, added: &[Entry], removed: &[Entry]) {
+        let mut ops: Vec<IndexOp> = removed
+            .iter()
+            .map(|e| IndexOp::Remove(e.path.clone()))
+            .collect();
+        let mut reads = Vec::new();
+        for e in added.iter().filter(|e| e.kind != EntryKind::Folder) {
+            ops.push(IndexOp::AddFile(e.path.clone()));
+            if matches!(e.kind, EntryKind::Note { .. }) {
+                reads.push(e.path.clone());
+            }
+        }
+        self.push_index_ops(&ops);
+        self.0.borrow_mut().index_reads.extend(reads);
+    }
+
+    /// The end of `apply`: re-read the notes it found new or changed. A few
+    /// are read here; a folder's worth go to a worker (VLT-07), and their
+    /// texts come back as `IndexMsg::Texts`. Burrow's own saves are skipped
+    /// (`note_saved` did them).
+    fn flush_index_reads(&self, present: &[PathBuf]) {
+        let mut paths: BTreeSet<PathBuf> = std::mem::take(&mut self.0.borrow_mut().index_reads);
+        paths.extend(present.iter().filter(|p| vault::is_note_path(p)).cloned());
+        if paths.is_empty() {
+            return;
+        }
+        let (root, tx, build, stamp) = {
+            let b = self.0.borrow();
+            (
+                b.root.clone(),
+                b.index_tx.clone(),
+                b.index.current(),
+                b.clock.stamp(),
+            )
+        };
+        let paths: Vec<PathBuf> = paths.into_iter().collect();
+        match tx {
+            Some(tx) if paths.len() > MAIN_THREAD_READS => {
+                if trace_index() {
+                    eprintln!("burrow: index: {} notes re-read on a worker", paths.len());
+                }
+                let spawned = std::thread::Builder::new()
+                    .name("burrow-index-reads".into())
+                    .spawn(move || {
+                        let ops = vix::read_ops(&root, &paths);
+                        tx.send(IndexMsg::Texts { build, stamp, ops }).ok();
+                    });
+                match spawned {
+                    Ok(_) => self.0.borrow_mut().reads_in_flight += 1,
+                    Err(e) => eprintln!("burrow: can't start the index worker: {e}"),
+                }
+            }
+            _ => {
+                let ops: Vec<IndexOp> = paths
+                    .iter()
+                    .filter(|p| !self.is_own_write(p))
+                    .filter_map(|p| Some(IndexOp::Update(p.clone(), vix::read_text(&root, p)?)))
+                    .collect();
+                self.index_changed(ops);
+            }
+        }
+    }
+
+    /// The file holds what Burrow last wrote there.
+    fn is_own_write(&self, rel: &Path) -> bool {
+        let Some(last) = self.last_written(rel) else {
+            return false;
+        };
+        std::fs::read(self.root().join(rel)).is_ok_and(|b| content_hash(&b) == last)
     }
 
     /// VLT-08: watch the vault. The debouncer's thread sends each batch of
@@ -506,7 +1167,7 @@ impl Vault {
         relm4::spawn_local(async move {
             while let Some(batch) = rx.recv().await {
                 let Some(inner) = weak.upgrade() else { break };
-                Vault(inner).apply(batch);
+                Vault(inner).watch_batch(batch);
             }
         });
     }
@@ -550,6 +1211,12 @@ impl Vault {
         rescan |= self.apply_renames(&renames, &mut paths);
         // What a rename landed on (a note it replaced) changed content too.
         present_files.extend(paths[before..].iter().cloned());
+        // NOTE-07: what waits for the trash is still on disk, and stays out
+        // of the vault until it is restored or gone.
+        {
+            let b = self.0.borrow();
+            present_files.retain(|p| !b.is_hidden(p));
+        }
         let mut changed = false;
         if rescan {
             changed |= self.sync_subtree(Path::new(""));
@@ -568,6 +1235,15 @@ impl Vault {
         if !rescan && !renames.is_empty() && claims.iter().any(|(_, n)| !root.join(n).is_file()) {
             changed |= self.sync_subtree(Path::new(""));
         }
+        // The index (VLT-07). Events were lost on a rescan, so the index is
+        // built again from the fresh scan; otherwise it re-reads the notes
+        // that are new or changed.
+        if rescan {
+            self.0.borrow_mut().index_reads.clear();
+            self.begin_build();
+        } else {
+            self.flush_index_reads(&present_files);
+        }
         for (win, note) in claims {
             if !root.join(&note).is_file() {
                 self.send(win, WinMsg::DeletedOnDisk(note));
@@ -576,12 +1252,15 @@ impl Vault {
             }
         }
         if changed {
-            let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
-            for id in ids {
-                self.send(id, WinMsg::TreeChanged);
-            }
-            self.save_state();
+            self.tree_changed();
         }
+    }
+
+    /// The tree changed: every window re-opens its folders and finds its
+    /// note again, and `state.json` follows.
+    fn tree_changed(&self) {
+        self.send_all(|| WinMsg::TreeChanged);
+        self.save_state();
     }
 
     /// The notes the windows have, by window.
@@ -625,7 +1304,11 @@ impl Vault {
         let mut rescan = false;
         let mut live: Vec<(&PathBuf, &PathBuf)> = Vec::new();
         for (from, to) in renames {
-            if !self.knows(from) {
+            if self.0.borrow().trash.hides(from) {
+                // NOTE-07: an item waiting for the trash was renamed from
+                // outside: the pending trash follows it, and it stays hidden.
+                self.pending_renamed(from, to);
+            } else if !self.knows(from) {
                 // Burrow's own rename, already applied, or something the
                 // vault never saw: just look at where it is now.
                 look.push(to.clone());
@@ -692,6 +1375,14 @@ impl Vault {
                 }
             }
             v
+        };
+        // NOTE-07: what waits for the trash isn't in the vault.
+        let fresh: Vec<Entry> = {
+            let b = self.0.borrow();
+            fresh
+                .into_iter()
+                .filter(|e| !b.is_hidden(&e.path))
+                .collect()
         };
         let is_folder = |e: &Entry| e.kind == EntryKind::Folder;
         let (added, removed, updated) = {
@@ -762,6 +1453,7 @@ impl Vault {
             }
             b.tree.clone()
         };
+        self.index_synced(&added, &removed);
         for e in &removed {
             tree.remove(&e.path);
         }
@@ -793,6 +1485,19 @@ impl Vault {
     /// reloads it). It repeats until a whole pass asks nothing new, so edits
     /// made while a dialog was open are asked about too.
     pub async fn confirm_leave(&self, wins: Option<&[WinId]>) -> bool {
+        // Quitting, switching vaults and closing the last window end the
+        // process or its work: never while a move's batch is running, even
+        // with nothing unsaved. (Closing another window is judged by its own
+        // pane, below.)
+        if self.move_running() {
+            let all: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+            if wins.is_none() || all.len() <= 1 {
+                for id in all {
+                    self.send(id, WinMsg::MoveHeld);
+                }
+                return false;
+            }
+        }
         if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
             return false;
         }
@@ -823,6 +1528,15 @@ impl Vault {
                         let mut s = slot.borrow_mut();
                         let Some(pane) = s.as_mut() else { break };
                         pane.save(self);
+                        // A move is renaming this note: its edits can't be
+                        // saved yet, and it is never closed silently. Checked
+                        // on every pass, so a move that began while a dialog
+                        // was open counts too.
+                        if pane.is_held() {
+                            drop(s);
+                            self.send(*win, WinMsg::MoveHeld);
+                            return false;
+                        }
                         if !pane.needs_decision() {
                             break;
                         }
@@ -865,12 +1579,74 @@ impl Vault {
     /// The stems of the other notes in `rel`'s folder, read from disk
     /// (NOTE-03's collision rule, NOTE-04).
     pub fn siblings(&self, rel: &Path) -> io::Result<Vec<String>> {
-        let dir = self
-            .0
-            .borrow()
-            .root
-            .join(rel.parent().unwrap_or(Path::new("")));
-        stems_in(&dir, rel.file_name())
+        self.stems_in_folder(rel.parent().unwrap_or(Path::new("")), rel.file_name())
+    }
+
+    /// `stems_in` for the vault-relative folder `dir`, without what waits
+    /// for the trash: that name is free (creating it commits the trash,
+    /// `commit_conflicting`).
+    fn stems_in_folder(&self, dir: &Path, except: Option<&OsStr>) -> io::Result<Vec<String>> {
+        let b = self.0.borrow();
+        let mut stems = stems_in(&b.root.join(dir), except)?;
+        // `stems_in` lists notes by stem: drop the ones whose file is pending.
+        stems.retain(|s| !b.trash.hides(&dir.join(title::file_name(s))));
+        Ok(stems)
+    }
+
+    /// The names (files and folders, whatever their kind) in `dir`, a
+    /// vault-relative folder, read from disk: what a new folder name or a
+    /// moved item's name must not match, in any case (NOTE-04, NOTE-06).
+    ///
+    /// NOTE-07: an item waiting to be trashed is still on disk but isn't
+    /// listed: its name is free. Whatever then creates something with that
+    /// name calls `commit_conflicting` first (the one rule, in `trashing`).
+    pub fn entry_names(&self, dir: &Path) -> io::Result<Vec<String>> {
+        let b = self.0.borrow();
+        Ok(std::fs::read_dir(b.root.join(dir))?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .filter(|n| !b.trash.hides(&dir.join(n)))
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect())
+    }
+
+    /// NAV-02: make the folder `name` in `parent` (vault-relative; empty for
+    /// the root). The tree, the scan and every window know it when this
+    /// returns. Refused while a move runs (its renames could race this).
+    pub fn create_folder(&self, parent: &Path, name: &str) -> Result<PathBuf, FolderError> {
+        if self.move_running() {
+            return Err(FolderError::Busy);
+        }
+        let name = name.trim();
+        let taken = self.entry_names(parent).map_err(FolderError::Io)?;
+        title::check_rename(name, &taken).map_err(|e| match e {
+            RenameError::Taken => FolderError::Taken,
+            RenameError::Invalid(_) => FolderError::Invalid,
+        })?;
+        let root = self.root();
+        let rel = parent.join(name);
+        // NOTE-07: the name is free, but a pending trash of it is still on
+        // disk: it commits first.
+        self.commit_conflicting(&rel).map_err(FolderError::Io)?;
+        // Never `create_dir_all`: a folder made since the check is refused.
+        std::fs::create_dir(root.join(&rel)).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                FolderError::Taken
+            } else {
+                FolderError::Io(e)
+            }
+        })?;
+        let tree = {
+            let mut b = self.0.borrow_mut();
+            b.entries.push(Entry {
+                path: rel.clone(),
+                kind: EntryKind::Folder,
+                symlink: false,
+            });
+            b.tree.clone()
+        };
+        tree.insert(&root, &rel, true);
+        Ok(rel)
     }
 
     /// NOTE-03: the note's title still follows its first line.
@@ -890,12 +1666,14 @@ impl Vault {
     /// when this returns.
     pub fn new_note(&self, folder: &Path) -> io::Result<PathBuf> {
         let root = self.root();
-        let mut taken = stems_in(&root.join(folder), None)?;
+        let mut taken = self.stems_in_folder(folder, None)?;
         let rel = loop {
             let name = title::unique_name(title::UNTITLED, |n| {
                 taken.iter().any(|t| t.to_lowercase() == n.to_lowercase())
             });
             let rel = folder.join(title::file_name(&name));
+            // NOTE-07: creating what waits for the trash commits it first.
+            self.commit_conflicting(&rel)?;
             // `create_new`: never clobbers a note made since the listing.
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -907,24 +1685,85 @@ impl Vault {
                 Err(e) => return Err(e),
             }
         };
+        self.note_created(&root, &rel, true);
+        Ok(rel)
+    }
+
+    /// ED-10: a new, empty note called `title` in `folder`, which is made if
+    /// it is missing (an unresolved wikilink's note), fixed from the start (NOTE-03). The title is the
+    /// link's text, so it is never made unique: if the file is there
+    /// already, that is `AlreadyExists` and the caller opens it. The title
+    /// must be valid (`title::validate_title`).
+    pub fn new_named_note(&self, folder: &Path, title: &str) -> io::Result<PathBuf> {
+        if title::validate_title(title).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a valid note title",
+            ));
+        }
+        let root = self.root();
+        let rel = folder.join(title::file_name(title));
+        // NOTE-07: creating what waits for the trash commits it first.
+        self.commit_conflicting(&rel)?;
+        // Folders the link's path names that aren't there yet, outermost
+        // first (a link like `[[Projects/2026/Plan]]` makes both).
+        let mut missing: Vec<PathBuf> = folder
+            .ancestors()
+            .filter(|a| !a.as_os_str().is_empty() && !root.join(a).is_dir())
+            .map(Path::to_path_buf)
+            .collect();
+        missing.reverse();
+        std::fs::create_dir_all(root.join(folder))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(&rel))?;
+        if !missing.is_empty() {
+            let tree = {
+                let mut b = self.0.borrow_mut();
+                for f in &missing {
+                    b.entries.push(Entry {
+                        path: f.clone(),
+                        kind: EntryKind::Folder,
+                        symlink: false,
+                    });
+                }
+                b.tree.clone()
+            };
+            // The first scan picks up everything below it, the note too.
+            tree.insert(&root, &missing[0], true);
+        }
+        self.note_created(&root, &rel, false);
+        Ok(rel)
+    }
+
+    /// The file `rel` was just created: the tree, the index and the state
+    /// know it. `auto_titled` notes follow their first line (NOTE-03).
+    fn note_created(&self, root: &Path, rel: &Path, auto_titled: bool) {
         let tree = {
             let mut b = self.0.borrow_mut();
-            b.state.auto_titled.insert(rel.clone());
+            if auto_titled {
+                b.state.auto_titled.insert(rel.to_path_buf());
+            }
             b.entries.push(Entry {
-                path: rel.clone(),
+                path: rel.to_path_buf(),
                 kind: EntryKind::Note { large: false },
                 symlink: false,
             });
             b.tree.clone()
         };
-        tree.insert(&root, &rel, false);
+        tree.insert(root, rel, false);
+        // A note that a link already names (`[[Untitled]]`) is linked to
+        // from the start, so it is fixed at once (NOTE-03).
+        self.index_changed(vec![IndexOp::AddFile(rel.to_path_buf())]);
         self.save_state();
-        Ok(rel)
     }
 
     /// NOTE-04: rename `from` to `new_title` in its folder. On success the
     /// whole vault knows (`path_renamed`); the note stays auto-titled unless
-    /// the caller `fix_title`s it. No links are rewritten (M4).
+    /// the caller `fix_title`s it. No links are rewritten: this is the
+    /// auto-title path (NOTE-03). A title the user commits goes through
+    /// `rename_note_rewriting`.
     pub fn rename_note(&self, from: &Path, new_title: &str) -> Result<PathBuf, RenameFailure> {
         title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
         let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
@@ -932,6 +1771,7 @@ impl Vault {
         if to == from {
             return Ok(to);
         }
+        self.commit_conflicting(&to).map_err(RenameFailure::Io)?;
         let root = self.root();
         // Never replaces: a note made since the sibling check is refused.
         burrow_core::fs::rename_no_replace(&root.join(from), &root.join(&to)).map_err(|e| {
@@ -945,6 +1785,36 @@ impl Vault {
         Ok(to)
     }
 
+    /// NOTE-04, NOTE-05: the user committed a new title: rename `from` and
+    /// rewrite the links to it, as one operation (`move_item`). Auto-title
+    /// renames never come here (NOTE-03): they use `rename_note`. A refusal
+    /// comes back at once; otherwise `done` gets the new path and the
+    /// outcome once the worker is finished.
+    pub fn rename_note_rewriting(
+        &self,
+        from: &Path,
+        new_title: &str,
+        done: impl FnOnce(Result<(PathBuf, MoveOutcome), RenameFailure>) + 'static,
+    ) -> Result<(), RenameFailure> {
+        title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
+        let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
+        let to = from.with_file_name(format!("{new_title}.{ext}"));
+        if to == from {
+            let none = MoveOutcome {
+                updated: 0,
+                skipped: 0,
+                undo: None,
+            };
+            done(Ok((to, none)));
+            return Ok(());
+        }
+        let target = to.clone();
+        self.move_item(from, &to, move |r| {
+            done(r.map(|o| (target, o)).map_err(RenameFailure::from))
+        })?;
+        Ok(())
+    }
+
     /// The one place a path change goes through (a rename here, an outside
     /// one in Task 11): `from` (a note or a folder) is now `to`, and the file
     /// is already there. The tree is renamed once; every sidebar's open
@@ -952,6 +1822,8 @@ impl Vault {
     /// scan; every window is told, to move its note and its history.
     pub fn path_renamed(&self, from: &Path, to: &Path) {
         self.move_paths(from, to);
+        // A link that now resolves to a moved auto-titled note fixes it.
+        self.check_fixes(&[], &[to.to_path_buf()]);
         self.send_all(|| WinMsg::PathRenamed {
             from: from.to_path_buf(),
             to: to.to_path_buf(),
@@ -971,6 +1843,8 @@ impl Vault {
         for (i, (_, to)) in pairs.iter().enumerate() {
             self.move_paths(&tmp(i), to);
         }
+        let arrived: Vec<PathBuf> = pairs.iter().map(|(_, t)| t.clone()).collect();
+        self.check_fixes(&[], &arrived);
         self.send_all(|| WinMsg::PathsRenamed(pairs.to_vec()));
         self.save_state();
     }
@@ -991,11 +1865,22 @@ impl Vault {
                 b.sidebars.values().cloned().collect::<Vec<_>>(),
             )
         };
+        {
+            let mut b = self.0.borrow_mut();
+            b.rename_gen += 1;
+            let gen_ = b.rename_gen;
+            b.renames
+                .push_back((gen_, from.to_path_buf(), to.to_path_buf()));
+            if b.renames.len() > 256 {
+                b.renames.pop_front();
+            }
+        }
         // Before the tree moves: collapsing rows must not forget these.
         for s in &sidebars {
             s.remap_expanded(from, to);
         }
         tree.rename(from, to);
+        self.push_index_ops(&[IndexOp::Rename(from.to_path_buf(), to.to_path_buf())]);
         {
             let mut b = self.0.borrow_mut();
             b.state.rename_path(from, to);
@@ -1006,6 +1891,11 @@ impl Vault {
             }
             vault::sort_entries(&mut b.entries);
             b.claims.renamed(from, to);
+            // NOTE-07: a pending trash under a renamed folder follows it.
+            b.trash.remap(from, to);
+            for m in &mut b.trash_meta {
+                m.remap(from, to);
+            }
             let written = std::mem::take(&mut b.written);
             b.written = written
                 .into_iter()
@@ -1068,6 +1958,7 @@ impl Vault {
             b.tree.clone()
         };
         tree.remove(rel);
+        self.push_index_ops(&[IndexOp::Remove(rel.to_path_buf())]);
         self.reselect_all();
         let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
         for id in ids {
@@ -1124,12 +2015,79 @@ impl Vault {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests_support {
     use super::*;
 
-    fn vault_in(dir: &Path) -> Vault {
+    pub(super) fn vault_in(dir: &Path) -> Vault {
         Vault::open(dir.to_path_buf(), crate::settings::in_memory()).unwrap()
     }
+
+    pub(super) fn write(dir: &Path, rel: &str, text: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// Stand in for the worker: the index of what is on disk now, delivered
+    /// as the build in flight.
+    pub(super) fn finish_build(v: &Vault) {
+        let files: Vec<PathBuf> = vault::scan(&v.root())
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind != EntryKind::Folder)
+            .map(|e| e.path)
+            .collect();
+        finish_build_of(v, &files);
+    }
+
+    /// `finish_build` for a file list taken earlier than the disk is now.
+    pub(super) fn finish_build_of(v: &Vault, files: &[PathBuf]) {
+        let build = v.0.borrow().index.current();
+        let ix = Index::build(&v.root(), files);
+        let auto = v.0.borrow().state.auto_titled.clone();
+        let fixes = vix::fixed_by_links(&ix, &auto);
+        v.index_msg(IndexMsg::Built {
+            build,
+            result: Some(Box::new((ix, fixes, Duration::ZERO))),
+        });
+    }
+
+    pub(super) fn links_of(v: &Vault, rel: &str) -> Vec<String> {
+        v.with_index(|ix| {
+            ix.note(Path::new(rel))
+                .map(|n| n.links.iter().map(|l| l.target.clone()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap()
+    }
+
+    pub(super) fn sent(v: &Vault) -> Vec<(WinId, String)> {
+        std::mem::take(&mut v.0.borrow_mut().sent)
+    }
+
+    pub(super) fn present(path: &str, is_dir: bool) -> Change {
+        Change::Present {
+            path: path.into(),
+            is_dir,
+        }
+    }
+
+    pub(super) fn note_paths(v: &Vault) -> Vec<String> {
+        v.notes()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    pub(super) fn backlinked(v: &Vault, rel: &str) -> bool {
+        v.with_index(|ix| ix.has_backlinks(Path::new(rel))).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::*;
+    use super::*;
 
     #[test]
     fn claims_are_one_per_note() {
@@ -1241,12 +2199,6 @@ mod tests {
         assert_eq!(s.recent, [PathBuf::from("a.md")]);
     }
 
-    fn write(dir: &Path, rel: &str, text: &str) {
-        let p = dir.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-
     #[test]
     fn claims_and_moves_follow_a_rename() {
         let mut c = Claims::default();
@@ -1284,6 +2236,52 @@ mod tests {
         assert!(state::load_state(dir.path()).auto_titled.contains(&c));
         // A folder that isn't there: an error, nothing made.
         assert!(v.new_note(Path::new("Nope")).is_err());
+    }
+
+    #[test]
+    fn a_named_note_is_fixed_exact_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Sub/Taken.md", "mine");
+        let v = vault_in(dir.path());
+        let n = v.new_named_note(Path::new("Sub"), "Router manual").unwrap();
+        assert_eq!(n, Path::new("Sub/Router manual.md"));
+        assert_eq!(std::fs::read(dir.path().join(&n)).unwrap(), b"");
+        // Fixed from the start (NOTE-03), and known to the tree and state.
+        assert!(!v.is_auto_titled(&n));
+        assert!(!state::load_state(dir.path()).auto_titled.contains(&n));
+        assert!(v.tree().contains(&n));
+        assert!(v.notes().contains(&n));
+        // The title is the link's text: never made unique, never overwritten.
+        let e = v.new_named_note(Path::new("Sub"), "Taken").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read(dir.path().join("Sub/Taken.md")).unwrap(),
+            b"mine"
+        );
+        // A title that can't be a file name makes nothing.
+        for bad in ["", "a:b", ".hidden", "x."] {
+            assert!(v.new_named_note(Path::new(""), bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(v.notes().len(), 2);
+    }
+
+    #[test]
+    fn a_named_note_makes_the_folders_its_path_names() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Projects/Old.md", "x");
+        let v = vault_in(dir.path());
+        let n = v
+            .new_named_note(Path::new("Projects/2026/Q1"), "Plan")
+            .unwrap();
+        assert_eq!(n, Path::new("Projects/2026/Q1/Plan.md"));
+        assert!(dir.path().join(&n).is_file());
+        assert!(v.tree().contains(&n));
+        assert!(v.tree().contains(Path::new("Projects/2026")));
+        assert!(v.tree().contains(Path::new("Projects/2026/Q1")));
+        assert!(v.notes().contains(&n));
+        // A bad title makes no folders.
+        assert!(v.new_named_note(Path::new("Z/Y"), "a:b").is_err());
+        assert!(!dir.path().join("Z").exists());
     }
 
     #[test]
@@ -1401,20 +2399,6 @@ mod tests {
     }
 
     // VLT-08: `apply`, driven with the changes the watcher would report.
-
-    fn present(path: &str, is_dir: bool) -> Change {
-        Change::Present {
-            path: path.into(),
-            is_dir,
-        }
-    }
-
-    fn note_paths(v: &Vault) -> Vec<String> {
-        v.notes()
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect()
-    }
 
     #[test]
     fn outside_additions_reach_the_tree_and_has_notes() {
@@ -1632,9 +2616,6 @@ mod tests {
         std::fs::remove_file(dir.path().join(a)).unwrap();
         assert!(!v.is_outside_write(a));
     }
-    fn sent(v: &Vault) -> Vec<(WinId, String)> {
-        std::mem::take(&mut v.0.borrow_mut().sent)
-    }
 
     #[test]
     fn a_rename_onto_an_open_note_tells_its_window() {
@@ -1705,5 +2686,337 @@ mod tests {
             to: "d.md".into(),
         }]);
         assert!(note_paths(&v).contains(&"unreported.md".to_string()));
+    }
+
+    #[test]
+    fn changes_during_the_build_are_replayed_on_top_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "old text");
+        let v = vault_in(dir.path());
+        let n = v.new_note(Path::new("")).unwrap();
+        assert!(!v.index_ready());
+        assert!(v.with_index(|_| ()).is_none());
+        // Saved while the worker was still reading the old text.
+        v.note_saved(Path::new("a.md"), "see [[Untitled]]");
+        assert!(v.is_auto_titled(&n), "not checked before the index exists");
+        finish_build(&v);
+        assert!(v.index_ready());
+        assert!(backlinked(&v, "Untitled.md"));
+        assert!(!v.is_auto_titled(&n), "fixed when the queue was replayed");
+    }
+
+    #[test]
+    fn a_note_already_linked_when_the_build_ends_is_fixed() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "see [[Untitled]]");
+        let v = vault_in(dir.path());
+        let n = v.new_note(Path::new("")).unwrap();
+        assert!(v.is_auto_titled(&n));
+        finish_build(&v);
+        assert!(!v.is_auto_titled(&n));
+        let saved = state::load_state(dir.path());
+        assert!(!saved.auto_titled.contains(&n));
+    }
+
+    #[test]
+    fn a_note_linking_to_itself_stays_auto_titled() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        let n = v.new_note(Path::new("")).unwrap();
+        finish_build(&v);
+        v.note_saved(&n, "me: [[Untitled]]");
+        assert!(v.is_auto_titled(&n));
+        write(dir.path(), "b.md", "x");
+        v.note_saved(Path::new("b.md"), "[[Untitled]]");
+        assert!(!v.is_auto_titled(&n));
+    }
+
+    #[test]
+    fn a_new_note_that_is_already_linked_is_fixed_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "[[Untitled]]");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let n = v.new_note(Path::new("")).unwrap();
+        assert!(!v.is_auto_titled(&n));
+    }
+
+    #[test]
+    fn an_outside_link_fixes_an_auto_titled_note_and_new_files_bump_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        let n = v.new_note(Path::new("")).unwrap();
+        finish_build(&v);
+        let before = v.catalog_generation();
+        write(dir.path(), "a.md", "[[Untitled]]");
+        v.apply(vec![present("a.md", false)]);
+        assert!(!v.is_auto_titled(&n));
+        // A note that a link was waiting for (LINK-05).
+        write(dir.path(), "a.md", "[[Later]]");
+        v.apply(vec![present("a.md", false)]);
+        assert_eq!(v.with_index(|ix| ix.unresolved().len()), Some(1));
+        let mid = v.catalog_generation();
+        write(dir.path(), "Later.md", "x");
+        v.apply(vec![present("Later.md", false)]);
+        assert!(v.catalog_generation() > mid);
+        // Text with no new alias or heading changes nothing links resolve to.
+        assert_eq!(mid, before);
+        assert_eq!(v.with_index(|ix| ix.unresolved().len()), Some(0));
+        assert!(backlinked(&v, "Later.md"));
+    }
+
+    #[test]
+    fn the_index_follows_removals_and_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "[[B]]");
+        write(dir.path(), "B.md", "x");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let to = v.rename_note(Path::new("B.md"), "C").unwrap();
+        assert_eq!(to, Path::new("C.md"));
+        let has = |p: &str| {
+            v.with_index(|ix| ix.catalog().contains(Path::new(p)))
+                .unwrap()
+        };
+        assert!(has("C.md") && !has("B.md"));
+        std::fs::remove_file(dir.path().join("C.md")).unwrap();
+        v.apply(vec![Change::Removed("C.md".into())]);
+        assert!(!has("C.md"));
+        let blank = v.new_note(Path::new("")).unwrap();
+        assert!(has(&blank.to_string_lossy()));
+        assert!(v.delete_empty_note(&blank));
+        assert!(!has(&blank.to_string_lossy()));
+    }
+
+    #[test]
+    fn a_panicked_worker_leaves_the_app_without_an_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        let build = v.0.borrow_mut().index.start();
+        v.index_msg(IndexMsg::Built {
+            build,
+            result: None,
+        });
+        assert_eq!(v.index_status(), Status::Failed);
+        assert!(!v.index_ready());
+        assert!(v.with_index(|_| ()).is_none());
+        // Changes are dropped, nothing panics.
+        v.note_saved(Path::new("a.md"), "x");
+    }
+
+    #[test]
+    fn a_stale_build_result_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        let first = v.0.borrow_mut().index.start();
+        let second = v.0.borrow_mut().index.start();
+        v.index_msg(IndexMsg::Built {
+            build: first,
+            result: Some(Box::new((Index::default(), vec![], Duration::ZERO))),
+        });
+        assert!(!v.index_ready());
+        v.index_msg(IndexMsg::Built {
+            build: second,
+            result: Some(Box::new((Index::default(), vec![], Duration::ZERO))),
+        });
+        assert!(v.index_ready());
+    }
+
+    #[test]
+    fn a_bulk_reread_never_overwrites_newer_text() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let (build, stamp) = {
+            let b = v.0.borrow();
+            (b.index.current(), b.clock.stamp())
+        };
+        // Saved after the batch was sent, before its result came back.
+        v.note_saved(Path::new("a.md"), "[[Newer]]");
+        v.index_msg(IndexMsg::Texts {
+            build,
+            stamp,
+            ops: vec![IndexOp::Update("a.md".into(), "[[Older]]".into())],
+        });
+        assert_eq!(links_of(&v, "a.md"), ["Newer"]);
+        // A batch sent after the save is the newest.
+        let stamp = v.0.borrow().clock.stamp();
+        v.index_msg(IndexMsg::Texts {
+            build,
+            stamp,
+            ops: vec![IndexOp::Update("a.md".into(), "[[Later]]".into())],
+        });
+        assert_eq!(links_of(&v, "a.md"), ["Later"]);
+    }
+
+    #[test]
+    fn a_bulk_reread_arriving_during_the_build_doesnt_overwrite_either() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        let (build, stamp) = {
+            let b = v.0.borrow();
+            (b.index.current(), b.clock.stamp())
+        };
+        v.note_saved(Path::new("a.md"), "[[Newer]]");
+        v.index_msg(IndexMsg::Texts {
+            build,
+            stamp,
+            ops: vec![IndexOp::Update("a.md".into(), "[[Older]]".into())],
+        });
+        finish_build(&v);
+        assert_eq!(links_of(&v, "a.md"), ["Newer"]);
+    }
+
+    #[test]
+    fn a_rename_during_the_build_keeps_the_moved_notes_links() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "[[B]]");
+        write(dir.path(), "B.md", "x");
+        let v = vault_in(dir.path());
+        // The worker's file list had a.md; the rename came before it read it.
+        std::fs::rename(dir.path().join("a.md"), dir.path().join("c.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "a.md".into(),
+            to: "c.md".into(),
+        }]);
+        finish_build_of(&v, &["a.md".into(), "B.md".into()]);
+        assert_eq!(links_of(&v, "c.md"), ["B"]);
+        assert!(backlinked(&v, "B.md"));
+    }
+
+    #[test]
+    fn a_folder_move_during_the_build_keeps_the_moved_notes_links() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Old/a.md", "[[B]]");
+        write(dir.path(), "B.md", "x");
+        let v = vault_in(dir.path());
+        std::fs::rename(dir.path().join("Old"), dir.path().join("New")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "Old".into(),
+            to: "New".into(),
+        }]);
+        finish_build_of(&v, &["Old/a.md".into(), "B.md".into()]);
+        assert!(backlinked(&v, "B.md"));
+    }
+
+    #[test]
+    fn a_reread_for_a_note_that_moved_is_read_again_at_its_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        write(dir.path(), "B.md", "x");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let (build, stamp) = {
+            let b = v.0.borrow();
+            (b.index.current(), b.clock.stamp())
+        };
+        // Outside: the note gains a link and moves, while the batch is out.
+        write(dir.path(), "a.md", "[[B]]");
+        std::fs::rename(dir.path().join("a.md"), dir.path().join("c.md")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "a.md".into(),
+            to: "c.md".into(),
+        }]);
+        v.index_msg(IndexMsg::Texts {
+            build,
+            stamp,
+            ops: vec![IndexOp::Update("a.md".into(), "[[B]]".into())],
+        });
+        assert_eq!(links_of(&v, "c.md"), ["B"]);
+        assert!(backlinked(&v, "B.md"));
+    }
+
+    #[test]
+    fn a_rescan_during_the_build_doesnt_replay_the_old_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        v.note_saved(Path::new("gone.md"), "[[a]]");
+        // The rescan's build starts: what was queued for the old snapshot goes.
+        v.0.borrow_mut().index.start();
+        finish_build(&v);
+        assert!(
+            v.with_index(|ix| ix.note(Path::new("gone.md")).is_none())
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_retired_vault_stops_indexing() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "x");
+        let v = vault_in(dir.path());
+        v.close_all();
+        assert_eq!(v.index_status(), Status::Failed);
+        finish_build(&v);
+        assert!(!v.index_ready());
+        v.note_saved(Path::new("a.md"), "x");
+        assert!(v.with_index(|_| ()).is_none());
+    }
+
+    #[test]
+    fn many_fixes_write_state_once_and_all_stick() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "[[Untitled]] [[Untitled 2]]");
+        let v = vault_in(dir.path());
+        let one = v.new_note(Path::new("")).unwrap();
+        let two = v.new_note(Path::new("")).unwrap();
+        finish_build(&v);
+        assert!(!v.is_auto_titled(&one) && !v.is_auto_titled(&two));
+        let saved = state::load_state(dir.path());
+        assert!(saved.auto_titled.is_empty());
+    }
+
+    #[test]
+    fn create_folder_makes_it_everywhere_and_refuses_what_clashes() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "Notes/a.md", "x");
+        write(dir.path(), "b.md", "x");
+        let v = vault_in(dir.path());
+        let rel = v.create_folder(Path::new(""), " Ideas ").unwrap();
+        assert_eq!(rel, Path::new("Ideas"));
+        assert!(dir.path().join("Ideas").is_dir());
+        assert!(v.tree().contains(Path::new("Ideas")));
+        // Inside a folder.
+        let inner = v.create_folder(Path::new("Notes"), "Deep").unwrap();
+        assert!(v.tree().contains(&inner));
+        // Any case, files and folders alike.
+        assert!(matches!(
+            v.create_folder(Path::new(""), "ideas"),
+            Err(FolderError::Taken)
+        ));
+        assert!(matches!(
+            v.create_folder(Path::new(""), "B.md"),
+            Err(FolderError::Taken)
+        ));
+        assert!(matches!(
+            v.create_folder(Path::new(""), "a/b"),
+            Err(FolderError::Invalid)
+        ));
+        assert!(matches!(
+            v.create_folder(Path::new(""), "  "),
+            Err(FolderError::Invalid)
+        ));
+        // The watcher reporting it again changes nothing.
+        v.apply(vec![Change::Present {
+            path: "Ideas".into(),
+            is_dir: true,
+        }]);
+        assert_eq!(v.tree().root().n_items(), 3); // Notes, Ideas, b
+    }
+
+    #[test]
+    fn entry_names_lists_files_and_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "F/a.md", "x");
+        write(dir.path(), "F/pic.png", "x");
+        std::fs::create_dir(dir.path().join("F/Sub")).unwrap();
+        let v = vault_in(dir.path());
+        let mut names = v.entry_names(Path::new("F")).unwrap();
+        names.sort();
+        assert_eq!(names, ["Sub", "a.md", "pic.png"]);
     }
 }

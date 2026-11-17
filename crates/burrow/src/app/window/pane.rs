@@ -12,11 +12,17 @@
 use super::notice::{DiskNotice, NoticeAction, NoticeKind};
 use crate::app::probe;
 use crate::app::vault::Vault;
+use crate::app::{follow, suggest};
 use crate::editor::LiveEditor;
+use crate::editor::complete::Source;
+use crate::editor::images::Located;
+use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
+use burrow_core::links::ImageTarget;
+use burrow_core::markdown::Pos;
 use burrow_core::title::is_empty_note;
 use relm4::adw;
 use relm4::gtk::{self, gdk, glib, prelude::*};
@@ -33,6 +39,10 @@ pub enum SaveOutcome {
     Saved,
     /// Nothing to write: unchanged, read-only, or not loaded yet (FILE-03).
     Clean,
+    /// A move is renaming this note's file (or one it lives under), so the
+    /// save was held back. The edits are NOT on disk: this counts as unsaved
+    /// everywhere (`needs_decision`), never as `Clean`.
+    Held,
     /// The write failed; the note stays dirty (FILE-04).
     Failed,
     /// The file changed on disk: not written, and the conflict banner (E1)
@@ -125,8 +135,33 @@ impl LoadHooks {
     }
 }
 
+/// Where a followed link or a backlink leads inside a note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goto {
+    /// LINK-01: a `#Heading`.
+    Heading(String),
+    /// LINK-03: the line and column of a link.
+    Pos(Pos),
+}
+
+impl Goto {
+    fn go(&self, e: &LiveEditor) {
+        match self {
+            Goto::Heading(h) => {
+                e.go_to_heading(h);
+            }
+            Goto::Pos(p) => e.go_to_pos(*p),
+        }
+    }
+}
+
 pub struct Pane {
     rel: PathBuf,
+    /// The note's path as the editor's resolvers see it: they outlive a
+    /// rename (`set_rel` updates it).
+    link_from: Rc<RefCell<PathBuf>>,
+    /// Where to scroll to once the note has loaded (LINK-01, LINK-03).
+    heading: Rc<RefCell<Option<Goto>>>,
     full: PathBuf,
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
@@ -141,6 +176,8 @@ pub struct Pane {
     /// The file changed or went while the note had edits: they aren't on disk
     /// and the user hasn't chosen (Keep Mine, Reload, Close Note) yet.
     stuck: bool,
+    /// The last save was held by a running move: the edits aren't on disk.
+    held: bool,
     /// The user chose Discard (FILE-04): the pane still holds the text that
     /// couldn't be saved, but it won't be written. Cleared when the pane is
     /// replaced (it drops) or reloaded from disk.
@@ -150,12 +187,118 @@ pub struct Pane {
     /// never a buffer that failed to save.
     retitle: Option<String>,
     hooks: Rc<RefCell<LoadHooks>>,
+    /// Where a note made from the autocomplete goes (NOTE-02): the window
+    /// knows (it has the sidebar).
+    note_folder: NoteFolder,
 }
 
 impl Drop for Pane {
     fn drop(&mut self) {
         self.hooks.borrow_mut().disconnect();
     }
+}
+
+/// ED-07, ED-11: the editor asks the vault's index which wikilinks resolve
+/// and where images are. Both answers wait for the index: until it is built
+/// every link counts as resolved (VLT-07) and images are looked for in the
+/// note's folder. The vault is held weakly: it owns the windows, which own
+/// the editors.
+fn install_resolvers(editor: &LiveEditor, vault: &Vault, from: &Rc<RefCell<PathBuf>>) {
+    let (weak, root, note) = (vault.downgrade(), vault.root(), from.clone());
+    editor.set_link_resolver(Box::new(move |link| {
+        let Some(vault) = weak.upgrade() else {
+            return LinkState::Resolved;
+        };
+        let target = link.target.trim();
+        let from = note.borrow().clone();
+        // `[[#Heading]]` points into the note itself.
+        let known = vault.with_index(|ix| {
+            target.is_empty() || ix.catalog().resolve_wiki(&from, target).is_some()
+        });
+        match known {
+            Some(false) => LinkState::Unresolved,
+            _ => LinkState::Resolved,
+        }
+    }));
+    let (weak, note) = (vault.downgrade(), from.clone());
+    editor.set_image_resolver(Box::new(move |source| {
+        let vault = weak.upgrade()?;
+        let from = note.borrow().clone();
+        let target = vault.with_index(|ix| ix.catalog().resolve_image(&from, source))?;
+        Some(match target {
+            ImageTarget::File(rel) => Located::File(root.join(rel)),
+            ImageTarget::Missing(_) => Located::Missing,
+            ImageTarget::Remote(_) => Located::Remote,
+        })
+    }));
+}
+
+/// NOTE-02: asks the window where a new note goes. Set after the pane is
+/// made; until then (and if the window is gone) the vault root.
+type NoteFolder = Rc<RefCell<Option<Box<dyn Fn() -> PathBuf>>>>;
+
+/// ED-16: the autocomplete asks the vault's index for notes, headings and
+/// whether a target resolves, and can make a note. Until the index is built
+/// the list is a spinner row (VLT-07). The vault is held weakly (see
+/// `install_resolvers`).
+fn install_completion(
+    editor: &LiveEditor,
+    vault: &Vault,
+    from: &Rc<RefCell<PathBuf>>,
+    folder: &NoteFolder,
+) {
+    let (w1, n1) = (vault.downgrade(), from.clone());
+    let (w2, n2) = (vault.downgrade(), from.clone());
+    let (w3, n3) = (vault.downgrade(), from.clone());
+    let (w4, n4, folder) = (vault.downgrade(), from.clone(), folder.clone());
+    editor.set_completion(Source {
+        notes: Box::new(move |query| {
+            let vault = w1.upgrade()?;
+            let (from, name) = (n1.borrow().clone(), vault.name());
+            vault.with_index(|ix| suggest::notes(ix, &from, query, &name))
+        }),
+        resolves: Box::new(move |target| {
+            let Some(vault) = w2.upgrade() else {
+                return false;
+            };
+            let from = n2.borrow().clone();
+            vault
+                .with_index(|ix| ix.catalog().resolve_wiki(&from, target).is_some())
+                .unwrap_or(false)
+        }),
+        headings: Box::new(move |target| {
+            let vault = w3.upgrade()?;
+            let from = n3.borrow().clone();
+            vault
+                .with_index(|ix| {
+                    let found = ix.catalog().resolve_wiki(&from, target)?;
+                    let info = ix.note(&found.path)?;
+                    Some(info.headings.iter().map(|h| h.text.clone()).collect())
+                })
+                .flatten()
+        }),
+        create: Box::new(move |target| {
+            let vault = w4.upgrade()?;
+            let from = n4.borrow().clone();
+            let plan =
+                vault.with_index(|ix| follow::plan(ix, &from, &suggest::wiki_link(target)))?;
+            let follow::Plan::Create { folder: dir, title } = plan else {
+                return None;
+            };
+            let dir =
+                dir.unwrap_or_else(|| folder.borrow().as_ref().map(|f| f()).unwrap_or_default());
+            match vault.new_named_note(&dir, &title) {
+                Ok(_) => {}
+                // The index was behind the disk: the note is there.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    eprintln!("burrow: can't create {title}: {e}");
+                    return None;
+                }
+            }
+            Some(target.trim().to_string())
+        }),
+    });
 }
 
 /// The pane's start, for the developer trace (`BURROW_TRACE_OPEN=1`).
@@ -193,6 +336,8 @@ impl Pane {
         let doc = Rc::new(RefCell::new(NoteDoc::new(full.clone(), &opened)));
         let loaded = Rc::new(Cell::new(false));
         let raw = Rc::new(Cell::new(raw));
+        let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
+        let note_folder = NoteFolder::default();
 
         // The text area. A fresh editor, empty until the first paint.
         let (body, view): (Body, gtk::TextView) = match opened.read_only {
@@ -209,6 +354,8 @@ impl Pane {
             }
             read_only => {
                 let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
+                install_resolvers(&editor, vault, &link_from);
+                install_completion(&editor, vault, &link_from, &note_folder);
                 let view: gtk::TextView = editor.view().clone().upcast();
                 if read_only.is_some() {
                     view.set_editable(false);
@@ -265,6 +412,8 @@ impl Pane {
 
         let pane = Pane {
             rel: rel.to_path_buf(),
+            link_from,
+            heading: Rc::default(),
             full,
             doc,
             body,
@@ -275,9 +424,11 @@ impl Pane {
             loaded,
             raw,
             stuck: false,
+            held: false,
             discarded: false,
             retitle: None,
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
+            note_folder,
         };
         pane.defer_load(opened, t0);
         Ok(pane)
@@ -296,6 +447,7 @@ impl Pane {
             },
             loaded: self.loaded.clone(),
             raw: self.raw.clone(),
+            heading: self.heading.clone(),
             rel: self.rel.clone(),
             header: self.header.widget().downgrade(),
             t0,
@@ -340,6 +492,35 @@ impl Pane {
         &self.rel
     }
 
+    /// ED-10: `f` runs when the user follows a link in the note.
+    pub fn connect_follow(&self, f: impl Fn(Follow) + 'static) {
+        if let Body::Live(e) = &self.body {
+            e.connect_follow(f);
+        }
+    }
+
+    /// NOTE-02: `f` says where a note made from the autocomplete goes.
+    pub fn set_note_folder(&self, f: impl Fn() -> PathBuf + 'static) {
+        *self.note_folder.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// LINK-05, VLT-07: what links resolve against changed, or the index
+    /// became ready: restyle the wikilinks and re-find the images.
+    pub fn links_changed(&self) {
+        if let Body::Live(e) = &self.body {
+            e.links_changed();
+        }
+    }
+
+    /// LINK-01, LINK-03: scroll to a heading or a position, now, or once the
+    /// note has loaded.
+    pub fn go_to(&self, to: Goto) {
+        match &self.body {
+            Body::Live(e) if self.loaded.get() => to.go(e),
+            _ => *self.heading.borrow_mut() = Some(to),
+        }
+    }
+
     /// The note's name: its file name without `.md`.
     pub fn name(&self) -> String {
         stem(&self.rel)
@@ -363,7 +544,14 @@ impl Pane {
     /// The note was renamed or moved (Task 10, Task 11).
     pub fn set_rel(&mut self, vault: &Vault, rel: &Path) {
         self.rel = rel.to_path_buf();
+        // Relative wikilinks resolve from the note's folder (LINK-01).
+        *self.link_from.borrow_mut() = rel.to_path_buf();
         self.full = vault.root().join(rel);
+        if let Body::Live(e) = &self.body {
+            // Images found without the index are looked for next to the note.
+            e.set_base_dir(self.full.parent().map(PathBuf::from).unwrap_or_default());
+            e.links_changed();
+        }
         self.doc.borrow_mut().set_path(self.full.clone());
         self.header.set_title(&stem(rel), vault.is_auto_titled(rel));
     }
@@ -374,6 +562,21 @@ impl Pane {
         match &self.body {
             Body::Live(e) if self.loaded.get() => Some(e.text()),
             _ => None,
+        }
+    }
+
+    /// NOTE-05: rewritten links go into the buffer as one undo step; the
+    /// autosave writes them. `expected` is the text the edits (byte ranges)
+    /// were computed from. False, with nothing changed, if the buffer
+    /// differs or the pane has no live editor.
+    pub fn apply_link_edits(
+        &self,
+        expected: &str,
+        edits: &[(std::ops::Range<usize>, String)],
+    ) -> bool {
+        match &self.body {
+            Body::Live(e) if self.loaded.get() => e.apply_edits(expected, edits),
+            _ => false,
         }
     }
 
@@ -404,7 +607,7 @@ impl Pane {
     /// them. A deleted note nobody edited needs no decision.
     pub fn needs_decision(&self) -> bool {
         let d = self.doc.borrow();
-        !self.discarded && d.is_dirty() && (d.save_failed() || self.stuck)
+        !self.discarded && d.is_dirty() && (d.save_failed() || self.stuck || self.held)
     }
 
     /// The edits are stuck behind a disk banner (a changed or deleted file):
@@ -558,7 +761,7 @@ impl Pane {
     }
 
     /// Whether Burrow may write this note: the live editor, not read-only.
-    fn can_write(&self) -> bool {
+    pub(crate) fn can_write(&self) -> bool {
         matches!(self.body, Body::Live(_)) && self.doc.borrow().read_only().is_none()
     }
 
@@ -572,6 +775,13 @@ impl Pane {
     pub fn save(&mut self, vault: &Vault) -> SaveOutcome {
         if self.discarded {
             return SaveOutcome::Clean;
+        }
+        // A move is renaming this note's file: a write to the old path would
+        // recreate the note or raise the deleted banner. Held, and counted as
+        // unsaved; the vault re-arms the autosave when the move is done.
+        // Every other pane saves normally.
+        if let Some(held) = self.hold(vault) {
+            return held;
         }
         let Some(text) = self.text_to_save() else {
             return SaveOutcome::Clean;
@@ -619,6 +829,9 @@ impl Pane {
         if !self.loaded.get() {
             return SaveOutcome::Clean;
         }
+        if let Some(held) = self.hold(vault) {
+            return held;
+        }
         let Body::Live(e) = &self.body else {
             return SaveOutcome::Clean;
         };
@@ -634,6 +847,33 @@ impl Pane {
             }
             _ => SaveOutcome::Clean,
         }
+    }
+
+    /// `Some(Held)` if a running move keeps this pane from saving and it has
+    /// edits; `Some(Clean)` if it has none; `None` to go ahead. Sets and
+    /// clears `held`.
+    fn hold(&mut self, vault: &Vault) -> Option<SaveOutcome> {
+        self.held = false;
+        if !vault.save_held(&self.rel) {
+            return None;
+        }
+        if self.doc.borrow().is_dirty() {
+            self.held = true;
+            Some(SaveOutcome::Held)
+        } else {
+            Some(SaveOutcome::Clean)
+        }
+    }
+
+    /// The last save was held by a move: the edits aren't on disk.
+    pub fn is_held(&self) -> bool {
+        self.held && self.doc.borrow().is_dirty()
+    }
+
+    /// The hash of the bytes this pane last read or wrote: what the file
+    /// holds as far as the pane knows.
+    pub fn saved_hash(&self) -> ContentHash {
+        self.doc.borrow().saved_hash()
     }
 
     /// The buffer's text if there is something that may need saving.
@@ -653,6 +893,8 @@ impl Pane {
                 self.doc.borrow_mut().wrote(hash);
                 // Before the watcher can see the write (VLT-08).
                 vault.note_written(&self.rel, hash);
+                // The index follows the saved text (VLT-08, LINK-05, NOTE-03).
+                vault.note_saved(&self.rel, text);
                 self.stuck = false;
                 self.retitle = Some(text.to_string());
                 SaveOutcome::Saved
@@ -685,6 +927,7 @@ struct LoadJob {
     body: WeakBody,
     loaded: Rc<Cell<bool>>,
     raw: Rc<Cell<bool>>,
+    heading: Rc<RefCell<Option<Goto>>>,
     rel: PathBuf,
     /// The header's overlay, for the trace's clearance check.
     header: glib::WeakRef<gtk::Overlay>,
@@ -733,6 +976,25 @@ impl LoadJob {
                 e.set_newline(self.ending.newline());
                 if self.raw.get() {
                     e.set_raw(true);
+                }
+                // LINK-01: a followed `#Heading` link scrolls to it once the
+                // text is in.
+                // The note header sets the top margin from an idle after the
+                // load (§6.1 G17), which drops a scroll requested before it,
+                // so the scroll waits for the next frame.
+                if let Some(to) = self.heading.take() {
+                    let weak = e.downgrade();
+                    let id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
+                    let id2 = id.clone();
+                    let handler = clock.connect_after_paint(move |c| {
+                        if let Some(h) = id2.take() {
+                            c.disconnect(h);
+                        }
+                        if let Some(e) = weak.upgrade() {
+                            to.go(&e);
+                        }
+                    });
+                    id.set(Some(handler));
                 }
             }
             WeakBody::Plain(v) => {

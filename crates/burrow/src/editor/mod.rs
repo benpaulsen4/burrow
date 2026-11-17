@@ -3,7 +3,9 @@
 //! The buffer always holds exactly the file's text (ED-01). Styling is tags;
 //! syntax hides with an invisible tag unless its element is active (ED-03).
 
+pub mod complete;
 pub mod images;
+pub mod links;
 mod overlays;
 pub mod palette;
 mod restyle;
@@ -19,6 +21,7 @@ use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
 use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
@@ -84,7 +87,7 @@ struct Inner {
     buffer: sourceview5::Buffer,
     tags: Tags,
     /// The note's folder, for resolving images (Task 15).
-    base_dir: PathBuf,
+    base_dir: RefCell<PathBuf>,
     state: RefCell<State>,
     overlays: RefCell<overlays::Pools>,
     /// Decoded images by path (ED-11).
@@ -114,6 +117,24 @@ struct Inner {
     /// FILE-01: the line ending that typed and pasted text is converted to.
     /// `None` leaves text as it comes (a load, and the developer modes).
     ending: Cell<Option<LineEnding>>,
+    /// ED-07: asks whether a wikilink resolves (the app supplies it).
+    link_resolver: RefCell<Option<links::LinkResolver>>,
+    /// ED-11: asks where an image is.
+    image_resolver: RefCell<Option<links::ImageResolver>>,
+    /// What the resolver said, by wikilink target: the state the restyle
+    /// applies, kept until `links_changed` (LINK-05).
+    link_states: RefCell<HashMap<String, links::LinkState>>,
+    /// Where each image source was found, kept the same way.
+    image_located: RefCell<HashMap<burrow_core::markdown::ImageSource, images::Located>>,
+    /// ED-10: called when a link is followed.
+    on_follow: RefCell<Option<links::FollowHandler>>,
+    /// A press on a link that its release will follow (ED-10).
+    press: RefCell<Option<links::Press>>,
+    /// Where the last button went down, on the surface, to tell a click
+    /// from a drag.
+    press_at: Cell<Option<(f64, f64)>>,
+    /// ED-16: the wikilink autocomplete popover.
+    complete: complete::Completion,
 }
 
 impl Inner {
@@ -128,6 +149,7 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        self.complete.dispose();
         let sm = adw::StyleManager::default();
         for h in self.style_handlers.take() {
             sm.disconnect(h);
@@ -166,11 +188,12 @@ impl LiveEditor {
         let tags = Tags::new(&buffer.tag_table());
         tags.set_monospace(&tags::monospace_family());
         let view = LiveView::new(&buffer);
+        let complete = complete::Completion::new(view.upcast_ref());
         let inner = Rc::new(Inner {
             view,
             buffer,
             tags,
-            base_dir,
+            base_dir: RefCell::new(base_dir),
             state: RefCell::default(),
             overlays: RefCell::default(),
             textures: RefCell::default(),
@@ -184,19 +207,37 @@ impl LiveEditor {
             style_handlers: RefCell::default(),
             adj_handlers: RefCell::default(),
             ending: Cell::new(None),
+            link_resolver: RefCell::default(),
+            image_resolver: RefCell::default(),
+            link_states: RefCell::default(),
+            image_located: RefCell::default(),
+            on_follow: RefCell::default(),
+            press: RefCell::default(),
+            press_at: Cell::new(None),
+            complete,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
+        inner.install_completion();
         inner.apply_palette();
 
         // §6.1 G5: overlays never get clicks, so hit-test them here, before
         // the text view sees the press.
         let click = gtk::GestureClick::new();
+        // Every button: a middle click on a link opens it (ED-10).
+        click.set_button(0);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(&inner);
-        click.connect_pressed(move |g, _, x, y| {
-            if let Some(i) = w.upgrade()
-                && i.click_overlay(x, y)
-            {
+        click.connect_pressed(move |g, n_press, x, y| {
+            let Some(i) = w.upgrade() else { return };
+            let button = g.current_button();
+            // A second click of a double click selects a word, as before.
+            let claimed = if button == 1 {
+                i.click_overlay(x, y)
+                    || (n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y))
+            } else {
+                n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y)
+            };
+            if claimed {
                 g.set_state(gtk::EventSequenceState::Claimed);
             }
         });
@@ -206,11 +247,28 @@ impl LiveEditor {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(&inner);
         keys.connect_key_pressed(move |_, key, _, mods| {
-            let ctrl_enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
-                && mods & gtk::accelerator_get_default_mod_mask()
-                    == gtk::gdk::ModifierType::CONTROL_MASK;
+            let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+            let mods = mods & gtk::accelerator_get_default_mod_mask();
+            let ctrl_enter = enter && mods == gtk::gdk::ModifierType::CONTROL_MASK;
+            // ED-10: Alt+Enter follows the link under the cursor, and
+            // Ctrl+Alt+Enter opens it in a new window.
+            let follow = enter
+                .then(|| match mods {
+                    m if m == gtk::gdk::ModifierType::ALT_MASK => Some(false),
+                    m if m
+                        == gtk::gdk::ModifierType::ALT_MASK
+                            | gtk::gdk::ModifierType::CONTROL_MASK =>
+                    {
+                        Some(true)
+                    }
+                    _ => None,
+                })
+                .flatten();
             match w.upgrade() {
                 Some(i) if ctrl_enter && i.toggle_task_at_cursor() => glib::Propagation::Stop,
+                Some(i) if follow.is_some_and(|nw| i.follow_at_cursor(nw)) => {
+                    glib::Propagation::Stop
+                }
                 _ => glib::Propagation::Proceed,
             }
         });
@@ -319,8 +377,17 @@ impl LiveEditor {
         pointer.connect_event(move |_, event| {
             if let Some(i) = w.upgrade() {
                 match event.event_type() {
-                    gtk::gdk::EventType::ButtonPress => i.set_pointer_down(true),
-                    gtk::gdk::EventType::ButtonRelease => i.set_pointer_down(false),
+                    gtk::gdk::EventType::ButtonPress => {
+                        i.press_at.set(event.position());
+                        i.set_pointer_down(true);
+                    }
+                    gtk::gdk::EventType::ButtonRelease => {
+                        i.set_pointer_down(false);
+                        // ED-10: a click on a link follows it on release.
+                        if let Some(b) = event.downcast_ref::<gtk::gdk::ButtonEvent>() {
+                            i.link_released(b.button(), i.press_at.get(), event.position());
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -470,8 +537,17 @@ impl LiveEditor {
         &self.inner.buffer
     }
 
-    pub fn base_dir(&self) -> &std::path::Path {
-        &self.inner.base_dir
+    pub fn base_dir(&self) -> PathBuf {
+        self.inner.base_dir.borrow().clone()
+    }
+
+    /// The note moved: images found by the fallback (no index) are looked
+    /// for next to its new place.
+    pub fn set_base_dir(&self, dir: PathBuf) {
+        if *self.inner.base_dir.borrow() != dir {
+            *self.inner.base_dir.borrow_mut() = dir;
+            self.inner.links_changed();
+        }
     }
 
     /// Replace the text (not undoable), style it, and put the cursor at the
@@ -516,6 +592,45 @@ impl LiveEditor {
     /// history is kept.
     pub fn replace_text(&self, text: &str) {
         self.replace_keeping_position(text, true);
+    }
+
+    /// NOTE-05: put `new` over each byte range of the buffer's text, as one
+    /// undo step (Ctrl+Z brings every link back at once). `expected` is the
+    /// text the ranges were computed from: if the buffer holds anything else
+    /// nothing is changed and this returns false. The ranges must be in
+    /// order and not overlap. The edits go through the front-matter guard
+    /// (ED-05) as an undo would, since a link in a quoted front-matter
+    /// string is rewritten too.
+    pub fn apply_edits(&self, expected: &str, edits: &[(std::ops::Range<usize>, String)]) -> bool {
+        if self.text() != expected {
+            return false;
+        }
+        // Character offsets, in one forward pass.
+        let mut spans: Vec<(i32, i32, &str)> = Vec::with_capacity(edits.len());
+        let (mut at, mut chars) = (0usize, 0i32);
+        for (r, new) in edits {
+            chars += expected[at..r.start].chars().count() as i32;
+            let len = expected[r.clone()].chars().count() as i32;
+            spans.push((chars, chars + len, new));
+            chars += len;
+            at = r.end;
+        }
+        let b = &self.inner.buffer;
+        self.inner.state.borrow_mut().undoing = true;
+        b.begin_user_action();
+        // Back to front, so earlier offsets stay valid.
+        for (s, e, new) in spans.into_iter().rev() {
+            let mut start = b.iter_at_offset(s);
+            let mut end = b.iter_at_offset(e);
+            b.delete(&mut start, &mut end);
+            let mut at = b.iter_at_offset(s);
+            b.insert(&mut at, new);
+        }
+        b.end_user_action();
+        self.inner.state.borrow_mut().undoing = false;
+        self.inner.reparse_now();
+        self.inner.leave_front_matter();
+        true
     }
 
     fn replace_keeping_position(&self, text: &str, undoable: bool) {
@@ -1360,6 +1475,14 @@ impl Inner {
                 bad += 1;
             }
         }
+        for li in st.index.links(&st.model, first, last + 1) {
+            let l = &st.model.links[li];
+            if let Some(r) = clip(&l.range)
+                && self.is_unresolved(l) != at(r.start).has_tag(&self.tags.unresolved)
+            {
+                bad += 1;
+            }
+        }
         for (i, el) in st.model.elements.iter().enumerate() {
             if Self::shown(&st, i) {
                 continue;
@@ -1421,6 +1544,16 @@ impl Inner {
                 && let Some(tag) = self.tags.for_style(*style)
             {
                 self.apply(tag, r);
+            }
+        }
+        // ED-07: wikilinks that don't resolve are dimmed (and drawn with a
+        // dashed underline by the view).
+        for li in st.index.links(&st.model, first, last + 1) {
+            let l = &st.model.links[li];
+            if self.is_unresolved(l)
+                && let Some(r) = clip(&l.range)
+            {
+                self.apply(&self.tags.unresolved, r);
             }
         }
         for i in st.index.elements(&st.model, first, last + 1) {
@@ -1948,5 +2081,6 @@ impl Inner {
         drop(st);
         self.view.set_decos(decos, skips);
         self.view.set_callout_icons(icons);
+        self.refresh_unresolved();
     }
 }

@@ -71,6 +71,10 @@ pub struct Tags {
     code: gtk::TextTag,
     link: gtk::TextTag,
     wikilink: gtk::TextTag,
+    /// A wikilink whose target doesn't resolve: the accent, dimmed (ED-07).
+    /// Applied over `wikilink`, under `marker` so revealed brackets keep
+    /// the syntax colour. The dashed underline is drawn by the view.
+    pub unresolved: gtk::TextTag,
     tag: gtk::TextTag,
     /// Extra letter spacing on the space beside a pill, which is where the
     /// pill's horizontal padding and the gap between pills come from (ED-07).
@@ -137,6 +141,7 @@ impl Tags {
         let code = add(t().scale(0.875).build());
         let link = add(t().underline(pango::Underline::Single).build());
         let wikilink = add(t().weight(500).build());
+        let unresolved = add(t().build());
         let tag = add(t().weight(500).scale(0.875).build());
         let pill_indent =
             [PillKind::Tag, PillKind::Code].map(|k| add(t().indent(pill_pad_x(k) as i32).build()));
@@ -186,6 +191,7 @@ impl Tags {
             code,
             link,
             wikilink,
+            unresolved,
             tag,
             pill_room,
             pill_indent,
@@ -251,6 +257,7 @@ impl Tags {
             &self.code,
             &self.link,
             &self.wikilink,
+            &self.unresolved,
             &self.tag,
         ]
         .contains(&t)
@@ -292,6 +299,7 @@ impl Tags {
         fg(&self.strike, &p.dim);
         fg(&self.link, &p.accent_text);
         fg(&self.wikilink, &p.accent_text);
+        fg(&self.unresolved, &p.unresolved);
         fg(&self.tag, &p.accent_text);
         fg(&self.quote, &p.dim);
         for k in [

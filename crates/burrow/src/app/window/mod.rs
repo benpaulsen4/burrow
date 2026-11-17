@@ -5,21 +5,34 @@
 //! The note is a `pane::Pane`: it loads after its first frame, autosaves
 //! (FILE-02) and is saved before the window or the note goes (FILE-04).
 
+pub mod backlinks;
 pub mod breadcrumb;
 pub mod notice;
 pub mod pane;
 
-use super::sidebar::{Sidebar, SidebarEvent};
+use super::dialogs;
+use super::folder_popover;
+use super::follow::{self, Plan};
+use super::move_dialog;
+use super::sidebar::{Sidebar, SidebarEvent, can_drop};
 use super::switcher::{Switcher, SwitcherInit};
-use super::vault::{RenameFailure, Vault, WinId, restored_size};
+use super::vault::{
+    FolderError, MoveError, MoveOutcome, RenameFailure, TrashError, UndoError, Vault, WinId,
+    failure_text, file_ident, restored_size, skipped_text, undo_failure_text, updated_text,
+};
+use super::vault_index::Status;
+use crate::editor::links::Follow as Followed;
 use crate::i18n::{gettext, gettext_f};
 use crate::note_header::TitleEvent;
 use burrow_core::history::{History, Step};
+use burrow_core::index::Index;
+use burrow_core::markdown::Pos;
 use burrow_core::title;
+use burrow_core::trash::count_files;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
 use notice::{NoticeAction, NoticeKind};
-use pane::{DiskOutcome, Pane, PaneSlot, SaveOutcome};
+use pane::{DiskOutcome, Goto, Pane, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
 use relm4::prelude::*;
@@ -48,6 +61,19 @@ pub struct WinInit {
 pub enum WinMsg {
     /// Show this note here.
     Open(PathBuf),
+    /// Show this note here, scrolled to a heading (ED-10, LINK-01).
+    OpenAt(PathBuf, Option<String>),
+    /// The pane with this serial followed a link (ED-10); a message from a
+    /// pane that has since been replaced is ignored.
+    Follow(u32, Followed),
+    /// LINK-01: scroll the shown note to this heading.
+    GoToHeading(String),
+    /// LINK-03: a backlink was chosen: open the note scrolled to the link.
+    OpenBacklink(backlinks::Open),
+    /// LINK-03: scroll the shown note to this position.
+    GoTo(Pos),
+    /// Ctrl+Shift+B: open the backlinks popover, if there are any.
+    ShowBacklinks,
     OpenInNewWindow(PathBuf),
     /// NOTE-02: New Note (Ctrl+N, the buttons).
     NewNote,
@@ -83,6 +109,70 @@ pub enum WinMsg {
     SetRaw(bool),
     /// Rename Note… and F2: the title field takes focus.
     RenameNote,
+    /// `win.rename-folder`, and F2 on a folder row (NAV-03): the folder's
+    /// rename popover, over its row.
+    RenameFolder(PathBuf),
+    /// `win.move-to`: the Move To… dialog for a note or folder.
+    MoveTo(PathBuf),
+    /// `win.new-folder`: the New Folder popover, over a placeholder row in
+    /// this folder (empty: the vault root).
+    NewFolder(PathBuf),
+    /// Move `from` (a note or folder) into the folder `into` (empty: the
+    /// vault root): Move To… and a drop on the tree (NOTE-06).
+    MoveInto {
+        from: PathBuf,
+        into: PathBuf,
+    },
+    /// A folder rename's or a move's worker is done. `into` is the folder
+    /// the item went into, to open it in this window's tree.
+    MoveDone {
+        what: String,
+        rename: bool,
+        into: Option<PathBuf>,
+        result: Box<Result<MoveOutcome, MoveError>>,
+    },
+    /// A title rename's worker is done (NOTE-04). Boxed: `RenameFailure`
+    /// and the outcome are large.
+    TitleMoved {
+        from: PathBuf,
+        explicit: bool,
+        result: Box<Result<(PathBuf, MoveOutcome), RenameFailure>>,
+    },
+    /// A leave or close was refused because a move is renaming this window's
+    /// note and its edits can't be saved yet.
+    MoveHeld,
+    /// A move has been running for half a second: "Updating links…".
+    MoveSlow,
+    /// NOTE-07: Move to Trash (`win.trash`, Delete in the tree): a folder
+    /// with files asks first (E4).
+    Trash(PathBuf),
+    /// E4 was confirmed. The ident is the item's (device, inode) when the
+    /// question was asked: the answer applies to that item only.
+    TrashConfirmed(PathBuf, Option<(u64, u64)>),
+    /// "Delete Permanently?" was confirmed (no trash here); same ident.
+    DeleteConfirmed(PathBuf, Option<(u64, u64)>),
+    /// Another window trashed (or deleted) this note or folder: if this
+    /// window shows a note in it, it moves on.
+    Trashed(PathBuf),
+    /// E3's Undo took the item back: this window shows `reopen` again if it
+    /// still shows `expect`, the note it moved on to.
+    TrashUndone {
+        reopen: Option<PathBuf>,
+        expect: Option<PathBuf>,
+    },
+    /// Say something, from the vault.
+    Toast(String),
+    /// `win.new-note-in` (D2, D5): a new note in this folder (empty: the
+    /// vault root).
+    NewNoteIn(PathBuf),
+    /// `win.rename-item` (D1, D2): rename a note (its title field) or a
+    /// folder (its popover).
+    RenameItem(PathBuf),
+    /// `win.show-in-files` (D1, D2, D5): the item in the file manager.
+    ShowInFiles(PathBuf),
+    /// `win.copy-link` (NAV-02): the note's link on the clipboard (LINK-06).
+    /// An empty path means the note shown in this window.
+    CopyLink(PathBuf),
     /// FILE-02: the autosave timer ran out.
     Autosave,
     /// The note was edited: the autosave timer restarts.
@@ -95,6 +185,17 @@ pub enum WinMsg {
     /// or went): the sidebar re-opens its folders and finds the open note
     /// again, and the empty state says whether the vault has notes.
     TreeChanged,
+    /// VLT-07: the vault's index is built (or the worker failed; ask
+    /// `Vault::index_status`). Links in the open note were treated as
+    /// resolved until now. Task 6 restyles them, Task 8 fills the backlinks.
+    IndexReady,
+    /// LINK-05: what links resolve against changed, with the catalog
+    /// generation (`Vault::catalog_generation`). Sent once per burst of
+    /// changes; Task 6 restyles the open note's links.
+    CatalogChanged(u64),
+    /// LINK-03: the index took changes to these paths (debounced 150 ms):
+    /// the backlinks may differ.
+    IndexChanged(std::sync::Arc<[PathBuf]>),
 }
 
 pub struct NoteWindow {
@@ -140,6 +241,10 @@ pub struct NoteWindow {
     siblings: Option<(PathBuf, Vec<String>)>,
     /// The "can't be used" toast while it is up: a new one replaces it.
     char_toast: Option<adw::Toast>,
+    /// "Updating links…" while a slow move runs.
+    progress_toast: Option<adw::Toast>,
+    /// LINK-03: the header's backlinks button and its popover.
+    backlinks: Controller<backlinks::Backlinks>,
 }
 
 /// Focus to give once the widgets have caught up with the model.
@@ -163,12 +268,74 @@ enum Page {
     NoneOpen,
 }
 
+/// `gtk::UriLauncher` and `gtk::FileLauncher` take the same arguments to
+/// launch, with different result types.
+trait LaunchWith {
+    fn launch_with(
+        self,
+        parent: &adw::ApplicationWindow,
+        done: impl FnOnce(Result<(), glib::Error>) + 'static,
+    );
+}
+
+impl LaunchWith for gtk::UriLauncher {
+    fn launch_with(
+        self,
+        parent: &adw::ApplicationWindow,
+        done: impl FnOnce(Result<(), glib::Error>) + 'static,
+    ) {
+        self.launch(Some(parent), gio::Cancellable::NONE, done);
+    }
+}
+
+impl LaunchWith for gtk::FileLauncher {
+    fn launch_with(
+        self,
+        parent: &adw::ApplicationWindow,
+        done: impl FnOnce(Result<(), glib::Error>) + 'static,
+    ) {
+        self.launch(Some(parent), gio::Cancellable::NONE, done);
+    }
+}
+
 impl Page {
     fn name(self) -> &'static str {
         match self {
             Page::Note => "note",
             Page::NoNotes => "no-notes",
             Page::NoneOpen => "none-open",
+        }
+    }
+}
+
+/// If the move is still running after half a second, say so.
+fn watch_slow(tx: relm4::Sender<WinMsg>) {
+    glib::timeout_add_local_once(Duration::from_millis(500), move || {
+        tx.send(WinMsg::MoveSlow).ok();
+    });
+}
+
+/// What a note or folder is called in a toast or a title: a note's stem, a
+/// folder's name.
+fn item_name(rel: &Path) -> String {
+    if burrow_core::vault::is_note_path(rel) {
+        stem(rel)
+    } else {
+        rel.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// Why New Folder failed, for under the popover's entry.
+fn folder_error_text(e: &FolderError) -> String {
+    match e {
+        FolderError::Busy => failure_text(&MoveError::Busy, "", false),
+        FolderError::Taken => gettext("This name is already taken"),
+        FolderError::Invalid => gettext("This name can't be used"),
+        FolderError::Io(e) => {
+            eprintln!("burrow: can't create the folder: {e}");
+            gettext("Couldn't create the folder")
         }
     }
 }
@@ -341,6 +508,8 @@ impl Component for NoteWindow {
                                     set_tooltip_text: Some(&gettext("Main Menu")),
                                     set_primary: true,
                                 },
+                                // WIN-02: before the menu, to its left.
+                                pack_end = model.backlinks.widget(),
                             },
 
                             #[wrap(Some)]
@@ -479,6 +648,28 @@ impl Component for NoteWindow {
             Some(gtk::NamedAction::new("win.rename-note")),
         ));
         root.add_controller(f2);
+        // The row actions the sidebar's context menus call (NAV-02: D1, D2,
+        // D5; `context_menu`). Their names and parameter are fixed: a string,
+        // the item's vault-relative path (empty for the vault root or, for
+        // `copy-link`, the open note).
+        let item_action = |name: &str, msg: fn(PathBuf) -> WinMsg| {
+            let act = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            let s = sender.clone();
+            act.connect_activate(move |_, param| {
+                let rel = param.and_then(|p| p.get::<String>()).unwrap_or_default();
+                s.input_sender().send(msg(PathBuf::from(rel))).ok();
+            });
+            root.add_action(&act);
+        };
+        item_action("rename-folder", WinMsg::RenameFolder);
+        item_action("move-to", WinMsg::MoveTo);
+        item_action("new-folder", WinMsg::NewFolder);
+        item_action("copy-link", WinMsg::CopyLink);
+        item_action("open-in-new-window", WinMsg::OpenInNewWindow);
+        item_action("rename-item", WinMsg::RenameItem);
+        item_action("show-in-files", WinMsg::ShowInFiles);
+        item_action("trash", WinMsg::Trash);
+        item_action("new-note-in", WinMsg::NewNoteIn);
         // Alt+Left and Alt+Right (NAV-07) are also GtkSourceView's
         // `move-words`: the focused view would take them. A capture-phase
         // window shortcut sees them first (not an app accelerator, which
@@ -496,6 +687,9 @@ impl Component for NoteWindow {
             ));
         }
         root.add_controller(nav);
+        // Ctrl+Shift+B (LINK-03): an application accelerator, like the other
+        // window actions: no widget in the window uses the key (§6.1 G16).
+        action("backlinks", || WinMsg::ShowBacklinks);
         let new_window = gio::SimpleAction::new("new-window", None);
         let v = init.vault.clone();
         new_window.connect_activate(move |_, _| {
@@ -535,6 +729,9 @@ impl Component for NoteWindow {
             glib::Propagation::Stop
         });
 
+        let backlinks = backlinks::Backlinks::builder()
+            .launch(init.vault.clone())
+            .forward(sender.input_sender(), WinMsg::OpenBacklink);
         let toasts = adw::ToastOverlay::new();
         let mut model = NoteWindow {
             id: init.id,
@@ -560,6 +757,8 @@ impl Component for NoteWindow {
             serial: 0,
             siblings: None,
             char_toast: None,
+            progress_toast: None,
+            backlinks,
         };
         let mut widgets = view_output!();
         match init.note {
@@ -602,19 +801,57 @@ impl Component for NoteWindow {
             }
             // F2 on a note in the tree: open it (unless it is open), then
             // the title.
-            WinMsg::Sidebar(SidebarEvent::Rename(rel)) => {
-                if self.shown_rel().as_ref() == Some(&rel) {
-                    self.focus_title();
-                } else if let Some(owner) = self.vault.owner_of(&rel).filter(|o| *o != self.id) {
-                    // Another window has it: bring it forward, title first.
-                    self.vault.present(owner);
-                    self.vault.send(owner, WinMsg::RenameNote);
-                    self.sidebar.select(self.shown_rel().as_deref());
-                } else if self.open(rel, &sender) {
-                    self.focus_title();
+            WinMsg::Sidebar(SidebarEvent::Rename(rel)) => self.rename_note_row(rel, &sender),
+            WinMsg::RenameItem(rel) => {
+                if self.sidebar.folder_item(&rel).is_some() {
+                    self.rename_folder(rel, &sender);
+                } else {
+                    self.rename_note_row(rel, &sender);
                 }
             }
+            WinMsg::Trash(rel) | WinMsg::Sidebar(SidebarEvent::Trash(rel)) => {
+                self.trash_request(rel, &sender);
+            }
+            WinMsg::TrashConfirmed(rel, asked) => {
+                if self.still_the_item(&rel, asked) {
+                    self.trash_now(rel, &sender);
+                }
+            }
+            WinMsg::DeleteConfirmed(rel, asked) => {
+                if self.still_the_item(&rel, asked) {
+                    self.delete_now(rel, &sender);
+                }
+            }
+            WinMsg::Trashed(gone) => self.leave_trashed(&gone, &sender),
+            WinMsg::TrashUndone { reopen, expect } => {
+                if let Some(note) = reopen
+                    && self.shown_rel() == expect
+                    && self.vault.visible(&note)
+                {
+                    self.open(note, &sender);
+                }
+            }
+            WinMsg::Toast(text) => self.toast(text),
+            WinMsg::NewNoteIn(folder) => self.new_note(&sender, Some(folder)),
+            WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root, &sender),
             WinMsg::RenameNote => self.focus_title(),
+            WinMsg::Sidebar(SidebarEvent::RenameFolder(rel)) => {
+                sender.input_sender().send(WinMsg::RenameFolder(rel)).ok();
+            }
+            WinMsg::RenameFolder(rel) => self.rename_folder(rel, &sender),
+            WinMsg::NewFolder(parent) => self.new_folder(parent),
+            WinMsg::MoveTo(rel) => self.move_to(rel, root, &sender),
+            WinMsg::MoveInto { from, into }
+            | WinMsg::Sidebar(SidebarEvent::MoveInto { from, into }) => {
+                self.start_move(from, into, &sender);
+            }
+            WinMsg::MoveDone {
+                what,
+                rename,
+                into,
+                result,
+            } => self.move_done(what, rename, into, *result),
+            WinMsg::CopyLink(rel) => self.copy_link(rel, root),
             WinMsg::Sidebar(SidebarEvent::ExpandedChanged) => {
                 self.vault.set_expanded(self.sidebar.expanded());
             }
@@ -626,6 +863,42 @@ impl Component for NoteWindow {
                     self.show_empty();
                 }
             }
+            // VLT-07, LINK-05: links resolve against something else now.
+            WinMsg::IndexReady | WinMsg::CatalogChanged(_) => {
+                let ready = matches!(msg, WinMsg::IndexReady);
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.links_changed();
+                }
+                // The spinner goes, and the count appears (VLT-07).
+                if ready {
+                    self.backlinks.sender().send(backlinks::Msg::Refresh).ok();
+                }
+            }
+            WinMsg::IndexChanged(paths) => {
+                self.backlinks
+                    .sender()
+                    .send(backlinks::Msg::Changed(paths))
+                    .ok();
+            }
+            WinMsg::ShowBacklinks => {
+                self.backlinks.sender().send(backlinks::Msg::Popup).ok();
+            }
+            WinMsg::OpenAt(rel, heading) => {
+                self.open_at(rel, heading.map(Goto::Heading), &sender);
+            }
+            WinMsg::OpenBacklink(o) => self.open_backlink(o, &sender),
+            WinMsg::GoToHeading(heading) => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.go_to(Goto::Heading(heading));
+                }
+            }
+            WinMsg::GoTo(at) => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.go_to(Goto::Pos(at));
+                }
+            }
+            WinMsg::Follow(serial, f) if serial == self.serial => self.follow(f, &sender, root),
+            WinMsg::Follow(..) => {}
             WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
                 self.vault.new_window(Some(rel));
             }
@@ -639,8 +912,15 @@ impl Component for NoteWindow {
             WinMsg::PathRemoved(gone) => {
                 self.history.remove(&gone);
             }
-            WinMsg::NewNote => self.new_note(&sender),
-            WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev),
+            WinMsg::NewNote => self.new_note(&sender, None),
+            WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev, &sender),
+            WinMsg::TitleMoved {
+                from,
+                explicit,
+                result,
+            } => self.title_moved(from, explicit, *result),
+            WinMsg::MoveSlow => self.move_is_slow(),
+            WinMsg::MoveHeld => self.toast(gettext("Still updating links. Try again in a moment.")),
             WinMsg::Title(..) => {}
             WinMsg::Back => self.step_history(true, &sender),
             WinMsg::Forward => self.step_history(false, &sender),
@@ -716,21 +996,218 @@ impl NoteWindow {
     /// Open `rel` in this window, as a step in its history (NAV-07). False if
     /// it didn't open (already shown, blocked, or open in another window).
     fn open(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) -> bool {
+        self.open_at(rel, None, sender)
+    }
+
+    /// `open`, then scroll to `heading` (LINK-01) once the note has loaded.
+    /// A followed link takes the same path as a sidebar click (FILE-04: the
+    /// note being left is saved first).
+    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>, sender: &ComponentSender<Self>) -> bool {
         let cur = self.shown_rel();
         if cur.as_ref() == Some(&rel) {
             return false;
         }
-        let again = rel.clone();
-        if !self.leave_ok(sender, move || WinMsg::Open(again)) {
+        let (again, goto) = (rel.clone(), to.clone());
+        if !self.leave_ok(sender, move || match goto {
+            Some(Goto::Pos(at)) => WinMsg::OpenBacklink(backlinks::Open {
+                path: again,
+                at,
+                new_window: false,
+            }),
+            Some(Goto::Heading(h)) => WinMsg::OpenAt(again, Some(h)),
+            None => WinMsg::OpenAt(again, None),
+        }) {
             // The sidebar already moved its selection to the row clicked.
             self.sidebar.select(cur.as_deref());
             return false;
         }
         if self.show(rel, sender) {
             self.history.visit(cur.as_deref());
+            if let (Some(to), Some(p)) = (to, self.shown.borrow().as_ref()) {
+                p.go_to(to);
+            }
             return true;
         }
         false
+    }
+
+    fn toast(&self, title: String) {
+        self.toasts
+            .add_toast(adw::Toast::builder().title(title).use_markup(false).build());
+    }
+
+    /// ED-10: the user followed a link in the shown note.
+    fn follow(
+        &mut self,
+        f: Followed,
+        sender: &ComponentSender<Self>,
+        root: &adw::ApplicationWindow,
+    ) {
+        let Some(from) = self.shown_rel() else { return };
+        let plan = match self.vault.with_index(|ix| follow::plan(ix, &from, &f.link)) {
+            Some(plan) => plan,
+            // VLT-07: the index isn't there, so nothing is resolved: only a
+            // web link can be followed (acting on "unresolved" would make
+            // notes that exist).
+            None => match follow::plan(&Index::default(), &from, &f.link) {
+                plan @ Plan::Web(_) => plan,
+                _ => {
+                    self.toast(match self.vault.index_status() {
+                        Status::Failed => gettext("Links can't be followed in this vault"),
+                        _ => gettext("Still indexing this vault. Try again in a moment."),
+                    });
+                    return;
+                }
+            },
+        };
+        match plan {
+            Plan::Web(url) => self.launch(gtk::UriLauncher::new(&url), root, url),
+            Plan::File(rel) => {
+                let file = gio::File::for_path(self.vault.root().join(&rel));
+                let name = rel
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                self.launch(gtk::FileLauncher::new(Some(&file)), root, name);
+            }
+            Plan::Missing(url) => {
+                self.toast(gettext_f("Couldn't find “{name}”", &[("name", &url)]));
+            }
+            Plan::Note { path, heading } => self.follow_note(path, heading, f.new_window, sender),
+            Plan::Create { folder, title } => self.follow_create(folder, title, f, sender),
+            Plan::Outside(target) => {
+                self.toast(gettext_f(
+                    "“{name}” is outside this vault",
+                    &[("name", &target)],
+                ));
+            }
+        }
+    }
+
+    /// Hand a URL or file to the default app (ED-10); a failure is a toast.
+    fn launch(
+        &self,
+        launcher: impl LaunchWith + 'static,
+        root: &adw::ApplicationWindow,
+        name: String,
+    ) {
+        let toasts = self.toasts.clone();
+        launcher.launch_with(root, move |res| {
+            // Dismissing the app chooser is not an error.
+            if let Err(e) = res
+                && !e.matches(gtk::DialogError::Dismissed)
+            {
+                eprintln!("burrow: can't open {name}: {e}");
+                toasts.add_toast(
+                    adw::Toast::builder()
+                        .title(gettext_f("Couldn't open “{name}”", &[("name", &name)]))
+                        .use_markup(false)
+                        .build(),
+                );
+            }
+        });
+    }
+
+    /// A link to a note (ED-10, WIN-01, LINK-01).
+    fn follow_note(
+        &mut self,
+        path: PathBuf,
+        heading: Option<String>,
+        new_window: bool,
+        sender: &ComponentSender<Self>,
+    ) {
+        let go = |vault: &Vault, id: WinId, heading: Option<String>| {
+            if let Some(h) = heading {
+                vault.send(id, WinMsg::GoToHeading(h));
+            }
+        };
+        if new_window {
+            // `new_window` presents the window that has the note already.
+            let id = self.vault.new_window(Some(path));
+            go(&self.vault, id, heading);
+        } else if self.shown_rel().as_ref() == Some(&path) {
+            go(&self.vault, self.id, heading);
+        } else if let Some(owner) = self.vault.owner_of(&path) {
+            // WIN-01: a note is open in one window only: that one comes
+            // forward.
+            self.vault.present(owner);
+            go(&self.vault, owner, heading);
+        } else {
+            self.open_at(path, heading.map(Goto::Heading), sender);
+        }
+    }
+
+    /// LINK-03: a backlink was chosen: the linking note opens here (or in a
+    /// new window for Ctrl+click), scrolled to the link. As a followed link
+    /// does (WIN-01): a note open in another window brings that one forward.
+    fn open_backlink(&mut self, o: backlinks::Open, sender: &ComponentSender<Self>) {
+        let backlinks::Open {
+            path,
+            at,
+            new_window,
+        } = o;
+        let go = |vault: &Vault, id: WinId| vault.send(id, WinMsg::GoTo(at));
+        if new_window {
+            let id = self.vault.new_window(Some(path));
+            go(&self.vault, id);
+        } else if self.shown_rel().as_ref() == Some(&path) {
+            go(&self.vault, self.id);
+        } else if let Some(owner) = self.vault.owner_of(&path) {
+            self.vault.present(owner);
+            go(&self.vault, owner);
+        } else {
+            self.open_at(path, Some(Goto::Pos(at)), sender);
+        }
+    }
+
+    /// An unresolved wikilink makes its note, fixed, and opens it (ED-10,
+    /// NOTE-03): at the vault path the link names, folders and all, or for a
+    /// bare name where new notes go (NOTE-02).
+    fn follow_create(
+        &mut self,
+        folder: Option<PathBuf>,
+        title: String,
+        f: Followed,
+        sender: &ComponentSender<Self>,
+    ) {
+        if !follow::can_name_a_note(&title)
+            || folder
+                .as_deref()
+                .is_some_and(|d| !follow::can_name_folders(d))
+        {
+            self.toast(gettext("Couldn't create a note"));
+            return;
+        }
+        if !f.new_window {
+            // FILE-04: the note being left is saved first, and if it can't
+            // be, the question comes before anything is made.
+            let (serial, again) = (self.serial, f.clone());
+            if !self.leave_ok(sender, move || WinMsg::Follow(serial, again)) {
+                return;
+            }
+        }
+        let folder = folder.unwrap_or_else(|| self.new_note_folder());
+        let rel = match self.vault.new_named_note(&folder, &title) {
+            Ok(rel) => rel,
+            // The index was behind the disk: the note is there, so open it.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                folder.join(title::file_name(&title))
+            }
+            Err(e) => {
+                eprintln!("burrow: can't create {title}: {e}");
+                self.toast(gettext("Couldn't create a note"));
+                return;
+            }
+        };
+        if f.new_window {
+            self.vault.new_window(Some(rel));
+        } else {
+            self.open_at(rel, None, sender);
+        }
+    }
+
+    /// NOTE-02: where a new note goes: the sidebar's folder, or the root.
+    fn new_note_folder(&self) -> PathBuf {
+        new_note_folder(&self.vault, &self.sidebar)
     }
 
     /// NAV-07: Back (`back`) or Forward to the nearest note that can show.
@@ -740,9 +1217,8 @@ impl NoteWindow {
     fn step_history(&mut self, back: bool, sender: &ComponentSender<Self>) {
         // Not behind an open Unsaved Changes dialog, and not for nothing:
         // with no note to go to, the note isn't saved or asked about.
-        let reachable = |rel: &Path| {
-            self.vault.root().join(rel).exists() && !self.vault.open_elsewhere(self.id, rel)
-        };
+        let reachable =
+            |rel: &Path| self.vault.visible(rel) && !self.vault.open_elsewhere(self.id, rel);
         if self.vault.is_confirming() || !self.history.target(back, reachable) {
             return;
         }
@@ -753,7 +1229,7 @@ impl NoteWindow {
         let cur = self.shown_rel();
         let mut history = std::mem::take(&mut self.history);
         let try_show = |rel: &Path| {
-            if !self.vault.root().join(rel).exists() {
+            if !self.vault.visible(rel) {
                 Step::Gone
             } else if self.vault.open_elsewhere(self.id, rel)
                 || !self.show(rel.to_path_buf(), sender)
@@ -812,6 +1288,7 @@ impl NoteWindow {
         match outcome {
             Some((name, SaveOutcome::Failed)) => self.show_save_failed(&name),
             Some((_, SaveOutcome::Saved | SaveOutcome::Clean)) => self.clear_save_toast(),
+            // Held by a move: silent; the autosave is re-armed when it ends.
             // The pane has put up its disk banner (VLT-08).
             _ => {}
         }
@@ -976,15 +1453,17 @@ impl NoteWindow {
         }
     }
 
-    /// NOTE-02: a new note in the sidebar's folder, here.
-    fn new_note(&mut self, sender: &ComponentSender<Self>) {
-        if !self.leave_ok(sender, || WinMsg::NewNote) {
+    /// NOTE-02: a new note here, in `folder` (the context menus, D2 and D5)
+    /// or, with none, in the sidebar's folder.
+    fn new_note(&mut self, sender: &ComponentSender<Self>, folder: Option<PathBuf>) {
+        let again = folder.clone();
+        if !self.leave_ok(sender, move || match again {
+            Some(f) => WinMsg::NewNoteIn(f),
+            None => WinMsg::NewNote,
+        }) {
             return;
         }
-        let folder = match self.vault.settings().new_notes_in {
-            NewNotesIn::VaultRoot => PathBuf::new(),
-            NewNotesIn::CurrentFolder => self.sidebar.selected_folder().unwrap_or_default(),
-        };
+        let folder = folder.unwrap_or_else(|| self.new_note_folder());
         let cur = self.shown_rel();
         match self.vault.new_note(&folder) {
             Ok(rel) => {
@@ -1007,7 +1486,7 @@ impl NoteWindow {
     }
 
     /// NOTE-01, NOTE-04: what the title field asks for.
-    fn title_event(&mut self, ev: TitleEvent) {
+    fn title_event(&mut self, ev: TitleEvent, sender: &ComponentSender<Self>) {
         let Some(rel) = self.shown_rel() else { return };
         let header = match self.shown.borrow().as_ref() {
             Some(p) => p.header().clone(),
@@ -1056,30 +1535,37 @@ impl NoteWindow {
                     }
                     return;
                 }
-                match self.vault.rename_note(&rel, &text) {
-                    Ok(to) => {
-                        self.vault.fix_title(&to);
-                        self.apply_renamed(&[(rel.clone(), to)]);
-                        if explicit {
-                            body(self);
-                        }
-                    }
+                // NOTE-04, NOTE-05: a title the user commits rewrites the
+                // links to the note (an auto-title rename never does). The
+                // work runs on a worker: `TitleMoved` finishes it.
+                let tx = sender.input_sender().clone();
+                let from = rel.clone();
+                let started = self
+                    .vault
+                    .rename_note_rewriting(&rel, &text, move |result| {
+                        tx.send(WinMsg::TitleMoved {
+                            from,
+                            explicit,
+                            result: Box::new(result),
+                        })
+                        .ok();
+                    });
+                match started {
+                    Ok(()) => self.watch_for_slow_move(sender),
                     // Enter on a taken name stays in the field to be fixed;
                     // leaving it reverts.
                     Err(RenameFailure::Taken) if explicit => header.set_error(Some(&taken)),
+                    // Enter while the vault is busy keeps what was typed and
+                    // says why, so it can be tried again.
+                    Err(e @ (RenameFailure::Indexing | RenameFailure::Busy)) if explicit => {
+                        if let Some(msg) = self.rename_failure_text(&e, &rel) {
+                            header.set_error(Some(&msg));
+                        }
+                    }
                     Err(e) => {
                         header.revert();
-                        if let RenameFailure::Io(e) = &e {
-                            eprintln!("burrow: can't rename {}: {e}", rel.display());
-                            self.toasts.add_toast(
-                                adw::Toast::builder()
-                                    .title(gettext_f(
-                                        "Couldn't rename “{name}”",
-                                        &[("name", &stem(&rel))],
-                                    ))
-                                    .use_markup(false)
-                                    .build(),
-                            );
+                        if let Some(msg) = self.rename_failure_text(&e, &rel) {
+                            self.toast_for(msg, &e);
                         }
                         if explicit {
                             body(self);
@@ -1088,6 +1574,609 @@ impl NoteWindow {
                 }
             }
         }
+    }
+
+    /// If the move is still running after half a second, say so.
+    pub(super) fn watch_for_slow_move(&self, sender: &ComponentSender<Self>) {
+        watch_slow(sender.input_sender().clone());
+    }
+
+    /// NAV-03, NAV-02: the rename popover over a folder's row. The rename is
+    /// a move (`Vault::move_item`), so links to what is in the folder follow.
+    fn rename_folder(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+        let Some(item) = self.sidebar.folder_item(&rel) else {
+            return;
+        };
+        if self.vault.move_running() {
+            self.toast(failure_text(&MoveError::Busy, "", true));
+            return;
+        }
+        let old = item.name();
+        let parent = rel.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut siblings = self.vault.entry_names(&parent).unwrap_or_default();
+        // The folder's own name isn't a clash (a case-only rename is legal).
+        if let Some(at) = siblings.iter().position(|n| *n == old) {
+            siblings.remove(at);
+        }
+        let (vault, tx) = (self.vault.downgrade(), sender.input_sender().clone());
+        let (row, name) = (item.clone(), old.clone());
+        let side = self.sidebar.clone();
+        let popover = folder_popover::build(folder_popover::Init {
+            text: old.clone(),
+            button: gettext("Rename"),
+            siblings,
+            commit: Box::new(move |new| {
+                if new == name {
+                    return Ok(());
+                }
+                let Some(vault) = vault.upgrade() else {
+                    return Err(gettext("Couldn't rename the folder"));
+                };
+                // Where the folder is now: another window may have moved it.
+                let from = row.rel();
+                let to = from.with_file_name(new);
+                let (done, what) = (tx.clone(), name.clone());
+                vault
+                    .move_item(&from, &to, move |result| {
+                        done.send(WinMsg::MoveDone {
+                            what,
+                            rename: true,
+                            into: None,
+                            result: Box::new(result),
+                        })
+                        .ok();
+                    })
+                    .map_err(|e| failure_text(&e, &name, true))?;
+                watch_slow(tx.clone());
+                Ok(())
+            }),
+            closed: Box::new(move || side.popover_closed()),
+        });
+        self.sidebar.popup_over(&item, &popover, || {});
+    }
+
+    /// NAV-02: the New Folder popover, over a stand-in row for the folder in
+    /// `parent`.
+    fn new_folder(&mut self, parent: PathBuf) {
+        if self.vault.move_running() {
+            self.toast(failure_text(&MoveError::Busy, "", false));
+            return;
+        }
+        let Some(placeholder) = self.sidebar.begin_new_folder(&parent) else {
+            return;
+        };
+        let placeholder = Rc::new(placeholder);
+        let item = self.sidebar.placeholder_item(&placeholder);
+        let siblings = self.vault.entry_names(&parent).unwrap_or_default();
+        let (vault, side, ph) = (
+            self.vault.downgrade(),
+            self.sidebar.clone(),
+            placeholder.clone(),
+        );
+        let popover = folder_popover::build(folder_popover::Init {
+            text: String::new(),
+            button: gettext("Create"),
+            siblings,
+            commit: Box::new(move |name| {
+                let Some(vault) = vault.upgrade() else {
+                    return Err(gettext("Couldn't create the folder"));
+                };
+                match vault.create_folder(&ph.parent(), name) {
+                    Ok(rel) => {
+                        // Where the next New Note goes (NOTE-02).
+                        side.select_row(&rel);
+                        Ok(())
+                    }
+                    Err(e) => Err(folder_error_text(&e)),
+                }
+            }),
+            closed: {
+                let (side, ph) = (self.sidebar.clone(), placeholder.clone());
+                Box::new(move || {
+                    side.end_new_folder(&ph);
+                    side.popover_closed();
+                })
+            },
+        });
+        let (side, ph) = (self.sidebar.clone(), placeholder);
+        self.sidebar
+            .popup_over(&item, &popover, move || side.end_new_folder(&ph));
+    }
+
+    /// NAV-02, NOTE-06: the Move To… dialog for a note or folder.
+    fn move_to(&self, rel: PathBuf, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
+        if rel.as_os_str().is_empty()
+            || std::fs::symlink_metadata(self.vault.root().join(&rel)).is_err()
+        {
+            return;
+        }
+        // As rename and New Folder: not while a move runs.
+        if self.vault.move_running() {
+            self.toast(failure_text(&MoveError::Busy, "", false));
+            return;
+        }
+        let file = rel
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let (vault, tx, from) = (
+            self.vault.downgrade(),
+            sender.input_sender().clone(),
+            rel.clone(),
+        );
+        move_dialog::present(
+            root,
+            move_dialog::Init {
+                name: item_name(&rel),
+                from: rel,
+                folders: self.vault.tree().folders(),
+                taken: Box::new(move |folder| {
+                    vault
+                        .upgrade()
+                        .and_then(|v| v.entry_names(folder).ok())
+                        .is_some_and(|names| names.iter().any(|n| n.to_lowercase() == file))
+                }),
+                on_move: Box::new(move |into| {
+                    tx.send(WinMsg::MoveInto {
+                        from: from.clone(),
+                        into,
+                    })
+                    .ok();
+                }),
+            },
+        );
+    }
+
+    /// NOTE-06: move `from` into the folder `into` (Move To…, a drop). The
+    /// worker's result comes back as `MoveDone`.
+    fn start_move(&mut self, from: PathBuf, into: PathBuf, sender: &ComponentSender<Self>) {
+        let Some(file) = from.file_name() else { return };
+        if !can_drop(&from, &into) {
+            return;
+        }
+        let to = into.join(file);
+        let what = item_name(&from);
+        let (tx, w, dir) = (sender.input_sender().clone(), what.clone(), into.clone());
+        let started = self.vault.move_item(&from, &to, move |result| {
+            tx.send(WinMsg::MoveDone {
+                what: w,
+                rename: false,
+                into: Some(dir),
+                result: Box::new(result),
+            })
+            .ok();
+        });
+        match started {
+            Ok(()) => self.watch_for_slow_move(sender),
+            Err(e) => self.move_failed(&e, &what, false),
+        }
+    }
+
+    /// A folder rename or a move is done: E2's toast, or why not.
+    fn move_done(
+        &mut self,
+        what: String,
+        rename: bool,
+        into: Option<PathBuf>,
+        result: Result<MoveOutcome, MoveError>,
+    ) {
+        self.end_progress();
+        match result {
+            Ok(outcome) => {
+                // Show where it went, in this window's tree.
+                if let Some(dir) = into {
+                    self.sidebar.expand_to(&dir);
+                }
+                self.report_move(outcome);
+            }
+            Err(e) => self.move_failed(&e, &what, rename),
+        }
+    }
+
+    /// The toast for a refused or failed move. The ones that say the vault
+    /// may be partly changed stay up longer.
+    fn move_failed(&self, e: &MoveError, what: &str, rename: bool) {
+        if let MoveError::Rename(io) = e {
+            eprintln!("burrow: can't move {what}: {io}");
+        }
+        let long = matches!(
+            e,
+            MoveError::Links {
+                unrestored: true,
+                ..
+            } | MoveError::PartlyMoved { .. }
+        );
+        self.toasts.add_toast(
+            adw::Toast::builder()
+                .title(failure_text(e, what, rename))
+                .timeout(if long { 10 } else { 5 })
+                .use_markup(false)
+                .build(),
+        );
+    }
+
+    fn move_is_slow(&mut self) {
+        if self.vault.move_running() && self.progress_toast.is_none() {
+            let t = adw::Toast::builder()
+                .title(gettext("Updating links…"))
+                // Until the result replaces it.
+                .timeout(0)
+                .use_markup(false)
+                .build();
+            self.toasts.add_toast(t.clone());
+            self.progress_toast = Some(t);
+        }
+    }
+
+    pub(super) fn end_progress(&mut self) {
+        if let Some(t) = self.progress_toast.take() {
+            t.dismiss();
+        }
+    }
+
+    /// The worker is done with a title rename (NOTE-04).
+    fn title_moved(
+        &mut self,
+        from: PathBuf,
+        explicit: bool,
+        result: Result<(PathBuf, MoveOutcome), RenameFailure>,
+    ) {
+        self.end_progress();
+        let header = self.shown.borrow().as_ref().map(|p| p.header().clone());
+        match result {
+            Ok((to, outcome)) => {
+                self.vault.fix_title(&to);
+                self.apply_renamed(&[(from, to)]);
+                self.report_move(outcome);
+            }
+            Err(e) => {
+                if let Some(h) = &header {
+                    h.revert();
+                }
+                if let Some(msg) = self.rename_failure_text(&e, &from) {
+                    self.toast_for(msg, &e);
+                }
+            }
+        }
+        if explicit && let Some(p) = self.shown.borrow().as_ref() {
+            p.grab_focus();
+        }
+    }
+
+    /// The toast for a refused or failed title rename, if it needs one (a
+    /// taken name only reverts the field).
+    fn rename_failure_text(&self, e: &RenameFailure, rel: &Path) -> Option<String> {
+        let name = stem(rel);
+        match e {
+            RenameFailure::Invalid(_) | RenameFailure::Taken => None,
+            RenameFailure::Io(e) => {
+                eprintln!("burrow: can't rename {}: {e}", rel.display());
+                Some(gettext_f("Couldn't rename “{name}”", &[("name", &name)]))
+            }
+            RenameFailure::Indexing => Some(failure_text(&MoveError::Indexing, &name, true)),
+            RenameFailure::Busy => Some(failure_text(&MoveError::Busy, &name, true)),
+            RenameFailure::NoIndex => Some(failure_text(&MoveError::NoIndex, &name, true)),
+            RenameFailure::Partly { name } => Some(failure_text(
+                &MoveError::PartlyMoved { name: name.clone() },
+                name,
+                true,
+            )),
+            RenameFailure::Links { name, unrestored } => Some(failure_text(
+                &MoveError::Links {
+                    name: name.clone(),
+                    unrestored: *unrestored,
+                },
+                name,
+                true,
+            )),
+        }
+    }
+
+    /// A failure toast. The one that says the vault may be partly changed
+    /// stays up longer.
+    fn toast_for(&self, msg: String, e: &RenameFailure) {
+        let long = matches!(
+            e,
+            RenameFailure::Links {
+                unrestored: true,
+                ..
+            } | RenameFailure::Partly { .. }
+        );
+        self.toasts.add_toast(
+            adw::Toast::builder()
+                .title(msg)
+                .timeout(if long { 10 } else { 5 })
+                .use_markup(false)
+                .build(),
+        );
+    }
+
+    /// E2 (NOTE-05): "Updated links in N notes" with Undo, after a rename or
+    /// move that rewrote links. Nothing shows for N = 0.
+    pub(super) fn report_move(&self, outcome: MoveOutcome) {
+        let Some(undo) = outcome.undo else { return };
+        let toast = adw::Toast::builder()
+            .title(updated_text(outcome.updated))
+            .button_label(gettext("Undo"))
+            // Longer than a plain toast: Undo takes back many files.
+            .timeout(10)
+            .use_markup(false)
+            .build();
+        let (vault, toasts) = (self.vault.downgrade(), self.toasts.downgrade());
+        // The button can only be pressed once.
+        let undo = RefCell::new(Some(undo));
+        toast.connect_button_clicked(move |_| {
+            let Some(undo) = undo.take() else { return };
+            let Some(vault) = vault.upgrade() else { return };
+            let say = {
+                let toasts = toasts.clone();
+                move |msg: String| {
+                    if let Some(t) = toasts.upgrade() {
+                        t.add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+                    }
+                }
+            };
+            let again = say.clone();
+            let started = vault.undo_move(&undo, move |result| match result {
+                Ok(o) => {
+                    if let Some(msg) = skipped_text(o.skipped) {
+                        again(msg);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("burrow: can't undo the move: {e:?}");
+                    again(undo_failure_text(&e));
+                }
+            });
+            if let Err(e) = started {
+                eprintln!("burrow: can't undo the move: {e:?}");
+                say(undo_failure_text(&e));
+            }
+        });
+        self.toasts.add_toast(toast);
+    }
+
+    /// F2 on a note row, and Rename… in its menu (D1): open the note (unless
+    /// it is open) and focus its title.
+    fn rename_note_row(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+        if self.shown_rel().as_ref() == Some(&rel) {
+            self.focus_title();
+        } else if let Some(owner) = self.vault.owner_of(&rel).filter(|o| *o != self.id) {
+            // Another window has it: bring it forward, title first.
+            self.vault.present(owner);
+            self.vault.send(owner, WinMsg::RenameNote);
+            self.sidebar.select(self.shown_rel().as_deref());
+        } else if self.open(rel, sender) {
+            self.focus_title();
+        }
+    }
+
+    /// NOTE-07: Move to Trash on a note or a folder. A folder with files in
+    /// it asks first (E4).
+    fn trash_request(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+        let abs = self.vault.root().join(&rel);
+        let name = item_name(&rel);
+        if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_dir()) {
+            match count_files(&abs) {
+                Ok(0) => {}
+                Ok(files) => {
+                    let (s, parent) =
+                        (sender.input_sender().clone(), self.sidebar.widget().clone());
+                    let asked = file_ident(&abs);
+                    glib::spawn_future_local(async move {
+                        if dialogs::trash_folder(&parent, &name, files).await {
+                            s.send(WinMsg::TrashConfirmed(rel, asked)).ok();
+                        }
+                    });
+                    return;
+                }
+                Err(e) => {
+                    // Not asked, not trashed: nothing is done to what can't
+                    // be read.
+                    eprintln!("burrow: can't read {}: {e}", abs.display());
+                    self.toast(gettext_f(
+                        "Couldn't move “{name}” to the trash",
+                        &[("name", &name)],
+                    ));
+                    return;
+                }
+            }
+        }
+        self.trash_now(rel, sender);
+    }
+
+    /// NOTE-07: hide `rel`, move this window off it, and offer Undo (E3). The
+    /// vault trashes it six seconds later.
+    fn trash_now(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+        let name = item_name(&rel);
+        let before = self.shown_rel().filter(|n| n.starts_with(&rel));
+        match self.vault.trash_item(self.id, &rel) {
+            Ok(id) => {
+                self.leave_trashed(&rel, sender);
+                // The next note shows, but nothing in the tree is selected:
+                // a second Delete (or key repeat) must not trash it too.
+                self.sidebar.clear_selection();
+                let expect = self.shown_rel();
+                self.trash_toast(id, name, before, expect, sender);
+            }
+            Err(TrashError::NoTrash) => self.ask_delete_permanently(rel, name, sender),
+            Err(TrashError::Busy) => self.toast(failure_text(&MoveError::Busy, "", false)),
+            Err(TrashError::Missing) => {}
+        }
+    }
+
+    /// The answer to E4 or "Delete Permanently?" is for the item that was
+    /// asked about. If something else is at the path now (replaced, renamed
+    /// and another taking the name), nothing is done.
+    fn still_the_item(&self, rel: &Path, asked: Option<(u64, u64)>) -> bool {
+        if asked.is_some() && file_ident(&self.vault.root().join(rel)) == asked {
+            return true;
+        }
+        self.toast(gettext_f(
+            "“{name}” changed while you were deciding. Nothing was done.",
+            &[("name", &item_name(rel))],
+        ));
+        false
+    }
+
+    /// NOTE-07: this location has no trash. Burrow asks; it never deletes
+    /// for good without the answer.
+    fn ask_delete_permanently(&self, rel: PathBuf, name: String, sender: &ComponentSender<Self>) {
+        let (s, parent) = (sender.input_sender().clone(), self.sidebar.widget().clone());
+        let asked = file_ident(&self.vault.root().join(&rel));
+        glib::spawn_future_local(async move {
+            if dialogs::delete_permanently(&parent, &name).await {
+                s.send(WinMsg::DeleteConfirmed(rel, asked)).ok();
+            }
+        });
+    }
+
+    /// The user agreed to delete `rel` for good.
+    fn delete_now(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+        match self.vault.delete_permanently(self.id, &rel) {
+            Ok(()) => {
+                self.leave_trashed(&rel, sender);
+                self.sidebar.clear_selection();
+            }
+            Err(TrashError::Busy) => self.toast(failure_text(&MoveError::Busy, "", false)),
+            Err(TrashError::Missing | TrashError::NoTrash) => {}
+        }
+    }
+
+    /// E3: "“Name” moved to trash", Undo, at high priority so a new deletion
+    /// replaces the one before (whose trash the vault has just committed).
+    fn trash_toast(
+        &self,
+        id: u64,
+        name: String,
+        before: Option<PathBuf>,
+        expect: Option<PathBuf>,
+        sender: &ComponentSender<Self>,
+    ) {
+        let toast = adw::Toast::builder()
+            .title(gettext_f("“{name}” moved to trash", &[("name", &name)]))
+            .button_label(gettext("Undo"))
+            .priority(adw::ToastPriority::High)
+            // The trash happens as it goes.
+            .timeout(burrow_core::trash::TrashQueue::DELAY.as_secs() as u32)
+            .use_markup(false)
+            .build();
+        let (vault, tx) = (self.vault.downgrade(), sender.input_sender().clone());
+        toast.connect_button_clicked(move |_| {
+            let Some(vault) = vault.upgrade() else { return };
+            let (before, expect, name, tx) =
+                (before.clone(), expect.clone(), name.clone(), tx.clone());
+            // During a move the Undo waits for it (and the trash with it).
+            vault.request_undo(id, move |result| {
+                let said = match result {
+                    Ok(_) => {
+                        tx.send(WinMsg::TrashUndone {
+                            reopen: before,
+                            expect,
+                        })
+                        .ok();
+                        return;
+                    }
+                    Err(UndoError::Busy) => failure_text(&MoveError::Busy, "", false),
+                    Err(UndoError::Committing) => gettext_f(
+                        "“{name}” is already on its way to the trash",
+                        &[("name", &name)],
+                    ),
+                    Err(UndoError::Committed) => gettext_f(
+                        "“{name}” is already in the trash. You can restore it from Files.",
+                        &[("name", &name)],
+                    ),
+                };
+                tx.send(WinMsg::Toast(said)).ok();
+            });
+        });
+        self.toasts.add_toast(toast);
+    }
+
+    /// NOTE-07: `gone` (a note or a folder) was trashed: a window showing a
+    /// note in it moves on to the most recently viewed other note (this
+    /// window's history, then the vault's recent list), or the empty state.
+    /// Edits in the deleted note are given up silently: the user chose to
+    /// delete it.
+    fn leave_trashed(&mut self, gone: &Path, sender: &ComponentSender<Self>) {
+        let Some(cur) = self.shown_rel() else { return };
+        if !cur.starts_with(gone) {
+            return;
+        }
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        self.clear_save_toast();
+        // A discarded pane never saves, and isn't "blank" either, so showing
+        // the next note can't delete the file out from under the trash.
+        if let Some(p) = self.shown.borrow_mut().as_mut() {
+            p.discard();
+        }
+        let mut history = std::mem::take(&mut self.history);
+        let shown = history.back(None, |rel| {
+            if !self.vault.visible(rel) {
+                Step::Gone
+            } else if self.vault.open_elsewhere(self.id, rel)
+                || !self.show(rel.to_path_buf(), sender)
+            {
+                Step::Skip
+            } else {
+                Step::Shown
+            }
+        });
+        self.history = history;
+        if shown {
+            return;
+        }
+        if let Some(next) = self.vault.recent_unopened()
+            && self.show(next, sender)
+        {
+            return;
+        }
+        self.show_empty();
+    }
+
+    /// NAV-02: Show in Files. A note or folder is shown in its folder, the
+    /// vault root (empty path) is opened itself, over the file manager's
+    /// `ShowItems` (through the portal).
+    fn show_in_files(
+        &self,
+        rel: PathBuf,
+        root: &adw::ApplicationWindow,
+        sender: &ComponentSender<Self>,
+    ) {
+        let file = gio::File::for_path(self.vault.root().join(&rel));
+        let launcher = gtk::FileLauncher::new(Some(&file));
+        let tx = sender.input_sender().clone();
+        let done = move |r: Result<(), glib::Error>| {
+            if let Err(e) = r
+                && !e.matches(gtk::DialogError::Dismissed)
+            {
+                eprintln!("burrow: can't show the item in Files: {e}");
+                tx.send(WinMsg::Toast(gettext("Couldn't open Files"))).ok();
+            }
+        };
+        if rel.as_os_str().is_empty() {
+            launcher.launch(Some(root), gio::Cancellable::NONE, done);
+        } else {
+            launcher.open_containing_folder(Some(root), gio::Cancellable::NONE, done);
+        }
+    }
+
+    /// NAV-02: put the note's link on the clipboard, written as LINK-06
+    /// says, from the vault root. Until the index is built the vault path
+    /// (always unambiguous) stands in for the shortest name.
+    fn copy_link(&self, rel: PathBuf, root: &adw::ApplicationWindow) {
+        let rel = if rel.as_os_str().is_empty() {
+            match self.shown_rel() {
+                Some(r) => r,
+                None => return,
+            }
+        } else {
+            rel
+        };
+        let text = self.vault.link_text(&rel);
+        root.clipboard().set_text(&text);
     }
 
     /// FILE-04: a persistent toast with Retry. One at a time.
@@ -1156,6 +2245,7 @@ impl NoteWindow {
         let s2 = s.clone();
         let s3 = s.clone();
         let serial = self.serial.wrapping_add(1);
+        let s4 = s.clone();
         let pane = match Pane::open(
             &self.vault,
             &rel,
@@ -1195,6 +2285,17 @@ impl NoteWindow {
                 return false;
             }
         };
+        pane.connect_follow(move |f| {
+            s4.send(WinMsg::Follow(serial, f)).ok();
+        });
+        // NOTE-02: a note made from the link autocomplete goes where a new
+        // note does. The vault is held weakly: it owns this window.
+        let (weak, sidebar) = (self.vault.downgrade(), self.sidebar.clone());
+        pane.set_note_folder(move || {
+            weak.upgrade()
+                .map(|v| new_note_folder(&v, &sidebar))
+                .unwrap_or_default()
+        });
         // NOTE-03: the note being left, if it is empty, goes once the new
         // one shows (a failed open leaves it in place).
         let blank = self.blank_current();
@@ -1242,6 +2343,11 @@ impl NoteWindow {
     /// window's `view!` shows them.
     fn show_names(&mut self, rel: Option<&Path>) {
         self.breadcrumb = breadcrumb_for(rel, &self.vault.name());
+        // LINK-03: the backlinks are the shown note's.
+        self.backlinks
+            .sender()
+            .send(backlinks::Msg::Note(rel.map(Path::to_path_buf)))
+            .ok();
         self.title = rel.map(stem).unwrap_or_else(|| gettext("Burrow"));
     }
 
@@ -1272,6 +2378,14 @@ impl NoteWindow {
         self.reset_content = true;
         self.vault
             .set_window_geometry(self.id, root.default_size(), shown);
+    }
+}
+
+/// NOTE-02: where a new note goes: the sidebar's folder, or the root.
+fn new_note_folder(vault: &Vault, sidebar: &Sidebar) -> PathBuf {
+    match vault.settings().new_notes_in {
+        NewNotesIn::VaultRoot => PathBuf::new(),
+        NewNotesIn::CurrentFolder => sidebar.selected_folder().unwrap_or_default(),
     }
 }
 

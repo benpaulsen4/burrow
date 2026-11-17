@@ -188,7 +188,8 @@ the New Note items in **D2** and **D5**.
   autocomplete, or clicking an unresolved link) are *fixed* from the start.
 - **What fixes it:** an auto-titled note becomes fixed for good when:
   - the user commits a title (the title field, F2, or a menu's Rename), or
-  - any other note links to it (detected by the index).
+  - any other note links to it (detected by the index). Block-reference links
+    and note embeds count (Ben, 2026-11-15).
 
   Moving a note does not fix its title.
 - **While auto-titled:**
@@ -238,8 +239,22 @@ the name.
     `[x](<Old note.md>)`, keeping each link's original style of URL-encoding
     or angle brackets
   - Markdown images
+  - reference definitions (`[label]: Old.md "Title"`; only the destination
+    changes)
+  - wikilinks in quoted front-matter strings (`related: "[[Old]]"`); only
+    the `[[…]]` text changes, and never to text containing a quote or
+    backslash
   - for a folder, every reference to any note or image beneath it.
-- **What is left alone:** links inside inline code and code blocks.
+- **Moves protect other links** (Ben, 2026-11-15): for every link in a note,
+  take what it resolved to before (`old`), and where that item is after the
+  move (`want`). If the link's text, read from the note's new location,
+  doesn't resolve to `want`, it is rewritten per LINK-06. So a move that would
+  make an unrelated `[[Other]]` mean a different note (`B/Other.md` moves to
+  the root, and `[[Other]]` in `C/` meant `C/Other.md`) rewrites that link to
+  `[[C/Other]]`. Links that still resolve to `want` are left as written.
+  Unresolved links stay as they are.
+- **What is left alone:** links inside inline code, code blocks, HTML
+  comments and HTML blocks, and unquoted front matter.
 - **Link text:** every rewritten link uses the *link writing rule* (LINK-06).
   Only the link target text changes; the rest of each file is untouched
   byte-for-byte.
@@ -265,6 +280,8 @@ the vault's folders).
 - **Links inside the moved items** are rewritten if their resolution would
   change because of the new location: for example a relative path, or a
   shortest-path name that resolved through the same-folder preference.
+- **Links in other notes that the move would capture** are rewritten to keep
+  their target (see "Moves protect other links", NOTE-05).
 
 **NOTE-07 Delete** (board **E3**).
 - **Trashing a note** (**Move to Trash**: Delete in the sidebar tree, or the
@@ -459,13 +476,18 @@ Margins are at least 18 px at narrow sizes and 56 px on desktop.
 **ED-10 Clicking rendered elements.**
 - **Links:** a click on a link or tag that isn't active follows it.
   - A wikilink opens its note in this window.
-  - An unresolved wikilink creates the note (fixed title, in the new-note
-    location) and opens it.
+  - An unresolved wikilink creates the note (fixed title) and opens it.
+    A bare name goes in the new-note location. A path
+    (`[[Projects/Plan]]`) creates that vault path, and any missing
+    folders, as Obsidian does. `./` and `../` targets resolve against the
+    linking note's folder, and one that lands outside the vault is
+    refused with a toast. A target with an extension other than `.md`
+    (`[[diagram.png]]`) creates nothing and gets a "Couldn't find" toast.
   - A web link opens with `gtk::UriLauncher`.
   - A relative link to a non-Markdown file opens with the default app.
 - **Tags:** a click on a tag opens the tag filter (**C3**).
 - **New windows:** Ctrl+click or middle-click opens a note in a new window
-  (WIN-01).
+  (WIN-01), including on an active link.
 - **Active elements:** a click on an active link or tag (cursor already in it,
   or next to it) just places the cursor. To edit a link, arrow into it or
   click beside it.
@@ -679,6 +701,7 @@ comment at each workaround that points at this section.
 | G15 | Removing or moving a row in a `GListStore` under a `GtkTreeListModel` drops its `GtkTreeListRow`, so that folder and every folder under it collapse | Each sidebar keeps its own set of expanded folder paths and re-applies it after any structural change (NAV-01) |
 | G16 | Application accelerators run before the focused widget's key controllers, even capture-phase ones | A key that is both window-wide and widget-local (F2) is a bubble-phase `GtkShortcutController` on the window, never an app accelerator (NAV-03) |
 | G17 | A fresh `GtkTextView`'s first layout is slow when its buffer already holds long text (about 200 ms for 1 MB) | Attach the editor empty and load the note after the first `after-paint` (PERF-03). Once loaded, GTK measures the lines from idles that outrank `G_PRIORITY_DEFAULT_IDLE` (seconds on a huge note), so anything the first content frame depends on, such as the top margin reserving the note header's room (ED-24), is queued at `HIGH_IDLE` or the text paints under the header until they finish |
+| G18 | A `GtkPopoverMenu` closes before the clicked item's action has run, and one unparented in its `closed` signal no longer finds the window's `win.*` actions: the click does nothing. Disposing the row it is parented to while it is still parented crashes ("Finalizing GtkTreeExpander, but it still has children") | Unparent the menu from an idle after `closed`; the row that owns it keeps it in `Anchored` until then, so a row that goes in between (Move to Trash) dismisses it (NAV-02) |
 
 ### 6.2 Performance (MUST)
 
@@ -803,16 +826,24 @@ warning icon in the header, and is never rewritten.
 **LINK-01 Resolution** follows Obsidian.
 - **Matching:** a wikilink target matches note and image filenames
   case-insensitively. A target without an extension means `.md`.
-- **Ambiguity:** if several files match, prefer one in the linking note's
-  folder, then the shortest path, then the alphabetically first.
-- **Explicit paths:** `[[folder/Note]]` matches by vault-relative path.
+- **Ambiguity:** if several files match, prefer one whose whole
+  vault-relative path is the target (so `[[A]]` means the root `A.md` from
+  every folder), then one in the linking note's folder, then the shortest
+  path, then the alphabetically first.
+- **Explicit paths:** `[[folder/Note]]` matches by vault-relative path, or by
+  any trailing part of it on a folder boundary (`[[b/Note]]` finds
+  `a/b/Note.md`). `[[./A]]` and `[[../x/A]]` resolve against the linking
+  note's folder, and a leading `/` anchors at the vault root. Burrow never
+  writes either form.
 - **Headings:** `#Heading` is matched against the note's headings, and
   following the link scrolls to that heading.
 - **Aliases:** a note's `aliases` property also resolves.
 - **Block references** (`#^id`) are plain text in v1.
 
 **LINK-02** Markdown links to `.md` files resolve relative to the note (with
-URL-decoding). Other Markdown links are web links or file links (ED-10).
+URL-decoding). If nothing is there, they resolve like a wikilink: by vault
+path, then by name, with the LINK-01 tie-break, never outside the vault.
+Other Markdown links are web links or file links (ED-10).
 
 **LINK-03 Backlinks** (boards **B4**, **G5**).
 - **Header button:** a link icon plus the count, shown when the count is above
@@ -1442,8 +1473,240 @@ with rabbit ears, in `design/icon/`).
   item's current folder is dimmed.
 - **NAV-01's Tags section and tag clicks move to milestone 6**, with the tag
   filter (C3) (Ben). Milestone 4 indexes tags, so they're ready.
+- **Wikilink resolution matches Obsidian**: an exact vault path wins over the
+  same-folder preference, so `[[A]]` means the same note everywhere (Ben).
+- **Markdown links fall back like Obsidian**: relative first, then by vault
+  path and name (Ben).
+- **Relative wikilinks** (`[[./A]]`, `[[../x/A]]`) resolve against the note's
+  folder; a leading `/` anchors at the root. Burrow never writes either form.
 - **Milestone 4 is drafted from real code, as milestone 3 was**, with the
   `burrow-core` tasks in parallel worktrees (Ben).
+- **Moves protect other links**: a link that a move would make resolve to a
+  different note is rewritten to keep its target (Ben).
+- **Wikilinks in quoted front-matter strings are links** (backlinks,
+  rewriting) (Ben).
+- **Backlinks and NOTE-03's fixed-when-linked count block-reference links and
+  note embeds.**
+- **Backlinks are grouped by note, and the count counts notes** (Ben, Task 8).
+  A note that links twice is one entry with a snippet per link. The button's
+  accessible label is the popover's header, "Linked from {n} note" / "Linked
+  from {n} notes" (`ngettext`).
+- **Shift+Enter on a backlink row opens it in a new window** (Ben, Task 8),
+  the same as Ctrl+click: the keyboard route, as in the tree.
+- **An unresolved wikilink with a path creates that path** (Ben, Task 6):
+  `[[Projects/Plan]]` makes `Projects/Plan.md` and any missing folders, as
+  Obsidian does; a bare name still goes to the new-note location. `./` and
+  `../` targets resolve against the note's folder, and one that would land
+  outside the vault is refused with a toast. A target with an extension
+  other than `.md` gets a "Couldn't find" toast and creates nothing.
+- **Ctrl+click and middle-click follow a link even when it is active**
+  (WIN-01): they open it in a new window. A plain click on an active link
+  still only places the cursor (ED-10).
+
+**Decided while building rename and move (Task 9A, 2026-11-16):**
+- **One operation does every rename and move** (`Vault::move_item`). Closed
+  notes and the rename go into one `fs::apply_batch`, each write guarded by
+  the hash of the bytes it was computed on. **Open notes are never in the
+  batch:** their edits go into the buffer (one undo step) only after the
+  batch has succeeded, so a failed batch leaves every buffer untouched, and
+  the autosave writes them (NOTE-05). Every open note is looked at, not only
+  those the index lists, since a link typed but not yet saved isn't in the
+  index.
+- **Never rename without rewriting links.** While the index is building, an
+  explicit rename is refused ("Burrow is still reading the vault. Try again in
+  a moment."), and the typed title stays in the field with that message
+  inline. If the index worker failed, the move starts one new build and is
+  refused the same way; if there is still no index: "Couldn't read the
+  vault's links, so “Name” wasn't renamed" (a move says "wasn't moved").
+  There is no "Rename Anyway". Auto-title renames never rewrite and never
+  toast (NOTE-03).
+- **The disk work runs on a worker** (review of Task 9A): planning and the
+  open notes' snapshots on the main thread; reading closed notes, `rewrite`
+  and `apply_batch` on a thread; bookkeeping (`path_renamed`, the index,
+  `note_written`, the toast) back on the main thread. A second move while one
+  runs is refused ("Still updating links. Try again in a moment."), and after
+  half a second an "Updating links…" toast shows until the result replaces
+  it. **Saves are held only for the panes the move affects** (the moved item
+  or anything under it, and the open notes whose links it rewrites; every
+  other pane autosaves normally): the batch renames files, so an autosave to
+  the old path would recreate a note or raise the deleted banner. A held save
+  is `SaveOutcome::Held` and counts as unsaved everywhere (`needs_decision`,
+  the leave confirmation, Close), never as clean. While a move affects a
+  pane, closing its window is refused with "Still updating links. Try again
+  in a moment.", checked again after every await in the confirmation. Quitting,
+  switching vaults and closing the last window are refused for as long as any
+  move runs, even with nothing unsaved, and the application is held until it
+  ends so the process can't exit mid-batch. Every closed note the batch may
+  write is held too, in case a window opens it meanwhile. The autosaves are
+  re-armed when the move ends.
+  Watcher batches that arrive during a move are queued and replayed after it,
+  so a rename is never applied twice. If the user typed in an affected
+  open note while the worker ran, its edits are computed again from the
+  buffer as it is then. `fs::apply_batch` fsyncs each folder once per batch.
+- **Open panes Burrow never saves** (read-only, such as a note that isn't
+  valid UTF-8, or one whose changes were discarded) are skipped and not
+  counted, like closed notes Burrow doesn't edit (FILE-01).
+- **E2 counts only notes whose edits landed.** Undo is refused ("Couldn't
+  undo the move") if what is at the target is no longer the item that was
+  moved (same device and inode, or a note holding what Burrow last wrote
+  there, since an autosave replaces the file), and is void once any later
+  rename touched the item's old or new path (another note may own the name
+  now). A rewritten link found again by Undo
+  must be a real link in the note's current text, never the same characters in
+  a code span or plain text.
+- **Failure copy.** A note that can't be written, or that changed on disk
+  since it was read: "Couldn't update links in “Name”" (the rename is
+  reverted). If the rollback itself failed for some file: "Couldn't update
+  links in “Name”. The vault may be partly changed." (10 s instead of 5). A
+  refused rename on its own: "Couldn't rename “Name”"; if undoing the earlier
+  steps failed too: "Couldn't move “Name”. The vault may be partly changed."
+- **Undo toast copy.** "Updated links in N note(s)" stays up 10 s. Undo skips
+  a note whose rewritten links no longer read as they did, and says
+  "Undone. Links in N note(s) had changed since, so they were left as they
+  are." Notes in a window are reverted in their buffer, as another undo step.
+- **Not rewritten:** a note over `LARGE_NOTE_BYTES` or not valid UTF-8
+  (FILE-01: Burrow doesn't edit them). An open note whose edits are stuck
+  behind a disk banner or that hasn't loaded yet fails the move with
+  "Couldn't update links in “Name”" if the index says it links to the item.
+- **Copy Link** (`win.copy-link`) copies `[[…]]` per LINK-06 from the vault
+  root and shows no toast. Until the index is built it copies the vault path.
+- **Row actions have fixed names** for the menus (Task 10): `win.rename-folder`,
+  `win.move-to`, `win.new-folder`, `win.copy-link`, each with one string
+  parameter, the item's vault-relative path (empty: the vault root, or for
+  `copy-link` the open note).
+
+**Decided while building folder rename, Move To… and drag and drop (Task 9B,
+2026-11-16):**
+- **The folder popover is on the row.** Rename… and New Folder show a
+  popover over the row (a name entry and a Rename or Create button, Enter
+  commits, Esc cancels). Errors show inline under the entry as you type, with
+  the same rules as a note title (NOTE-04: no `/`, control characters, leading
+  dot, trailing dot or space; 250 bytes) and a case-insensitive taken check
+  against every file and folder name in the parent. The entry doesn't strip
+  forbidden characters (a note's title does); it names the one it found.
+  Refusals that come back from the vault (a busy move, a name taken since)
+  show in the same place.
+- **New Folder's placeholder row is per window.** It is in the shared tree
+  store, so it stays put while other windows rename folders around it, but
+  each sidebar filters out the ones other sidebars made: only the window that
+  asked sees it. It sorts first among the folders, reads "New Folder" and has
+  no expander. It goes when the popover closes, however it closes; a
+  successful Create selects the new folder (where the next New Note goes,
+  NOTE-02). The parent folder opens in that window to show it.
+- **A popover can't outlive its row.** If its row is bound to another widget,
+  scrolled out or removed (another window renamed or removed the folder), the
+  popover closes, and a New Folder placeholder goes with it. The user starts
+  again.
+- **Move To… (`app/move_dialog.rs`).** An `AdwDialog` titled “Move “Name””, a
+  filter entry (every word, any case, matched against the path), and the
+  folders by path with "Vault root" first. The item's current folder is
+  dimmed and can't be chosen; a folder's own folder and everything under it
+  aren't listed. Down and Up in the filter move the choice. Enter or Move
+  confirms. If the chosen folder already holds a name that matches in any
+  case, the dialog says "“Folder” already has an item with this name" and Move
+  stays off.
+- **Drag and drop (NOTE-06).** Notes and folders drag; folder rows and the
+  tree's empty area (the vault root) take drops. The row under the pointer is
+  tinted and outlined; the empty area outlines the list. A drop is refused (no
+  highlight) onto the item itself, below itself, or into the folder it is in. A drop onto a collapsed folder opens it in the window that
+  dropped (GtkTreeExpander also opens a folder you hover on).
+  Only drags within Burrow are accepted (the payload is a row, not text).
+- **Every mutating operation checks the running move.** New Folder is
+  refused ("Still updating links. Try again in a moment.") while a move runs;
+  the others go through `move_item`, which refuses itself.
+- **Failures** of a folder rename, Move To… or a drop use the same toasts as
+  Task 9A (§11).
+- **A drop on a note row goes into that note's folder** (Ben, review of Task
+  9B), as in Obsidian and GNOME Files. The note's folder's row is highlighted
+  if it is showing, the list for the vault root. A drop into the folder the
+  item is in already is still refused. This replaces "onto a note row" in the
+  refusals above.
+- **Folders opened by hovering during a drag stay open and are remembered**
+  (Ben): that is GtkTreeExpander's behaviour, kept.
+
+**Decided while building delayed trash, folder delete and the context menus
+(Task 10, 2026-11-17):**
+- **Hidden means out of the vault, not off the disk.** Move to Trash queues the
+  path (`TrashQueue`) and rescans it as absent: the tree, `entries`, the index
+  (link resolution, autocomplete, backlinks, so nothing filters at the reader),
+  the recent list and every window's history lose it, as if deleted from
+  outside. Undo takes it out of the queue and rescans, which brings it all
+  back, together with the recent, auto-titled and expanded entries it took
+  with it. A window's back history isn't restored; the window that showed the
+  note reopens it if it still shows the note it moved on to.
+- **The watcher ignores hidden paths** (a pending item exists on disk the
+  whole time), so the tree never flickers it back; an outside rename of a
+  pending item, or of its folder, remaps the queue. Moves and folder renames
+  also remap it.
+- **One rule for names.** A pending item's name counts as free in every taken
+  check (new note, New Folder, title rename, Move To…, the folder popover), and
+  everything that then creates that name commits the pending trash first
+  (`commit_conflicting`): New Note, New Folder, a note made from a link, a
+  rename and a move. If the trash can't take it, the item comes back and the
+  operation fails with its usual error.
+- **Committing.** The timer (6 s) and a second deletion trash with
+  `gio::File::trash` asynchronously, holding the application until it ends. Only
+  a name conflict and quit commit blocking (they need the name free, or the
+  process is ending). Quit and leaving the vault commit everything pending (`close_all`, and the last window closing); a trash the
+  location refuses at that point leaves the item where it is: nothing is
+  deleted for good without the question.
+- **No trash.** `access::can-trash` is asked first: a location without one goes
+  straight to "Delete “Name” Permanently?" with no toast. If the trash call
+  itself later says "not supported", the same question is asked then (Cancel
+  keeps the item). Any other failure (permissions, full disk) brings the item
+  back with "Couldn't move “Name” to the trash". A folder is deleted
+  recursively. `BURROW_TRACE_NO_TRASH=1` makes every location look trashless,
+  for checking the dialog where no such filesystem exists.
+- **E4 counts every file** at any depth (not folders, not following links)
+  with `ngettext`; an empty folder or one holding only folders is trashed
+  without the question. E4 asks for libadwaita's wide layout so the two
+  buttons sit side by side, as in the mockup.
+- **Deleting the open note.** The window shows its most recently viewed other
+  note (its history, then the vault's recent list), or No Note Open. Unsaved
+  edits are discarded silently. Other windows showing a note in the deleted
+  item do the same.
+- **Undo during a move waits for it.** Undo of a trash asked for while a move
+  runs is remembered and runs when the move is over (after the queued watcher
+  batches), and the timer holds the trash back meanwhile, so the item is never
+  trashed under a pending Undo. Undo after the six seconds says "already on its
+  way to the trash" while the trash runs and "already in the trash" once it is
+  done.
+- **The answer is for the item that was asked about.** E4 and "Delete
+  Permanently?" remember the item's device and inode; if something else is at
+  the path when the user answers, a toast says so and nothing is done. The
+  question for a trash the location refuses is asked in the window that deleted
+  the item.
+- **After a trash started from the tree nothing is selected** until the user
+  picks a row, so a second Delete (or key repeat) can't trash the note that
+  just showed. A hidden note is never written back into the index or the
+  watcher's own-write record by a save that raced the delete. A refused move
+  commits no pending trash; the name is committed only once every refusal is
+  behind it.
+- **A move's Undo token is void once a trash touched its paths** (the trash is
+  logged in `renames`), and Undo of a trash and a new trash are refused while a
+  move runs; a move waits (Busy) while an item is on its way to the trash.
+- **Context menus (`app/context_menu.rs`)** are built per row with the path as
+  each action's string target (`win.open-in-new-window`, `win.copy-link`,
+  `win.rename-item`, `win.move-to`, `win.show-in-files`, `win.trash`,
+  `win.new-note-in`, `win.new-folder`). Right click selects the row first, as
+  Files does (so Delete and the menu act on what is highlighted), where the
+  mockup keeps the open note's highlight. The Menu key and Shift+F10 open the
+  selected row's menu (D5 near the top when nothing is selected). Accelerators
+  are shown, not bound: GTK shows Shift+Return where the mockup says
+  Shift+Enter. Show in Files uses `GtkFileLauncher` (the portal's `ShowItems`).
+- **Delete is the tree's key only**: a capture-phase controller on the list,
+  and only while focus is on the list or one of its rows (never in a row's
+  popover entry or the editor). §6.1 G18 records the popover-menu edge found.
+- **A drag only counts within its own vault's tree.** A dragged row must be
+  the same object as the row in the sidebar it is dropped on, not only the
+  same path: an old vault's window can stay open (`App::retiring`), where the
+  same path is another file. Move To… is refused with the busy toast while a
+  move runs, like rename and New Folder; the drag icon is a still picture;
+  starting a popover closes any other; the dimmed current folder in Move To…
+  says "Current folder" in its tooltip and accessible description.
+- **Not built (concerns):** the list doesn't auto-scroll while a drag is held
+  near its edge.
+
 
 ## 21. Revision history
 

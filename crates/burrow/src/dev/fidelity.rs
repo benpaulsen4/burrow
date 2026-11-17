@@ -88,9 +88,17 @@ pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
     ed.load(original);
     placeholders(ed, &mut r);
     ed.load(original);
+    wide_image(ed, &mut r);
+    ed.load(original);
+    links(ed, original, &mut r);
+    ed.load(original);
+    completion(ed, original, &mut r);
+    ed.load(original);
     tables(ed, original, &mut r);
     ed.load(original);
     table_cells_raw(ed, &mut r);
+    ed.load(original);
+    identical_tables(ed, &mut r);
     ed.load(original);
     structural_edit(ed, original, &mut r);
     g11_guard(ed, "after the structural edits", &mut r);
@@ -719,7 +727,7 @@ fn images(ed: &LiveEditor, r: &mut Report) {
         || format!("{states:?}"),
     );
     let local_ok = sources.iter().zip(&states).all(|(s, (_, picture))| {
-        let exists = crate::editor::images::resolve(ed.base_dir(), s).is_some_and(|p| p.exists());
+        let exists = crate::editor::images::resolve(&ed.base_dir(), s).is_some_and(|p| p.exists());
         *picture == exists
     });
     r.check(
@@ -1474,6 +1482,715 @@ fn placeholders(ed: &LiveEditor, r: &mut Report) {
         fits.len() == 4 && fits.iter().all(|f| *f),
         || format!("{fits:?}"),
     );
+}
+
+/// ED-12: tables with the same rows and column width share one measured
+/// height, and every one of them reserves it, not only the first to be
+/// measured: the incremental state equals a full restyle.
+fn identical_tables(ed: &LiveEditor, r: &mut Report) {
+    let t = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+    ed.load(&format!("# T\n\n{t}\ntext\n\n{t}\ntext\n\n{t}\nend\n"));
+    pump(800);
+    settle();
+    let differs = differs_from_full(ed);
+    r.check(
+        "identical tables all reserve their measured height",
+        differs.is_none(),
+        || format!("first difference from a full restyle at {differs:?}"),
+    );
+}
+
+/// ED-11 and milestone 2's deferred item: a real image wider than the text
+/// column is shown at the column's width with its ratio kept, and the image
+/// resolver decides what a source points at (found, missing, remote).
+fn wide_image(ed: &LiveEditor, r: &mut Report) {
+    use crate::editor::images::Located;
+    use gtk::{gdk, glib};
+    let path =
+        std::env::temp_dir().join(format!("burrow-fidelity-wide-{}.png", std::process::id()));
+    let (w, h) = (2000, 300);
+    let pixels = glib::Bytes::from_owned(vec![0x80u8; (w * h * 4) as usize]);
+    let texture =
+        gdk::MemoryTexture::new(w, h, gdk::MemoryFormat::R8g8b8a8, &pixels, (w * 4) as usize);
+    if texture.save_to_png(&path).is_err() {
+        r.check("a wide test image can be written", false, || {
+            format!("{} isn't writable", path.display())
+        });
+        return;
+    }
+    let file = path.clone();
+    ed.set_image_resolver(Box::new(move |source| {
+        use burrow_core::markdown::ImageSource;
+        Some(match source {
+            ImageSource::Remote(_) => Located::Remote,
+            ImageSource::Path(p) | ImageSource::Embed(p) if p.starts_with("gone") => {
+                Located::Missing
+            }
+            _ => Located::File(file.clone()),
+        })
+    }));
+    ed.load("# T\n\n![w](wide.png)\n\ntext\n\n![h|3000](wide.png)\n\n![[gone.png]]\n\n![r](https://e.com/x.png)\n");
+    pump(800);
+    settle();
+    let column = ed.view().width() - 2 * ed.view().column_margin();
+    let states = ed.image_states();
+    let allocated = ed.image_allocations();
+    let capped = (column, (column as i64 * h as i64 / w as i64) as i32);
+    let ok = states.len() == 4
+        && states[0] == (capped, true)
+        && states[1] == (capped, true)
+        && states[2] == ((240, 60), false)
+        && states[3] == ((240, 60), false)
+        && allocated.len() == 4
+        && allocated[0] == capped
+        && allocated[1] == capped;
+    r.check(
+        "a real image wider than the column is capped at the column, missing and remote ones are placeholders",
+        ok && column < w,
+        || format!("column {column}, states {states:?}, allocated {allocated:?}"),
+    );
+    // Narrow column: the cap follows it.
+    ed.view()
+        .set_line_width(crate::editor::view::LineWidth::Narrow);
+    pump(400);
+    settle();
+    let column = ed.view().width() - 2 * ed.view().column_margin();
+    let states = ed.image_states();
+    r.check(
+        "the cap follows the column when the line width changes",
+        states.first().is_some_and(|s| s.0.0 == column && s.1),
+        || format!("column {column}, states {states:?}"),
+    );
+    ed.view()
+        .set_line_width(crate::editor::view::LineWidth::Medium);
+    ed.set_image_resolver(Box::new(|_| None));
+    let _ = std::fs::remove_file(&path);
+    // Let the column go back before the next check loads its note.
+    pump(600);
+    settle();
+}
+
+/// ED-16: wikilink autocomplete, driven by key events on a stub vault: `[[`
+/// closes the link and opens the popover, the arrow keys and Enter choose,
+/// `|` and `#` move on to the alias and the headings, "Create note" makes a
+/// note, `]]` steps over the closer, Backspace removes the pair, Esc leaves
+/// the text, code gets no pairs, and each choice is one undo step.
+fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
+    use crate::editor::complete::{Notes, Source, Suggestion};
+    use gtk::gdk::{Key, ModifierType as Mods};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let note = |label: &str, detail: &str, insert: &str, alias: Option<&str>| Suggestion {
+        label: label.into(),
+        positions: vec![0, 1, 2],
+        detail: detail.into(),
+        insert: insert.into(),
+        alias: alias.map(String::from),
+    };
+    let made: Rc<RefCell<Vec<String>>> = Rc::default();
+    let made2 = made.clone();
+    ed.set_completion(Source {
+        notes: Box::new(move |q| {
+            let mut items = vec![
+                note("Network notes", "Homelab", "Network notes", None),
+                note("Network printer", "Work", "Network printer", None),
+            ];
+            if q.to_lowercase().starts_with("nic") {
+                items = vec![note("Nick", "Aliased · Notes", "Aliased", Some("Nick"))];
+            }
+            Some(Notes {
+                items,
+                create: (!q.trim().is_empty()).then(|| q.trim().to_string()),
+            })
+        }),
+        resolves: Box::new(|t| t == "Network notes"),
+        headings: Box::new(|t| {
+            (t == "Network notes").then(|| vec!["Setup".to_string(), "Wifi".to_string()])
+        }),
+        create: Box::new(move |t| {
+            made2.borrow_mut().push(t.to_string());
+            Some(t.to_string())
+        }),
+    });
+    let b = ed.buffer().clone();
+    let press = |k: Key| ed.complete_key(k, Mods::empty());
+    let fresh = |text: &str| {
+        ed.load(text);
+        let end = ed.view().iter_at(Pos::new(0, i32::MAX));
+        b.place_cursor(&end);
+        ed.reparse_now();
+        pump(20);
+    };
+    let rows = || ed.completion_rows();
+    let text = || ed.text();
+
+    // `[[` pairs, opens, and lists the notes then "Create note".
+    fresh("See ");
+    ed.type_text("[[Net");
+    let shown = rows();
+    r.check(
+        "completion: [[ closes the link and opens the list",
+        text() == "See [[Net]]"
+            && shown.as_ref().is_some_and(|(v, at)| {
+                *at == 0
+                    && v.len() == 3
+                    && v[0].starts_with("Network notes")
+                    && v[2] == "Create note “Net”"
+            }),
+        || format!("text {:?}, rows {shown:?}", text()),
+    );
+    // The popover is on screen next to the cursor, and keeps the focus off.
+    let pop = ed.completion_popover();
+    r.check(
+        "completion: the popover is up and never takes focus",
+        pop.is_visible() && !pop.is_focusable(),
+        || "the popover isn't visible".into(),
+    );
+
+    // Down, Down, Up: the selection moves and wraps.
+    press(Key::Down);
+    press(Key::Down);
+    let at = rows().map(|(_, a)| a);
+    press(Key::Down);
+    let wrapped = rows().map(|(_, a)| a);
+    r.check(
+        "completion: arrow keys move the selection and wrap",
+        at == Some(2) && wrapped == Some(0),
+        || format!("at {at:?}, after wrap {wrapped:?}"),
+    );
+    press(Key::Down);
+    ed.flush_completion();
+    // Enter inserts the second result, the cursor lands after `]]`, one undo.
+    let took = press(Key::Return);
+    let cursor = b.iter_at_mark(&b.get_insert()).line_index();
+    r.check(
+        "completion: Enter inserts the target and moves past ]]",
+        took && text() == "See [[Network printer]]" && cursor == 23 && rows().is_none(),
+        || format!("text {:?}, cursor {cursor}", text()),
+    );
+    b.undo();
+    r.check(
+        "completion: a choice is one undo step",
+        text() == "See [[Net]]",
+        || format!("after one undo: {:?}", text()),
+    );
+
+    // Tab chooses too; Esc leaves the text as it is.
+    fresh("See ");
+    ed.type_text("[[Net");
+    press(Key::Tab);
+    let tabbed = text();
+    fresh("See ");
+    ed.type_text("[[Net");
+    let esc = press(Key::Escape);
+    r.check(
+        "completion: Tab chooses, Esc closes and leaves the text",
+        tabbed == "See [[Network notes]]" && esc && text() == "See [[Net]]" && rows().is_none(),
+        || format!("tab {tabbed:?}, esc {:?}", text()),
+    );
+    ed.type_text("x");
+    r.check(
+        "completion: typing after Esc doesn't reopen it",
+        rows().is_none(),
+        || "the list came back".into(),
+    );
+
+    // An alias result writes `[[Target|alias]]`.
+    fresh("");
+    ed.type_text("[[nic");
+    press(Key::Return);
+    r.check(
+        "completion: an alias result writes [[Target|alias]]",
+        text() == "[[Aliased|Nick]]",
+        || format!("text {:?}", text()),
+    );
+
+    // `|` completes the selected target and moves on to the alias.
+    fresh("");
+    ed.type_text("[[Net|");
+    let piped = text();
+    let closed = rows().is_none();
+    ed.type_text("my");
+    r.check(
+        "completion: | completes the target and moves to the alias",
+        piped == "[[Network notes|]]" && closed && text() == "[[Network notes|my]]",
+        || format!("text {piped:?}, closed {closed}"),
+    );
+
+    // `#` after a target lists its headings; choosing one writes it.
+    fresh("");
+    ed.type_text("[[Net#");
+    let headings = rows();
+    r.check(
+        "completion: # lists the note's headings",
+        text() == "[[Network notes#]]"
+            && headings
+                .as_ref()
+                .is_some_and(|(v, _)| v == &["Setup".to_string(), "Wifi".to_string()]),
+        || format!("text {:?}, rows {headings:?}", text()),
+    );
+    ed.type_text("wi");
+    press(Key::Return);
+    r.check(
+        "completion: a heading is written as [[Target#Heading]]",
+        text() == "[[Network notes#Wifi]]",
+        || format!("text {:?}", text()),
+    );
+
+    // Create note: makes it, then writes the link.
+    fresh("");
+    ed.type_text("[[Brand new");
+    press(Key::Up);
+    let at_create = rows().map(|(_, a)| a);
+    press(Key::Return);
+    r.check(
+        "completion: Create note makes the note and links it",
+        at_create == Some(2)
+            && text() == "[[Brand new]]"
+            && *made.borrow() == ["Brand new".to_string()],
+        || {
+            format!(
+                "text {:?}, made {:?}, at {at_create:?}",
+                text(),
+                made.borrow()
+            )
+        },
+    );
+
+    // `]]` over the closer, Backspace after `[[`, no pairs in code.
+    fresh("");
+    ed.type_text("[[abc]]");
+    r.check(
+        "completion: typing ]] steps over the closer",
+        text() == "[[abc]]" && rows().is_none(),
+        || format!("text {:?}", text()),
+    );
+    fresh("x ");
+    ed.type_text("[[");
+    press(Key::BackSpace);
+    r.check(
+        "completion: Backspace after [[ removes both pairs",
+        text() == "x " && rows().is_none(),
+        || format!("text {:?}", text()),
+    );
+    fresh("`a b`");
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 3)));
+    ed.type_text("[[");
+    let in_code = text();
+    fresh("```\ncode\n```\n");
+    b.place_cursor(&ed.view().iter_at(Pos::new(1, 2)));
+    ed.type_text("[[");
+    r.check(
+        "completion: no pairs or list in inline code or a code block",
+        in_code == "`a [[b`" && text() == "```\nco[[de\n```\n" && rows().is_none(),
+        || format!("inline {in_code:?}, block {:?}", text()),
+    );
+
+    // `]` steps over only the `]]` this session added (ED-16).
+    fresh("see [[a]] ");
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 6)));
+    ed.type_text("]");
+    let old = text();
+    fresh("x ");
+    ed.type_text("[[Net");
+    press(Key::Escape);
+    ed.type_text("]]");
+    r.check(
+        "completion: ] doesn't step over a closer that isn't this session's",
+        old == "see [[]a]] " && text() == "x [[Net]]]]",
+        || format!("existing {old:?}, after Esc {:?}", text()),
+    );
+
+    // Undo of the auto-inserted pair.
+    fresh("a ");
+    ed.type_text("[[");
+    let paired = text();
+    b.undo();
+    let one = text();
+    r.check(
+        "completion: one undo takes the typed [[ and the auto-inserted ]] back",
+        paired == "a [[]]" && one == "a ",
+        || format!("paired {paired:?}, after one undo {one:?}"),
+    );
+
+    // An input method's composition owns Enter, Esc, the arrows and
+    // Backspace until it commits (ED-16).
+    fresh("");
+    ed.type_text("[[Net");
+    ed.test_preedit("かな");
+    let keys = [
+        Key::Return,
+        Key::Tab,
+        Key::Escape,
+        Key::Down,
+        Key::BackSpace,
+    ]
+    .map(|k| ed.complete_key(k, Mods::empty()));
+    let still = rows().is_some() && text() == "[[Net]]";
+    ed.test_preedit("");
+    let after = press(Key::Down);
+    r.check(
+        "completion: keys pass through while an input method is composing",
+        keys == [false; 5] && still && after,
+        || format!("taken {keys:?}, still open {still}, after {after}"),
+    );
+    fresh("x ");
+    ed.type_text("[[");
+    ed.test_preedit("あ");
+    let bs = ed.complete_key(Key::BackSpace, Mods::empty());
+    ed.test_preedit("");
+    r.check(
+        "completion: Backspace after [[ leaves the pair alone during a preedit",
+        !bs && text() == "x [[]]",
+        || format!("taken {bs}, text {:?}", text()),
+    );
+
+    // `[[#`: the note's own headings.
+    ed.load("# Intro\n\n## Setup\n\nSee ");
+    b.place_cursor(&b.end_iter());
+    ed.reparse_now();
+    ed.type_text("[[#");
+    let own = rows();
+    r.check(
+        "completion: [[# lists this note's own headings",
+        text().ends_with("See [[#]]")
+            && own
+                .as_ref()
+                .is_some_and(|(v, _)| v == &["Intro".to_string(), "Setup".to_string()]),
+        || format!("text {:?}, rows {own:?}", text()),
+    );
+
+    // The list closes when the editor loses focus.
+    fresh("See ");
+    ed.type_text("[[Net");
+    let was = rows().is_some();
+    if let Some(win) = ed
+        .view()
+        .root()
+        .and_then(|r| r.downcast::<gtk::Window>().ok())
+    {
+        gtk::prelude::GtkWindowExt::set_focus(&win, None::<&gtk::Widget>);
+    }
+    pump(30);
+    r.check(
+        "completion: the list closes when the editor loses focus",
+        was && rows().is_none(),
+        || format!("was open {was}, open now {}", rows().is_some()),
+    );
+    ed.view().grab_focus();
+
+    // While indexing: a spinner row, and Enter and Tab pass through.
+    ed.set_completion(Source {
+        notes: Box::new(|_| None),
+        resolves: Box::new(|_| false),
+        headings: Box::new(|_| None),
+        create: Box::new(|_| None),
+    });
+    fresh("");
+    ed.type_text("[[Net");
+    let waiting = rows();
+    let took = press(Key::Return);
+    r.check(
+        "completion: while indexing Enter closes the list and isn't taken",
+        waiting.as_ref().is_some_and(|(v, _)| v.len() == 1) && !took && rows().is_none(),
+        || format!("rows {waiting:?}, taken {took}"),
+    );
+
+    // The list closes when the cursor leaves the brackets.
+    fresh("See ");
+    ed.type_text("[[Net");
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 1)));
+    ed.flush_completion();
+    r.check(
+        "completion: the list closes when the cursor leaves the link",
+        rows().is_none(),
+        || "still open".into(),
+    );
+    ed.load(original);
+}
+
+/// ED-07, ED-10, LINK-01, LINK-05: unresolved wikilinks carry their style,
+/// and a change of resolution restyles exactly like a full restyle. A click
+/// on a link follows it unless it is active; Ctrl+click and middle-click
+/// open a new window; Alt+Enter follows the link under the cursor; and a
+/// `#Heading` is found.
+fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
+    use crate::editor::links::{Follow, LinkState};
+    use burrow_core::markdown::{LinkKind, LinkRef};
+    use gtk::gdk::ModifierType as Mods;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let wikis: Vec<LinkRef> = ed.with_model(|m| {
+        m.links
+            .iter()
+            .filter(|l| l.kind == LinkKind::Wiki)
+            .cloned()
+            .collect()
+    });
+    if wikis.is_empty() {
+        r.skip("links", "no wikilinks in this note");
+        return;
+    }
+    let state = |odd: bool| {
+        move |l: &LinkRef| {
+            if (l.target.len() % 2 == 1) == odd {
+                LinkState::Unresolved
+            } else {
+                LinkState::Resolved
+            }
+        }
+    };
+    let expected = |odd: bool| {
+        let mut v: Vec<String> = ed.with_model(|m| {
+            m.links
+                .iter()
+                .filter(|l| l.kind == LinkKind::Wiki && (l.target.len() % 2 == 1) == odd)
+                // Links in table cells show as raw text, unstyled (ED-12).
+                .filter(|l| {
+                    !m.elements.iter().any(|e| {
+                        e.kind == ElementKind::Table
+                            && e.range.start.line <= l.range.start.line
+                            && l.range.start.line <= e.range.end.line
+                    })
+                })
+                .map(|l| l.target.clone())
+                .collect()
+        });
+        v.sort();
+        v
+    };
+    let styled = || {
+        let mut v = ed.unresolved_targets();
+        v.sort();
+        v
+    };
+
+    ed.set_link_resolver(Box::new(state(true)));
+    ed.load(original);
+    settle();
+    ed.drain_restyle();
+    let bad = ed.style_mismatches_all();
+    r.check(
+        "unresolved wikilinks carry the style, resolved ones don't",
+        bad == 0 && styled() == expected(true),
+        || {
+            format!(
+                "{bad} mismatches; styled {} of {}",
+                styled().len(),
+                expected(true).len()
+            )
+        },
+    );
+    // LINK-05: the index changed, and the other half of the links is now
+    // unresolved.
+    ed.set_link_resolver(Box::new(state(false)));
+    ed.drain_restyle();
+    let bad = ed.style_mismatches_all();
+    let differs = differs_from_full(ed);
+    r.check(
+        "a change of resolution restyles like a full restyle",
+        bad == 0 && differs.is_none() && styled() == expected(false),
+        || format!("{bad} mismatches; first difference from full {differs:?}"),
+    );
+    // Typing into a wikilink's target changes what it points at.
+    let first = wikis[0].range;
+    let b = ed.buffer().clone();
+    let mut it = ed
+        .view()
+        .iter_at(Pos::new(first.start.line, first.start.col + 2));
+    b.begin_user_action();
+    b.insert(&mut it, "x");
+    b.end_user_action();
+    ed.reparse_now();
+    let differs = differs_from_full(ed);
+    r.check(
+        "typing in a wikilink restyles like a full restyle",
+        differs.is_none() && ed.style_mismatches_all() == 0,
+        || format!("first difference from full {differs:?}"),
+    );
+    ed.load(original);
+    ed.set_link_resolver(Box::new(state(true)));
+    settle();
+
+    // Clicks. The first wikilink, scrolled into view with the cursor away.
+    let follows: Rc<RefCell<Vec<Follow>>> = Rc::default();
+    let sink = follows.clone();
+    ed.connect_follow(move |f| sink.borrow_mut().push(f));
+    let w = wikis[0].clone();
+    ed.view().scroll_to_pos(w.range.start, 0.3);
+    settle();
+    let away = Pos::new(
+        if w.range.start.line > 4 {
+            0
+        } else {
+            w.range.start.line + 12
+        },
+        0,
+    );
+    ed.place_cursor(away);
+    settle();
+    let centres = ed.link_centres();
+    let all_hit = centres
+        .iter()
+        .all(|(l, (x, y))| ed.link_at(*x, *y).as_ref().map(|h| h.range) == Some(l.range));
+    r.check(
+        "every visible link is hit at its own centre",
+        !centres.is_empty() && all_hit,
+        || format!("{} links on screen", centres.len()),
+    );
+    let at = centres
+        .iter()
+        .find(|(l, _)| l.range == w.range)
+        .map(|(_, p)| *p);
+    let Some((x, y)) = at else {
+        r.check("the first wikilink is on screen", false, || {
+            "link_centres lacks it".into()
+        });
+        return;
+    };
+    let none = Mods::empty();
+    let click = |button: u32, mods: Mods| {
+        follows.borrow_mut().clear();
+        let claimed = ed.press_at(button, mods, x, y);
+        ed.release(button);
+        let got = follows.borrow().clone();
+        (claimed, got)
+    };
+    let (claimed, got) = click(1, none);
+    r.check(
+        "a click on a link that isn't active follows it",
+        !claimed
+            && got
+                == [Follow {
+                    link: w.clone(),
+                    new_window: false,
+                }],
+        || format!("claimed {claimed}, followed {got:?}"),
+    );
+    let (claimed, got) = click(1, Mods::CONTROL_MASK);
+    r.check(
+        "Ctrl+click opens a new window",
+        claimed && got.len() == 1 && got[0].new_window,
+        || format!("claimed {claimed}, followed {got:?}"),
+    );
+    let (claimed, got) = click(2, none);
+    r.check(
+        "a middle click opens a new window",
+        claimed && got.len() == 1 && got[0].new_window,
+        || format!("claimed {claimed}, followed {got:?}"),
+    );
+    let (_, got) = click(3, none);
+    r.check("a right click follows nothing", got.is_empty(), || {
+        format!("{got:?}")
+    });
+    follows.borrow_mut().clear();
+    ed.press_at(1, none, 2.0, y);
+    ed.release(1);
+    r.check(
+        "a click beside the link follows nothing",
+        follows.borrow().is_empty(),
+        || format!("{:?}", follows.borrow()),
+    );
+    // ED-10: a click on an active link just places the cursor.
+    ed.place_cursor(Pos::new(w.range.start.line, w.range.start.col + 3));
+    settle();
+    let at = ed
+        .link_centres()
+        .into_iter()
+        .find(|(l, _)| l.range == w.range)
+        .map(|(_, p)| p)
+        .unwrap_or((x, y));
+    follows.borrow_mut().clear();
+    ed.press_at(1, none, at.0, at.1);
+    ed.release(1);
+    let active_plain = follows.borrow().len();
+    r.check(
+        "a click on an active link follows nothing",
+        active_plain == 0,
+        || format!("{active_plain} follows"),
+    );
+    // WIN-01 (Ben): Ctrl+click and middle-click follow an active link too.
+    let mut modified = Vec::new();
+    for (button, mods) in [(1, Mods::CONTROL_MASK), (2, none)] {
+        follows.borrow_mut().clear();
+        ed.press_at(button, mods, at.0, at.1);
+        ed.release(button);
+        modified.push(follows.borrow().iter().filter(|f| f.new_window).count());
+    }
+    r.check(
+        "Ctrl+click and middle-click open an active link in a new window",
+        modified == [1, 1],
+        || format!("new-window follows {modified:?}"),
+    );
+    // ED-06: in Show Markdown Syntax mode a plain click places the cursor.
+    ed.place_cursor(away);
+    ed.set_raw(true);
+    settle();
+    let at = ed
+        .link_centres()
+        .into_iter()
+        .find(|(l, _)| l.range == w.range)
+        .map(|(_, p)| p)
+        .unwrap_or((x, y));
+    follows.borrow_mut().clear();
+    ed.press_at(1, none, at.0, at.1);
+    ed.release(1);
+    let plain = follows.borrow().len();
+    follows.borrow_mut().clear();
+    ed.press_at(1, Mods::CONTROL_MASK, at.0, at.1);
+    ed.release(1);
+    let ctrl = follows.borrow().len();
+    ed.set_raw(false);
+    settle();
+    r.check(
+        "in Show Markdown Syntax mode a plain click places the cursor and Ctrl+click follows",
+        plain == 0 && ctrl == 1,
+        || format!("plain {plain}, ctrl {ctrl}"),
+    );
+    // ED-10: Alt+Enter and Ctrl+Alt+Enter.
+    ed.place_cursor(Pos::new(w.range.start.line, w.range.start.col + 3));
+    follows.borrow_mut().clear();
+    let plain = ed.follow_at_cursor(false);
+    let new = ed.follow_at_cursor(true);
+    let got = follows.borrow().clone();
+    ed.place_cursor(away);
+    let outside = ed.follow_at_cursor(false);
+    r.check(
+        "Alt+Enter follows the link under the cursor, Ctrl+Alt+Enter in a new window",
+        plain
+            && new
+            && !outside
+            && got.len() == 2
+            && got[0].link == w
+            && !got[0].new_window
+            && got[1].new_window,
+        || format!("{plain} {new} outside {outside}: {got:?}"),
+    );
+
+    // LINK-01: a `#Heading` is found (the first of any with the same text),
+    // and the cursor goes to it.
+    let headings = ed.with_model(|m| burrow_core::index::headings(&ed.text(), m));
+    match headings.get(headings.len() / 2) {
+        Some(h) => {
+            let texts: Vec<String> = headings.iter().map(|h| h.text.clone()).collect();
+            let want = burrow_core::links::find_heading(&texts, &h.text.to_uppercase())
+                .map(|i| headings[i].line);
+            ed.place_cursor(away);
+            let found = ed.go_to_heading(&h.text.to_uppercase());
+            let at = ed.cursor_pos();
+            let missing = ed.go_to_heading("no such heading in this note");
+            r.check(
+                "a #Heading link puts the cursor on the heading, ignoring case",
+                found && Some(at.line) == want && !missing,
+                || format!("found {found}, cursor {at:?}, first heading with that text {want:?}"),
+            );
+        }
+        None => r.skip("heading links", "no headings in this note"),
+    }
+    ed.connect_follow(|_| {});
+    ed.set_link_resolver(Box::new(|_| LinkState::Resolved));
 }
 
 /// FILE-01, VLT-08: what autosave writes is `text()`, hidden syntax and

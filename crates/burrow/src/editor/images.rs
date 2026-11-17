@@ -32,8 +32,10 @@ pub fn percent_decode(s: &str) -> String {
 /// A `Path` is only ever a filesystem path, never a URI (ED-11 privacy):
 /// `ftp:x`, `file:///x`, `data:…` and `//host/x` are file names here, and
 /// nothing reaches the network.
-/// Milestone 4 adds the vault-root fallback for `![](path)` and the
-/// vault-wide filename search for `![[name]]` (ED-11, LINK-01).
+/// This is the fallback: in the app the note's `Catalog` finds images
+/// (`Catalog::resolve_image`: the note's folder, then the vault root for
+/// `![](path)`, and the vault-wide filename search for `![[name]]`), through
+/// `LiveEditor::set_image_resolver`.
 pub fn resolve(note_dir: &Path, source: &ImageSource) -> Option<PathBuf> {
     match source {
         ImageSource::Remote(_) => None,
@@ -42,6 +44,27 @@ pub fn resolve(note_dir: &Path, source: &ImageSource) -> Option<PathBuf> {
             Some(note_dir.join(p))
         }
         ImageSource::Embed(name) => Some(note_dir.join(name)),
+    }
+}
+
+/// Where an image source points (ED-11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Located {
+    /// A file to decode.
+    File(PathBuf),
+    /// Nothing there (or a note, which v1 doesn't embed): the broken-image
+    /// placeholder.
+    Missing,
+    /// `http(s)://`: never fetched, the remote placeholder.
+    Remote,
+}
+
+/// What the editor knows without the vault's index (the developer modes, and
+/// the app until the index is built): the note's folder only.
+pub fn locate(note_dir: &Path, source: &ImageSource) -> Located {
+    match resolve(note_dir, source) {
+        Some(p) => Located::File(p),
+        None => Located::Remote,
     }
 }
 

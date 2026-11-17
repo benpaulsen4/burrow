@@ -7,6 +7,7 @@
 //! - [`Sidebar`] is one window's view of it: a `gtk::ListView` over its own
 //!   `gtk::TreeListModel`, so expansion and selection are per window.
 
+use super::context_menu;
 use crate::i18n::gettext;
 use burrow_core::vault::{self, Entry, EntryKind};
 use relm4::gtk::glib::subclass::prelude::*;
@@ -34,6 +35,10 @@ mod imp {
         #[property(get, set, construct_only, name = "is-folder")]
         pub is_folder: std::cell::Cell<bool>,
         pub rel: RefCell<PathBuf>,
+        /// The row New Folder shows where the folder will go (Task 9B). It is
+        /// in the shared store but only its owner's sidebar shows it.
+        pub placeholder: std::cell::Cell<bool>,
+        pub owner: std::cell::Cell<u64>,
         /// A folder's children.
         pub children: RefCell<Option<gio::ListStore>>,
     }
@@ -90,7 +95,31 @@ impl SidebarItem {
     fn children(&self) -> Option<gio::ListStore> {
         self.imp().children.borrow().clone()
     }
+
+    /// The stand-in for a folder being made (see `TreeStore::add_placeholder`).
+    fn new_placeholder(parent: &Path, owner: u64) -> SidebarItem {
+        // A hidden name: no real row can have this path.
+        let item = SidebarItem::new(&parent.join(PLACEHOLDER_NAME), true);
+        // Nothing opens under it.
+        *item.imp().children.borrow_mut() = None;
+        item.imp().placeholder.set(true);
+        item.imp().owner.set(owner);
+        item.set_name(gettext("New Folder"));
+        item
+    }
+
+    pub fn is_placeholder(&self) -> bool {
+        self.imp().placeholder.get()
+    }
+
+    fn owner(&self) -> u64 {
+        self.imp().owner.get()
+    }
 }
+
+/// The file name a placeholder row's path ends in. Hidden names never reach
+/// the tree, so it can't clash with a real row.
+const PLACEHOLDER_NAME: &str = ".burrow-new-folder";
 
 /// Folders first, then natural order by what the row shows (NAV-01).
 fn item_cmp(a: &glib::Object, b: &glib::Object) -> Ordering {
@@ -98,8 +127,11 @@ fn item_cmp(a: &glib::Object, b: &glib::Object) -> Ordering {
         a.downcast_ref::<SidebarItem>().expect("sidebar item"),
         b.downcast_ref::<SidebarItem>().expect("sidebar item"),
     );
-    b.is_folder()
-        .cmp(&a.is_folder())
+    // A folder being made goes first among the folders, where GNOME Files
+    // puts it too.
+    b.is_placeholder()
+        .cmp(&a.is_placeholder())
+        .then_with(|| b.is_folder().cmp(&a.is_folder()))
         .then_with(|| vault::natural_cmp(&a.name(), &b.name()))
         .then_with(|| a.rel().cmp(&b.rel()))
 }
@@ -148,6 +180,42 @@ impl TreeStore {
 
     fn item(&self, rel: &Path) -> Option<SidebarItem> {
         self.0.index.borrow().get(rel).cloned()
+    }
+
+    /// Every folder of the vault, as paths, in tree order (a folder before
+    /// what is in it, siblings naturally ordered): Move To…'s list.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = self
+            .0
+            .index
+            .borrow()
+            .values()
+            .filter(|i| i.is_folder())
+            .map(SidebarItem::rel)
+            .collect();
+        folders.sort_by(|a, b| cmp_paths(a, b));
+        folders
+    }
+
+    /// Show a stand-in row for a folder about to be made in `parent` (the
+    /// root when empty), owned by the sidebar `owner`. It lives in the shared
+    /// store, so it stays put when other windows change the tree; every other
+    /// sidebar's filter hides it. None if `parent` isn't a folder here. Take
+    /// it out with `remove_placeholder`.
+    fn add_placeholder(&self, parent: &Path, owner: u64) -> Option<Placeholder> {
+        let (store, parent_item) = if parent.as_os_str().is_empty() {
+            (self.0.root.clone(), None)
+        } else {
+            let p = self.item(parent).filter(SidebarItem::is_folder)?;
+            (p.children()?, Some(p))
+        };
+        let item = SidebarItem::new_placeholder(parent, owner);
+        store.insert_sorted(&item, item_cmp);
+        Some(Placeholder {
+            item,
+            store,
+            parent: parent_item,
+        })
     }
 
     /// The store that lists `rel`'s siblings.
@@ -247,6 +315,62 @@ impl TreeStore {
     }
 }
 
+/// A New Folder row on show (see `TreeStore::add_placeholder`).
+pub struct Placeholder {
+    item: SidebarItem,
+    store: gio::ListStore,
+    /// The folder it is in, None for the root. Its path is read when needed:
+    /// another window may rename the folder meanwhile.
+    parent: Option<SidebarItem>,
+}
+
+impl Placeholder {
+    /// The folder the new one goes in, as it is named now.
+    pub fn parent(&self) -> PathBuf {
+        self.parent
+            .as_ref()
+            .map(SidebarItem::rel)
+            .unwrap_or_default()
+    }
+
+    /// Take the row out of the tree.
+    fn remove(&self) {
+        if let Some(pos) = self.store.find(&self.item) {
+            self.store.remove(pos);
+        }
+    }
+}
+
+/// Folders before what is in them, siblings in natural order.
+fn cmp_paths(a: &Path, b: &Path) -> Ordering {
+    let (mut ai, mut bi) = (a.components(), b.components());
+    loop {
+        match (ai.next(), bi.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let o = vault::natural_cmp(
+                    &x.as_os_str().to_string_lossy(),
+                    &y.as_os_str().to_string_lossy(),
+                );
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+        }
+    }
+}
+
+/// NOTE-06: whether dragging `from` onto the folder `into` (empty for the
+/// vault root) moves anything: not into itself or something inside it, and
+/// not into the folder it is in already.
+pub fn can_drop(from: &Path, into: &Path) -> bool {
+    !from.as_os_str().is_empty()
+        && !into.starts_with(from)
+        && from.parent().unwrap_or(Path::new("")) != into
+}
+
 /// What the tree asks its window to do (NAV-03). Raised only by keys that
 /// arrive while the tree has focus, by clicks, and by activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,19 +380,204 @@ pub enum SidebarEvent {
     /// F2 with the tree focused: the window opens the note and focuses its
     /// title.
     Rename(PathBuf),
+    /// F2 with a folder row focused (NAV-03): the window opens the folder's
+    /// rename popover (Task 9B).
+    RenameFolder(PathBuf),
+    /// NOTE-06: `from` (a note or a folder) was dropped on the folder `into`,
+    /// or on the empty area (empty: the vault root). Already checked with
+    /// `can_drop`.
+    MoveInto {
+        from: PathBuf,
+        into: PathBuf,
+    },
     /// A folder opened or closed: the window writes the set through to the
     /// vault.
     ExpandedChanged,
+    /// Delete with the tree focused (NAV-03): move the row's note or folder
+    /// to the trash (NOTE-07).
+    Trash(PathBuf),
 }
 
 type Handler = Rc<dyn Fn(SidebarEvent)>;
 
-fn new_model(store: &TreeStore) -> gtk::TreeListModel {
-    gtk::TreeListModel::new(store.root().clone(), false, false, |item| {
+/// What the sidebar `token` shows of a store: everything, except the New
+/// Folder rows other sidebars made.
+fn visible_to(store: &impl IsA<gio::ListModel>, token: u64) -> gtk::FilterListModel {
+    let filter = gtk::CustomFilter::new(move |o| {
+        o.downcast_ref::<SidebarItem>()
+            .is_none_or(|i| !i.is_placeholder() || i.owner() == token)
+    });
+    gtk::FilterListModel::new(Some(store.clone()), Some(filter))
+}
+
+fn new_model(store: &TreeStore, token: u64) -> gtk::TreeListModel {
+    gtk::TreeListModel::new(visible_to(store.root(), token), false, false, move |item| {
         item.downcast_ref::<SidebarItem>()
             .and_then(SidebarItem::children)
-            .map(|c| c.upcast::<gio::ListModel>())
+            .map(|c| visible_to(&c, token).upcast::<gio::ListModel>())
     })
+}
+
+/// Hands each sidebar its own token, to tell their New Folder rows apart.
+fn next_token() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+thread_local! {
+    /// The row being dragged. The drop targets read it while the pointer
+    /// moves (the drag's value only arrives with the drop), and it is shared
+    /// by every window's sidebar, since a drag may cross windows.
+    static DRAGGED: RefCell<Option<SidebarItem>> = const { RefCell::new(None) };
+}
+
+fn dragged() -> Option<SidebarItem> {
+    DRAGGED.with(|d| d.borrow().clone())
+}
+
+/// The CSS classes of the drop highlights (`style.css`).
+const DROP_ROW: &str = "drop-target";
+const DROP_ROOT: &str = "drop-root";
+
+/// Where a drop on the row `rel` goes: into a folder row's folder, into a
+/// note row's folder (empty: the vault root).
+fn drop_into(rel: &Path, is_folder: bool) -> PathBuf {
+    if is_folder {
+        rel.to_path_buf()
+    } else {
+        rel.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+}
+
+/// Whether `from` is a row of `store` itself (the same object, not only the
+/// same path). A drag can cross to another vault's window (`App::retiring`
+/// keeps an old vault's window open), where the same path is another file.
+fn is_live(store: &TreeStore, from: &SidebarItem) -> bool {
+    store.item(&from.rel()).as_ref() == Some(from)
+}
+
+/// The widget of the bound row showing `item`.
+fn bound_widget(bound: &RefCell<HashMap<usize, Bound>>, item: &SidebarItem) -> Option<gtk::Widget> {
+    bound.borrow().values().find_map(|b| {
+        let ex = b.widget.upgrade()?;
+        let shown = ex.list_row().and_then(|r| row_item(&r));
+        (shown.as_ref() == Some(item)).then(|| ex.upcast())
+    })
+}
+
+/// NOTE-06: the row is a drag source (a note or a folder) and a drop target:
+/// a drop on a folder row moves into it, a drop on a note row into the note's
+/// folder. `on` hears of a drop.
+fn add_drag_and_drop(
+    ex: &gtk::TreeExpander,
+    on: Handler,
+    store: TreeStore,
+    bound: Rc<RefCell<HashMap<usize, Bound>>>,
+) {
+    let item_of = |w: &glib::WeakRef<gtk::TreeExpander>| {
+        w.upgrade()
+            .and_then(|e| e.list_row())
+            .as_ref()
+            .and_then(row_item)
+    };
+    let drag = gtk::DragSource::new();
+    drag.set_actions(gtk::gdk::DragAction::MOVE);
+    let weak = ex.downgrade();
+    drag.connect_prepare(move |_, _, _| {
+        let item = item_of(&weak).filter(|i| !i.is_placeholder())?;
+        Some(gtk::gdk::ContentProvider::for_value(&item.to_value()))
+    });
+    let weak = ex.downgrade();
+    drag.connect_drag_begin(move |src, _| {
+        let Some(ex) = weak.upgrade() else { return };
+        DRAGGED.with(|d| *d.borrow_mut() = item_of(&weak));
+        // A still picture: the row's widget may be recycled for another
+        // item mid-drag.
+        let icon = gtk::WidgetPaintable::new(Some(&ex)).current_image();
+        src.set_icon(Some(&icon), 0, 0);
+    });
+    drag.connect_drag_end(|_, _, _| DRAGGED.with(|d| *d.borrow_mut() = None));
+    ex.add_controller(drag);
+
+    // Where a drop on this row goes: a folder takes it, a note's folder does
+    // (empty: the vault root).
+    let target_of = move |w: &glib::WeakRef<gtk::TreeExpander>| {
+        item_of(w)
+            .filter(|i| !i.is_placeholder())
+            .map(|i| drop_into(&i.rel(), i.is_folder()))
+    };
+    // The highlight: the folder's row, or the list for the root.
+    let marked: Rc<RefCell<Option<glib::WeakRef<gtk::Widget>>>> = Rc::default();
+    let mark = {
+        let (store, bound, marked) = (store.clone(), bound.clone(), marked.clone());
+        move |w: &glib::WeakRef<gtk::TreeExpander>, into: Option<&Path>| {
+            let Some(ex) = w.upgrade() else { return };
+            if let Some(old) = marked.take().and_then(|o| o.upgrade()) {
+                old.remove_css_class(DROP_ROW);
+            }
+            let list = ex.ancestor(gtk::ListView::static_type());
+            if let Some(list) = &list {
+                list.remove_css_class(DROP_ROOT);
+            }
+            let Some(into) = into else { return };
+            if into.as_os_str().is_empty() {
+                if let Some(list) = &list {
+                    list.add_css_class(DROP_ROOT);
+                }
+                return;
+            }
+            // The list's own row (the expander's parent), so the whole width
+            // tints. A folder that isn't bound (scrolled away) isn't shown.
+            let row = store
+                .item(into)
+                .and_then(|i| bound_widget(&bound, &i))
+                .and_then(|w| w.parent());
+            if let Some(row) = row {
+                row.add_css_class(DROP_ROW);
+                *marked.borrow_mut() = Some(row.downgrade());
+            }
+        }
+    };
+    let target = gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
+    let weak = ex.downgrade();
+    let st = store.clone();
+    let mark_over = mark.clone();
+    let over = move |_: &gtk::DropTarget, _: f64, _: f64| {
+        let into = target_of(&weak)
+            .zip(dragged().filter(|f| is_live(&st, f)))
+            .filter(|(into, from)| can_drop(&from.rel(), into))
+            .map(|(into, _)| into);
+        mark_over(&weak, into.as_deref());
+        if into.is_some() {
+            gtk::gdk::DragAction::MOVE
+        } else {
+            gtk::gdk::DragAction::empty()
+        }
+    };
+    let over = Rc::new(over);
+    let o = over.clone();
+    target.connect_enter(move |t, x, y| o(t, x, y));
+    target.connect_motion(move |t, x, y| over(t, x, y));
+    let (weak, m) = (ex.downgrade(), mark.clone());
+    target.connect_leave(move |_| m(&weak, None));
+    let weak = ex.downgrade();
+    target.connect_drop(move |_, value, _, _| {
+        mark(&weak, None);
+        let (Ok(from), Some(into)) = (value.get::<SidebarItem>(), target_of(&weak)) else {
+            return false;
+        };
+        if !is_live(&store, &from) {
+            return false;
+        }
+        let from = from.rel();
+        let ok = can_drop(&from, &into);
+        if ok {
+            on(SidebarEvent::MoveInto { from, into });
+        }
+        ok
+    });
+    ex.add_controller(target);
 }
 
 /// Re-expand every folder in `expanded` that is showing and collapsed, going
@@ -311,12 +620,21 @@ fn find_row(model: &gtk::TreeListModel, rel: &Path) -> Option<gtk::TreeListRow> 
         .find(|r| row_item(r).is_some_and(|it| it.rel() == rel))
 }
 
+/// The row whose item is `item` itself (placeholders share paths across
+/// windows, so a path can't tell them apart).
+fn find_row_of(model: &gtk::TreeListModel, item: &SidebarItem) -> Option<gtk::TreeListRow> {
+    (0..model.n_items())
+        .filter_map(|i| model.row(i))
+        .find(|r| row_item(r).as_ref() == Some(item))
+}
+
 fn row_item(row: &gtk::TreeListRow) -> Option<SidebarItem> {
     row.item().and_downcast::<SidebarItem>()
 }
 
 /// What a bound list item holds on to until it is unbound.
 struct Bound {
+    widget: glib::WeakRef<gtk::TreeExpander>,
     name: glib::Binding,
     row: glib::WeakRef<gtk::TreeListRow>,
     handler: glib::SignalHandlerId,
@@ -334,6 +652,112 @@ pub struct Sidebar {
     expanded: Rc<RefCell<BTreeSet<PathBuf>>>,
     /// The window's open note: the row the highlight returns to.
     open: Rc<RefCell<Option<PathBuf>>>,
+    /// Tells this sidebar's New Folder row from the other windows'.
+    token: u64,
+    /// The bound rows, to find a row's widget.
+    bound: Rc<RefCell<HashMap<usize, Bound>>>,
+    /// The popover over a row (rename, New Folder), while one is up.
+    anchored: Rc<RefCell<Option<Anchored>>>,
+    /// Set by `clear_selection`: the tree keeps no selection (whatever the
+    /// window shows) until the user picks a row.
+    cleared: Rc<std::cell::Cell<bool>>,
+}
+
+/// A popover over the row showing `item`.
+struct Anchored {
+    item: SidebarItem,
+    popover: gtk::Popover,
+}
+
+/// Close the popover over a row and forget it. A popover whose parent was
+/// hidden under it never says "closed" by itself, so it is told to
+/// (`folder_popover::build` runs its close handling once, whichever comes
+/// first).
+fn dismiss(anchored: &RefCell<Option<Anchored>>) {
+    let Some(a) = anchored.take() else { return };
+    a.popover.popdown();
+    // Now, not later: the row's widget may be disposed any moment.
+    if a.popover.parent().is_some() {
+        a.popover.unparent();
+    }
+    a.popover.emit_by_name::<()>("closed", &[]);
+}
+
+/// The menu for a row: a folder's (D2) or a note's (D1).
+fn menu_for(item: &SidebarItem) -> gio::Menu {
+    if item.is_folder() {
+        context_menu::folder_menu(&item.rel())
+    } else {
+        context_menu::note_menu(&item.rel())
+    }
+}
+
+/// Whether the tree itself has keyboard focus: the list or one of its rows,
+/// and not an entry or popover inside a row (the rename popover's name
+/// field takes Delete as a character, never as "trash").
+fn plain_tree_focus(list: &gtk::ListView) -> bool {
+    let list: &gtk::Widget = list.upcast_ref();
+    let mut w = list.root().and_then(|r| r.focus());
+    while let Some(cur) = w {
+        if cur.is::<gtk::Popover>() || cur.is::<gtk::Editable>() {
+            return false;
+        }
+        if &cur == list {
+            return true;
+        }
+        w = cur.parent();
+    }
+    false
+}
+
+/// Pop `menu` up over `parent`, pointing at `at` (in `parent`'s
+/// coordinates) or, with none, at the whole widget. `item` is the row it
+/// belongs to, so the menu goes if the row's widget is recycled or removed
+/// (the same rule as the rename popover, `Anchored`).
+fn show_context_menu(
+    parent: &gtk::Widget,
+    at: Option<(f64, f64)>,
+    menu: gio::Menu,
+    item: Option<&SidebarItem>,
+    anchored: &Rc<RefCell<Option<Anchored>>>,
+) {
+    // One popover at a time.
+    dismiss(anchored);
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_has_arrow(true);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_parent(parent);
+    if let Some((x, y)) = at {
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    }
+    if let Some(item) = item {
+        *anchored.borrow_mut() = Some(Anchored {
+            item: item.clone(),
+            popover: popover.clone().upcast(),
+        });
+    }
+    let anchored = anchored.clone();
+    popover.connect_closed(move |p| {
+        // From an idle, not here: the menu closes before the clicked item's
+        // action has run, and an unparented popover no longer finds the
+        // window's actions (§6.1 G18). The row keeps its claim on the
+        // popover until then, so a row that goes in between (Move to Trash
+        // removes it) still dismisses it (`Anchored`, `dismiss`).
+        let (p, anchored) = (p.clone(), anchored.clone());
+        glib::idle_add_local_once(move || {
+            let ours = anchored
+                .borrow()
+                .as_ref()
+                .is_some_and(|a| a.popover == *p.upcast_ref::<gtk::Popover>());
+            if ours {
+                anchored.take();
+            }
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
+    });
+    popover.popup();
 }
 
 impl Sidebar {
@@ -346,7 +770,8 @@ impl Sidebar {
     ) -> Sidebar {
         let on_event: Handler = Rc::new(on_event);
         let expanded = Rc::new(RefCell::new(expanded.clone()));
-        let model = new_model(store);
+        let token = next_token();
+        let model = new_model(store, token);
         let selection = gtk::SingleSelection::new(Some(model.clone()));
         selection.set_autoselect(false);
         selection.set_can_unselect(true);
@@ -384,6 +809,8 @@ impl Sidebar {
         };
 
         let bound: Rc<RefCell<HashMap<usize, Bound>>> = Rc::default();
+        let anchored: Rc<RefCell<Option<Anchored>>> = Rc::default();
+        let (for_store, for_bound) = (store.clone(), bound.clone());
         let factory = gtk::SignalListItemFactory::new();
         let on = on_event.clone();
         factory.connect_setup(move |_, li| {
@@ -414,6 +841,7 @@ impl Sidebar {
             li.set_activatable(false);
             let click = gtk::GestureClick::new();
             click.set_button(1);
+            let for_drag = on.clone();
             let (weak, on) = (ex.downgrade(), on.clone());
             click.connect_pressed(move |g, _, _, _| {
                 use gtk::gdk::ModifierType;
@@ -457,6 +885,7 @@ impl Sidebar {
                     .ok();
             });
             ex.add_controller(click);
+            add_drag_and_drop(&ex, for_drag, for_store.clone(), for_bound.clone());
             li.set_child(Some(&ex));
         });
         let (bound_b, record_b) = (bound.clone(), record.clone());
@@ -495,15 +924,29 @@ impl Sidebar {
             bound_b.borrow_mut().insert(
                 li.as_ptr() as usize,
                 Bound {
+                    widget: ex.downgrade(),
                     name,
                     row: row.downgrade(),
                     handler,
                 },
             );
         });
-        let bound_u = bound.clone();
+        let (bound_u, anchored_u) = (bound.clone(), anchored.clone());
         factory.connect_unbind(move |_, li| {
             let li = li.downcast_ref::<gtk::ListItem>().expect("list item");
+            // The row a popover points at leaves its widget (scrolled away,
+            // removed, moved by another window): the popover can't follow it
+            // and would be left over another row, or hidden but still
+            // parented. It goes (NAV-02).
+            let item = li.item().and_downcast::<gtk::TreeListRow>();
+            let anchored_here = item
+                .as_ref()
+                .and_then(row_item)
+                .zip(anchored_u.borrow().as_ref().map(|a| a.item.clone()))
+                .is_some_and(|(shown, anchor)| shown == anchor);
+            if anchored_here {
+                dismiss(&anchored_u);
+            }
             if let Some(b) = bound_u.borrow_mut().remove(&(li.as_ptr() as usize)) {
                 b.name.unbind();
                 if let Some(row) = b.row.upgrade() {
@@ -542,21 +985,52 @@ impl Sidebar {
             }
         });
 
-        // Enter, Shift+Enter and F2 go through a key controller on the list,
-        // so they only count while the tree has focus (NAV-03). Enter is
-        // here because the list items aren't activatable (the click gesture
-        // above). Delete is M4's and stays unbound.
+        // Enter, Shift+Enter, F2 and Delete go through a key controller on
+        // the list, so they only count while the tree has focus (NAV-03).
+        // Enter is here because the list items aren't activatable (the click
+        // gesture above). Delete is never a window shortcut: it would delete
+        // notes while you type. The Menu key and Shift+F10 open the row's
+        // context menu (NAV-02).
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (m, sel, on) = (model.clone(), selection.clone(), on_event.clone());
+        let (list_weak, bound_k, anchored_k) = (list.downgrade(), bound.clone(), anchored.clone());
         keys.connect_key_pressed(move |_, key, _, mods| {
             use gtk::gdk::{Key, ModifierType};
             let mods = mods & gtk::accelerator_get_default_mod_mask();
             let row = m.row(sel.selected());
             let item = row.as_ref().and_then(row_item);
-            let Some(item) = item else {
+            let menu_key =
+                key == Key::Menu || (key == Key::F10 && mods == ModifierType::SHIFT_MASK);
+            let Some(list) = list_weak.upgrade().filter(plain_tree_focus) else {
                 return glib::Propagation::Proceed;
             };
+            if menu_key {
+                let item = item.filter(|i| !i.is_placeholder());
+                match item.as_ref().and_then(|i| bound_widget(&bound_k, i)) {
+                    Some(w) => {
+                        let item = item.expect("a bound row has an item");
+                        show_context_menu(&w, None, menu_for(&item), Some(&item), &anchored_k);
+                    }
+                    // Nothing selected: the vault's own menu (D5), near the
+                    // top of the tree.
+                    None => show_context_menu(
+                        list.upcast_ref(),
+                        Some((12.0, 12.0)),
+                        context_menu::root_menu(),
+                        None,
+                        &anchored_k,
+                    ),
+                }
+                return glib::Propagation::Stop;
+            }
+            let Some(item) = item.filter(|i| !i.is_placeholder()) else {
+                return glib::Propagation::Proceed;
+            };
+            if matches!(key, Key::Delete | Key::KP_Delete) && mods.is_empty() {
+                on(SidebarEvent::Trash(item.rel()));
+                return glib::Propagation::Stop;
+            }
             let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
             if enter && mods.is_empty() {
                 // GTK's "activate", as a click does.
@@ -567,11 +1041,12 @@ impl Sidebar {
                 }
                 return glib::Propagation::Stop;
             }
-            // F2 on a folder row does nothing (renaming folders is M4's):
-            // stopped here, or it would bubble up to the window's own F2 and
+            // F2 on a folder row renames the folder (NAV-03). Always stopped
+            // here: it would otherwise bubble up to the window's own F2 and
             // rename the open note.
             if item.is_folder() {
                 return if key == Key::F2 && mods.is_empty() {
+                    on(SidebarEvent::RenameFolder(item.rel()));
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
@@ -610,6 +1085,56 @@ impl Sidebar {
         });
         list.add_controller(focus);
 
+        // NAV-02: a right click opens the context menu of the row under the
+        // pointer (D1, D2), or of the vault root on the empty space (D5).
+        // The row is selected first, as Files does.
+        let menu_click = gtk::GestureClick::new();
+        menu_click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let (list_weak, anchored_c) = (list.downgrade(), anchored.clone());
+        menu_click.connect_pressed(move |g, _, x, y| {
+            let Some(list) = list_weak.upgrade() else {
+                return;
+            };
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let row = list
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .and_then(|w| w.ancestor(gtk::TreeExpander::static_type()))
+                .and_downcast::<gtk::TreeExpander>();
+            let Some(ex) = row else {
+                show_context_menu(
+                    list.upcast_ref(),
+                    Some((x, y)),
+                    context_menu::root_menu(),
+                    None,
+                    &anchored_c,
+                );
+                return;
+            };
+            let Some(tree_row) = ex.list_row() else {
+                return;
+            };
+            let Some(item) = row_item(&tree_row).filter(|i| !i.is_placeholder()) else {
+                return;
+            };
+            ex.activate_action(
+                "list.select-item",
+                Some(&(tree_row.position(), false, false).to_variant()),
+            )
+            .ok();
+            list.grab_focus();
+            let at = list
+                .compute_point(&ex, &gtk::graphene::Point::new(x as f32, y as f32))
+                .map(|p| (f64::from(p.x()), f64::from(p.y())));
+            show_context_menu(
+                ex.upcast_ref(),
+                at,
+                menu_for(&item),
+                Some(&item),
+                &anchored_c,
+            );
+        });
+        list.add_controller(menu_click);
+
         // E5: an empty tree says so.
         let empty = gtk::Label::builder()
             .label(gettext("No notes yet"))
@@ -620,6 +1145,73 @@ impl Sidebar {
             .can_target(false)
             .visible(store.root().n_items() == 0)
             .build();
+        // NOTE-06: a drop on the empty area moves to the vault root. A row
+        // takes its own drops (or refuses them); the area is what is left.
+        let root_drop =
+            gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
+        let on_empty = {
+            let l = list.downgrade();
+            move |x: f64, y: f64| {
+                l.upgrade().is_some_and(|l| {
+                    l.pick(x, y, gtk::PickFlags::DEFAULT)
+                        .is_none_or(|w| &w == l.upcast_ref::<gtk::Widget>())
+                })
+            }
+        };
+        let st = store.clone();
+        let can_root = |from: &SidebarItem| can_drop(&from.rel(), Path::new(""));
+        let over = {
+            let l = list.downgrade();
+            let on_empty = on_empty.clone();
+            move |_: &gtk::DropTarget, x: f64, y: f64| {
+                let ok =
+                    on_empty(x, y) && dragged().is_some_and(|f| is_live(&st, &f) && can_root(&f));
+                if let Some(l) = l.upgrade() {
+                    if ok {
+                        l.add_css_class(DROP_ROOT);
+                    } else {
+                        l.remove_css_class(DROP_ROOT);
+                    }
+                }
+                if ok {
+                    gtk::gdk::DragAction::MOVE
+                } else {
+                    gtk::gdk::DragAction::empty()
+                }
+            }
+        };
+        let over = Rc::new(over);
+        let o = over.clone();
+        root_drop.connect_enter(move |t, x, y| o(t, x, y));
+        root_drop.connect_motion(move |t, x, y| over(t, x, y));
+        let l = list.downgrade();
+        root_drop.connect_leave(move |_| {
+            if let Some(l) = l.upgrade() {
+                l.remove_css_class(DROP_ROOT);
+            }
+        });
+        let (l, on) = (list.downgrade(), on_event.clone());
+        let st = store.clone();
+        root_drop.connect_drop(move |_, value, x, y| {
+            if let Some(l) = l.upgrade() {
+                l.remove_css_class(DROP_ROOT);
+            }
+            let Ok(from) = value.get::<SidebarItem>() else {
+                return false;
+            };
+            let live = is_live(&st, &from);
+            let from = from.rel();
+            if !on_empty(x, y) || !live || !can_drop(&from, Path::new("")) {
+                return false;
+            }
+            on(SidebarEvent::MoveInto {
+                from,
+                into: PathBuf::new(),
+            });
+            true
+        });
+        list.add_controller(root_drop);
+
         let overlay = gtk::Overlay::builder().child(&scroller).build();
         overlay.add_overlay(&empty);
         let weak = empty.downgrade();
@@ -637,7 +1229,12 @@ impl Sidebar {
             }
         });
 
+        // Any change the sidebar didn't make itself is the user's pick.
+        let cleared: Rc<std::cell::Cell<bool>> = Rc::default();
+        let c = cleared.clone();
+        selection.connect_selection_changed(move |_, _, _| c.set(false));
         let sidebar = Sidebar {
+            cleared,
             overlay,
             list,
             model,
@@ -645,6 +1242,9 @@ impl Sidebar {
             store: store.clone(),
             expanded,
             open,
+            token,
+            bound,
+            anchored,
         };
         sidebar.reapply_expanded();
         sidebar
@@ -655,7 +1255,7 @@ impl Sidebar {
     }
 
     /// Open `dir` and the folders above it.
-    fn expand_to(&self, dir: &Path) {
+    pub fn expand_to(&self, dir: &Path) {
         let mut acc = PathBuf::new();
         for comp in dir.components() {
             acc.push(comp);
@@ -684,9 +1284,20 @@ impl Sidebar {
             self.selection.set_selected(gtk::INVALID_LIST_POSITION);
             return;
         };
+        if self.cleared.get() {
+            return;
+        }
         self.selection.set_selected(pos);
         self.list
             .scroll_to(pos, gtk::ListScrollFlags::NONE, None::<gtk::ScrollInfo>);
+    }
+
+    /// After a trash started from the tree (NAV-03): select nothing, and
+    /// keep it so while the window shows the next note, until the user picks
+    /// a row. A second Delete (or key repeat) then has no row to trash.
+    pub fn clear_selection(&self) {
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        self.cleared.set(true);
     }
 
     /// The open note was renamed or moved to `note`: select its row again
@@ -698,7 +1309,7 @@ impl Sidebar {
             self.expand_to(dir);
         }
         let pos = find_row(&self.model, note).map_or(gtk::INVALID_LIST_POSITION, |r| r.position());
-        if self.selection.selected() != pos {
+        if self.selection.selected() != pos && !self.cleared.get() {
             self.selection.set_selected(pos);
         }
     }
@@ -718,6 +1329,116 @@ impl Sidebar {
     pub fn reapply_expanded(&self) {
         let set = self.expanded.borrow().clone();
         apply_expanded(&self.model, &set);
+        self.check_popover();
+    }
+
+    /// The row a popover points at is gone (another window removed or moved
+    /// it, or its folder is closed): close the popover rather than leave it
+    /// over another row.
+    fn check_popover(&self) {
+        let gone = self.anchored.borrow().as_ref().is_some_and(|a| {
+            a.popover.parent().is_none() || find_row_of(&self.model, &a.item).is_none()
+        });
+        if gone {
+            dismiss(&self.anchored);
+        }
+    }
+
+    /// The folder row showing `rel`, if the vault has such a folder.
+    pub fn folder_item(&self, rel: &Path) -> Option<SidebarItem> {
+        self.store.item(rel).filter(SidebarItem::is_folder)
+    }
+
+    /// The widget of the row showing `item`, while it is bound.
+    fn row_widget(&self, item: &SidebarItem) -> Option<gtk::Widget> {
+        self.bound.borrow().values().find_map(|b| {
+            let ex = b.widget.upgrade()?;
+            let shown = ex.list_row().and_then(|r| row_item(&r));
+            (shown.as_ref() == Some(item)).then(|| ex.upcast())
+        })
+    }
+
+    /// Select the row for `rel`, a folder or a note, without making it the
+    /// window's open note (a new folder is where the next New Note goes).
+    pub fn select_row(&self, rel: &Path) {
+        if let Some(pos) = find_row(&self.model, rel).map(|r| r.position()) {
+            self.selection.set_selected(pos);
+            self.list
+                .scroll_to(pos, gtk::ListScrollFlags::NONE, None::<gtk::ScrollInfo>);
+        }
+    }
+
+    /// Show `popover` over the row for `item` (NAV-02): the row is scrolled
+    /// into view first, and the popover waits for the list to have made its
+    /// widget. `give_up` runs if the row never shows. The popover is
+    /// unparented when it closes (`closed`), by whoever built it.
+    pub fn popup_over(
+        &self,
+        item: &SidebarItem,
+        popover: &gtk::Popover,
+        give_up: impl FnOnce() + 'static,
+    ) {
+        // One popover at a time.
+        dismiss(&self.anchored);
+        if let Some(dir) = item.rel().parent() {
+            self.expand_to(dir);
+        }
+        if let Some(pos) = find_row_of(&self.model, item).map(|r| r.position()) {
+            self.list
+                .scroll_to(pos, gtk::ListScrollFlags::NONE, None::<gtk::ScrollInfo>);
+        }
+        let (this, item, popover) = (self.clone(), item.clone(), popover.clone());
+        let give_up = RefCell::new(Some(give_up));
+        let mut tries = 0;
+        glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+            // The list makes widgets as it lays out; "allocated" says the
+            // row has a place to point at.
+            if let Some(w) = this.row_widget(&item).filter(|w| w.width() > 0) {
+                popover.set_parent(&w);
+                popover.popup();
+                *this.anchored.borrow_mut() = Some(Anchored {
+                    item: item.clone(),
+                    popover: popover.clone(),
+                });
+                return glib::ControlFlow::Break;
+            }
+            tries += 1;
+            if tries > 60 {
+                if let Some(f) = give_up.take() {
+                    f();
+                }
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// NAV-02: put a stand-in row for the folder to be made in `parent`
+    /// (empty: the vault root) into the tree, in this window only. The
+    /// folder opens so the row shows. Hand the result to `end_new_folder`.
+    pub fn begin_new_folder(&self, parent: &Path) -> Option<Placeholder> {
+        if !parent.as_os_str().is_empty() {
+            self.expand_to(parent);
+        }
+        let p = self.store.add_placeholder(parent, self.token)?;
+        self.reapply_expanded();
+        Some(p)
+    }
+
+    /// A popover of `popup_over` closed: forget it.
+    pub fn popover_closed(&self) {
+        self.anchored.take();
+    }
+
+    /// The row of `begin_new_folder` goes again (cancelled, or made).
+    pub fn end_new_folder(&self, p: &Placeholder) {
+        p.remove();
+        self.reapply_expanded();
+    }
+
+    /// The row for a placeholder, to point a popover at.
+    pub fn placeholder_item(&self, p: &Placeholder) -> SidebarItem {
+        p.item.clone()
     }
 
     /// `from` is being renamed to `to`: its open folders follow. Call before
@@ -882,6 +1603,99 @@ mod tests {
         assert!(!t.contains(Path::new("x.md")));
     }
 
+    #[test]
+    fn a_drop_must_move_something() {
+        let ok = |from: &str, into: &str| can_drop(Path::new(from), Path::new(into));
+        assert!(ok("a.md", "F"));
+        assert!(ok("F/a.md", ""));
+        assert!(ok("F", "G"));
+        assert!(ok("F/Sub", "G/H"));
+        // Into itself, below itself, where it is already.
+        assert!(!ok("F", "F"));
+        assert!(!ok("F", "F/Sub"));
+        assert!(!ok("a.md", ""));
+        assert!(!ok("F/a.md", "F"));
+        assert!(!ok("F/Sub", "F"));
+        // A name that only starts like it is another folder.
+        assert!(ok("F", "F2"));
+        assert!(!ok("", "F"));
+    }
+
+    #[test]
+    fn a_drop_on_a_note_goes_to_its_folder() {
+        assert_eq!(drop_into(Path::new("F/a.md"), false), Path::new("F"));
+        assert_eq!(drop_into(Path::new("a.md"), false), Path::new(""));
+        assert_eq!(drop_into(Path::new("F/Sub"), true), Path::new("F/Sub"));
+        // Onto a note in the folder the item is in: nothing to move.
+        let into = drop_into(Path::new("F/b.md"), false);
+        assert!(!can_drop(Path::new("F/a.md"), &into));
+        assert!(can_drop(Path::new("a.md"), &into));
+    }
+
+    #[test]
+    fn a_dragged_row_must_belong_to_this_tree() {
+        let (mine, other) = (sample(), sample());
+        let row = mine.item(Path::new("Zed.md")).unwrap();
+        assert!(is_live(&mine, &row));
+        // The same path in another vault's tree is another file.
+        assert!(!is_live(&other, &row));
+        // A row that left the tree isn't live either.
+        mine.remove(Path::new("Zed.md"));
+        assert!(!is_live(&mine, &row));
+    }
+
+    #[test]
+    fn folders_come_in_tree_order() {
+        let t = TreeStore::new(&[
+            dir("Journal"),
+            dir("Journal/2026"),
+            dir("Journal/2 old"),
+            dir("Homelab"),
+            dir("Journal2"),
+            note("Journal/a.md"),
+        ]);
+        let got: Vec<String> = t
+            .folders()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "Homelab",
+                "Journal",
+                "Journal/2 old",
+                "Journal/2026",
+                "Journal2"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_placeholder_sorts_first_among_folders_and_goes_without_a_trace() {
+        let t = sample();
+        let ph = t.add_placeholder(Path::new(""), 1).unwrap();
+        assert_eq!(names(t.root())[0], "New Folder");
+        assert_eq!(t.root().n_items(), 6);
+        // Not a real row: no path lookup finds it, no folder list has it.
+        assert!(t.folders().iter().all(|p| !p.ends_with(PLACEHOLDER_NAME)));
+        assert!(!t.contains(&ph.item.rel()));
+        assert_eq!(ph.parent(), PathBuf::new());
+        ph.remove();
+        assert_eq!(t.root().n_items(), 5);
+        // In a folder; the folder's rename moves it along, and it reads the
+        // folder's path as it is then.
+        let inner = t.add_placeholder(Path::new("Journal"), 1).unwrap();
+        assert_eq!(names(&children_of(&t, "Journal"))[0], "New Folder");
+        t.rename(Path::new("Journal"), Path::new("Log"));
+        assert_eq!(inner.parent(), Path::new("Log"));
+        inner.remove();
+        assert_eq!(names(&children_of(&t, "Log")), ["Day 2", "Day 10"]);
+        // Not in a note, not in a folder that isn't there.
+        assert!(t.add_placeholder(Path::new("Zed.md"), 1).is_none());
+        assert!(t.add_placeholder(Path::new("Nowhere"), 1).is_none());
+    }
+
     /// `TreeListModel` needs GTK initialised, so these run only where there
     /// is a display (the Xvfb container, `tools/xvfb/`); both in one test,
     /// since GTK can be initialised on one thread only.
@@ -891,13 +1705,94 @@ mod tests {
             eprintln!("no display: skipped");
             return;
         }
+        a_cleared_selection_stays_empty_until_the_user_picks_a_row();
         reapply_restores_expansion_lost_to_a_move();
         nested_folders_reopen_with_their_parent();
+        a_placeholder_shows_in_its_own_window_only();
+        expansion_survives_a_drop_into_a_folder_and_back_to_the_root();
+    }
+
+    /// After Delete the next note shows but the tree selects nothing, so a
+    /// second Delete (or key repeat) can't trash it too (NAV-03). Only the
+    /// user picking a row selects again.
+    fn a_cleared_selection_stays_empty_until_the_user_picks_a_row() {
+        let t = sample();
+        let side = Sidebar::new(&t, &BTreeSet::new(), |_| {});
+        side.select(Some(Path::new("Zed.md")));
+        assert_ne!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
+        side.clear_selection();
+        assert_eq!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
+        // The window shows another note, and the tree is told as usual.
+        side.select(Some(Path::new("Zed.md")));
+        side.set_open(Path::new("Zed.md"));
+        assert_eq!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
+        // The user picks a row: selection works again.
+        side.selection.set_selected(0);
+        side.select(Some(Path::new("Zed.md")));
+        assert_ne!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
+    }
+
+    /// Two windows (two models over one store): only the one that made the
+    /// New Folder row shows it, and nothing about it collapses a folder.
+    fn a_placeholder_shows_in_its_own_window_only() {
+        let t = sample();
+        let (mine, other) = (new_model(&t, 1), new_model(&t, 2));
+        let open: BTreeSet<PathBuf> = ["Journal".into(), "Homelab".into()].into();
+        apply_expanded(&mine, &open);
+        apply_expanded(&other, &open);
+        assert_eq!((mine.n_items(), other.n_items()), (8, 8));
+        let ph = t.add_placeholder(Path::new("Journal"), 1).unwrap();
+        assert_eq!(mine.n_items(), 9);
+        assert_eq!(other.n_items(), 8);
+        let at = |m: &gtk::TreeListModel, i| row_item(&m.row(i).unwrap()).unwrap();
+        // Homelab, NAS, Journal, <New Folder>, Day 2, ...
+        assert!(at(&mine, 3).is_placeholder());
+        assert!(at(&mine, 3).children().is_none());
+        // Another window's rename of a folder collapses rows (G15); the
+        // placeholder stays where it was made.
+        let root_ph = t.add_placeholder(Path::new(""), 2).unwrap();
+        assert_eq!((mine.n_items(), other.n_items()), (9, 9));
+        t.rename(Path::new("Homelab"), Path::new("Lab"));
+        apply_expanded(&mine, &BTreeSet::from(["Journal".into(), "Lab".into()]));
+        apply_expanded(&other, &BTreeSet::from(["Journal".into(), "Lab".into()]));
+        assert_eq!((mine.n_items(), other.n_items()), (9, 9));
+        ph.remove();
+        root_ph.remove();
+        assert_eq!((mine.n_items(), other.n_items()), (8, 8));
+    }
+
+    /// A drop is a rename of the row: it collapses (G15) and the window's
+    /// set, remapped, opens it again, wherever it went.
+    fn expansion_survives_a_drop_into_a_folder_and_back_to_the_root() {
+        let t = TreeStore::new(&[
+            dir("A"),
+            dir("A/B"),
+            note("A/B/n.md"),
+            dir("C"),
+            note("C/m.md"),
+        ]);
+        let model = new_model(&t, 0);
+        let mut open: BTreeSet<PathBuf> = ["A".into(), "A/B".into(), "C".into()].into();
+        apply_expanded(&model, &open);
+        // A, B, n, C, m
+        assert_eq!(model.n_items(), 5);
+        // B into C.
+        remap_paths(&mut open, Path::new("A/B"), Path::new("C/B"));
+        t.rename(Path::new("A/B"), Path::new("C/B"));
+        apply_expanded(&model, &open);
+        // A, C, B, n, m
+        assert_eq!(model.n_items(), 5);
+        // C back to the root's ... C/B to the root.
+        remap_paths(&mut open, Path::new("C/B"), Path::new("B"));
+        t.rename(Path::new("C/B"), Path::new("B"));
+        apply_expanded(&model, &open);
+        // A, B, n, C, m
+        assert_eq!(model.n_items(), 5);
     }
 
     fn reapply_restores_expansion_lost_to_a_move() {
         let t = sample();
-        let model = new_model(&t);
+        let model = new_model(&t, 0);
         let open: BTreeSet<PathBuf> = ["Journal".into(), "Homelab".into()].into();
         apply_expanded(&model, &open);
         // Homelab, NAS, Journal, Day 2, Day 10, apple, Big, Zed
@@ -913,7 +1808,7 @@ mod tests {
 
     fn nested_folders_reopen_with_their_parent() {
         let t = TreeStore::new(&[dir("A"), dir("A/B"), note("A/B/n.md"), note("A/m.md")]);
-        let model = new_model(&t);
+        let model = new_model(&t, 0);
         let open: BTreeSet<PathBuf> = ["A".into(), "A/B".into()].into();
         apply_expanded(&model, &open);
         assert_eq!(model.n_items(), 4); // A, B, n, m

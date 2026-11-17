@@ -117,6 +117,13 @@ fn temp_path_for(path: &Path) -> PathBuf {
 ///   attributes and break hard links. That is the accepted trade-off of
 ///   atomic writes.
 pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    write_atomic_bytes(path, contents.as_bytes())
+}
+
+/// Write `bytes` to a new temporary file beside `path` (created with the
+/// original's permissions) and fsync it. The temporary file is removed again
+/// if anything fails.
+fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let tmp = temp_path_for(path);
     let result = (|| {
         let original = fs::metadata(path).ok();
@@ -131,25 +138,59 @@ pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
             // The creation mode is subject to the umask; restore it exactly.
             f.set_permissions(meta.permissions())?;
         }
-        f.write_all(contents.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)?;
-        // A bare relative path has an empty parent; the current folder is ".".
-        let dir = match path.parent() {
-            Some(d) if !d.as_os_str().is_empty() => d,
-            _ => Path::new("."),
-        };
-        // Make the rename durable. Directory fsync can fail on some
-        // filesystems; that is not worth failing the save over.
-        if let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
-        }
-        Ok(())
+        f.write_all(bytes)?;
+        f.sync_all()
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+    match result {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    result
+}
+
+/// Make a rename in `path`'s folder durable. Directory fsync can fail on
+/// some filesystems; that is not worth failing the save over.
+fn sync_parent(path: &Path) {
+    // A bare relative path has an empty parent; the current folder is ".".
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+/// The folders to fsync for `paths`, each once, in order.
+fn parents_of<'a>(paths: impl Iterator<Item = &'a Path>) -> std::collections::BTreeSet<PathBuf> {
+    paths
+        .map(|p| match p.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => PathBuf::from("."),
+        })
+        .collect()
+}
+
+/// `sync_parent` for each folder of `paths`, once (a batch of many files in
+/// few folders costs a few fsyncs, not one per file).
+fn sync_parents<'a>(paths: impl Iterator<Item = &'a Path>) {
+    for d in parents_of(paths) {
+        if let Ok(f) = File::open(&d) {
+            let _ = f.sync_all();
+        }
+    }
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = write_temp(path, bytes)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    sync_parent(path);
+    Ok(())
 }
 
 /// A hash of a file's bytes, used to tell whether it changed (FILE-03,
@@ -249,5 +290,276 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
             fs::rename(from, to)
         }
         _ => Err(err),
+    }
+}
+
+/// One file's new contents in a batch. `path` is absolute.
+#[derive(Clone, Debug)]
+pub struct BatchWrite {
+    pub path: PathBuf,
+    pub contents: String,
+    /// The hash of the bytes the new contents were computed from (FILE-02's
+    /// conflict check). If the file on disk hashes differently when the batch
+    /// replaces it, the batch fails with `BatchError::Conflict`. `None` skips
+    /// the check.
+    pub expected: Option<ContentHash>,
+}
+
+/// One rename in a batch (a note, image or folder), absolute paths.
+#[derive(Clone, Debug)]
+pub struct BatchRename {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// Why a batch failed. `unrestored` lists the paths the rollback could not
+/// put back (empty when everything was undone), so the caller can say that
+/// the disk is in a mixed state. For a file whose restore failed, its
+/// original is still on disk in a hidden `.burrow-…tmp` backup beside it.
+#[derive(Debug)]
+pub enum BatchError {
+    Write {
+        path: PathBuf,
+        error: io::Error,
+        unrestored: Vec<PathBuf>,
+    },
+    Rename {
+        from: PathBuf,
+        error: io::Error,
+        unrestored: Vec<PathBuf>,
+    },
+    /// The file changed on disk since `BatchWrite::expected` was taken.
+    Conflict {
+        path: PathBuf,
+        unrestored: Vec<PathBuf>,
+    },
+}
+
+/// A write that has its temporary file ready.
+struct Staged {
+    /// The path the caller gave (for errors).
+    path: PathBuf,
+    /// Where the write lands (symlinks resolved).
+    target: PathBuf,
+    tmp: PathBuf,
+    expected: Option<ContentHash>,
+}
+
+/// A file replaced in step 2. `backup` is the original, kept on disk beside
+/// it, or `None` if the file did not exist.
+struct Replaced {
+    target: PathBuf,
+    backup: Option<PathBuf>,
+}
+
+/// Keep `original` (the bytes of `target`) under a hidden name beside it.
+/// A hard link is instant and shares the inode, so the original's bytes and
+/// permissions are untouched whatever happens to the disk later. Where hard
+/// links fail (some filesystems), copy the bytes and fsync.
+fn backup_of(target: &Path, original: &[u8]) -> io::Result<PathBuf> {
+    let bak = temp_path_for(target);
+    match fs::hard_link(target, &bak) {
+        Ok(()) => Ok(bak),
+        Err(_) => write_temp(target, original),
+    }
+}
+
+/// Undo step 2, in reverse: rename each backup over its target (a rename
+/// needs no data blocks, and the path is never missing), or remove a file
+/// the batch created. Returns the targets that could not be restored; their
+/// backups stay on disk.
+fn rollback_writes(replaced: &[Replaced]) -> Vec<PathBuf> {
+    let mut unrestored = Vec::new();
+    for r in replaced.iter().rev() {
+        let ok = match &r.backup {
+            Some(bak) => fs::rename(bak, &r.target).is_ok(),
+            None => fs::remove_file(&r.target).is_ok(),
+        };
+        if !ok {
+            unrestored.push(r.target.clone());
+        }
+    }
+    sync_parents(replaced.iter().map(|r| r.target.as_path()));
+    unrestored
+}
+
+/// Apply a batch of file writes and renames all-or-nothing (NOTE-05):
+///
+/// 1. Write every file to a temporary file beside it (fsync).
+/// 2. Rename each temporary file into place.
+/// 3. Perform the renames (`rename_no_replace`).
+///
+/// If any step fails, the steps already done are undone in reverse, the
+/// temporary files are removed, and the error says which file failed and
+/// which paths could not be restored.
+///
+/// **Ordering convention:** every `BatchWrite::path` is where the file is
+/// *before* the renames, and the writes happen first. So a file that is also
+/// renamed is written at its old path, and a file inside a renamed folder is
+/// written at its old path inside that folder. Callers compute both lists
+/// against the vault as it is now. Renames run in the order given and each
+/// `from` is taken as it is at that point, so a caller that renames a folder
+/// and something inside it lists the inner rename first.
+///
+/// Writes go to a symlink's final target (as `write_note` does, FILE-02) and
+/// keep each file's permissions. A write whose contents already equal the
+/// file's bytes is skipped, so an unchanged file is never touched (FILE-03).
+/// `BatchWrite::expected` guards against the file having changed since the
+/// caller read it (FILE-02).
+///
+/// **Rollback keeps each original on disk.** Before step 2 replaces a file,
+/// it hard-links the original to a hidden backup name in the same folder
+/// (or, where links fail, copies and fsyncs it). Rollback renames the backup
+/// over the file: the path is never missing and no data blocks are needed, so
+/// a full disk cannot lose the original. Holding the bytes in memory would
+/// lose them if the restoring write failed. Backups are deleted once the
+/// whole batch succeeds. A file that did not exist is removed on rollback.
+pub fn apply_batch(writes: &[BatchWrite], renames: &[BatchRename]) -> Result<(), BatchError> {
+    // Step 1: temporary files.
+    let mut staged: Vec<Staged> = Vec::new();
+    let discard = |staged: &[Staged]| {
+        for s in staged {
+            let _ = fs::remove_file(&s.tmp);
+        }
+    };
+    for w in writes {
+        let step = (|| {
+            let target = match fs::canonicalize(&w.path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => dangling_target(&w.path)?,
+                Err(e) => return Err(e),
+            };
+            // FILE-03: never rewrite a file with the bytes it already has.
+            if fs::read(&target).is_ok_and(|b| b == w.contents.as_bytes()) {
+                return Ok(None);
+            }
+            let tmp = write_temp(&target, w.contents.as_bytes())?;
+            Ok(Some(Staged {
+                path: w.path.clone(),
+                target,
+                tmp,
+                expected: w.expected,
+            }))
+        })();
+        match step {
+            Ok(Some(s)) => staged.push(s),
+            Ok(None) => {}
+            Err(error) => {
+                discard(&staged);
+                return Err(BatchError::Write {
+                    path: w.path.clone(),
+                    error,
+                    unrestored: Vec::new(),
+                });
+            }
+        }
+    }
+
+    // Step 2: keep each original, then rename each temporary file into place.
+    let mut replaced: Vec<Replaced> = Vec::new();
+    for (i, s) in staged.iter().enumerate() {
+        let step = (|| {
+            let original = match fs::read(&s.target) {
+                Ok(b) => Some(b),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(Step2::Io(e)),
+            };
+            if let Some(expected) = s.expected
+                && original.as_deref().map(content_hash) != Some(expected)
+            {
+                return Err(Step2::Conflict);
+            }
+            let backup = match &original {
+                Some(bytes) => Some(backup_of(&s.target, bytes).map_err(Step2::Io)?),
+                None => None,
+            };
+            if let Err(e) = fs::rename(&s.tmp, &s.target) {
+                if let Some(b) = &backup {
+                    let _ = fs::remove_file(b);
+                }
+                return Err(Step2::Io(e));
+            }
+            Ok(Replaced {
+                target: s.target.clone(),
+                backup,
+            })
+        })();
+        match step {
+            Ok(r) => replaced.push(r),
+            Err(failure) => {
+                let unrestored = rollback_writes(&replaced);
+                discard(&staged[i..]);
+                return Err(match failure {
+                    Step2::Io(error) => BatchError::Write {
+                        path: s.path.clone(),
+                        error,
+                        unrestored,
+                    },
+                    Step2::Conflict => BatchError::Conflict {
+                        path: s.path.clone(),
+                        unrestored,
+                    },
+                });
+            }
+        }
+    }
+
+    // One fsync per folder, not per file.
+    sync_parents(replaced.iter().map(|r| r.target.as_path()));
+
+    // Step 3: the renames.
+    let mut done: Vec<&BatchRename> = Vec::new();
+    for r in renames {
+        match rename_no_replace(&r.from, &r.to) {
+            Ok(()) => done.push(r),
+            Err(error) => {
+                let mut unrestored = Vec::new();
+                for d in done.iter().rev() {
+                    if rename_no_replace(&d.to, &d.from).is_err() {
+                        unrestored.push(d.from.clone());
+                    }
+                }
+                sync_parents(done.iter().flat_map(|d| [d.from.as_path(), d.to.as_path()]));
+                unrestored.extend(rollback_writes(&replaced));
+                return Err(BatchError::Rename {
+                    from: r.from.clone(),
+                    error,
+                    unrestored,
+                });
+            }
+        }
+    }
+
+    sync_parents(done.iter().flat_map(|d| [d.from.as_path(), d.to.as_path()]));
+
+    // Success: the originals are no longer needed.
+    for r in &replaced {
+        if let Some(b) = &r.backup {
+            let _ = fs::remove_file(b);
+        }
+    }
+    Ok(())
+}
+
+enum Step2 {
+    Io(io::Error),
+    Conflict,
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn each_folder_is_synced_once_per_batch() {
+        let paths = [
+            PathBuf::from("/v/a/1.md"),
+            PathBuf::from("/v/a/2.md"),
+            PathBuf::from("/v/b/3.md"),
+            PathBuf::from("rel.md"),
+        ];
+        let dirs = parents_of(paths.iter().map(PathBuf::as_path));
+        let dirs: Vec<&str> = dirs.iter().map(|d| d.to_str().unwrap()).collect();
+        assert_eq!(dirs, ["/v/a", "/v/b", "."]);
     }
 }
