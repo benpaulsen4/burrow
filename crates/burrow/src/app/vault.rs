@@ -39,7 +39,7 @@ mod trashing;
 pub use moving::{
     MoveError, MoveOutcome, failure_text, skipped_text, undo_failure_text, updated_text,
 };
-pub use trashing::{TrashError, UndoError};
+pub use trashing::{TrashError, UndoError, file_ident};
 
 /// The smallest window Burrow restores (WIN-04's minimum size). A stored
 /// size below it (an edited file, a bug) would give an unusable window.
@@ -288,6 +288,13 @@ struct Inner {
     /// of the queue, still on disk, still hidden.
     committing: Vec<(u64, PathBuf)>,
     commit_seq: u64,
+    /// The window that asked for each commit (by key), for its question.
+    commit_win: HashMap<u64, WinId>,
+    /// The queue id of each commit that came from the queue (by key), so an
+    /// Undo can tell "on its way" from "done".
+    commit_ids: HashMap<u64, u64>,
+    /// Undos asked for during a move, run when it is over.
+    undo_requested: Vec<trashing::DeferredUndo>,
     /// Tests: what an open note's pane would say it last read or wrote.
     #[cfg(test)]
     test_bases: HashMap<PathBuf, ContentHash>,
@@ -369,6 +376,9 @@ impl Vault {
             trash_meta: Vec::new(),
             committing: Vec::new(),
             commit_seq: 0,
+            commit_win: HashMap::new(),
+            commit_ids: HashMap::new(),
+            undo_requested: Vec::new(),
             #[cfg(test)]
             test_bases: HashMap::new(),
             #[cfg(test)]
@@ -670,7 +680,14 @@ impl Vault {
 
     /// Burrow wrote `rel` and the file now hashes to `hash` (VLT-08).
     pub fn note_written(&self, rel: &Path, hash: ContentHash) {
-        self.0.borrow_mut().written.insert(rel.to_path_buf(), hash);
+        let mut b = self.0.borrow_mut();
+        // NOTE-07: a note waiting for the trash is out of the vault; a save
+        // that raced the delete mustn't bring it back (the index, the
+        // watcher's own-write record).
+        if b.is_hidden(rel) {
+            return;
+        }
+        b.written.insert(rel.to_path_buf(), hash);
     }
 
     /// The hash of what Burrow last wrote to `rel`, if it has.
@@ -976,6 +993,10 @@ impl Vault {
     /// on the core parser's depth guards (the same ones the build's workers
     /// rely on), and a panic here would take the app down like any other.
     pub fn note_saved(&self, rel: &Path, text: &str) {
+        // NOTE-07: see `note_written`.
+        if self.0.borrow().is_hidden(rel) {
+            return;
+        }
         self.index_changed(vec![IndexOp::Update(rel.to_path_buf(), text.to_string())]);
     }
 

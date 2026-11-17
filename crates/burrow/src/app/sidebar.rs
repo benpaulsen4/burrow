@@ -658,6 +658,9 @@ pub struct Sidebar {
     bound: Rc<RefCell<HashMap<usize, Bound>>>,
     /// The popover over a row (rename, New Folder), while one is up.
     anchored: Rc<RefCell<Option<Anchored>>>,
+    /// Set by `clear_selection`: the tree keeps no selection (whatever the
+    /// window shows) until the user picks a row.
+    cleared: Rc<std::cell::Cell<bool>>,
 }
 
 /// A popover over the row showing `item`.
@@ -1226,7 +1229,12 @@ impl Sidebar {
             }
         });
 
+        // Any change the sidebar didn't make itself is the user's pick.
+        let cleared: Rc<std::cell::Cell<bool>> = Rc::default();
+        let c = cleared.clone();
+        selection.connect_selection_changed(move |_, _, _| c.set(false));
         let sidebar = Sidebar {
+            cleared,
             overlay,
             list,
             model,
@@ -1276,9 +1284,20 @@ impl Sidebar {
             self.selection.set_selected(gtk::INVALID_LIST_POSITION);
             return;
         };
+        if self.cleared.get() {
+            return;
+        }
         self.selection.set_selected(pos);
         self.list
             .scroll_to(pos, gtk::ListScrollFlags::NONE, None::<gtk::ScrollInfo>);
+    }
+
+    /// After a trash started from the tree (NAV-03): select nothing, and
+    /// keep it so while the window shows the next note, until the user picks
+    /// a row. A second Delete (or key repeat) then has no row to trash.
+    pub fn clear_selection(&self) {
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        self.cleared.set(true);
     }
 
     /// The open note was renamed or moved to `note`: select its row again
@@ -1290,7 +1309,7 @@ impl Sidebar {
             self.expand_to(dir);
         }
         let pos = find_row(&self.model, note).map_or(gtk::INVALID_LIST_POSITION, |r| r.position());
-        if self.selection.selected() != pos {
+        if self.selection.selected() != pos && !self.cleared.get() {
             self.selection.set_selected(pos);
         }
     }
@@ -1686,10 +1705,31 @@ mod tests {
             eprintln!("no display: skipped");
             return;
         }
+        a_cleared_selection_stays_empty_until_the_user_picks_a_row();
         reapply_restores_expansion_lost_to_a_move();
         nested_folders_reopen_with_their_parent();
         a_placeholder_shows_in_its_own_window_only();
         expansion_survives_a_drop_into_a_folder_and_back_to_the_root();
+    }
+
+    /// After Delete the next note shows but the tree selects nothing, so a
+    /// second Delete (or key repeat) can't trash it too (NAV-03). Only the
+    /// user picking a row selects again.
+    fn a_cleared_selection_stays_empty_until_the_user_picks_a_row() {
+        let t = sample();
+        let side = Sidebar::new(&t, &BTreeSet::new(), |_| {});
+        side.select(Some(Path::new("Zed.md")));
+        assert_ne!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
+        side.clear_selection();
+        assert_eq!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
+        // The window shows another note, and the tree is told as usual.
+        side.select(Some(Path::new("Zed.md")));
+        side.set_open(Path::new("Zed.md"));
+        assert_eq!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
+        // The user picks a row: selection works again.
+        side.selection.set_selected(0);
+        side.select(Some(Path::new("Zed.md")));
+        assert_ne!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
     }
 
     /// Two windows (two models over one store): only the one that made the

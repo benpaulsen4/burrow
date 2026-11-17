@@ -18,7 +18,7 @@ use super::sidebar::{Sidebar, SidebarEvent, can_drop};
 use super::switcher::{Switcher, SwitcherInit};
 use super::vault::{
     FolderError, MoveError, MoveOutcome, RenameFailure, TrashError, UndoError, Vault, WinId,
-    failure_text, restored_size, skipped_text, undo_failure_text, updated_text,
+    failure_text, file_ident, restored_size, skipped_text, undo_failure_text, updated_text,
 };
 use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
@@ -146,10 +146,11 @@ pub enum WinMsg {
     /// NOTE-07: Move to Trash (`win.trash`, Delete in the tree): a folder
     /// with files asks first (E4).
     Trash(PathBuf),
-    /// E4 was confirmed.
-    TrashConfirmed(PathBuf),
-    /// "Delete Permanently?" was confirmed (no trash here).
-    DeleteConfirmed(PathBuf),
+    /// E4 was confirmed. The ident is the item's (device, inode) when the
+    /// question was asked: the answer applies to that item only.
+    TrashConfirmed(PathBuf, Option<(u64, u64)>),
+    /// "Delete Permanently?" was confirmed (no trash here); same ident.
+    DeleteConfirmed(PathBuf, Option<(u64, u64)>),
     /// Another window trashed (or deleted) this note or folder: if this
     /// window shows a note in it, it moves on.
     Trashed(PathBuf),
@@ -811,8 +812,16 @@ impl Component for NoteWindow {
             WinMsg::Trash(rel) | WinMsg::Sidebar(SidebarEvent::Trash(rel)) => {
                 self.trash_request(rel, &sender);
             }
-            WinMsg::TrashConfirmed(rel) => self.trash_now(rel, &sender),
-            WinMsg::DeleteConfirmed(rel) => self.delete_now(rel, &sender),
+            WinMsg::TrashConfirmed(rel, asked) => {
+                if self.still_the_item(&rel, asked) {
+                    self.trash_now(rel, &sender);
+                }
+            }
+            WinMsg::DeleteConfirmed(rel, asked) => {
+                if self.still_the_item(&rel, asked) {
+                    self.delete_now(rel, &sender);
+                }
+            }
             WinMsg::Trashed(gone) => self.leave_trashed(&gone, &sender),
             WinMsg::TrashUndone { reopen, expect } => {
                 if let Some(note) = reopen
@@ -1953,9 +1962,10 @@ impl NoteWindow {
                 Ok(files) => {
                     let (s, parent) =
                         (sender.input_sender().clone(), self.sidebar.widget().clone());
+                    let asked = file_ident(&abs);
                     glib::spawn_future_local(async move {
                         if dialogs::trash_folder(&parent, &name, files).await {
-                            s.send(WinMsg::TrashConfirmed(rel)).ok();
+                            s.send(WinMsg::TrashConfirmed(rel, asked)).ok();
                         }
                     });
                     return;
@@ -1983,6 +1993,9 @@ impl NoteWindow {
         match self.vault.trash_item(self.id, &rel) {
             Ok(id) => {
                 self.leave_trashed(&rel, sender);
+                // The next note shows, but nothing in the tree is selected:
+                // a second Delete (or key repeat) must not trash it too.
+                self.sidebar.clear_selection();
                 let expect = self.shown_rel();
                 self.trash_toast(id, name, before, expect, sender);
             }
@@ -1992,13 +2005,28 @@ impl NoteWindow {
         }
     }
 
+    /// The answer to E4 or "Delete Permanently?" is for the item that was
+    /// asked about. If something else is at the path now (replaced, renamed
+    /// and another taking the name), nothing is done.
+    fn still_the_item(&self, rel: &Path, asked: Option<(u64, u64)>) -> bool {
+        if asked.is_some() && file_ident(&self.vault.root().join(rel)) == asked {
+            return true;
+        }
+        self.toast(gettext_f(
+            "“{name}” changed while you were deciding. Nothing was done.",
+            &[("name", &item_name(rel))],
+        ));
+        false
+    }
+
     /// NOTE-07: this location has no trash. Burrow asks; it never deletes
     /// for good without the answer.
     fn ask_delete_permanently(&self, rel: PathBuf, name: String, sender: &ComponentSender<Self>) {
         let (s, parent) = (sender.input_sender().clone(), self.sidebar.widget().clone());
+        let asked = file_ident(&self.vault.root().join(&rel));
         glib::spawn_future_local(async move {
             if dialogs::delete_permanently(&parent, &name).await {
-                s.send(WinMsg::DeleteConfirmed(rel)).ok();
+                s.send(WinMsg::DeleteConfirmed(rel, asked)).ok();
             }
         });
     }
@@ -2006,7 +2034,10 @@ impl NoteWindow {
     /// The user agreed to delete `rel` for good.
     fn delete_now(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
         match self.vault.delete_permanently(self.id, &rel) {
-            Ok(()) => self.leave_trashed(&rel, sender),
+            Ok(()) => {
+                self.leave_trashed(&rel, sender);
+                self.sidebar.clear_selection();
+            }
             Err(TrashError::Busy) => self.toast(failure_text(&MoveError::Busy, "", false)),
             Err(TrashError::Missing | TrashError::NoTrash) => {}
         }
@@ -2033,22 +2064,31 @@ impl NoteWindow {
         let (vault, tx) = (self.vault.downgrade(), sender.input_sender().clone());
         toast.connect_button_clicked(move |_| {
             let Some(vault) = vault.upgrade() else { return };
-            let said = match vault.undo_trash(id) {
-                Ok(_) => {
-                    tx.send(WinMsg::TrashUndone {
-                        reopen: before.clone(),
-                        expect: expect.clone(),
-                    })
-                    .ok();
-                    return;
-                }
-                Err(UndoError::Busy) => failure_text(&MoveError::Busy, "", false),
-                Err(UndoError::Committed) => gettext_f(
-                    "“{name}” is already in the trash. You can restore it from Files.",
-                    &[("name", &name)],
-                ),
-            };
-            tx.send(WinMsg::Toast(said)).ok();
+            let (before, expect, name, tx) =
+                (before.clone(), expect.clone(), name.clone(), tx.clone());
+            // During a move the Undo waits for it (and the trash with it).
+            vault.request_undo(id, move |result| {
+                let said = match result {
+                    Ok(_) => {
+                        tx.send(WinMsg::TrashUndone {
+                            reopen: before,
+                            expect,
+                        })
+                        .ok();
+                        return;
+                    }
+                    Err(UndoError::Busy) => failure_text(&MoveError::Busy, "", false),
+                    Err(UndoError::Committing) => gettext_f(
+                        "“{name}” is already on its way to the trash",
+                        &[("name", &name)],
+                    ),
+                    Err(UndoError::Committed) => gettext_f(
+                        "“{name}” is already in the trash. You can restore it from Files.",
+                        &[("name", &name)],
+                    ),
+                };
+                tx.send(WinMsg::Toast(said)).ok();
+            });
         });
         self.toasts.add_toast(toast);
     }

@@ -1644,10 +1644,10 @@ with rabbit ears, in `design/icon/`).
   (`commit_conflicting`): New Note, New Folder, a note made from a link, a
   rename and a move. If the trash can't take it, the item comes back and the
   operation fails with its usual error.
-- **Committing.** The timer (6 s) trashes with `gio::File::trash`
-  asynchronously, holding the application until it ends. A second deletion, a
-  name conflict and quit commit blocking. Quit and leaving the vault commit
-  everything pending (`close_all`, and the last window closing); a trash the
+- **Committing.** The timer (6 s) and a second deletion trash with
+  `gio::File::trash` asynchronously, holding the application until it ends. Only
+  a name conflict and quit commit blocking (they need the name free, or the
+  process is ending). Quit and leaving the vault commit everything pending (`close_all`, and the last window closing); a trash the
   location refuses at that point leaves the item where it is: nothing is
   deleted for good without the question.
 - **No trash.** `access::can-trash` is asked first: a location without one goes
@@ -1659,12 +1659,29 @@ with rabbit ears, in `design/icon/`).
   for checking the dialog where no such filesystem exists.
 - **E4 counts every file** at any depth (not folders, not following links)
   with `ngettext`; an empty folder or one holding only folders is trashed
-  without the question. libadwaita lays E4's two buttons out stacked at the
-  dialog's width; the mockup shows them side by side.
+  without the question. E4 asks for libadwaita's wide layout so the two
+  buttons sit side by side, as in the mockup.
 - **Deleting the open note.** The window shows its most recently viewed other
   note (its history, then the vault's recent list), or No Note Open. Unsaved
   edits are discarded silently. Other windows showing a note in the deleted
   item do the same.
+- **Undo during a move waits for it.** Undo of a trash asked for while a move
+  runs is remembered and runs when the move is over (after the queued watcher
+  batches), and the timer holds the trash back meanwhile, so the item is never
+  trashed under a pending Undo. Undo after the six seconds says "already on its
+  way to the trash" while the trash runs and "already in the trash" once it is
+  done.
+- **The answer is for the item that was asked about.** E4 and "Delete
+  Permanently?" remember the item's device and inode; if something else is at
+  the path when the user answers, a toast says so and nothing is done. The
+  question for a trash the location refuses is asked in the window that deleted
+  the item.
+- **After a trash started from the tree nothing is selected** until the user
+  picks a row, so a second Delete (or key repeat) can't trash the note that
+  just showed. A hidden note is never written back into the index or the
+  watcher's own-write record by a save that raced the delete. A refused move
+  commits no pending trash; the name is committed only once every refusal is
+  behind it.
 - **A move's Undo token is void once a trash touched its paths** (the trash is
   logged in `renames`), and Undo of a trash and a new trash are refused while a
   move runs; a move waits (Busy) while an item is on its way to the trash.

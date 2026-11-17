@@ -48,6 +48,8 @@ pub async fn trash_folder(parent: &impl IsA<gtk::Widget>, name: &str, files: u64
     let dialog = adw::AlertDialog::builder()
         .heading(gettext_f("Move “{name}” to Trash?", &[("name", name)]))
         .body(folder_body(files))
+        // E4 has the two buttons side by side.
+        .prefer_wide_layout(true)
         .close_response("cancel")
         .default_response("cancel")
         .build();

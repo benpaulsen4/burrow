@@ -536,7 +536,7 @@ impl Vault {
     /// The move is over (done or failed): saves are no longer held, the
     /// autosaves are re-armed, and what the watcher reported meanwhile is
     /// applied.
-    fn release_move(&self) {
+    pub(super) fn release_move(&self) {
         let queued = {
             let mut b = self.0.borrow_mut();
             // Dropping the hold lets the application exit again.
@@ -547,6 +547,9 @@ impl Vault {
         for batch in queued {
             self.apply(batch);
         }
+        // An Undo of a trash asked for during the move (NOTE-07), after the
+        // watcher's batches are in, and before the trash timer can fire.
+        self.run_requested_undos();
     }
 
     /// Move or rename `from` (a note or a folder) to `to`, both vault-relative
@@ -684,6 +687,9 @@ impl Vault {
             before: Arc::new(before),
             after: Arc::new(plan.after),
         };
+        // Every refusal is behind us: only now does a pending trash of the
+        // target name commit (NOTE-07).
+        self.commit_conflicting(to).map_err(MoveError::Rename)?;
         self.begin(Prepared {
             began,
             planned: Default::default(),
@@ -742,6 +748,8 @@ impl Vault {
             by_now.insert(path, edits.clone());
         }
         let plan = Plan::Revert(Arc::new(by_now));
+        self.commit_conflicting(&undo.from)
+            .map_err(MoveError::Rename)?;
         self.begin(Prepared {
             began,
             planned: Default::default(),
@@ -990,15 +998,16 @@ impl Vault {
         if !dir.is_dir() {
             return Err(MoveError::Invalid);
         }
-        // NOTE-07: a name that waits for the trash is free; the trash
-        // commits before something takes the name.
-        self.commit_conflicting(to).map_err(MoveError::Rename)?;
+        // NOTE-07: a name that waits for the trash is free. The trash commits
+        // only once every refusal is behind us (`prepare_move`, `prepare_undo`).
+        let dir_rel = to.parent().unwrap_or(Path::new(""));
         // Any case, as NOTE-04 says; the item's own name differing only in
         // case is a rename, not a clash.
         let want = to.file_name().map(|n| n.to_string_lossy().to_lowercase());
         let taken = std::fs::read_dir(&dir)
             .map_err(MoveError::Rename)?
             .filter_map(Result::ok)
+            .filter(|e| !self.pending_trash(&dir_rel.join(e.file_name())))
             .any(|e| {
                 e.path() != root.join(from)
                     && Some(e.file_name().to_string_lossy().to_lowercase()) == want

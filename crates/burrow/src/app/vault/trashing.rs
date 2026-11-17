@@ -14,10 +14,12 @@
 //!   back; an outside rename of a pending item remaps the queue
 //!   (`pending_renamed`); the removal event after the real trash finds
 //!   nothing to do.
-//! - **Committing** is `gio::File::trash`, run asynchronously for the timer
-//!   and blocking for quit and for name conflicts. While it runs the item
-//!   sits in `Inner::committing`, still hidden, and the application is held
-//!   so it can't exit halfway.
+//! - **Committing** is `gio::File::trash`, run asynchronously (`start_commits`)
+//!   for the timer and for a second deletion, and blocking only for quit and
+//!   for a name conflict, which need the name free now. While an async commit
+//!   runs the item sits in `Inner::committing`, still hidden, and the
+//!   application is held so it can't exit halfway. A move waits for it
+//!   (`trash_committing`).
 //! - **Names.** A pending item's name counts as free in every "taken" check
 //!   (`stems_in_folder`, `entry_names`), and whatever then creates that name
 //!   (new note, New Folder, rename, move, a note made from a link) first
@@ -51,10 +53,26 @@ pub enum TrashError {
 /// Why Undo of a trash didn't restore the item.
 #[derive(Debug, PartialEq, Eq)]
 pub enum UndoError {
-    /// A move is running on its worker.
+    /// A move is running on its worker (`request_undo` waits for it).
     Busy,
-    /// The trash has already happened (the six seconds ran out).
+    /// The six seconds ran out and the trash is on its way: it may still
+    /// fail, which brings the item back by itself.
+    Committing,
+    /// The trash has happened.
     Committed,
+}
+
+/// An Undo asked for while a move ran (`Vault::request_undo`).
+pub(super) type DeferredUndo = (u64, Box<dyn FnOnce(Result<PathBuf, UndoError>)>);
+
+/// Which file or folder is at `path` (device and inode; the link itself, not
+/// its target): a question that was open for a while checks that the answer
+/// still means the same item.
+pub fn file_ident(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
 }
 
 /// How a trash (or delete) ended.
@@ -74,16 +92,19 @@ pub(super) enum TrashEnd {
 #[derive(Debug)]
 pub(super) struct Meta {
     id: u64,
+    /// The window that deleted it: the one a later question is asked in.
+    win: WinId,
     recent: Vec<PathBuf>,
     auto_titled: Vec<PathBuf>,
     expanded: Vec<PathBuf>,
 }
 
 impl Meta {
-    fn of(id: u64, state: &VaultState, path: &Path) -> Meta {
+    fn of(id: u64, win: WinId, state: &VaultState, path: &Path) -> Meta {
         let under = |p: &&PathBuf| p.starts_with(path);
         Meta {
             id,
+            win,
             recent: state.recent.iter().filter(under).cloned().collect(),
             auto_titled: state.auto_titled.iter().filter(under).cloned().collect(),
             expanded: state.expanded.iter().filter(under).cloned().collect(),
@@ -258,7 +279,8 @@ impl Vault {
     /// the returned id is what `undo_trash` takes. `win` is the window that
     /// asked: the others are told so they can leave the note if they show
     /// it, and the caller does the same for itself. An item queued before
-    /// commits now, as a new deletion replaces the toast.
+    /// starts its (asynchronous) commit now, as a new deletion replaces the
+    /// toast.
     pub fn trash_item(&self, win: WinId, rel: &Path) -> Result<u64, TrashError> {
         self.check_deletable(rel)?;
         if !can_trash(&self.root().join(rel)) {
@@ -267,7 +289,7 @@ impl Vault {
         let (id, committed) = {
             let mut b = self.0.borrow_mut();
             let (id, committed) = b.trash.push(rel.to_path_buf(), Instant::now());
-            let meta = Meta::of(id, &b.state, rel);
+            let meta = Meta::of(id, win, &b.state, rel);
             b.trash_meta.push(meta);
             // The trash is a path change for the Undo tokens of moves.
             b.log_removed(rel);
@@ -292,6 +314,7 @@ impl Vault {
             b.commit_seq += 1;
             let key = b.commit_seq;
             b.committing.push((key, rel.to_path_buf()));
+            b.commit_win.insert(key, win);
             vec![(key, rel.to_path_buf())]
         };
         self.hide(Some(win), rel);
@@ -333,7 +356,13 @@ impl Vault {
         }
         let pending = {
             let mut b = self.0.borrow_mut();
-            let pending = b.trash.undo(id).ok_or(UndoError::Committed)?;
+            let Some(pending) = b.trash.undo(id) else {
+                return Err(if b.commit_ids.values().any(|i| *i == id) {
+                    UndoError::Committing
+                } else {
+                    UndoError::Committed
+                });
+            };
             if let Some(i) = b.trash_meta.iter().position(|m| m.id == id) {
                 let meta = b.trash_meta.remove(i);
                 meta.restore(&mut b.state);
@@ -344,8 +373,38 @@ impl Vault {
         Ok(pending.path)
     }
 
-    /// A move or the watcher's batch must wait: an item is on its way to
-    /// the trash, and a rename could run under it.
+    /// `undo_trash`, but an Undo asked for while a move runs isn't lost: it
+    /// is remembered and runs when the move is over (`release_move`, after
+    /// the queued watcher batches), and the item isn't trashed meanwhile (the
+    /// timer waits for the move too). `done` gets the result, now or then.
+    pub fn request_undo(&self, id: u64, done: impl FnOnce(Result<PathBuf, UndoError>) + 'static) {
+        if self.move_running() {
+            self.0
+                .borrow_mut()
+                .undo_requested
+                .push((id, Box::new(done)));
+        } else {
+            done(self.undo_trash(id));
+        }
+    }
+
+    /// The move is over: the Undos asked for meanwhile run.
+    pub(super) fn run_requested_undos(&self) {
+        let asked = std::mem::take(&mut self.0.borrow_mut().undo_requested);
+        for (id, done) in asked {
+            done(self.undo_trash(id));
+        }
+    }
+
+    /// The path is, or is under, an item waiting in the queue (not one
+    /// already on its way): a name checked as free.
+    pub(super) fn pending_trash(&self, rel: &Path) -> bool {
+        self.0.borrow().trash.hides(rel)
+    }
+
+    /// A move must wait: an item is on its way to the trash, and a rename
+    /// could run under it. (Watcher batches don't wait: hidden paths are
+    /// ignored by `apply`.)
     pub(super) fn trash_committing(&self) -> bool {
         !self.0.borrow().committing.is_empty()
     }
@@ -396,7 +455,7 @@ impl Vault {
                     path.display()
                 );
             }
-            self.0.borrow_mut().committing.retain(|(k, _)| *k != key);
+            self.end_commit(key);
         }
     }
 
@@ -407,10 +466,18 @@ impl Vault {
         items
             .into_iter()
             .map(|p| {
-                b.trash_meta.retain(|m| m.id != p.id);
+                let win = b
+                    .trash_meta
+                    .iter()
+                    .position(|m| m.id == p.id)
+                    .map(|i| b.trash_meta.remove(i).win);
                 b.commit_seq += 1;
                 let key = b.commit_seq;
                 b.committing.push((key, p.path.clone()));
+                b.commit_ids.insert(key, p.id);
+                if let Some(w) = win {
+                    b.commit_win.insert(key, w);
+                }
                 (key, p.path)
             })
             .collect()
@@ -441,7 +508,10 @@ impl Vault {
             if end == TrashEnd::NoTrash {
                 // The location has no trash (and `can_trash` didn't know):
                 // ask now, then delete or keep. Not held while it is open.
-                let agreed = mode == Mode::Delete || vault.ask_delete_permanently(&rel).await;
+                // What is deleted is what was asked about.
+                let asked = file_ident(&abs);
+                let agreed = mode == Mode::Delete
+                    || (vault.ask_delete_permanently(key, &rel).await && file_ident(&abs) == asked);
                 end = if agreed {
                     delete_async(&abs).await
                 } else {
@@ -455,24 +525,33 @@ impl Vault {
     /// "Delete “Name” Permanently?", for a commit whose trash said "not
     /// supported". No window to ask in (the app is closing) means no.
     #[cfg(not(test))]
-    async fn ask_delete_permanently(&self, rel: &Path) -> bool {
-        let Some(win) = self
-            .0
-            .borrow()
-            .windows
-            .values()
-            .next()
-            .map(|e| e.ctl.widget().clone())
-        else {
+    async fn ask_delete_permanently(&self, key: u64, rel: &Path) -> bool {
+        // The window that deleted the item, else any.
+        let win = {
+            let b = self.0.borrow();
+            b.commit_win
+                .get(&key)
+                .and_then(|id| b.windows.get(id))
+                .or_else(|| b.windows.values().next())
+                .map(|e| e.ctl.widget().clone())
+        };
+        let Some(win) = win else {
             return false;
         };
         super::super::dialogs::delete_permanently(&win, &item_label(rel)).await
     }
 
+    fn end_commit(&self, key: u64) {
+        let mut b = self.0.borrow_mut();
+        b.committing.retain(|(k, _)| *k != key);
+        b.commit_win.remove(&key);
+        b.commit_ids.remove(&key);
+    }
+
     /// A commit ended. The item is gone (nothing to do: the watcher's
     /// removal finds nothing), or it stays and comes back into the vault.
     pub(super) fn commit_done(&self, key: u64, rel: &Path, end: TrashEnd) {
-        self.0.borrow_mut().committing.retain(|(k, _)| *k != key);
+        self.end_commit(key);
         match end {
             TrashEnd::Done => {}
             TrashEnd::Cancelled | TrashEnd::NoTrash => self.resync(rel),
@@ -977,5 +1056,107 @@ mod tests {
         v.note_viewed(Path::new("A.md"));
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         assert_eq!(v.recent_unopened().as_deref(), Some(Path::new("B.md")));
+    }
+
+    #[test]
+    fn an_undo_asked_during_a_move_runs_when_the_move_is_over() {
+        let (_dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
+        v.hold_for_tests(true);
+        let got = std::rc::Rc::new(RefCell::new(None));
+        let g = got.clone();
+        v.request_undo(id, move |r| *g.borrow_mut() = Some(r));
+        assert!(got.borrow().is_none(), "not while the move runs");
+        assert!(!v.knows(Path::new("A.md")));
+        // The move ends; its release replays the watcher batches, then the undo.
+        v.release_move();
+        assert_eq!(got.borrow().as_ref(), Some(&Ok(PathBuf::from("A.md"))));
+        assert!(v.knows(Path::new("A.md")));
+        // And nothing commits it afterwards.
+        v.commit_due_at(Instant::now() + Duration::from_secs(60));
+        assert!(trashed().is_empty());
+    }
+
+    #[test]
+    fn an_undo_with_no_move_running_answers_at_once() {
+        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
+        let got = std::rc::Rc::new(RefCell::new(None));
+        let g = got.clone();
+        v.request_undo(id, move |r| *g.borrow_mut() = Some(r));
+        assert_eq!(got.borrow().as_ref(), Some(&Ok(PathBuf::from("A.md"))));
+    }
+
+    #[test]
+    fn a_hidden_note_is_not_written_or_saved_back_into_the_index() {
+        let (_dir, v) = vault_of(&[("A.md", "x"), ("L.md", "see [[A]]")]);
+        v.trash_item(WinId(1), Path::new("A.md")).unwrap();
+        // A pane that was still saving (another window's autosave).
+        v.note_written(Path::new("A.md"), content_hash(b"later"));
+        v.note_saved(Path::new("A.md"), "later [[L]]");
+        assert_eq!(v.last_written(Path::new("A.md")), None);
+        assert!(
+            v.with_index(|ix| ix.note(Path::new("A.md")).is_none())
+                .unwrap()
+        );
+        // Restored, it is indexed again from the disk, not from the stray save.
+        let id = v.0.borrow().trash_meta[0].id;
+        v.undo_trash(id).unwrap();
+        assert!(
+            v.with_index(|ix| ix.note(Path::new("A.md")).is_some())
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_refused_move_leaves_a_pending_trash_pending() {
+        let (dir, v) = vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("G/B.md", "b")]);
+        v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
+        // The index isn't ready: the move is refused after the name checks.
+        v.0.borrow_mut().index.retire();
+        let e = v.move_item_now(Path::new("A.md"), Path::new("F/A.md"));
+        assert!(e.is_err());
+        assert!(trashed().is_empty(), "a refusal commits nothing");
+        assert!(dir.path().join("F/A.md").exists());
+        // A refusal for the name itself (taken by a visible item) doesn't either.
+        let (dir, v) = vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("F/B.md", "b")]);
+        v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
+        let e = v.move_item_now(Path::new("A.md"), Path::new("F/b.md"));
+        assert!(matches!(e, Err(MoveError::Taken)));
+        assert!(trashed().is_empty());
+        assert!(dir.path().join("F/A.md").exists());
+    }
+
+    #[test]
+    fn undo_while_the_trash_is_in_flight_is_not_already_in_the_trash() {
+        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
+        // The timer took it out of the queue; the worker hasn't finished.
+        let due =
+            v.0.borrow_mut()
+                .trash
+                .due(Instant::now() + TrashQueue::DELAY * 2);
+        let items = v.begin_commit(due);
+        assert_eq!(v.undo_trash(id), Err(UndoError::Committing));
+        let (key, path) = items[0].clone();
+        v.commit_done(key, &path, TrashEnd::Done);
+        assert_eq!(v.undo_trash(id), Err(UndoError::Committed));
+    }
+
+    #[test]
+    fn an_item_that_changed_while_the_question_was_open_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "A.md", "x");
+        let a = dir.path().join("A.md");
+        let asked = file_ident(&a);
+        assert!(asked.is_some());
+        assert_eq!(file_ident(&a), asked);
+        // Replaced by another file of the same name.
+        std::fs::remove_file(&a).unwrap();
+        write(dir.path(), "B.md", "z");
+        std::fs::rename(dir.path().join("B.md"), &a).unwrap();
+        assert_ne!(file_ident(&a), asked);
+        std::fs::remove_file(&a).unwrap();
+        assert_eq!(file_ident(&a), None);
     }
 }
