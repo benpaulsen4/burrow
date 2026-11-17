@@ -111,15 +111,25 @@ button.flat > label.vault-action { font-weight: normal; }
   }
 }
 
-/* Dragging in the tree (NOTE-06): the folder row that takes the drop is
-   tinted and outlined, and a drop on the empty area (the vault root)
-   outlines the list. */
+/* Dragging in the tree (NOTE-06): one highlight, Burrow's. The folder row
+   that takes the drop is tinted and outlined (a note row's drop goes to its
+   folder, which lights up the same way), and a drop on the empty space below
+   the rows (the vault root) tints and outlines the whole tree, rounded like
+   the rows. GTK's own square `:drop(active)` outline on the row and on the
+   list would draw a second frame, so it is off here. */
+.navigation-sidebar.vault-tree:drop(active),
+.navigation-sidebar.vault-tree > row:drop(active),
+.navigation-sidebar.vault-tree treeexpander:drop(active) {
+  box-shadow: none;
+}
 .navigation-sidebar.vault-tree > row.drop-target {
   background-color: alpha(@accent_bg_color, 0.25);
   box-shadow: inset 0 0 0 2px @accent_bg_color;
 }
 .navigation-sidebar.vault-tree.drop-root {
-  box-shadow: inset 0 0 0 2px alpha(@accent_bg_color, 0.6);
+  background-color: alpha(@accent_bg_color, 0.08);
+  box-shadow: inset 0 0 0 2px @accent_bg_color;
+  border-radius: 8px;
 }
 
 /* The folder name popover (NAV-02): the error line under the entry. */
@@ -128,27 +138,33 @@ popover.folder-name label.error {
   font-size: 12px;
 }
 
-/* The wikilink autocomplete (ED-16, B3): the list sits in the popover with
-   a little room, and the key hints under it. */
-popover.wikilink-complete > contents {
+/* The wikilink autocomplete (ED-16, B3) and the backlinks popover (LINK-03,
+   B4) are one family, as the mockups' `.res` and `.bl` rows: 6 px around
+   the list, and rows that touch, with 8 px by 10 px of room and an 8 px
+   radius. Text in a row starts 16 px from the popover's edge. */
+popover.wikilink-complete > contents,
+popover.backlinks > contents {
   padding: 6px;
 }
+popover.wikilink-complete list.navigation-sidebar,
+popover.backlinks list.navigation-sidebar {
+  padding: 0;
+}
+popover.wikilink-complete list.navigation-sidebar > row,
+popover.backlinks list.navigation-sidebar > row {
+  margin: 0;
+  min-height: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
 popover.wikilink-complete box.complete-hints {
-  margin: 8px 6px 2px 6px;
+  margin: 8px 10px 2px 10px;
 }
-popover.wikilink-complete list > row {
-  border-radius: 8px;
+/* B3's hints are a size down from the rows. */
+popover.wikilink-complete box.complete-hints label.dim-label {
+  font-size: 13px;
 }
-
-/* The backlinks popover (LINK-03, B4): a little room around the list, rows
-   with a note's name over its snippets and folder. */
-popover.backlinks > contents {
-  padding: 8px 6px 6px 6px;
-}
+/* B4's header (`.ph`) shares the rows' left edge. */
 popover.backlinks > contents > box > label {
-  margin: 0 10px 2px 10px;
-}
-popover.backlinks list > row.backlink-row {
-  border-radius: 8px;
-  padding: 6px 10px;
+  padding: 6px 10px 4px 10px;
 }

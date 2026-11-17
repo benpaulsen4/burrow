@@ -590,14 +590,17 @@ Margins are at least 18 px at narrow sizes and 56 px on desktop.
   - below a separator, **Create note “…”** (it creates the note now, with a
     fixed title, in the new-note location, then inserts the link).
 - **Choosing a result:**
-  - Enter or Tab inserts the target using the link writing rule (LINK-06), and
-    puts the cursor after the `]]`.
+  - Enter inserts the target using the link writing rule (LINK-06), and puts
+    the cursor after the `]]`. Tab fills the target in and stays inside the
+    link with the popover open (§20, 2026-11-17).
   - Choosing an alias result writes `[[Target|alias]]`.
   - Typing `|` completes the target and moves on to the alias.
   - Typing `#` after a complete target lists that note's headings.
 - **Brackets:** typing `]]` over the auto-inserted `]]` steps over it.
   Backspace straight after `[[` removes both pairs.
 - **Esc:** closes the popover and leaves the text as it is.
+- **Editing a link:** typing or deleting inside an existing link's target or
+  heading opens the popover for that part (§20, 2026-11-17).
 
 **ED-17 Editing conveniences.**
 - **Lists:** Enter continues a list (bullet, number+1, or `- [ ] `). Enter on
@@ -1726,6 +1729,50 @@ with rabbit ears, in `design/icon/`).
     rewritten note that is gone counts in "Links in N notes had changed since".
   - An item waiting for the trash can't be moved or renamed (a stale Move To…
     dialog): "Couldn't move “Name” there".
+- **Ben's checklist round (2026-11-17).**
+  - **Tab completes in place (ED-16, Ben's ruling).** Tab fills the selected
+    result's target (LINK-06) in where the typed part was, and leaves the
+    cursor at its end, still inside `[[…]]`, with the popover open: the user
+    can type `#` for the headings, `|` for an alias, or press Enter. On an
+    alias result it fills `Target|alias` with the cursor after the alias; on
+    a heading result it fills the heading. On "Create note “…”" Tab leaves
+    the typed text as it is and creates nothing. Each Tab is one undo step.
+    Enter keeps inserting, stepping past `]]` and closing. This replaces the
+    original "Enter or Tab inserts". **New copy:** the hint row reads "↑↓
+    Choose · Tab Complete · Enter Link · | Add alias" (`Tab`, `Complete`).
+  - **Editing a link opens the autocomplete (ED-16, Ben's ruling).** Typing
+    or deleting inside the target part of a link that is there already
+    (between `[[` and the first `#`, `|` or `]]`) opens the popover, the
+    query being the target up to the cursor; inside the heading part it
+    lists that note's headings. Moving the cursor or clicking into a link
+    opens nothing; only an edit does (a character, Backspace or Delete, not
+    paste or undo). A choice replaces the whole part (the target up to `#`,
+    `|` or `]]`; or the heading), keeping what follows; Enter then moves past
+    the link's `]]`. Edits in the alias part, in code, or in a link without
+    its `]]` open nothing; embeds `![[…]]` count as links. Esc closes it and
+    leaves the text, and further edits in that same link leave it closed
+    until the user edits somewhere else. An alias result chosen for a target
+    that already has a `#heading` writes the target only, since
+    `[[Target|alias#Heading]]` would not be a link.
+  - **Backlinks popover (B4).** It shares the autocomplete's measurements:
+    6 px around the list, rows that touch with 8 × 10 px of room and an 8 px
+    radius, and the header on the rows' text edge. No row is selected when
+    it opens (the list has no selection; hover and keyboard focus show the
+    row). The snippet is in the palette's dim text colour, and the link sits
+    on a chip of the accent at 16 % (light) or 38 % (dark), B4's `--mark`, in
+    the snippet's own colour, with a narrow no-break space either side as
+    its padding.
+  - **The right-click menu hangs from the row (NAV-02).** It points at the
+    row's bottom edge under the pointer, as the keyboard's menu points at
+    the whole row, so it no longer covers the row it belongs to. A right
+    click in the gap between two rows opens nothing; D5 is for the empty
+    space below the rows.
+  - **One drop highlight (NOTE-06).** GTK's own square `:drop(active)`
+    outline is off on the tree's rows and list; Burrow's folder highlight is
+    the only one, also when the pointer is on a note row. The vault root
+    takes a drop only over the empty space below the last row (not the gaps
+    between rows), and its highlight tints and outlines the tree with the
+    rows' rounded corners.
 
 
 ## 21. Revision history

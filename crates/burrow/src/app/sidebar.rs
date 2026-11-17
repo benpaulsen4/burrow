@@ -632,6 +632,53 @@ fn row_item(row: &gtk::TreeListRow) -> Option<SidebarItem> {
     row.item().and_downcast::<SidebarItem>()
 }
 
+/// The row's expander at `x`, `y` (in `list`'s coordinates), the row's own
+/// padding around it included.
+fn expander_at(list: &gtk::ListView, x: f64, y: f64) -> Option<gtk::TreeExpander> {
+    let list: &gtk::Widget = list.upcast_ref();
+    let mut w = list.pick(x, y, gtk::PickFlags::DEFAULT)?;
+    loop {
+        if &w == list {
+            return None;
+        }
+        if let Some(ex) = w.downcast_ref::<gtk::TreeExpander>() {
+            return Some(ex.clone());
+        }
+        let parent = w.parent()?;
+        if &parent == list {
+            // The list's row itself: its expander is its child.
+            return w.first_child().and_downcast();
+        }
+        w = parent;
+    }
+}
+
+/// Whether `y` (in `list`'s coordinates) is in the empty space below the
+/// tree's last row: the vault root's drop area and menu (NOTE-06, NAV-02).
+/// The gaps between the rows and beside them are not, so a drag crossing
+/// them doesn't light the root up for a moment. A tree longer than the list
+/// has no empty space on show.
+fn below_rows(
+    list: &gtk::ListView,
+    model: &gtk::TreeListModel,
+    bound: &RefCell<HashMap<usize, Bound>>,
+    y: f64,
+) -> bool {
+    let n = model.n_items();
+    if n == 0 {
+        return true;
+    }
+    let last = bound.borrow().values().find_map(|b| {
+        let ex = b.widget.upgrade()?;
+        (ex.list_row()?.position() == n - 1).then_some(ex)
+    });
+    let Some(ex) = last else { return false };
+    // The list's own row (the expander's parent), with its padding.
+    let row: gtk::Widget = ex.parent().unwrap_or_else(|| ex.upcast());
+    row.compute_bounds(list)
+        .is_some_and(|b| f64::from(b.y() + b.height()) <= y)
+}
+
 /// What a bound list item holds on to until it is unbound.
 struct Bound {
     widget: glib::WeakRef<gtk::TreeExpander>,
@@ -710,13 +757,13 @@ fn plain_tree_focus(list: &gtk::ListView) -> bool {
     false
 }
 
-/// Pop `menu` up over `parent`, pointing at `at` (in `parent`'s
+/// Pop `menu` up over `parent`, pointing at `at` (a rectangle in `parent`'s
 /// coordinates) or, with none, at the whole widget. `item` is the row it
 /// belongs to, so the menu goes if the row's widget is recycled or removed
 /// (the same rule as the rename popover, `Anchored`).
 fn show_context_menu(
     parent: &gtk::Widget,
-    at: Option<(f64, f64)>,
+    at: Option<gtk::gdk::Rectangle>,
     menu: gio::Menu,
     item: Option<&SidebarItem>,
     anchored: &Rc<RefCell<Option<Anchored>>>,
@@ -727,8 +774,8 @@ fn show_context_menu(
     popover.set_has_arrow(true);
     popover.set_halign(gtk::Align::Start);
     popover.set_parent(parent);
-    if let Some((x, y)) = at {
-        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    if let Some(at) = at {
+        popover.set_pointing_to(Some(&at));
     }
     if let Some(item) = item {
         *anchored.borrow_mut() = Some(Anchored {
@@ -1016,7 +1063,7 @@ impl Sidebar {
                     // top of the tree.
                     None => show_context_menu(
                         list.upcast_ref(),
-                        Some((12.0, 12.0)),
+                        Some(gtk::gdk::Rectangle::new(12, 12, 1, 1)),
                         context_menu::root_menu(),
                         None,
                         &anchored_k,
@@ -1091,19 +1138,20 @@ impl Sidebar {
         let menu_click = gtk::GestureClick::new();
         menu_click.set_button(gtk::gdk::BUTTON_SECONDARY);
         let (list_weak, anchored_c) = (list.downgrade(), anchored.clone());
+        let (model_c, bound_c) = (model.clone(), bound.clone());
         menu_click.connect_pressed(move |g, _, x, y| {
             let Some(list) = list_weak.upgrade() else {
                 return;
             };
             g.set_state(gtk::EventSequenceState::Claimed);
-            let row = list
-                .pick(x, y, gtk::PickFlags::DEFAULT)
-                .and_then(|w| w.ancestor(gtk::TreeExpander::static_type()))
-                .and_downcast::<gtk::TreeExpander>();
-            let Some(ex) = row else {
+            let Some(ex) = expander_at(&list, x, y) else {
+                // A gap between rows is no row's, and not the empty space.
+                if !below_rows(&list, &model_c, &bound_c, y) {
+                    return;
+                }
                 show_context_menu(
                     list.upcast_ref(),
-                    Some((x, y)),
+                    Some(gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)),
                     context_menu::root_menu(),
                     None,
                     &anchored_c,
@@ -1122,9 +1170,13 @@ impl Sidebar {
             )
             .ok();
             list.grab_focus();
+            // The menu hangs from the row's bottom edge under the pointer,
+            // as the keyboard's does from the whole row (D1, D2): pointing
+            // at the pointer's own spot put the arrow inside the row and the
+            // menu over its lower half and the rows around it.
             let at = list
                 .compute_point(&ex, &gtk::graphene::Point::new(x as f32, y as f32))
-                .map(|p| (f64::from(p.x()), f64::from(p.y())));
+                .map(|p| gtk::gdk::Rectangle::new(p.x() as i32, 0, 1, ex.height()));
             show_context_menu(
                 ex.upcast_ref(),
                 at,
@@ -1150,13 +1202,8 @@ impl Sidebar {
         let root_drop =
             gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
         let on_empty = {
-            let l = list.downgrade();
-            move |x: f64, y: f64| {
-                l.upgrade().is_some_and(|l| {
-                    l.pick(x, y, gtk::PickFlags::DEFAULT)
-                        .is_none_or(|w| &w == l.upcast_ref::<gtk::Widget>())
-                })
-            }
+            let (l, m, bound) = (list.downgrade(), model.clone(), bound.clone());
+            move |_x: f64, y: f64| l.upgrade().is_some_and(|l| below_rows(&l, &m, &bound, y))
         };
         let st = store.clone();
         let can_root = |from: &SidebarItem| can_drop(&from.rel(), Path::new(""));

@@ -1676,18 +1676,76 @@ fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("after one undo: {:?}", text()),
     );
 
-    // Tab chooses too; Esc leaves the text as it is.
+    // Tab fills the target in and stays in the link with the list open
+    // (Ben's ruling, 2026-11-17); `#` then lists the headings, and Enter
+    // finishes. Each Tab is one undo step.
+    let cursor = || b.iter_at_mark(&b.get_insert()).line_index();
     fresh("See ");
     ed.type_text("[[Net");
+    let took = press(Key::Tab);
+    ed.flush_completion();
+    let tabbed = (text(), cursor(), rows().is_some());
+    b.undo();
+    let undone = text();
+    b.redo();
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 19)));
+    ed.flush_completion();
+    ed.type_text("#");
+    let heads = rows();
+    r.check(
+        "completion: Tab fills the target in, stays in the link, and # follows",
+        took && tabbed == ("See [[Network notes]]".to_string(), 19, true)
+            && undone == "See [[Net]]"
+            && text() == "See [[Network notes#]]"
+            && heads
+                .as_ref()
+                .is_some_and(|(v, _)| v == &["Setup".to_string(), "Wifi".to_string()]),
+        || {
+            format!(
+                "tab {tabbed:?}, undone {undone:?}, then {:?} {heads:?}",
+                text()
+            )
+        },
+    );
     press(Key::Tab);
-    let tabbed = text();
+    ed.flush_completion();
+    let heading_tab = (text(), cursor());
+    press(Key::Return);
+    r.check(
+        "completion: Tab fills a heading, then Enter steps past ]]",
+        heading_tab == ("See [[Network notes#Setup]]".to_string(), 25)
+            && text() == "See [[Network notes#Setup]]"
+            && cursor() == 27
+            && rows().is_none(),
+        || format!("tab {heading_tab:?}, enter {:?} at {}", text(), cursor()),
+    );
+    fresh("");
+    ed.type_text("[[nic");
+    press(Key::Tab);
+    ed.flush_completion();
+    let alias_tab = (text(), cursor());
+    fresh("");
+    ed.type_text("[[Brand new");
+    press(Key::Up);
+    let create_tab = press(Key::Tab);
+    ed.flush_completion();
+    r.check(
+        "completion: Tab on an alias fills Target|alias; on Create it leaves the text",
+        alias_tab == ("[[Aliased|Nick]]".to_string(), 14)
+            && create_tab
+            && text() == "[[Brand new]]"
+            && made.borrow().is_empty(),
+        || format!("alias {alias_tab:?}, create {:?}", text()),
+    );
+
+    // Esc leaves the text as it is.
     fresh("See ");
     ed.type_text("[[Net");
     let esc = press(Key::Escape);
     r.check(
-        "completion: Tab chooses, Esc closes and leaves the text",
-        tabbed == "See [[Network notes]]" && esc && text() == "See [[Net]]" && rows().is_none(),
-        || format!("tab {tabbed:?}, esc {:?}", text()),
+        "completion: Esc closes and leaves the text",
+        esc && text() == "See [[Net]]" && rows().is_none(),
+        || format!("esc {:?}", text()),
     );
     ed.type_text("x");
     r.check(
@@ -1879,6 +1937,77 @@ fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("was open {was}, open now {}", rows().is_some()),
     );
     ed.view().grab_focus();
+
+    // Editing a link that is there already opens the list (Ben's ruling,
+    // 2026-11-17); moving the cursor into it doesn't. A choice replaces the
+    // whole target and keeps the heading and alias.
+    let at = |col: i32| {
+        b.place_cursor(&ed.view().iter_at(Pos::new(0, col)));
+        ed.flush_completion();
+    };
+    fresh("See [[Network printer#Setup|the printer]] now");
+    at(9);
+    let moved = rows().is_none();
+    ed.type_text("w");
+    let opened = rows();
+    press(Key::Return);
+    r.check(
+        "completion: an edit in a link's target opens the list; Enter replaces the target",
+        moved
+            && opened
+                .as_ref()
+                .is_some_and(|(v, _)| v[0].starts_with("Network notes"))
+            && text() == "See [[Network notes#Setup|the printer]] now"
+            && cursor() == 39
+            && rows().is_none(),
+        || {
+            format!(
+                "moved {moved}, rows {opened:?}, text {:?} at {}",
+                text(),
+                cursor()
+            )
+        },
+    );
+    fresh("[[Network notes#Wif]] x");
+    at(19);
+    press(Key::BackSpace);
+    let heads = rows();
+    let mut del_from = ed.view().iter_at(Pos::new(0, 18));
+    let mut del_to = ed.view().iter_at(Pos::new(0, 19));
+    // Backspace as the view does it, after the key controller passed it on.
+    b.begin_user_action();
+    b.delete(&mut del_from, &mut del_to);
+    b.end_user_action();
+    ed.flush_completion();
+    let heads_after = rows();
+    press(Key::Return);
+    r.check(
+        "completion: a deletion in a link's heading lists the headings; a choice replaces it",
+        heads.is_none()
+            && heads_after
+                .as_ref()
+                .is_some_and(|(v, _)| v.contains(&"Wifi".to_string()))
+            && text() == "[[Network notes#Wifi]] x",
+        || format!("rows {heads_after:?}, text {:?}", text()),
+    );
+    fresh("[[Network notes|the]] ![[Net]] `[[Net]]`");
+    at(19);
+    ed.type_text("m");
+    let in_alias = rows().is_none();
+    at(26);
+    ed.type_text("w");
+    let in_embed = rows().is_some();
+    press(Key::Escape);
+    ed.type_text("o");
+    let after_esc = rows().is_none();
+    at(37);
+    ed.type_text("w");
+    let in_code = rows().is_none();
+    r.check(
+        "completion: an edit in an alias or in code opens nothing; an embed is a link; Esc holds",
+        in_alias && in_embed && after_esc && in_code,
+        || format!("alias {in_alias}, embed {in_embed}, after Esc {after_esc}, code {in_code}"),
+    );
 
     // While indexing: a spinner row, and Enter and Tab pass through.
     ed.set_completion(Source {

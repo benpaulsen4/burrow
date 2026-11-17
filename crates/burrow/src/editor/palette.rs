@@ -56,6 +56,9 @@ pub struct Palette {
     pub accent_text: RGBA,
     /// Tag pill tint: the accent at low alpha.
     pub tag_bg: RGBA,
+    /// The link's chip in a backlink snippet (B4's `mark`, the generator's
+    /// `--mark`): the accent at low alpha, under the snippet's own text.
+    pub mark_bg: RGBA,
     /// An unresolved wikilink: the accent text dimmed (ED-07, board R1's
     /// `.wl.unres` is the accent at 62% opacity), and its dashed underline.
     pub unresolved: RGBA,
@@ -69,6 +72,8 @@ impl Palette {
     pub fn new(dark: bool, accent: RGBA, accent_text: RGBA) -> Self {
         let tag_alpha = if dark { 0.30 } else { 0.14 };
         let tag_bg = RGBA::new(accent.red(), accent.green(), accent.blue(), tag_alpha);
+        let mark_alpha = if dark { 0.38 } else { 0.16 };
+        let mark_bg = RGBA::new(accent.red(), accent.green(), accent.blue(), mark_alpha);
         let unresolved = RGBA::new(
             accent_text.red(),
             accent_text.green(),
@@ -89,6 +94,7 @@ impl Palette {
                 image_bg: rgb(0x2a2a2e),
                 accent_text,
                 tag_bg,
+                mark_bg,
                 unresolved,
                 callouts: [
                     CalloutColors {
@@ -123,6 +129,7 @@ impl Palette {
                 image_bg: rgb(0xf4f4f5),
                 accent_text,
                 tag_bg,
+                mark_bg,
                 unresolved,
                 callouts: [
                     CalloutColors {
@@ -211,5 +218,8 @@ mod tests {
         assert_eq!(p.accent_text, rgb(0x15772e));
         assert_eq!(p.tag_bg, rgba(0x3a944a, 0.14));
         assert_eq!(Palette::new(true, green, green).tag_bg.alpha(), 0.30);
+        // B4's link chip (`--mark`).
+        assert_eq!(p.mark_bg, rgba(0x3a944a, 0.16));
+        assert_eq!(Palette::new(true, green, green).mark_bg.alpha(), 0.38);
     }
 }

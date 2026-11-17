@@ -178,33 +178,62 @@ fn clip(text: &str, range: Range<usize>, max: usize) -> (String, Range<usize>) {
     (out, start..end)
 }
 
-/// Pango attributes for the link in a snippet (B4): the accent as text, on
-/// the accent's tint, the way the editor draws a tag.
-fn highlight(link: &Range<usize>) -> pango::AttrList {
+/// The chip's padding: a narrow no-break space either side of the link,
+/// inside its tint (B4's `mark` has 2 px each side; Pango can't pad a
+/// background).
+const CHIP_PAD: char = '\u{202f}';
+
+/// The snippet as a row shows it: `text` with the link padded inside its
+/// chip, and the chip's range in the result (byte offsets). A range that
+/// isn't in the text is shown as it is, with no chip.
+pub fn chipped(text: &str, link: &Range<usize>) -> (String, Option<Range<usize>>) {
+    let ok = link.start < link.end
+        && link.end <= text.len()
+        && text.is_char_boundary(link.start)
+        && text.is_char_boundary(link.end);
+    if !ok {
+        return (text.to_string(), None);
+    }
+    let mut out = String::with_capacity(text.len() + 2 * CHIP_PAD.len_utf8());
+    out.push_str(&text[..link.start]);
+    out.push(CHIP_PAD);
+    out.push_str(&text[link.clone()]);
+    out.push(CHIP_PAD);
+    let end = out.len();
+    out.push_str(&text[link.end..]);
+    (out, Some(link.start..end))
+}
+
+/// Pango attributes for a snippet (B4): the whole line in the dim text
+/// colour, and the link's chip, the accent's tint under the same text
+/// (THEME-01: the palette's colours, which follow the style and accent).
+fn highlight(len: usize, chip: Option<&Range<usize>>) -> pango::AttrList {
     let p = palette::current();
     let to16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
     let list = pango::AttrList::new();
-    let (start, end) = (link.start as u32, link.end as u32);
     let mut fg = pango::AttrColor::new_foreground(
-        to16(p.accent_text.red()),
-        to16(p.accent_text.green()),
-        to16(p.accent_text.blue()),
+        to16(p.dim.red()),
+        to16(p.dim.green()),
+        to16(p.dim.blue()),
     );
-    let mut bg = pango::AttrColor::new_background(
-        to16(p.tag_bg.red()),
-        to16(p.tag_bg.green()),
-        to16(p.tag_bg.blue()),
-    );
-    let mut alpha = pango::AttrInt::new_background_alpha(to16(p.tag_bg.alpha()));
-    fg.set_start_index(start);
-    fg.set_end_index(end);
-    bg.set_start_index(start);
-    bg.set_end_index(end);
-    alpha.set_start_index(start);
-    alpha.set_end_index(end);
+    fg.set_start_index(0);
+    fg.set_end_index(len as u32);
     list.insert(fg);
-    list.insert(bg);
-    list.insert(alpha);
+    if let Some(chip) = chip {
+        let (start, end) = (chip.start as u32, chip.end as u32);
+        let mut bg = pango::AttrColor::new_background(
+            to16(p.mark_bg.red()),
+            to16(p.mark_bg.green()),
+            to16(p.mark_bg.blue()),
+        );
+        let mut alpha = pango::AttrInt::new_background_alpha(to16(p.mark_bg.alpha()));
+        bg.set_start_index(start);
+        bg.set_end_index(end);
+        alpha.set_start_index(start);
+        alpha.set_end_index(end);
+        list.insert(bg);
+        list.insert(alpha);
+    }
     list
 }
 
@@ -218,6 +247,9 @@ fn spoken(e: &Entry) -> String {
 
 pub struct Row {
     entry: Entry,
+    /// The snippet as shown (`chipped`) and its attributes.
+    shown: String,
+    attrs: pango::AttrList,
 }
 
 #[derive(Debug)]
@@ -264,13 +296,13 @@ impl FactoryComponent for Row {
                     add_css_class: "heading",
                 },
                 gtk::Label {
-                    set_label: &self.entry.text,
-                    set_attributes: Some(&highlight(&self.entry.link)),
+                    set_label: &self.shown,
+                    set_attributes: Some(&self.attrs),
                     set_xalign: 0.0,
                     set_wrap: true,
                     set_wrap_mode: pango::WrapMode::WordChar,
                     set_max_width_chars: 10,
-                    add_css_class: "dim-label",
+                    add_css_class: "backlink-snippet",
                 },
                 gtk::Label {
                     set_visible: self.entry.first && !self.entry.folder.is_empty(),
@@ -285,7 +317,13 @@ impl FactoryComponent for Row {
     }
 
     fn init_model(entry: Entry, _: &DynamicIndex, _: FactorySender<Self>) -> Self {
-        Row { entry }
+        let (shown, chip) = chipped(&entry.text, &entry.link);
+        let attrs = highlight(shown.len(), chip.as_ref());
+        Row {
+            entry,
+            shown,
+            attrs,
+        }
     }
 }
 
@@ -467,7 +505,6 @@ impl SimpleComponent for Backlinks {
 
                 gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
-                    set_spacing: 6,
                     // B4: the popover is 330 px wide.
                     set_width_request: 330,
 
@@ -490,7 +527,10 @@ impl SimpleComponent for Backlinks {
 
                         #[local_ref]
                         list -> gtk::ListBox {
-                            set_selection_mode: gtk::SelectionMode::Single,
+                            // B4: no row is highlighted until the pointer
+                            // or the keyboard focus is on it, so nothing is
+                            // selected; activation doesn't need a selection.
+                            set_selection_mode: gtk::SelectionMode::None,
                             set_activate_on_single_click: true,
                             add_css_class: "navigation-sidebar",
                             connect_row_activated[sender] => move |_, row| {
@@ -779,6 +819,19 @@ mod tests {
             |_| true
         ));
         assert!(!affects(false, &[], &list, note, |_| true));
+    }
+
+    #[test]
+    fn the_link_chip_is_padded_inside_its_tint() {
+        let (s, chip) = chipped("Did the Weekly review.", &(8..21));
+        let chip = chip.unwrap();
+        assert_eq!(&s[chip.clone()], "\u{202f}Weekly review\u{202f}");
+        assert_eq!(&s[..chip.start], "Did the ");
+        assert_eq!(&s[chip.end..], ".");
+        // No link, or one that isn't in the text: no chip, the text as is.
+        assert_eq!(chipped("short", &(9..12)), ("short".to_string(), None));
+        assert_eq!(chipped("short", &(2..2)), ("short".to_string(), None));
+        assert_eq!(chipped("Ünï", &(1..2)), ("Ünï".to_string(), None));
     }
 
     #[test]

@@ -20,7 +20,10 @@ use crate::i18n::{gettext, gettext_f};
 use burrow_core::fuzzy::{fuzzy_match, highlight_ranges};
 use burrow_core::markdown::{Pos, Style};
 use relm4::adw;
+// `view!` by its own name: xgettext skips a macro called by its path
+// (`relm4::view!`), and the strings in it would miss the catalog (§15).
 use relm4::gtk::{self, gdk, glib, pango, prelude::*};
+use relm4::view;
 use std::cell::{Cell, RefCell};
 
 /// How many results the list shows.
@@ -161,18 +164,11 @@ pub struct Splice {
 }
 
 /// What a choice writes: `insert` for the part being completed (plus
-/// `|alias` for an alias result, unless the link has an alias already), and
-/// the cursor after the closing `]]`, which is added if the link has none.
+/// `|alias` for an alias result, `filled`), and the cursor after the
+/// closing `]]`, which is added if the link has none.
 pub fn splice_choice(ctx: &Context, insert: &str, alias: Option<&str>) -> Splice {
     let (from, to) = ctx.replace;
-    let mut text = clean(insert, ctx.stage);
-    if ctx.stage == Stage::Target
-        && !ctx.has_alias
-        && let Some(a) = alias
-    {
-        text.push('|');
-        text.push_str(&clean(a, Stage::Alias));
-    }
+    let mut text = filled(ctx, insert, alias);
     let cursor = match ctx.close {
         Some(close) => close + text.len() - (to - from) + 2,
         None => {
@@ -180,6 +176,43 @@ pub fn splice_choice(ctx: &Context, insert: &str, alias: Option<&str>) -> Splice
             from + text.len()
         }
     };
+    Splice {
+        from,
+        to,
+        text,
+        cursor,
+    }
+}
+
+/// The text a choice writes over `ctx.replace`: the cleaned `insert`, and
+/// `|alias` for an alias result on a target that has no alias or heading
+/// after it yet (a `#heading` stays where it is, so the alias would land
+/// before it).
+fn filled(ctx: &Context, insert: &str, alias: Option<&str>) -> String {
+    let mut text = clean(insert, ctx.stage);
+    if ctx.stage == Stage::Target
+        && !ctx.has_alias
+        && !ctx.has_heading
+        && let Some(a) = alias
+    {
+        text.push('|');
+        text.push_str(&clean(a, Stage::Alias));
+    }
+    text
+}
+
+/// Tab (ED-16, Ben's ruling 2026-11-17): fill the chosen result in where
+/// the typed part was, and leave the cursor at its end, still inside the
+/// link, so `#`, `|` or Enter can follow. An alias result fills
+/// `Target|alias` with the cursor after the alias. A link with no `]]` yet
+/// gets one, after the cursor.
+pub fn splice_tab(ctx: &Context, insert: &str, alias: Option<&str>) -> Splice {
+    let (from, to) = ctx.replace;
+    let mut text = filled(ctx, insert, alias);
+    let cursor = from + text.len();
+    if ctx.close.is_none() {
+        text.push_str("]]");
+    }
     Splice {
         from,
         to,
@@ -314,6 +347,15 @@ pub(super) struct Completion {
     /// Where the `]]` this session added starts; `]` steps over it only
     /// there (ED-16).
     closer: RefCell<Option<gtk::TextMark>>,
+    /// The key being handled can edit the text (a character, Backspace,
+    /// Delete): a change it makes counts as the user's edit.
+    edit_key: Cell<bool>,
+    /// The user edited the text since the last update: an edit inside a
+    /// link opens the list (`open_on_edit`).
+    edited: Cell<bool>,
+    /// The link (line, column after `[[`) Esc closed the list in: edits
+    /// there leave it closed until the user edits somewhere else.
+    dismissed: Cell<Option<(i32, usize)>>,
 }
 
 #[derive(Default)]
@@ -326,7 +368,7 @@ struct Shown {
 
 impl Completion {
     pub(super) fn new(view: &gtk::TextView) -> Self {
-        relm4::view! {
+        view! {
             popover = gtk::Popover {
                 // The editor keeps the focus and the keys; the popover only
                 // shows (ED-16).
@@ -353,7 +395,7 @@ impl Completion {
 
                     gtk::Box {
                         add_css_class: "complete-hints",
-                        set_spacing: 14,
+                        set_spacing: 12,
 
                         gtk::Box {
                             set_spacing: 6,
@@ -363,6 +405,19 @@ impl Completion {
                             },
                             gtk::Label {
                                 set_label: &gettext("Choose"),
+                                add_css_class: "dim-label",
+                            },
+                        },
+                        gtk::Box {
+                            set_spacing: 6,
+                            gtk::Label {
+                                set_label: &gettext("Tab"),
+                                add_css_class: "keycap",
+                            },
+                            gtk::Label {
+                                // Tab fills the chosen result in and stays
+                                // in the link (ED-16, Ben's ruling).
+                                set_label: &gettext("Complete"),
                                 add_css_class: "dim-label",
                             },
                         },
@@ -413,6 +468,9 @@ impl Completion {
             pending: Cell::new(false),
             preedit: Cell::new(false),
             closer: RefCell::new(None),
+            edit_key: Cell::new(false),
+            edited: Cell::new(false),
+            dismissed: Cell::new(None),
         }
     }
 
@@ -464,15 +522,12 @@ impl Completion {
 fn row_for(entry: &Entry) -> gtk::ListBoxRow {
     let row = match entry {
         Entry::Item(s) => {
-            relm4::view! {
+            view! {
                 row = gtk::ListBoxRow {
                     #[wrap(Some)]
                     set_child = &gtk::Box {
                         set_orientation: gtk::Orientation::Vertical,
-                        set_margin_top: 4,
-                        set_margin_bottom: 4,
-                        set_margin_start: 4,
-                        set_margin_end: 4,
+                        set_spacing: 2,
 
                         gtk::Label {
                             set_xalign: 0.0,
@@ -494,17 +549,13 @@ fn row_for(entry: &Entry) -> gtk::ListBoxRow {
             row
         }
         Entry::Create(title) => {
-            relm4::view! {
+            view! {
                 row = gtk::ListBoxRow {
                     set_widget_name: "create",
 
                     #[wrap(Some)]
                     set_child = &gtk::Box {
                         set_spacing: 10,
-                        set_margin_top: 8,
-                        set_margin_bottom: 8,
-                        set_margin_start: 4,
-                        set_margin_end: 4,
 
                         gtk::Image {
                             set_icon_name: Some("list-add-symbolic"),
@@ -520,7 +571,7 @@ fn row_for(entry: &Entry) -> gtk::ListBoxRow {
             row
         }
         Entry::Waiting => {
-            relm4::view! {
+            view! {
                 row = gtk::ListBoxRow {
                     set_activatable: false,
                     set_selectable: false,
@@ -528,10 +579,6 @@ fn row_for(entry: &Entry) -> gtk::ListBoxRow {
                     #[wrap(Some)]
                     set_child = &gtk::Box {
                         set_spacing: 10,
-                        set_margin_top: 8,
-                        set_margin_bottom: 8,
-                        set_margin_start: 4,
-                        set_margin_end: 4,
 
                         adw::Spinner {},
                         gtk::Label {
@@ -679,10 +726,14 @@ impl Inner {
                     follow(&a);
                 }
             });
-        // The popover follows the text and the cursor.
+        // The popover follows the text and the cursor. A change made by a
+        // key that edits is the user's (`open_on_edit`).
         let w = std::rc::Rc::downgrade(self);
         self.buffer.connect_changed(move |_| {
             if let Some(i) = w.upgrade() {
+                if i.complete.edit_key.get() {
+                    i.complete.edited.set(true);
+                }
                 i.schedule_completion();
             }
         });
@@ -699,8 +750,9 @@ impl Inner {
     /// the re-parse and GTK's line validation (§6.1 G9), so the cursor's
     /// rectangle is right.
     pub(super) fn schedule_completion(&self) {
-        if (!self.complete.active.get() && self.complete.closer.borrow().is_none())
-            || self.complete.pending.replace(true)
+        let c = &self.complete;
+        if (!c.active.get() && c.closer.borrow().is_none() && !c.edited.get())
+            || c.pending.replace(true)
         {
             return;
         }
@@ -732,9 +784,35 @@ impl Inner {
         Some((context(line.as_str(), at.col as usize)?, at))
     }
 
+    /// ED-16 (Ben's ruling, 2026-11-17): typing or deleting inside the
+    /// target or the heading of a link that is there already starts a
+    /// session, as typing `[[` does, so the list shows what the link could
+    /// say. Moving the cursor into a link doesn't; nor does an edit in the
+    /// alias, in code, or in the link Esc was pressed in.
+    fn open_on_edit(&self) {
+        let c = &self.complete;
+        if !c.edited.replace(false) || c.active.get() || !self.view.is_editable() {
+            return;
+        }
+        let Some((ctx, at)) = self.link_context() else {
+            c.dismissed.take();
+            return;
+        };
+        let here = (at.line, ctx.start);
+        if c.dismissed.get() == Some(here) {
+            return;
+        }
+        c.dismissed.take();
+        if ctx.close.is_none() || ctx.stage == Stage::Alias || self.in_code(at) {
+            return;
+        }
+        c.active.set(true);
+    }
+
     /// Re-read the cursor's link and show, move or hide the popover.
     pub(super) fn update_completion(&self) {
         let c = &self.complete;
+        self.open_on_edit();
         if !c.active.get() {
             c.hide();
             // The closer is only good for the `]` typed right at it.
@@ -908,6 +986,26 @@ impl Inner {
         self.complete.close();
     }
 
+    /// Tab: fill the selected result in and stay in the link with the list
+    /// open (`splice_tab`), as one undo step. On "Create note" the typed
+    /// text stays as it is.
+    fn complete_tab(&self) {
+        let suggestion = {
+            let shown = self.complete.shown.borrow();
+            match shown.entries.get(shown.selected) {
+                Some(Entry::Item(s)) => Some(s.clone()),
+                _ => None,
+            }
+        };
+        let Some(s) = suggestion else { return };
+        let Some((ctx, _)) = self.link_context() else {
+            self.complete.close();
+            return;
+        };
+        // The update after the edit lists what the link now says.
+        self.apply_splice(&splice_tab(&ctx, &s.insert, s.alias.as_deref()));
+    }
+
     /// Replace the columns a splice names on the cursor's line, as one
     /// undo step, and put the cursor where it says (§6.1 G3: columns are
     /// clamped by `iter_at`).
@@ -970,10 +1068,14 @@ impl Inner {
         if self.complete.preedit.get() {
             return false;
         }
+        self.note_edit_key(key, mods);
         if self.complete.is_open() && mods.is_empty() {
             match key {
                 gdk::Key::Escape => {
-                    // Closes it and leaves the text as it is.
+                    // Closes it and leaves the text as it is; edits in this
+                    // link don't open it again (`open_on_edit`).
+                    let here = self.link_context().map(|(ctx, at)| (at.line, ctx.start));
+                    self.complete.dismissed.set(here);
                     self.complete.close();
                     return true;
                 }
@@ -992,7 +1094,11 @@ impl Inner {
                         self.complete.close();
                         return false;
                     }
-                    self.complete_choose();
+                    if key == gdk::Key::Tab {
+                        self.complete_tab();
+                    } else {
+                        self.complete_choose();
+                    }
                     return true;
                 }
                 _ => {}
@@ -1017,6 +1123,28 @@ impl Inner {
         }
     }
 
+    /// Remember that the key being handled can edit the text, until GTK is
+    /// done with it (`open_on_edit`). Pasting, undo and the like don't count.
+    fn note_edit_key(&self, key: gdk::Key, mods: gdk::ModifierType) {
+        let edits = match key {
+            gdk::Key::BackSpace | gdk::Key::Delete | gdk::Key::KP_Delete => true,
+            _ => {
+                (mods - gdk::ModifierType::SHIFT_MASK).is_empty()
+                    && key.to_unicode().is_some_and(|c| !c.is_control())
+            }
+        };
+        if !edits || self.complete.edit_key.replace(true) {
+            return;
+        }
+        // The key's own change happens while it is handled, before any idle.
+        let w = self.me.borrow().clone();
+        glib::idle_add_local_once(move || {
+            if let Some(i) = w.upgrade() {
+                i.complete.edit_key.set(false);
+            }
+        });
+    }
+
     /// The second `[` of `[[`: close the link and open the popover.
     fn open_brackets(&self) -> bool {
         let (line, col) = self.cursor_line();
@@ -1036,6 +1164,7 @@ impl Inner {
         cur.backward_chars(2);
         b.place_cursor(&cur);
         self.complete.close();
+        self.complete.dismissed.take();
         *self.complete.closer.borrow_mut() = Some(b.create_mark(None, &cur, false));
         self.complete.active.set(true);
         self.schedule_completion();
@@ -1380,6 +1509,65 @@ mod tests {
         assert_eq!(s.text, "Network notes#");
         assert_eq!(s.cursor, 2 + "Network notes#".len());
         assert!(splice_hash(&ctx("[[Net^#H]]"), "Network").is_none());
+    }
+
+    #[test]
+    fn tab_fills_the_target_and_stays_in_the_link() {
+        let c = ctx("a [[Net^]] b");
+        let s = splice_tab(&c, "Homelab/Network notes", None);
+        assert_eq!(s.text, "Homelab/Network notes");
+        assert_eq!((s.from, s.to), (4, 7));
+        // `a [[Homelab/Network notes|]]`: the cursor is before `]]`.
+        assert_eq!(s.cursor, 4 + "Homelab/Network notes".len());
+        // An unclosed link gets its `]]` after the cursor.
+        let s = splice_tab(&ctx("[[Net^ and more"), "Network", None);
+        assert_eq!(s.text, "Network]]");
+        assert_eq!(s.cursor, 2 + "Network".len());
+    }
+
+    #[test]
+    fn tab_on_an_alias_leaves_the_cursor_after_the_alias() {
+        let s = splice_tab(&ctx("[[Nic^]]"), "Aliased", Some("Nick"));
+        assert_eq!(s.text, "Aliased|Nick");
+        assert_eq!(s.cursor, 2 + "Aliased|Nick".len());
+    }
+
+    #[test]
+    fn tab_on_a_heading_fills_the_heading() {
+        let c = ctx("[[Note#Se^|alias]]");
+        let s = splice_tab(&c, "Setup", None);
+        assert_eq!((s.from, s.to), (7, 9));
+        assert_eq!(s.text, "Setup");
+        assert_eq!(s.cursor, 7 + "Setup".len());
+    }
+
+    #[test]
+    fn editing_a_target_replaces_all_of_it_and_keeps_the_rest() {
+        // The cursor in the middle of a link that is there already: the
+        // query is what comes before it, a choice replaces the whole target
+        // up to the `#heading` and `|alias`, which stay.
+        let c = ctx("See [[Netw^ork printer#Setup|the printer]] now");
+        assert_eq!(c.stage, Stage::Target);
+        assert_eq!(c.query, "Netw");
+        let s = splice_choice(&c, "Network notes", None);
+        assert_eq!((s.from, s.to), (6, 21));
+        let line = "See [[Network printer#Setup|the printer]] now";
+        let out = format!("{}{}{}", &line[..s.from], s.text, &line[s.to..]);
+        assert_eq!(out, "See [[Network notes#Setup|the printer]] now");
+        // Enter: the cursor after the link's `]]`.
+        assert_eq!(&out[s.cursor - 2..s.cursor], "]]");
+        assert_eq!(&out[s.cursor..], " now");
+        // An embed is a link too.
+        assert_eq!(ctx("![[Pic^]]").stage, Stage::Target);
+    }
+
+    #[test]
+    fn an_alias_result_never_goes_before_a_heading() {
+        // `[[Aliased|Nick#Setup]]` would be a broken link: the alias is
+        // left out when a heading follows.
+        let c = ctx("[[Nic^#Setup]]");
+        assert_eq!(splice_choice(&c, "Aliased", Some("Nick")).text, "Aliased");
+        assert_eq!(splice_tab(&c, "Aliased", Some("Nick")).text, "Aliased");
     }
 
     #[test]

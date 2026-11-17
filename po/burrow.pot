@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-17 21:54+1000\n"
+"POT-Creation-Date: 2026-11-17 23:36+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -128,24 +128,24 @@ msgstr ""
 msgid "Delete"
 msgstr ""
 
-#: crates/burrow/src/app/window/backlinks.rs:214
+#: crates/burrow/src/app/window/backlinks.rs:243
 #, rust-format
 msgid "{name}: {snippet}"
 msgstr ""
 
-#: crates/burrow/src/app/window/backlinks.rs:351
+#: crates/burrow/src/app/window/backlinks.rs:389
 msgid "Indexing backlinks"
 msgstr ""
 
-#: crates/burrow/src/app/window/backlinks.rs:360
-#: crates/burrow/src/app/window/backlinks.rs:477
+#: crates/burrow/src/app/window/backlinks.rs:398
+#: crates/burrow/src/app/window/backlinks.rs:514
 #, rust-format
 msgid "Linked from {n} note"
 msgid_plural "Linked from {n} notes"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/burrow/src/app/window/backlinks.rs:432
+#: crates/burrow/src/app/window/backlinks.rs:470
 msgid "Backlinks"
 msgstr ""
 
@@ -292,7 +292,7 @@ msgid "Undo"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:2021
-#: crates/burrow/src/app/vault/trashing.rs:562
+#: crates/burrow/src/app/vault/trashing.rs:563
 #, rust-format
 msgid "Couldn't move “{name}” to the trash"
 msgstr ""
@@ -344,7 +344,7 @@ msgstr ""
 msgid "New Folder"
 msgstr ""
 
-#: crates/burrow/src/app/sidebar.rs:1140
+#: crates/burrow/src/app/sidebar.rs:1192
 msgid "No notes yet"
 msgstr ""
 
@@ -375,21 +375,47 @@ msgstr ""
 msgid "Remote images aren't loaded"
 msgstr ""
 
-#: crates/burrow/src/editor/complete.rs:285
+#: crates/burrow/src/editor/complete.rs:318
+#: crates/burrow/src/editor/complete.rs:586
 msgid "Indexing the vault…"
 msgstr ""
 
-#: crates/burrow/src/editor/complete.rs:294
+#: crates/burrow/src/editor/complete.rs:327
 #, rust-format
 msgid "Create note “{title}”"
 msgstr ""
 
-#: crates/burrow/src/editor/complete.rs:774
-msgid "Insert"
+#: crates/burrow/src/editor/complete.rs:393
+msgid "Link suggestions"
 msgstr ""
 
-#: crates/burrow/src/editor/complete.rs:775
+#: crates/burrow/src/editor/complete.rs:407
+msgid "Choose"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:414
+msgid "Tab"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:420
+msgid "Complete"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:427
+msgid "Enter"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:432
+#: crates/burrow/src/editor/complete.rs:853
 msgid "Link"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:444
+msgid "Add alias"
+msgstr ""
+
+#: crates/burrow/src/editor/complete.rs:852
+msgid "Insert"
 msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:145
@@ -529,6 +555,6 @@ msgstr ""
 msgid "Move To…"
 msgstr ""
 
-#: crates/burrow/src/app/vault/trashing.rs:429
+#: crates/burrow/src/app/vault/trashing.rs:430
 msgid "This location has no trash"
 msgstr ""
