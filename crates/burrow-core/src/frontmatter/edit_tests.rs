@@ -1402,6 +1402,14 @@ fn either_occurrence_of_a_key_given_twice_can_be_removed() {
 }
 
 #[test]
+fn removing_a_key_refuses_to_change_a_duplicated_neighbour() {
+    // The blank line would join `dup`'s block scalar once `y` is gone.
+    let t = "---\ndup: |+\n  lit\ny: 4\n\ndup: 1\n---\n";
+    let b = block(t);
+    assert_eq!(remove(t, &b, index(&b, "y")), Err(EditError::Unsafe));
+}
+
+#[test]
 fn any_occurrence_of_a_key_given_three_times_can_be_removed() {
     let t = "---\ndup: 1\ndup: 2\ndup: 3\n---\n";
     removed_at(t, 0, "---\ndup: 2\ndup: 3\n---\n");

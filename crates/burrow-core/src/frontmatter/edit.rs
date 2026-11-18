@@ -7,7 +7,6 @@
 
 use super::parse::Meanings;
 use super::{BOM, Block, ListStyle, NUMBER_RE, Parsed, Prop, Value, newline, parse, plain_scalar};
-use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// YAML's limit on the length of an implicit key, in characters.
@@ -724,8 +723,6 @@ struct Comparison<'a> {
     /// What each property's key and value mean, before and after.
     old_meanings: Vec<(usize, usize)>,
     new_meanings: Vec<(usize, usize)>,
-    /// Keys given more than once before the edit.
-    duplicated: HashSet<&'a str>,
 }
 
 impl<'a> Comparison<'a> {
@@ -743,10 +740,6 @@ impl<'a> Comparison<'a> {
         if old_meanings.len() != old.len() || new_meanings.len() != after.props.len() {
             return None;
         }
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for prop in old {
-            *counts.entry(prop.key.as_str()).or_default() += 1;
-        }
         Some(Comparison {
             text,
             new_text,
@@ -755,10 +748,6 @@ impl<'a> Comparison<'a> {
             new: &after.props,
             old_meanings,
             new_meanings,
-            duplicated: counts
-                .into_iter()
-                .filter_map(|(key, count)| (count > 1).then_some(key))
-                .collect(),
         })
     }
 
@@ -767,13 +756,11 @@ impl<'a> Comparison<'a> {
     /// duplicate, so its value and read-only state are allowed to appear.
     fn unchanged(&self, i: usize, j: usize, removed: Option<&str>) -> bool {
         let (a, b) = (&self.old[i], &self.new[j]);
-        let same_fields =
-            removed == Some(a.key.as_str()) || (a.value == b.value && a.read_only == b.read_only);
-        let same_meaning = self.duplicated.contains(a.key.as_str())
-            || self.old_meanings[i] == self.new_meanings[j];
+        let survivor = removed == Some(a.key.as_str());
+        let same_fields = a.value == b.value && a.read_only == b.read_only;
+        let same_meaning = self.old_meanings[i] == self.new_meanings[j];
         a.key == b.key
-            && same_fields
-            && same_meaning
+            && (survivor || (same_fields && same_meaning))
             && self.text[a.entry_span.clone()] == self.new_text[b.entry_span.clone()]
     }
 
