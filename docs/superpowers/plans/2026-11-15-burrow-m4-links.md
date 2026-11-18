@@ -25172,7 +25172,7 @@ index 518f846..276f8b7 100644
   - the pot.
 - [x] **Step 3: Final review.** A whole-branch review on the most capable model, followed by one fix dispatch, one scoped re-review, and adjudication.
 - [x] **Step 4: As built.** Ticks, rulings, deferrals and known limits.
-- [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
+- [x] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist** (TEST-05 and the roadmap's exit list):
 
