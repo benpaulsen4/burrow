@@ -7,6 +7,7 @@
 //! milestone 5's surgical property edits will need. A serde crate would hide
 //! both.
 
+use crate::frontmatter::{self, Parsed, PropType, Value};
 use crate::markdown::{Src, front_matter_close};
 use saphyr::{Yaml, YamlLoader};
 use saphyr_parser::{Event, Parser};
@@ -24,6 +25,67 @@ pub struct Front {
     /// As written, without a leading `#`; purely numeric names are dropped
     /// (the inline tag grammar's rule).
     pub tags: Vec<String>,
+}
+
+/// One property of a note, as the index keeps it for the vault's property
+/// names and values (PROP-04).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropUse {
+    pub key: String,
+    /// The type this note's value votes for. `None` for an empty or
+    /// read-only value, which doesn't vote.
+    pub vote: Option<PropType>,
+    /// The distinct non-empty values as text, in file order (list items one
+    /// by one). Empty for an empty or read-only value.
+    pub values: Vec<String>,
+}
+
+/// The properties a note's front matter uses, one entry per distinct key
+/// (a key given twice is read-only and so votes and offers nothing). A note
+/// with no front matter, or front matter `frontmatter::parse` calls invalid,
+/// yields nothing. `tags` and `aliases` vote for their special types.
+pub fn properties(text: &str) -> Vec<PropUse> {
+    let Parsed::Block(block) = frontmatter::parse(text) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PropUse> = Vec::new();
+    for prop in block.props {
+        if out.iter().any(|u| u.key == prop.key) {
+            continue;
+        }
+        let mut values: Vec<String> = Vec::new();
+        let mut add = |s: &str| {
+            if !s.is_empty() && !values.iter().any(|v| v == s) {
+                values.push(s.to_string());
+            }
+        };
+        let vote = if prop.read_only.is_some() {
+            None
+        } else {
+            match &prop.value {
+                Value::Empty => None,
+                Value::Bool(b) => {
+                    add(if *b { "true" } else { "false" });
+                    Some(frontmatter::infer(&prop.value))
+                }
+                Value::Number(s) | Value::Text(s) => {
+                    add(s);
+                    Some(frontmatter::infer(&prop.value))
+                }
+                Value::List { items, .. } => {
+                    items.iter().for_each(|i| add(i));
+                    Some(frontmatter::infer(&prop.value))
+                }
+            }
+        };
+        let vote = vote.map(|v| PropType::special(&prop.key).unwrap_or(v));
+        out.push(PropUse {
+            key: prop.key,
+            vote,
+            values,
+        });
+    }
+    out
 }
 
 /// Reads `aliases` and `tags`. A note with no front matter, front matter that
@@ -130,6 +192,41 @@ mod tests {
 
     fn fm(body: &str) -> String {
         format!("---\n{body}\n---\n# Note\n")
+    }
+
+    fn uses(body: &str) -> Vec<(String, Option<PropType>, Vec<String>)> {
+        properties(&fm(body))
+            .into_iter()
+            .map(|u| (u.key, u.vote, u.values))
+            .collect()
+    }
+
+    #[test]
+    fn properties_vote_and_list_values() {
+        let u = uses("a: 1\nb: [x, y, x]\nc:\nd: true\ne: 2026-11-14\ntags: [t]\nf: hi");
+        let keys: Vec<_> = u.iter().map(|u| u.0.as_str()).collect();
+        assert_eq!(keys, ["a", "b", "c", "d", "e", "tags", "f"]);
+        assert_eq!(u[0].1, Some(PropType::Number));
+        assert_eq!(u[1].2, ["x", "y"], "distinct, in order");
+        assert_eq!(u[2], ("c".into(), None, vec![]));
+        assert_eq!(u[3].2, ["true"]);
+        assert_eq!(u[4].1, Some(PropType::Date));
+        assert_eq!(u[5].1, Some(PropType::Tags));
+    }
+
+    #[test]
+    fn properties_read_only_and_duplicates_name_only() {
+        let u = uses("k: 1\nn:\n  x: 1\nk: 2");
+        assert_eq!(u[0], ("k".into(), None, vec![]));
+        assert_eq!(u[1], ("n".into(), None, vec![]));
+        assert_eq!(u.len(), 2, "a repeated key is one use");
+    }
+
+    #[test]
+    fn properties_of_missing_or_invalid_front_matter_are_none() {
+        assert!(properties("# Note\n").is_empty());
+        assert!(properties(&fm("a: [unclosed\n  : : {")).is_empty());
+        assert!(properties(&fm("- a\n- b")).is_empty());
     }
 
     #[test]
