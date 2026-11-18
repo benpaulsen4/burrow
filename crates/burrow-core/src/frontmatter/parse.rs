@@ -456,14 +456,18 @@ impl<'a> Walk<'a> {
                         Kind::Seq { .. } | Kind::Map { .. } => return Err(ReadOnly::Nested),
                     }
                 }
-                if self.comment_between_items(items, span) {
-                    return Err(ReadOnly::CommentInList);
-                }
                 let style = if self.bytes().get(span.start) == Some(&b'[') {
                     ListStyle::Flow
                 } else {
                     ListStyle::Block
                 };
+                // A comment on the last item's line belongs to that item, and
+                // adding an item after it would leave it between two items.
+                let after_last = style == ListStyle::Block
+                    && self.text[span.end..self.line_end(span.end)].contains('#');
+                if after_last || self.comment_between_items(items, span) {
+                    return Err(ReadOnly::CommentInList);
+                }
                 Ok(Value::List { items: out, style })
             }
         }

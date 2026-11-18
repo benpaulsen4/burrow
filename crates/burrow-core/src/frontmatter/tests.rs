@@ -317,15 +317,9 @@ fn flow_lists() {
 
 #[test]
 fn indented_block_lists() {
-    let t = note("a:\n  - x\n  - 'y' # c\n# own line\nb: 1\n");
+    let t = note("a:\n  - x\n  - 'y'\n# own line\nb: 1\n");
     let b = block(&t);
-    spans(
-        &t,
-        &b.props[0],
-        "a",
-        "- x\n  - 'y'",
-        "a:\n  - x\n  - 'y' # c\n",
-    );
+    spans(&t, &b.props[0], "a", "- x\n  - 'y'", "a:\n  - x\n  - 'y'\n");
     assert_eq!(b.props[0].value, list(&["x", "y"], ListStyle::Block));
     assert_eq!(b.props[1].key, "b");
 }
@@ -467,6 +461,10 @@ fn a_comment_inside_a_list_makes_it_read_only() {
         ("t: [ # keep\n  a, b]\n", "[ # keep\n  a, b]"),
         ("t: [a, b # keep\n  ]\n", "[a, b # keep\n  ]"),
         ("t: [ # keep\n  ]\n", "[ # keep\n  ]"),
+        ("t:\n  - x\n  - y # keep\n", "- x\n  - y"),
+        ("t:\n- y # keep\n", "- y"),
+        ("t:\n  - 'y'   # keep\n", "- 'y'"),
+        ("t:\n  - x\n  - # keep\n", "- x\n  - # keep"),
     ] {
         read_only(yaml, ReadOnly::CommentInList, raw);
     }
@@ -477,9 +475,11 @@ fn a_comment_outside_a_lists_span_leaves_it_editable() {
     for yaml in [
         "t: # head\n  - x\n  - y\n",
         "t:\n  # head\n  - x\n  - y\n",
-        "t:\n  - x\n  - y # tail\n",
+        "t:\n  - x\n  - y   \n",
         "t:\n  - x\n  - y\n  # after\n",
         "t: [x, y] # tail\n",
+        "t: [x,\n  y] # tail\n",
+        "t:\n  [x, y] # tail\n",
         "t: ['#a', \"#b\", c#d]\n",
         "t:\n  - '#a'\n  - c#d\n",
     ] {

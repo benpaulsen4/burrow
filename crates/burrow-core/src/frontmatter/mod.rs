@@ -108,7 +108,8 @@ pub enum ReadOnly {
     DuplicateKey,
     ComplexKey,
     /// A comment inside the list's own span, which rewriting the list would
-    /// lose.
+    /// lose, or on a block list's last item's line, where it would end up
+    /// beside a different item.
     CommentInList,
 }
 

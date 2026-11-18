@@ -465,27 +465,66 @@ fn block_lists_keep_quoted_items() {
 }
 
 #[test]
-fn block_lists_keep_a_comment_after_the_last_item() {
-    let t = "---\nk: # head\n  - a\n  - b # tail\nz: 1\n---\n";
+fn a_comment_on_the_last_items_line_makes_the_list_read_only() {
+    let t = "---\nk:\n  - a\n  - b # tail\nz: 1\n---\n";
+    let b = block(t);
+    assert_eq!(b.props[0].read_only, Some(ReadOnly::CommentInList));
+    assert!(b.props[0].item_spans.is_empty());
+    refused(t, "k", &list(&["a", "b", "c"]), EditError::NotEditable);
+    refused(t, "k", &list(&[]), EditError::NotEditable);
+    refused(t, "k", &text("x"), EditError::NotEditable);
+    removed(t, "k", "---\nz: 1\n---\n");
+}
+
+#[test]
+fn block_lists_leave_comments_around_them_in_place() {
+    let t = "---\nk: # head\n  # above\n  - a\n  - b\n  # below\nz: 1\n---\n";
     set(
         t,
         "k",
         &list(&["a", "b", "c"]),
-        "---\nk: # head\n  - a\n  - b\n  - c # tail\nz: 1\n---\n",
-    );
-    set(
-        t,
-        "k",
-        &list(&["a", "x"]),
-        "---\nk: # head\n  - a\n  - x # tail\nz: 1\n---\n",
+        "---\nk: # head\n  # above\n  - a\n  - b\n  - c\n  # below\nz: 1\n---\n",
     );
     set(
         t,
         "k",
         &list(&["a"]),
-        "---\nk: # head\n  - a # tail\nz: 1\n---\n",
+        "---\nk: # head\n  # above\n  - a\n  # below\nz: 1\n---\n",
     );
-    set(t, "k", &list(&[]), "---\nk: # head\n  # tail\nz: 1\n---\n");
+    set(
+        t,
+        "k",
+        &list(&[]),
+        "---\nk: # head\n  # above\n  # below\nz: 1\n---\n",
+    );
+}
+
+#[test]
+fn trailing_spaces_stay_with_their_item() {
+    let t = "---\nk:\n  - a\n  - b   \n---\n";
+    set(
+        t,
+        "k",
+        &list(&["a", "b", "c"]),
+        "---\nk:\n  - a\n  - b   \n  - c\n---\n",
+    );
+    set(t, "k", &list(&["a"]), "---\nk:\n  - a\n---\n");
+    set(
+        t,
+        "k",
+        &list(&["a", "x"]),
+        "---\nk:\n  - a\n  - x   \n---\n",
+    );
+}
+
+#[test]
+fn a_comment_after_a_flow_list_stays_where_it_is() {
+    set(
+        "---\nk: [a, b] # tail\n---\n",
+        "k",
+        &list(&["a", "b", "c"]),
+        "---\nk: [a, b, c] # tail\n---\n",
+    );
 }
 
 #[test]
@@ -519,10 +558,10 @@ fn a_block_list_becomes_a_scalar_on_the_keys_line() {
         "---\nk: x\n---\n",
     );
     set(
-        "---\nk: # a\n  # b\n  - c # d\n---\n",
+        "---\nk: # a\n  # b\n  - c\n---\n",
         "k",
         &text("x"),
-        "---\nk: x # a\n  # b\n  # d\n---\n",
+        "---\nk: x # a\n  # b\n---\n",
     );
     set(
         "---\nk: [a, b] # c\n---\n",
@@ -642,7 +681,13 @@ fn a_value_on_the_next_line_becomes_a_list_after_its_comments() {
         "---\nk: # a\n  # b\n  old # c\n---\n",
         "k",
         &list(&["x"]),
-        "---\nk: # a\n  # b\n  - x # c\n---\n",
+        "---\nk: # a\n  # b\n  # c\n  - x\n---\n",
+    );
+    set(
+        "---\nk:\n  old   \n---\n",
+        "k",
+        &list(&["x"]),
+        "---\nk:\n  - x\n---\n",
     );
 }
 
@@ -1346,7 +1391,7 @@ const BLOCKS: &[&str] = &[
     "---\r\na: 1\r\nb:\r\n  - x\r\n  - 'y'\r\nc: [p, \"q\"]\r\n---\r\nBody\r\n",
     "---\ra: é\rb:\r  - ü\rc: [日本, b]\r---\rBody\r",
     "\u{feff}---\na: é\nb: [x,y]\n---\nBody\n",
-    "---\n  a: 1\n  b:\n    -   x\n    -   y # tail\n  c:\n---\n",
+    "---\n  a: 1\n  b:\n    -   x\n    -   y\n    # tail\n  c:\n---\n",
     "---\na:\nb: ~ # none\nc: []\nd: [ x ]\ne:\n- p\n- q\n---\n---\nthematic\n",
     "---\ntags: a, b\naliases: [x]\ndue: 2026-11-14\nat: 2026-11-14T09:30\n---\n",
     "---\nnested:\n  x: 1\nlist:\n  - a\nblock: |\n  text\nz: 1\n---\nBody\n",

@@ -465,8 +465,17 @@ fn new_block_list(text: &str, nl: &str, prop: &Prop, items: &[String]) -> Splice
     let layout = Layout::of(text, prop);
     let lines = item_lines(items, key_indent(text, prop), nl);
     let out = if layout.later_line {
+        // The value's comment keeps a line of its own, above the items: on
+        // an item's line it would make the new list read-only.
         let above = layout.kept_above(text, prop);
-        format!("{above}{nl}{lines}{}", layout.rest)
+        let comment = layout.rest.trim_start();
+        if comment.is_empty() {
+            format!("{above}{nl}{lines}")
+        } else {
+            let start = prop.value_span.start;
+            let indent = &text[line_start(text, start)..start];
+            format!("{above}{nl}{indent}{comment}{nl}{lines}")
+        }
     } else {
         // A tab after the `:` would make the block invalid (see `parse`).
         let gap = layout.rest.len() - layout.rest.trim_start().len();
@@ -548,10 +557,11 @@ fn rewrite_items(
             out.push(' ');
         }
         out.push_str(&written);
+        // Spaces after the last item stay with it, and go if it goes.
+        if slot[j] == Some(old.len() - 1) {
+            out.push_str(rest);
+        }
     }
-    // A comment after the last item stays after the last item: anywhere else
-    // it would sit between items, and the list would turn read-only.
-    out.push_str(rest);
     narrowed(text, first.start..range_end, out)
 }
 
