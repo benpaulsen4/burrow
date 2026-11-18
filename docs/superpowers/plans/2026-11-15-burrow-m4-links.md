@@ -25209,6 +25209,8 @@ Open `$HOME/burrow-sample-vault` with Open Existing Folder…, and start at `Hom
    - Type `[[GP`: the alias row writes `[[Garden plan|GP]]`.
    - Type `[[Sourdough#` to get its headings.
    - Type `[[Pancakes|` to move on to the alias.
+   - Type `[[sour` and press Tab: the name fills in, the cursor stays inside the link and the list stays open, ready for `#` or `|`.
+   - Edit the name inside an existing link: the list opens. Moving the cursor into a link doesn't open it, and clicking into another link closes it.
    - Type `[[Brand new` and choose Create note.
    - Esc closes the list and leaves the text alone. Backspace straight after `[[` removes both pairs.
    - If you use an input method, try it inside `[[…]]`.
@@ -25296,3 +25298,17 @@ All rulings are in spec §20 under "Decided while planning milestone 4", with th
 - **Bench:** every check passes. Open, first screen styled: median 21.5 ms; keystroke median 7.16 ms.
 - **PERF-05:** scan and build of the 5,000-note vault, median 174 ms, p95 183 ms (target 3 s).
 - **pot:** regenerated with the final fixes' one new plural string.
+
+### After Ben's checklist, round 1 (2026-11-18)
+Ben reported five things. All are fixed in abd13e5 and fcd5648, with the decisions in §20:
+- **Backlinks popover.** It now shares the autocomplete popup's measurements and matches B4: no row is highlighted on opening, and the link is normal text on a soft chip.
+- **Tab completes in place (ED-16).** Tab fills the selected name and keeps the list open, so `#` or `|` can follow. Enter still inserts and closes. This replaces the spec's original "Enter or Tab inserts".
+- **Editing an existing link opens the list (ED-16).** Only an edit opens it, and a session belongs to the link it started in. Leaving that link closes the list, so a choice can't rewrite another link.
+- **Right-click menu (NAV-02).** It hangs from the row's bottom edge under the pointer, like Shift+F10, instead of pointing into the row. The sideways shift in Ben's screenshot wasn't reproduced; measuring it suggests the image was cropped. Ben to confirm on GNOME Shell.
+- **Drag highlights (NOTE-06).** One highlight per drop row, steady across row padding and gaps, and the whole tree no longer flashes.
+
+**Open for Ben:** the autocomplete popup is about 410 px wide, against B3's 330 px, because the Tab hint doesn't fit otherwise.
+
+**Known limits:** a character committed through an input method or dead key doesn't open the list on an existing link (typing an ordinary character does). The drag highlight was checked with still screenshots under Xvfb, not in motion on GNOME Shell.
+
+**Verification (fcd5648):** fmt, clippy `-D warnings` and `cargo test --workspace` (656 tests) are clean. Fidelity r1 is 133/0.
