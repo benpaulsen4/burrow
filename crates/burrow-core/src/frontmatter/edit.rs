@@ -5,7 +5,9 @@
 //! asked for before it's returned ([`verify`]). An edit that fails is refused
 //! with [`EditError::Unsafe`], so nothing reaches the note.
 
+use super::parse::Meanings;
 use super::{BOM, Block, ListStyle, NUMBER_RE, Parsed, Prop, Value, newline, parse, plain_scalar};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// YAML's limit on the length of an implicit key, in characters.
@@ -50,10 +52,10 @@ pub fn set_value(
     value: &NewValue,
 ) -> Result<Option<Splice>, EditError> {
     let prop = editable(text, block, index)?;
-    check_value(value)?;
     if already_says(&prop.value, value) {
         return Ok(None);
     }
+    check_value(value, Some(&prop.value))?;
     let splice = value_splice(text, block.newline, prop, value);
     verify(text, Some(block), &splice, Expect::Value { index, value })?;
     Ok(Some(splice))
@@ -123,10 +125,11 @@ pub fn add(text: &str, parsed: &Parsed, key: &str, value: &NewValue) -> Result<S
             current(text, block)?;
             Some(block)
         }
+        Parsed::None if parse(text) != Parsed::None => return Err(EditError::NotEditable),
         Parsed::None => None,
     };
     let written = written_key(key)?;
-    check_value(value)?;
+    check_value(value, None)?;
     if block.is_some_and(|b| b.props.iter().any(|p| p.key == key)) {
         return Err(EditError::KeyTaken);
     }
@@ -184,12 +187,18 @@ fn single_line(s: &str) -> bool {
     !s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
 }
 
-fn check_value(value: &NewValue) -> Result<(), EditError> {
+/// Whether `value` can be written. A list item that `old` already holds can
+/// stay, because it keeps its own bytes.
+fn check_value(value: &NewValue, old: Option<&Value>) -> Result<(), EditError> {
+    let held: &[String] = match old {
+        Some(Value::List { items, .. }) => items,
+        _ => &[],
+    };
     let usable = match value {
         NewValue::Empty | NewValue::Bool(_) => true,
         NewValue::Number(n) => NUMBER_RE.is_match(n),
         NewValue::Text(s) => single_line(s),
-        NewValue::List(items) => items.iter().all(|s| single_line(s)),
+        NewValue::List(items) => items.iter().all(|s| single_line(s) || held.contains(s)),
     };
     usable.then_some(()).ok_or(EditError::BadInput)
 }
@@ -246,7 +255,9 @@ fn plain_is_safe(s: &str, context: Context) -> bool {
         '-' | '?' | ':' => matches!(second, None | Some(' ')),
         _ => false,
     };
-    let flow_clash = matches!(context, Context::FlowItem) && s.contains([',', '[', ']', '{', '}']);
+    // libyaml reads `?x` in a flow list as a map and refuses `:x`.
+    let flow_clash = matches!(context, Context::FlowItem)
+        && (s.contains([',', '[', ']', '{', '}']) || matches!(first, '?' | ':'));
     !indicator
         && !flow_clash
         && !s.starts_with("---")
@@ -326,9 +337,11 @@ fn written_scalar(value: &NewValue) -> Option<String> {
     }
 }
 
-/// The spaces before a property's key.
+/// The spaces at the start of a property's line. An explicit key's `? ` isn't
+/// part of them.
 fn key_indent<'a>(text: &'a str, prop: &Prop) -> &'a str {
-    &text[prop.entry_span.start..prop.key_span.start]
+    let before_key = &text[prop.entry_span.start..prop.key_span.start];
+    &before_key[..before_key.len() - before_key.trim_start_matches(' ').len()]
 }
 
 /// `items` as new block-style lines, joined by `nl` with no final line ending.
@@ -649,10 +662,11 @@ enum Expect<'a> {
     Added { key: &'a str, value: &'a NewValue },
 }
 
-/// The safety check of PROP-05: applies `splice` to a copy and confirms the
-/// note still parses, nothing outside the block changed, every other property
-/// is the same to the byte, and the edited one reads back as requested.
-/// `before` is `None` when the note has no block yet.
+/// The safety check of PROP-05: applies `splice` to a copy and confirms that
+/// it touched only what `expect` promised, the note still parses, nothing
+/// outside the block changed, every other property is the same to the byte
+/// and means the same, and the edited one reads back as requested. `before` is
+/// `None` when the note has no block yet.
 fn verify(
     text: &str,
     before: Option<&Block>,
@@ -664,70 +678,184 @@ fn verify(
         (b.span.start, b.span.end)
     });
     let safe = if matches!(expect, Expect::BlockRemoved) {
-        parse(&new) == Parsed::None && new == format!("{}{}", &text[..head], &text[tail..])
+        before.is_some_and(|b| removes_whole_block(text, b, &splice.range))
+            && parse(&new) == Parsed::None
+            && new == format!("{}{}", &text[..head], &text[tail..])
     } else if let Parsed::Block(after) = parse(&new) {
-        let old = before.map_or(&[][..], |b| b.props.as_slice());
         new[..after.span.start] == text[..head]
             && new[after.span.end..] == text[tail..]
-            && props_match(text, old, &new, &after.props, expect)
+            && Comparison::new(text, before, &new, &after).is_some_and(|c| c.keeps(splice, expect))
     } else {
         false
     };
     safe.then_some(()).ok_or(EditError::Unsafe)
 }
 
-/// Whether `new` is `old` with exactly the promised change.
-fn props_match(text: &str, old: &[Prop], new_text: &str, new: &[Prop], expect: Expect) -> bool {
-    let same = |a: &Prop, b: &Prop| {
+/// §20: the whole block goes only with its last property, and only when no
+/// comment remains in it.
+fn removes_whole_block(text: &str, block: &Block, range: &Range<usize>) -> bool {
+    let [prop] = block.props.as_slice() else {
+        return false;
+    };
+    *range == block.span
+        && text[block.body.start..prop.entry_span.start]
+            .trim()
+            .is_empty()
+        && text[prop.entry_span.end..block.body.end].trim().is_empty()
+}
+
+/// The comments in `region` of `text`, which holds `prop`. Outside its key
+/// and value an entry holds only separators, spaces and comments.
+fn comments<'a>(text: &'a str, prop: &Prop, region: Range<usize>) -> Option<Vec<&'a str>> {
+    let before = text.get(prop.key_span.end..prop.value_span.start)?;
+    let after = text.get(prop.value_span.end..region.end)?;
+    let lines = before.split(['\n', '\r']).chain(after.split(['\n', '\r']));
+    Some(lines.filter_map(|l| l.find('#').map(|i| &l[i..])).collect())
+}
+
+/// A note before and after an edit.
+struct Comparison<'a> {
+    text: &'a str,
+    new_text: &'a str,
+    /// The block's body before the edit, if it had a block.
+    body: Option<Range<usize>>,
+    old: &'a [Prop],
+    new: &'a [Prop],
+    /// What each property's key and value mean, before and after.
+    old_meanings: Vec<(usize, usize)>,
+    new_meanings: Vec<(usize, usize)>,
+    /// Keys given more than once before the edit.
+    duplicated: HashSet<&'a str>,
+}
+
+impl<'a> Comparison<'a> {
+    fn new(
+        text: &'a str,
+        before: Option<&'a Block>,
+        new_text: &'a str,
+        after: &'a Block,
+    ) -> Option<Comparison<'a>> {
+        let old = before.map_or(&[][..], |b| b.props.as_slice());
+        let mut meanings = Meanings::default();
+        let old_body = before.map_or("", |b| &text[b.body.clone()]);
+        let old_meanings = meanings.entries(old_body)?;
+        let new_meanings = meanings.entries(&new_text[after.body.clone()])?;
+        if old_meanings.len() != old.len() || new_meanings.len() != after.props.len() {
+            return None;
+        }
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for prop in old {
+            *counts.entry(prop.key.as_str()).or_default() += 1;
+        }
+        Some(Comparison {
+            text,
+            new_text,
+            body: before.map(|b| b.body.clone()),
+            old,
+            new: &after.props,
+            old_meanings,
+            new_meanings,
+            duplicated: counts
+                .into_iter()
+                .filter_map(|(key, count)| (count > 1).then_some(key))
+                .collect(),
+        })
+    }
+
+    /// Whether old property `i` is new property `j`, unchanged. `removed` is
+    /// the key of a removed property: another occurrence of it stops being a
+    /// duplicate, so its value and read-only state are allowed to appear.
+    fn unchanged(&self, i: usize, j: usize, removed: Option<&str>) -> bool {
+        let (a, b) = (&self.old[i], &self.new[j]);
+        let same_fields =
+            removed == Some(a.key.as_str()) || (a.value == b.value && a.read_only == b.read_only);
+        let same_meaning = self.duplicated.contains(a.key.as_str())
+            || self.old_meanings[i] == self.new_meanings[j];
         a.key == b.key
-            && a.value == b.value
-            && a.read_only == b.read_only
-            && text[a.entry_span.clone()] == new_text[b.entry_span.clone()]
-    };
-    let others_same = |edited: usize| {
-        old.len() == new.len() && (0..old.len()).all(|i| i == edited || same(&old[i], &new[i]))
-    };
-    match expect {
-        Expect::Value { index, value } => {
-            let (Some(a), Some(b)) = (old.get(index), new.get(index)) else {
-                return false;
-            };
-            let style_kept = match (&a.value, &b.value) {
-                (Value::List { style: x, .. }, Value::List { style: y, .. }) => x == y,
-                _ => true,
-            };
-            others_same(index)
-                && a.key == b.key
-                && text[a.key_span.clone()] == new_text[b.key_span.clone()]
-                && b.read_only.is_none()
-                && style_kept
-                && reads_back(&b.value, value)
+            && same_fields
+            && same_meaning
+            && self.text[a.entry_span.clone()] == self.new_text[b.entry_span.clone()]
+    }
+
+    /// Whether every property but `edited` is unchanged, in the same place.
+    fn others_unchanged(&self, edited: usize) -> bool {
+        self.old.len() == self.new.len()
+            && (0..self.old.len()).all(|i| i == edited || self.unchanged(i, i, None))
+    }
+
+    /// Whether the edit stayed inside old property `a`'s entry, which is new
+    /// property `b` now, and kept the entry's comments.
+    fn inside_entry(&self, a: &Prop, b: &Prop, range: &Range<usize>) -> bool {
+        let entry = &a.entry_span;
+        if range.start < entry.start || entry.end < range.end {
+            return false;
         }
-        Expect::Key { index, key } => {
-            let (Some(a), Some(b)) = (old.get(index), new.get(index)) else {
-                return false;
-            };
-            others_same(index)
-                && b.key == key
-                && a.value == b.value
-                && a.raw == b.raw
-                && b.read_only.is_none()
+        // The splice is inside the entry, so the entry took all of the change.
+        let new_end = entry.end + self.new_text.len() - self.text.len();
+        let old = comments(self.text, a, entry.clone());
+        old.is_some() && old == comments(self.new_text, b, b.entry_span.start..new_end)
+    }
+
+    /// Whether the note changed in exactly the promised way.
+    fn keeps(&self, splice: &Splice, expect: Expect) -> bool {
+        let range = &splice.range;
+        match expect {
+            Expect::Value { index, value } => {
+                let (Some(a), Some(b)) = (self.old.get(index), self.new.get(index)) else {
+                    return false;
+                };
+                let style_kept = match (&a.value, &b.value) {
+                    (Value::List { style: x, .. }, Value::List { style: y, .. }) => x == y,
+                    _ => true,
+                };
+                self.others_unchanged(index)
+                    && a.key == b.key
+                    && self.text[a.key_span.clone()] == self.new_text[b.key_span.clone()]
+                    && b.read_only.is_none()
+                    && style_kept
+                    && reads_back(&b.value, value)
+                    && self.inside_entry(a, b, range)
+            }
+            Expect::Key { index, key } => {
+                let (Some(a), Some(b)) = (self.old.get(index), self.new.get(index)) else {
+                    return false;
+                };
+                self.others_unchanged(index)
+                    && b.key == key
+                    && a.value == b.value
+                    && a.raw == b.raw
+                    && b.read_only.is_none()
+                    && self.inside_entry(a, b, range)
+            }
+            Expect::Removed { index } => {
+                let Some(gone) = self.old.get(index) else {
+                    return false;
+                };
+                let kept = (0..self.old.len()).filter(|&i| i != index);
+                *range == gone.entry_span
+                    && self.old.len() == self.new.len() + 1
+                    && kept
+                        .enumerate()
+                        .all(|(j, i)| self.unchanged(i, j, Some(gone.key.as_str())))
+            }
+            Expect::Added { key, value } => {
+                let Some(last) = self.new.last() else {
+                    return false;
+                };
+                let at = match &self.body {
+                    Some(body) => body.end,
+                    None if self.text.starts_with(BOM) => BOM.len(),
+                    None => 0,
+                };
+                *range == (at..at)
+                    && self.new.len() == self.old.len() + 1
+                    && (0..self.old.len()).all(|i| self.unchanged(i, i, None))
+                    && last.key == key
+                    && last.read_only.is_none()
+                    && reads_back(&last.value, value)
+            }
+            Expect::BlockRemoved => false,
         }
-        Expect::Removed { index } => {
-            let kept = old.iter().enumerate().filter(|&(i, _)| i != index);
-            old.len() == new.len() + 1 && kept.zip(new).all(|((_, a), b)| same(a, b))
-        }
-        Expect::Added { key, value } => {
-            let Some((last, firsts)) = new.split_last() else {
-                return false;
-            };
-            firsts.len() == old.len()
-                && old.iter().zip(firsts).all(|(a, b)| same(a, b))
-                && last.key == key
-                && last.read_only.is_none()
-                && reads_back(&last.value, value)
-        }
-        Expect::BlockRemoved => false,
     }
 }
 

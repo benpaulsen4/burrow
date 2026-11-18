@@ -66,6 +66,123 @@ fn events(yaml: &str) -> Option<Vec<(Event<'_>, Span)>> {
     Some(out)
 }
 
+/// What YAML nodes mean, with aliases resolved. Nodes that mean the same get
+/// the same id, across every document read by one `Meanings`, so an alias is
+/// no bigger than its id however often it's repeated.
+#[derive(Default)]
+pub(super) struct Meanings {
+    ids: HashMap<Meaning, usize>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Meaning {
+    Scalar {
+        text: String,
+        plain: bool,
+        tag: Option<String>,
+    },
+    Seq {
+        items: Vec<usize>,
+        tag: Option<String>,
+    },
+    Map {
+        items: Vec<usize>,
+        tag: Option<String>,
+    },
+    /// An alias inside the node it refers to.
+    Cycle,
+}
+
+impl Meanings {
+    /// The meaning of each top-level entry's key and value, in file order and
+    /// with a key given twice listed twice. `None` unless `yaml` is a block
+    /// [`Walk::document`] accepts.
+    pub(super) fn entries(&mut self, yaml: &str) -> Option<Vec<(usize, usize)>> {
+        let mut events = events(yaml)?.into_iter().map(|(event, _)| event);
+        let mut anchors = HashMap::new();
+        matches!(events.next()?, Event::StreamStart).then_some(())?;
+        match events.next()? {
+            Event::StreamEnd => return Some(Vec::new()),
+            Event::DocumentStart(_) => {}
+            _ => return None,
+        }
+        matches!(events.next()?, Event::MappingStart(..)).then_some(())?;
+        let mut entries = Vec::new();
+        loop {
+            let event = events.next()?;
+            if matches!(event, Event::MappingEnd) {
+                return Some(entries);
+            }
+            let key = self.node(event, &mut events, &mut anchors)?;
+            let event = events.next()?;
+            let value = self.node(event, &mut events, &mut anchors)?;
+            entries.push((key, value));
+        }
+    }
+
+    /// The meaning of the node opening with `event`. [`events`] has already
+    /// bounded the depth of this recursion.
+    fn node<'a>(
+        &mut self,
+        event: Event<'a>,
+        events: &mut impl Iterator<Item = Event<'a>>,
+        anchors: &mut HashMap<usize, usize>,
+    ) -> Option<usize> {
+        let tag_name = |tag: Option<Cow<'_, saphyr_parser::Tag>>| tag.map(|t| format!("{t:?}"));
+        let (meaning, anchor) = match event {
+            Event::Alias(id) => {
+                return Some(match anchors.get(&id) {
+                    Some(&meaning) => meaning,
+                    None => self.id(Meaning::Cycle),
+                });
+            }
+            Event::Scalar(text, style, anchor, tag) => {
+                let meaning = Meaning::Scalar {
+                    text: text.into_owned(),
+                    plain: style == ScalarStyle::Plain,
+                    tag: tag_name(tag),
+                };
+                (meaning, anchor)
+            }
+            Event::SequenceStart(anchor, tag) => {
+                let mut items = Vec::new();
+                loop {
+                    let event = events.next()?;
+                    if matches!(event, Event::SequenceEnd) {
+                        break;
+                    }
+                    items.push(self.node(event, events, anchors)?);
+                }
+                let tag = tag_name(tag);
+                (Meaning::Seq { items, tag }, anchor)
+            }
+            Event::MappingStart(anchor, tag) => {
+                let mut items = Vec::new();
+                loop {
+                    let event = events.next()?;
+                    if matches!(event, Event::MappingEnd) {
+                        break;
+                    }
+                    items.push(self.node(event, events, anchors)?);
+                }
+                let tag = tag_name(tag);
+                (Meaning::Map { items, tag }, anchor)
+            }
+            _ => return None,
+        };
+        let id = self.id(meaning);
+        if anchor != 0 {
+            anchors.insert(anchor, id);
+        }
+        Some(id)
+    }
+
+    fn id(&mut self, meaning: Meaning) -> usize {
+        let next = self.ids.len();
+        *self.ids.entry(meaning).or_insert(next)
+    }
+}
+
 /// One YAML node. `span` is in the note's bytes, ending at the node's last
 /// character. In [`Kind`], `tagged` means it carries an anchor or a tag.
 struct Node<'a> {

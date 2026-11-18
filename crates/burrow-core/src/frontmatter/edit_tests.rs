@@ -1383,6 +1383,352 @@ fn the_check_catches_a_first_block_that_swallows_the_note() {
     assert_eq!(got, Err(EditError::Unsafe));
 }
 
+// Fix round 1: removing a key given twice (I1).
+
+#[track_caller]
+fn removed_at(before: &str, index: usize, after: &str) {
+    let splice = remove(before, &block(before), index).unwrap();
+    assert_eq!(apply(before, &splice), after);
+}
+
+#[test]
+fn either_occurrence_of_a_key_given_twice_can_be_removed() {
+    let t = "---\ndup: 1\ndup: 2\n---\nB\n";
+    removed_at(t, 0, "---\ndup: 2\n---\nB\n");
+    removed_at(t, 1, "---\ndup: 1\n---\nB\n");
+    let t = "---\ndup: 1\nx: 2\ndup: 3\n---\n";
+    removed_at(t, 0, "---\nx: 2\ndup: 3\n---\n");
+    removed_at(t, 2, "---\ndup: 1\nx: 2\n---\n");
+}
+
+#[test]
+fn any_occurrence_of_a_key_given_three_times_can_be_removed() {
+    let t = "---\ndup: 1\ndup: 2\ndup: 3\n---\n";
+    removed_at(t, 0, "---\ndup: 2\ndup: 3\n---\n");
+    removed_at(t, 1, "---\ndup: 1\ndup: 3\n---\n");
+    removed_at(t, 2, "---\ndup: 1\ndup: 2\n---\n");
+}
+
+#[test]
+fn removing_a_duplicate_still_checks_the_other_keys() {
+    let t = "---\ndup: 1\ndup: 2\nz: 3\n---\n";
+    let b = block(t);
+    let at = t.find("z: 3").unwrap();
+    let splice = Splice {
+        range: b.props[0].entry_span.clone(),
+        text: String::new(),
+    };
+    assert_eq!(
+        verify(t, Some(&b), &splice, Expect::Removed { index: 0 }),
+        Ok(())
+    );
+    let wrong = Splice {
+        range: at..at + 5,
+        text: String::new(),
+    };
+    let got = verify(t, Some(&b), &wrong, Expect::Removed { index: 0 });
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+// Fix round 1: a stale `Parsed::None` (I2).
+
+#[test]
+fn adding_with_a_stale_none_is_refused() {
+    for t in ["---\na: 1\n---\nBody\n", "---\na: [\n---\nBody\n"] {
+        let got = add(t, &Parsed::None, "k", &NewValue::Empty);
+        assert_eq!(got, Err(EditError::NotEditable), "{t:?}");
+    }
+}
+
+// Fix round 1: what a removal does to its neighbours' meaning (I3).
+
+#[test]
+fn removing_an_entry_that_would_change_a_block_scalar_is_unsafe() {
+    for t in [
+        "---\nn: |+\n  lit\ny: 4\n\nz: 1\n---\n",
+        "---\nn: |\n  lit\ny: 4\n   \nz: 1\n---\n",
+        "---\nn: >\n  lit\ny: 4\n    \nz: 1\n---\n",
+    ] {
+        let b = block(t);
+        assert_eq!(remove(t, &b, 1), Err(EditError::Unsafe), "{t:?}");
+    }
+}
+
+#[test]
+fn removing_an_anchor_that_changes_an_alias_is_unsafe() {
+    let t = "---\na: &x 1\nm: &x 2\nb: *x\n---\n";
+    assert_eq!(remove(t, &block(t), 1), Err(EditError::Unsafe));
+}
+
+#[test]
+fn removing_beside_a_block_scalar_that_keeps_its_meaning() {
+    removed(
+        "---\nn: |\n  lit\ny: 4\nz: 1\n---\n",
+        "y",
+        "---\nn: |\n  lit\nz: 1\n---\n",
+    );
+    removed(
+        "---\na: &x 1\nm: 2\nb: *x\n---\n",
+        "m",
+        "---\na: &x 1\nb: *x\n---\n",
+    );
+}
+
+#[test]
+fn edits_beside_read_only_values_are_allowed() {
+    set(
+        "---\na: &x 1\nb: *x\nn: |\n  lit\ndup: 1\ndup: 2\nk: v\n---\n",
+        "k",
+        &text("w"),
+        "---\na: &x 1\nb: *x\nn: |\n  lit\ndup: 1\ndup: 2\nk: w\n---\n",
+    );
+    added(
+        "---\nn: |+\n  lit\n\ndup: 1\ndup: 2\n---\n",
+        "k",
+        &text("v"),
+        "---\nn: |+\n  lit\n\ndup: 1\ndup: 2\nk: v\n---\n",
+    );
+}
+
+#[test]
+fn the_check_catches_a_changed_read_only_value() {
+    let t = "---\nn: |\n  lit\nk: v\n---\n";
+    let b = block(t);
+    let at = t.find("lit").unwrap();
+    let want = text("v");
+    let splice = Splice {
+        range: at..at + 3,
+        text: "off".into(),
+    };
+    let got = verify(
+        t,
+        Some(&b),
+        &splice,
+        Expect::Value {
+            index: 1,
+            value: &want,
+        },
+    );
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+// Fix round 1: what each kind of edit may touch (I4).
+
+#[test]
+fn the_check_catches_a_lost_comment_between_entries() {
+    let t = "---\na: 1\n# keep me\nb: 2\n---\nBody\n";
+    let b = block(t);
+    let want = NewValue::Number("9".into());
+    let at = t.find('1').unwrap();
+    let end = t.find("\nb: 2").unwrap();
+    let splice = Splice {
+        range: at..end,
+        text: "9".into(),
+    };
+    let got = verify(
+        t,
+        Some(&b),
+        &splice,
+        Expect::Value {
+            index: 0,
+            value: &want,
+        },
+    );
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+#[test]
+fn the_check_catches_a_lost_comment_on_the_edited_line() {
+    let t = "---\na: 1 # keep\nb: 2\n---\nBody\n";
+    let b = block(t);
+    let want = NewValue::Number("9".into());
+    let at = t.find('1').unwrap();
+    let end = t.find("\nb: 2").unwrap();
+    let splice = Splice {
+        range: at..end,
+        text: "9".into(),
+    };
+    let got = verify(
+        t,
+        Some(&b),
+        &splice,
+        Expect::Value {
+            index: 0,
+            value: &want,
+        },
+    );
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+#[test]
+fn the_check_catches_a_rename_that_loses_a_comment() {
+    let t = "---\na: 1 # keep\n---\n";
+    let b = block(t);
+    let end = t.find("\n---\n").unwrap();
+    let splice = Splice {
+        range: 4..end,
+        text: "z: 1".into(),
+    };
+    let got = verify(t, Some(&b), &splice, Expect::Key { index: 0, key: "z" });
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+#[test]
+fn the_check_catches_an_addition_that_wipes_comments() {
+    let t = "---\n# one\na: 1\n# two\n---\nBody\n";
+    let b = block(t);
+    let want = text("v");
+    let splice = Splice {
+        range: b.body.clone(),
+        text: "a: 1\nk: v\n".into(),
+    };
+    let got = verify(
+        t,
+        Some(&b),
+        &splice,
+        Expect::Added {
+            key: "k",
+            value: &want,
+        },
+    );
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+#[test]
+fn the_check_wants_a_first_property_at_the_start_of_the_note() {
+    let t = "# Title\n";
+    let want = text("v");
+    let at = |range| Splice {
+        range,
+        text: "---\nk: v\n---\n".into(),
+    };
+    let expect = Expect::Added {
+        key: "k",
+        value: &want,
+    };
+    assert_eq!(verify(t, None, &at(0..0), expect), Ok(()));
+    assert_eq!(verify(t, None, &at(0..2), expect), Err(EditError::Unsafe));
+    let bom = "\u{feff}# Title\n";
+    let start = BOM.len();
+    assert_eq!(verify(bom, None, &at(start..start), expect), Ok(()));
+    assert_eq!(verify(bom, None, &at(0..0), expect), Err(EditError::Unsafe));
+}
+
+#[test]
+fn the_check_wants_a_removal_to_be_the_whole_entry() {
+    let t = "---\na: 1 # gone\nb: 2\n---\n";
+    let b = block(t);
+    let short = Splice {
+        range: 4..8,
+        text: String::new(),
+    };
+    let got = verify(t, Some(&b), &short, Expect::Removed { index: 0 });
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+#[test]
+fn the_check_keeps_a_block_that_still_holds_comments() {
+    let t = "---\n# keep\na: 1\n---\nBody\n";
+    let b = block(t);
+    let splice = Splice {
+        range: b.span.clone(),
+        text: String::new(),
+    };
+    let got = verify(t, Some(&b), &splice, Expect::BlockRemoved);
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+#[test]
+fn the_check_wants_a_block_removal_to_be_the_whole_block() {
+    let t = "---\na: 1\n---\nBody\n";
+    let b = block(t);
+    let splice = Splice {
+        range: 0..b.span.end - 1,
+        text: "\n".into(),
+    };
+    let got = verify(t, Some(&b), &splice, Expect::BlockRemoved);
+    assert_eq!(got, Err(EditError::Unsafe));
+}
+
+#[test]
+fn comments_of_a_rewritten_entry_pass_the_check() {
+    set(
+        "---\nk: # a\n  # b\n  old # c\nz: 1\n---\n",
+        "k",
+        &NewValue::Empty,
+        "---\nk: # a\n  # b\n  # c\nz: 1\n---\n",
+    );
+    set(
+        "---\nk: # a\n  # b\n  - x\nz: 1\n---\n",
+        "k",
+        &text("v"),
+        "---\nk: v # a\n  # b\nz: 1\n---\n",
+    );
+    renamed("---\na#b: 1 # c\n---\n", "a#b", "z", "---\nz: 1 # c\n---\n");
+}
+
+// Fix round 1: minor findings.
+
+#[test]
+fn adding_after_an_explicit_key_starts_at_the_maps_indentation() {
+    added(
+        "---\n? a\n: 1\n---\n",
+        "k",
+        &text("v"),
+        "---\n? a\n: 1\nk: v\n---\n",
+    );
+    added(
+        "---\n  ? a\n  : 1\n---\n",
+        "k",
+        &text("v"),
+        "---\n  ? a\n  : 1\n  k: v\n---\n",
+    );
+}
+
+#[test]
+fn a_value_with_an_escaped_line_break_can_stay() {
+    no_edit("---\nk: \"a\\nb\"\n---\n", "k", &text("a\nb"));
+    no_edit("---\nk:\n  - \"a\\nb\"\n---\n", "k", &list(&["a\nb"]));
+}
+
+#[test]
+fn a_list_holding_an_escaped_line_break_can_take_a_new_item() {
+    set(
+        "---\nk:\n  - \"a\\nb\"\n---\n",
+        "k",
+        &list(&["a\nb", "c"]),
+        "---\nk:\n  - \"a\\nb\"\n  - c\n---\n",
+    );
+    set(
+        "---\nk: [\"a\\nb\"]\n---\n",
+        "k",
+        &list(&["c", "a\nb"]),
+        "---\nk: [c, \"a\\nb\"]\n---\n",
+    );
+    refused(
+        "---\nk:\n  - \"a\\nb\"\n---\n",
+        "k",
+        &list(&["a\nb", "c\nd"]),
+        EditError::BadInput,
+    );
+}
+
+#[test]
+fn flow_items_starting_with_a_question_mark_or_colon_are_quoted() {
+    set(
+        "---\nk: [p]\n---\n",
+        "k",
+        &list(&["p", "?x", ":x"]),
+        "---\nk: [p, \"?x\", \":x\"]\n---\n",
+    );
+    set(
+        "---\nk:\n  - p\n---\n",
+        "k",
+        &list(&["p", "?x", ":x"]),
+        "---\nk:\n  - p\n  - ?x\n  - :x\n---\n",
+    );
+}
+
 // Every editable property of a table of blocks, against a table of values.
 
 const BLOCKS: &[&str] = &[
