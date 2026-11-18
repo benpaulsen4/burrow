@@ -29,11 +29,12 @@
 pub mod front;
 pub mod moves;
 
+use crate::frontmatter::PropType;
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
 use crate::markdown::{self, LinkKind, Range, Src, Style};
-use crate::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use crate::vault::{LARGE_NOTE_BYTES, is_note_path, natural_cmp, reprefix};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{fs, thread};
 use unicode_normalization::UnicodeNormalization;
@@ -67,6 +68,32 @@ pub struct NoteInfo {
     pub aliases: Vec<String>,
 }
 
+/// A property key used in the vault.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyName {
+    pub key: String,
+    /// The inferred type most notes give it (ties: the first in PROP-02's table order). Empty values don't vote; a key only ever empty is Text.
+    pub ty: PropType,
+    /// How many notes use it.
+    pub notes: usize,
+}
+
+/// PROP-02's table order, which breaks ties between types.
+const TYPE_ORDER: [PropType; 8] = [
+    PropType::Text,
+    PropType::List,
+    PropType::Number,
+    PropType::Checkbox,
+    PropType::Date,
+    PropType::DateTime,
+    PropType::Tags,
+    PropType::Aliases,
+];
+
+fn type_rank(ty: PropType) -> usize {
+    TYPE_ORDER.iter().position(|t| *t == ty).unwrap_or(0)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Backlink {
     pub from: PathBuf,
@@ -86,6 +113,9 @@ struct Stored {
     /// The folded, decoded target of each link (see [`link_key`]), so a query
     /// skips most links without resolving them.
     keys: Vec<String>,
+    /// The note's front matter properties (PROP-04); empty without front
+    /// matter.
+    props: Vec<front::PropUse>,
 }
 
 /// The names a set of target files answers to: what a link's key must end
@@ -467,6 +497,65 @@ impl Index {
         counts.into_values().collect()
     }
 
+    /// PROP-04: every property key used in the vault, sorted with
+    /// `natural_cmp`. Keys are exact (case-sensitive).
+    pub fn property_names(&self) -> Vec<PropertyName> {
+        let mut by_key: HashMap<&str, ([usize; 8], usize)> = HashMap::new();
+        for stored in self.notes.values() {
+            for p in &stored.props {
+                let (votes, notes) = by_key.entry(&p.key).or_default();
+                *notes += 1;
+                if let Some(v) = p.vote {
+                    votes[type_rank(v)] += 1;
+                }
+            }
+        }
+        let mut out: Vec<PropertyName> = by_key
+            .into_iter()
+            .map(|(key, (votes, notes))| {
+                // The most votes wins; a tie goes to the earlier type in
+                // PROP-02's table order. No votes at all is Text.
+                let mut best = 0;
+                for (rank, n) in votes.iter().enumerate() {
+                    if *n > votes[best] {
+                        best = rank;
+                    }
+                }
+                PropertyName {
+                    key: key.to_string(),
+                    ty: PropType::special(key).unwrap_or(TYPE_ORDER[best]),
+                    notes,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| natural_cmp(&a.key, &b.key).then_with(|| a.key.cmp(&b.key)));
+        out
+    }
+
+    /// PROP-04, §20: the distinct non-empty values of `key` across the vault,
+    /// as text, with how many notes use each, most used first, then
+    /// `natural_cmp`.
+    pub fn property_values(&self, key: &str) -> Vec<(String, usize)> {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for stored in self.notes.values() {
+            for p in stored.props.iter().filter(|p| p.key == key) {
+                for v in &p.values {
+                    *counts.entry(v).or_default() += 1;
+                }
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts
+            .into_iter()
+            .map(|(v, n)| (v.to_string(), n))
+            .collect();
+        out.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| natural_cmp(&a.0, &b.0))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        out
+    }
+
     /// Every note's path and title, in path order (for autocomplete).
     pub fn titles(&self) -> impl Iterator<Item = (&Path, &str)> {
         self.notes
@@ -537,6 +626,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
     let model = markdown::parse(text);
     let src = Src::new(text);
     let front = front::read(text);
+    let props = front::properties(text);
 
     let headings = headings_in(&src, &model);
 
@@ -572,6 +662,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
         },
         snippets,
         keys,
+        props,
     }
 }
 
