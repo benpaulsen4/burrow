@@ -106,6 +106,9 @@ pub enum ReadOnly {
     AnchorOrAlias,
     DuplicateKey,
     ComplexKey,
+    /// A comment inside the list's own span, which rewriting the list would
+    /// lose.
+    CommentInList,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,8 +153,8 @@ pub enum Parsed {
     /// No front matter.
     None,
     /// PROP-06: there is a block, but it isn't valid YAML, isn't a map (an
-    /// empty block IS a valid empty map), or breaks the size or depth guard.
-    /// Never edit it.
+    /// empty block IS a valid empty map), breaks the size or depth guard, or
+    /// can't be edited surgically. Never edit it.
     Invalid {
         span: Range<usize>,
     },
@@ -171,6 +174,12 @@ pub fn parse(text: &str) -> Parsed {
         text.len()
     };
     let span = open..end;
+    // GTK and `Src` break lines at U+2029 and YAML doesn't, so it can sit
+    // inside a value as the only line break before the closing fence. An edit
+    // there would destroy the block.
+    if text[span.clone()].contains('\u{2029}') {
+        return Parsed::Invalid { span };
+    }
     let body = src.offset(Pos::new(1, 0))..src.offset(Pos::new(close, 0));
     match parse::props(text, body.clone()) {
         Some(props) => Parsed::Block(Block {
@@ -183,8 +192,7 @@ pub fn parse(text: &str) -> Parsed {
     }
 }
 
-/// The line ending at the start of `after_fence`. A fence that U+2029 ends
-/// (a line break to GTK, not to YAML) counts as "\n".
+/// The line ending at the start of `after_fence`.
 fn newline(after_fence: &str) -> &'static str {
     if after_fence.starts_with("\r\n") {
         "\r\n"

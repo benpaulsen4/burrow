@@ -455,6 +455,108 @@ fn complex_keys() {
     assert_eq!(b.props[7].raw, "");
 }
 
+#[test]
+fn a_comment_inside_a_list_makes_it_read_only() {
+    for (yaml, raw) in [
+        ("t:\n  - x # keep\n  - y\n", "- x # keep\n  - y"),
+        ("t:\n  - x\n  # keep\n  - y\n", "- x\n  # keep\n  - y"),
+        ("t:\n- x\n# keep\n- y\n", "- x\n# keep\n- y"),
+        ("t:\n  - # keep\n    x\n", "- # keep\n    x"),
+        ("t:\n  - # keep\n  - y\n", "- # keep\n  - y"),
+        ("t: [a, # keep\n  b]\n", "[a, # keep\n  b]"),
+        ("t: [ # keep\n  a, b]\n", "[ # keep\n  a, b]"),
+        ("t: [a, b # keep\n  ]\n", "[a, b # keep\n  ]"),
+        ("t: [ # keep\n  ]\n", "[ # keep\n  ]"),
+    ] {
+        read_only(yaml, ReadOnly::CommentInList, raw);
+    }
+}
+
+#[test]
+fn a_comment_outside_a_lists_span_leaves_it_editable() {
+    for yaml in [
+        "t: # head\n  - x\n  - y\n",
+        "t:\n  # head\n  - x\n  - y\n",
+        "t:\n  - x\n  - y # tail\n",
+        "t:\n  - x\n  - y\n  # after\n",
+        "t: [x, y] # tail\n",
+        "t: ['#a', \"#b\", c#d]\n",
+        "t:\n  - '#a'\n  - c#d\n",
+    ] {
+        let p = one(&note(yaml));
+        assert_eq!(p.read_only, None, "{yaml:?}");
+        assert!(matches!(p.value, Value::List { .. }), "{yaml:?}");
+    }
+}
+
+#[test]
+fn a_stronger_reason_wins_over_a_comment_in_a_list() {
+    read_only(
+        "t: [[a], # keep\n  b]\n",
+        ReadOnly::Nested,
+        "[[a], # keep\n  b]",
+    );
+}
+
+#[test]
+fn a_paragraph_separator_in_the_block_is_invalid() {
+    // GTK and `Src` break lines at U+2029 and YAML doesn't, so an edit could
+    // remove the only line break before the closing fence.
+    let t = "---\ntitle: Hello\u{2029}---\nBody\n";
+    assert_eq!(parse(t), Parsed::Invalid { span: 0..23 });
+    invalid("---\u{2029}a: 1\n---\n");
+    invalid("---\na: x\u{2029}y\n---\n");
+    invalid("---\na: 1 # x\u{2029}y\n---\n");
+    invalid("---\na: 1\n---\u{2029}Body\n");
+    // After the block it's ordinary text.
+    assert_eq!(block("---\na: 1\n---\nBo\u{2029}dy\n").props.len(), 1);
+}
+
+#[test]
+fn a_document_end_with_no_map_before_it_is_invalid() {
+    invalid("---\n...\n---\n");
+    invalid("---\n# c\n...\n---\n");
+    invalid("---\n... # end\n---\n");
+    invalid("---\r\n...\r\n---\r\n");
+    invalid("---\r...\r---\r");
+    assert!(block("---\n# ...\n---\n").props.is_empty());
+    assert!(block("---\n  # ...\n\n---\n").props.is_empty());
+}
+
+#[test]
+fn entries_that_overlap_or_are_empty_are_invalid() {
+    invalid(&note("? a\n:b: 1\n"));
+    invalid(&note("?\n+:\n"));
+    invalid(&note("\t?\n"));
+}
+
+#[test]
+fn a_tab_between_the_colon_and_the_value_is_invalid() {
+    for yaml in [
+        "a:\t\u{e9}\n",
+        "a:\t'q'\n",
+        "a:\t\"q\"\n",
+        "a:\t[x]\n",
+        "a:\t~\n",
+        "a: \t'q'\n",
+        "a:\tword\n",
+        "a:\t1\n",
+        "a:\ttrue\n",
+        "b: 1\na:\t'q'\n",
+    ] {
+        invalid(&note(yaml));
+    }
+}
+
+#[test]
+fn a_tab_elsewhere_is_fine() {
+    let t = note("a: # why\tnot\n  hello\nb: 'x\ty'\nc: 1\t# tail\n");
+    let b = block(&t);
+    assert_eq!(b.props[0].value, text("hello"));
+    assert_eq!(b.props[1].value, text("x\ty"));
+    assert_eq!(b.props[2].value, number("1"));
+}
+
 // Invalid front matter (PROP-06).
 
 #[test]

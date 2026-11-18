@@ -110,13 +110,17 @@ struct Walk<'a> {
 impl<'a> Walk<'a> {
     /// The whole stream: nothing at all (an empty map), or one block map.
     ///
-    /// A flow map (`{a: 1}`) and a map closed by `...` are refused: both are
-    /// valid YAML, but a key added on a new line at the end of the body
+    /// A flow map (`{a: 1}`) and a document closed by `...` are refused: both
+    /// are valid YAML, but a key added on a new line at the end of the body
     /// wouldn't join the map, so they can't be edited surgically (PROP-05).
     fn document(&mut self) -> Option<Vec<Prop>> {
         matches!(self.events.next()?.0, Event::StreamStart).then_some(())?;
         match self.events.next()?.0 {
-            Event::StreamEnd => return Some(Vec::new()),
+            // An empty stream holds only comments, blanks and `...` lines.
+            Event::StreamEnd => {
+                let mut lines = self.text[self.body.clone()].split(['\n', '\r']);
+                return (!lines.any(|l| l.starts_with("..."))).then(Vec::new);
+            }
             Event::DocumentStart(_) => {}
             _ => return None,
         }
@@ -132,14 +136,14 @@ impl<'a> Walk<'a> {
             }
             let key = self.node()?;
             let value = self.node()?;
-            entries.push(self.prop(key, value));
+            entries.push(self.prop(key, value)?);
         }
         let (end, span) = self.events.next()?;
         if !matches!(end, Event::DocumentEnd) || span.start.index() != span.end.index() {
             return None;
         }
         matches!(self.events.next()?.0, Event::StreamEnd).then_some(())?;
-        Some(mark_duplicates(entries))
+        separate_lines(&entries).then(|| mark_duplicates(entries))
     }
 
     /// Reads the next node and everything inside it.
@@ -335,9 +339,22 @@ impl<'a> Walk<'a> {
         self.body.end
     }
 
+    /// Whether a tab separates the `:` ending at `colon_end` from the value
+    /// at `value`. Comments in between don't count.
+    ///
+    /// saphyr accepts this before some values (`a:\t'q'`) and rejects it
+    /// before others (`a:\tword`), so an edit could turn a valid block
+    /// invalid. Refusing them all treats every form alike.
+    fn tab_before_value(&self, colon_end: usize, value: usize) -> bool {
+        self.text.get(colon_end..value).is_some_and(|gap| {
+            gap.split(['\n', '\r'])
+                .any(|line| line.split('#').next().is_some_and(|l| l.contains('\t')))
+        })
+    }
+
     /// Builds a property, and says whether its key is a scalar (so a key
-    /// given twice can be found).
-    fn prop(&self, key: Node<'a>, value: Node<'a>) -> Entry {
+    /// given twice can be found). `None` when the block must be refused.
+    fn prop(&self, key: Node<'a>, value: Node<'a>) -> Option<Entry> {
         // An empty key is marked at its `:`, which isn't part of the key.
         let key_span = if key.is_empty_scalar() {
             key.span.start..key.span.start
@@ -360,6 +377,9 @@ impl<'a> Walk<'a> {
             let start = self.skip_blank(colon_end).min(value.span.start);
             start..value.span.end.max(start)
         };
+        if self.tab_before_value(colon_end, value_span.start) {
+            return None;
+        }
 
         let raw_key = &self.text[key_span.clone()];
         let plain_line = self.text[self.line_start(key.span.start)..key.span.start]
@@ -388,7 +408,7 @@ impl<'a> Walk<'a> {
             Err(why) => (Value::Empty, Some(why)),
         };
         let last = value_span.end.max(colon_end);
-        Entry {
+        Some(Entry {
             scalar_key,
             prop: Prop {
                 key: name,
@@ -399,7 +419,7 @@ impl<'a> Walk<'a> {
                 read_only,
                 raw: self.text[value_span].to_string(),
             },
-        }
+        })
     }
 
     /// A value Burrow can edit, or why it can't.
@@ -429,6 +449,9 @@ impl<'a> Walk<'a> {
                         Kind::Seq { .. } | Kind::Map { .. } => return Err(ReadOnly::Nested),
                     }
                 }
+                if self.comment_between_items(items, span) {
+                    return Err(ReadOnly::CommentInList);
+                }
                 let style = if self.bytes().get(span.start) == Some(&b'[') {
                     ListStyle::Flow
                 } else {
@@ -437,6 +460,20 @@ impl<'a> Walk<'a> {
                 Ok(Value::List { items: out, style })
             }
         }
+    }
+
+    /// Whether the list's own span holds a comment: before its first item,
+    /// between items, or before a flow list's `]`. Those gaps hold only
+    /// separators, spaces and comments, so any `#` starts a comment.
+    fn comment_between_items(&self, items: &[Node<'a>], span: &Range<usize>) -> bool {
+        let mut from = span.start;
+        for item in items {
+            if self.text[from..item.span.start.max(from)].contains('#') {
+                return true;
+            }
+            from = from.max(item.span.end);
+        }
+        self.text[from..span.end.max(from)].contains('#')
     }
 
     /// Whether a scalar is one Burrow can rewrite.
@@ -458,6 +495,14 @@ impl<'a> Walk<'a> {
 struct Entry {
     prop: Prop,
     scalar_key: bool,
+}
+
+/// Whether every entry has lines of its own. Malformed explicit keys
+/// (`? a` then `:b: 1`) can break this, and removing such an entry would
+/// delete another's line.
+fn separate_lines(entries: &[Entry]) -> bool {
+    let spans = || entries.iter().map(|e| &e.prop.entry_span);
+    spans().all(|s| !s.is_empty()) && spans().zip(spans().skip(1)).all(|(a, b)| a.end <= b.start)
 }
 
 /// §20: every occurrence of a key given twice is read-only.
