@@ -25307,7 +25307,7 @@ Ben reported five things. All are fixed in abd13e5 and fcd5648, with the decisio
 - **Right-click menu (NAV-02).** It hangs from the row's bottom edge under the pointer, like Shift+F10, instead of pointing into the row. Ben's retest showed the real fault: the menu's left edge was lined up with the pointer, so its arrow hung off the rounded corner. The arrow now sits at the pointer, 32 px in from the menu's left edge, as in D1, D2 and D5. The empty-space menu (D5) also opened too short, cutting off Show in Files; it now lays out again once open (§6.1 G19).
 - **Drag highlights (NOTE-06).** One highlight per drop row, steady across row padding and gaps, and the whole tree no longer flashes.
 
-**Open for Ben:** the autocomplete popup is about 410 px wide, against B3's 330 px, because the Tab hint doesn't fit otherwise.
+**Ben approved (2026-11-18):** the autocomplete popup is about 410 px wide, against B3's 330 px, so that the Tab hint fits.
 
 **Known limits:** a character committed through an input method or dead key doesn't open the list on an existing link (typing an ordinary character does). The drag highlight was checked with still screenshots under Xvfb, not in motion on GNOME Shell.
 

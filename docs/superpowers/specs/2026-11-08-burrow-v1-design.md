@@ -1741,6 +1741,7 @@ with rabbit ears, in `design/icon/`).
     Enter keeps inserting, stepping past `]]` and closing. This replaces the
     original "Enter or Tab inserts". **New copy:** the hint row reads "↑↓
     Choose · Tab Complete · Enter Link · | Add alias" (`Tab`, `Complete`).
+    The popup is about 410 px wide to fit it, against B3's 330 px (Ben).
   - **Editing a link opens the autocomplete (ED-16, Ben's ruling).** Typing
     or deleting inside the target part of a link that is there already
     (between `[[` and the first `#`, `|` or `]]`) opens the popover, the
