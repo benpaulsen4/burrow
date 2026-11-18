@@ -1764,9 +1764,10 @@ with rabbit ears, in `design/icon/`).
     its padding.
   - **The right-click menu hangs from the row (NAV-02).** It points at the
     row's bottom edge under the pointer, as the keyboard's menu points at
-    the whole row, so it no longer covers the row it belongs to. A right
-    click in the gap between two rows opens nothing; D5 is for the empty
-    space below the rows.
+    the whole row, so it no longer covers the row it belongs to. Its arrow
+    is at the pointer, 32 px in from the menu's left edge as in D1, D2 and
+    D5, never on the rounded corner. A right click in the gap between two
+    rows opens nothing; D5 is for the empty space below the rows.
   - **One drop highlight (NOTE-06).** GTK's own square `:drop(active)`
     outline is off on the tree's rows and list; Burrow's folder highlight is
     the only one, also when the pointer is on a note row. The vault root

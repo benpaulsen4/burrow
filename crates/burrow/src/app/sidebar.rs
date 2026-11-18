@@ -816,6 +816,17 @@ fn plain_tree_focus(list: &gtk::ListView) -> bool {
     false
 }
 
+/// How far in from the menu's left edge its arrow sits (D1, D2, D5).
+const MENU_ARROW_INSET: i32 = 32;
+
+/// Where a menu opened at the pointer points: `height` tall from `y`, and
+/// centred on `x`. A popover aligned to the start lines its edge up with the
+/// rectangle's and puts its arrow at the rectangle's middle, so a thin
+/// rectangle would leave the arrow hanging off the menu's rounded corner.
+fn menu_anchor(x: i32, y: i32, height: i32) -> gtk::gdk::Rectangle {
+    gtk::gdk::Rectangle::new(x - MENU_ARROW_INSET, y, MENU_ARROW_INSET * 2, height)
+}
+
 /// Pop `menu` up over `parent`, pointing at `at` (a rectangle in `parent`'s
 /// coordinates) or, with none, at the whole widget. `item` is the row it
 /// belongs to, so the menu goes if the row's widget is recycled or removed
@@ -1127,7 +1138,7 @@ impl Sidebar {
                     // top of the tree.
                     None => show_context_menu(
                         list.upcast_ref(),
-                        Some(gtk::gdk::Rectangle::new(12, 12, 1, 1)),
+                        Some(menu_anchor(12, 12, 1)),
                         context_menu::root_menu(),
                         None,
                         &anchored_k,
@@ -1215,7 +1226,7 @@ impl Sidebar {
                 }
                 show_context_menu(
                     list.upcast_ref(),
-                    Some(gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)),
+                    Some(menu_anchor(x as i32, y as i32, 1)),
                     context_menu::root_menu(),
                     None,
                     &anchored_c,
@@ -1240,7 +1251,7 @@ impl Sidebar {
             // menu over its lower half and the rows around it.
             let at = list
                 .compute_point(&ex, &gtk::graphene::Point::new(x as f32, y as f32))
-                .map(|p| gtk::gdk::Rectangle::new(p.x() as i32, 0, 1, ex.height()));
+                .map(|p| menu_anchor(p.x() as i32, 0, ex.height()));
             show_context_menu(
                 ex.upcast_ref(),
                 at,
@@ -1625,6 +1636,15 @@ mod tests {
             entry("data.bin", EntryKind::Other),
             note("Big.md"),
         ])
+    }
+
+    #[test]
+    fn a_pointer_menu_has_its_arrow_at_the_pointer_and_inside_the_menu() {
+        let at = menu_anchor(100, 0, 36);
+        // The arrow goes to the rectangle's middle, the menu's edge to its left.
+        assert_eq!(at.x() + at.width() / 2, 100);
+        assert_eq!(100 - at.x(), MENU_ARROW_INSET);
+        assert_eq!((at.y(), at.height()), (0, 36));
     }
 
     #[test]
