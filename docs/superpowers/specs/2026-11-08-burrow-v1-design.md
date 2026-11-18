@@ -1808,6 +1808,18 @@ with rabbit ears, in `design/icon/`).
   Front matter that is valid YAML but not a map is treated the same way.
 - **"Use Obsidian Property Types" counts as on** until the Preferences dialog
   exists (milestone 8).
+- **A list with a comment inside it is read-only** (PROP-05), with the same
+  tooltip as other values Burrow can't edit. That covers a comment before the
+  first item, between items, before a flow list's `]`, and on a block list's
+  last item's line, because a comment must never end up beside a different
+  item. A comment after a flow list's `]` stays where it is, and the list
+  stays editable.
+- **Rare forms count as invalid (PROP-06):** a top-level flow map (`{a: 1}`),
+  a block closed by `...`, a tab after a key's colon, and a block holding
+  U+2029. A new key or a changed value could break them, so they stay raw.
+- **Removing one occurrence of a key given twice is allowed.** It is how the
+  user resolves the duplicate from the row menu; the other occurrence then
+  becomes editable.
 
 ## 21. Revision history
 
