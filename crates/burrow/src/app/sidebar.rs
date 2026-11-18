@@ -466,15 +466,100 @@ fn bound_widget(bound: &RefCell<HashMap<usize, Bound>>, item: &SidebarItem) -> O
     })
 }
 
+/// The drop highlight of one tree (NOTE-06). The rows and the list share
+/// it, so the pointer crossing from a row to the gap beside it moves one
+/// highlight rather than dropping one and raising another.
+#[derive(Clone)]
+struct DropMark {
+    store: TreeStore,
+    bound: Rc<RefCell<HashMap<usize, Bound>>>,
+    /// The list row wearing the highlight.
+    row: Rc<RefCell<Option<glib::WeakRef<gtk::Widget>>>>,
+}
+
+impl DropMark {
+    /// Light the folder `into` (empty: the vault root, on `list`), or
+    /// nothing.
+    fn show(&self, list: &gtk::Widget, into: Option<&Path>) {
+        let old = self.row.take().and_then(|o| o.upgrade());
+        if let Some(old) = old {
+            old.remove_css_class(DROP_ROW);
+        }
+        list.remove_css_class(DROP_ROOT);
+        let Some(into) = into else { return };
+        if into.as_os_str().is_empty() {
+            list.add_css_class(DROP_ROOT);
+            return;
+        }
+        // The list's own row (the expander's parent), so the whole width
+        // tints. A folder that isn't bound (scrolled away) isn't shown.
+        let row = self
+            .store
+            .item(into)
+            .and_then(|i| bound_widget(&self.bound, &i))
+            .and_then(|w| w.parent());
+        if let Some(row) = row {
+            row.add_css_class(DROP_ROW);
+            *self.row.borrow_mut() = Some(row.downgrade());
+        }
+    }
+}
+
+/// Where a drop on the row of `ex` goes; a placeholder row takes none.
+fn row_drop_into(ex: &gtk::TreeExpander) -> Option<PathBuf> {
+    ex.list_row()
+        .as_ref()
+        .and_then(row_item)
+        .filter(|i| !i.is_placeholder())
+        .map(|i| drop_into(&i.rel(), i.is_folder()))
+}
+
+/// How far from a row, in pixels, a drag still counts as over it: the gaps
+/// between rows are 2 px, and the list's edge padding is a little more.
+const DROP_REACH: f64 = 6.0;
+
+/// Which of the vertical `bands` (top, bottom) `y` is in or nearest to,
+/// within `DROP_REACH`. Ties go to the band above.
+fn nearest_band(bands: &[(f64, f64)], y: f64) -> Option<usize> {
+    let distance = |&(top, bottom): &(f64, f64)| (top - y).max(y - bottom).max(0.0);
+    let mut order: Vec<usize> = (0..bands.len()).collect();
+    order.sort_by(|&a, &b| bands[a].0.total_cmp(&bands[b].0));
+    order
+        .into_iter()
+        .filter(|&i| distance(&bands[i]) <= DROP_REACH)
+        .min_by(|&a, &b| distance(&bands[a]).total_cmp(&distance(&bands[b])))
+}
+
+/// The row a drag at `x`, `y` (in `list`'s coordinates) belongs to: the one
+/// under it, its padding included, or the nearest across a gap.
+fn drop_row_at(
+    list: &gtk::ListView,
+    bound: &RefCell<HashMap<usize, Bound>>,
+    x: f64,
+    y: f64,
+) -> Option<gtk::TreeExpander> {
+    if let Some(ex) = expander_at(list, x, y) {
+        return Some(ex);
+    }
+    let rows: Vec<(gtk::TreeExpander, (f64, f64))> = bound
+        .borrow()
+        .values()
+        .filter_map(|b| {
+            let ex = b.widget.upgrade().filter(|e| e.is_mapped())?;
+            let area = ex.parent()?.compute_bounds(list)?;
+            let top = f64::from(area.y());
+            Some((ex, (top, top + f64::from(area.height()))))
+        })
+        .collect();
+    let bands: Vec<(f64, f64)> = rows.iter().map(|(_, band)| *band).collect();
+    let at = nearest_band(&bands, y)?;
+    rows.into_iter().nth(at).map(|(ex, _)| ex)
+}
+
 /// NOTE-06: the row is a drag source (a note or a folder) and a drop target:
 /// a drop on a folder row moves into it, a drop on a note row into the note's
 /// folder. `on` hears of a drop.
-fn add_drag_and_drop(
-    ex: &gtk::TreeExpander,
-    on: Handler,
-    store: TreeStore,
-    bound: Rc<RefCell<HashMap<usize, Bound>>>,
-) {
+fn add_drag_and_drop(ex: &gtk::TreeExpander, on: Handler, store: TreeStore, marks: DropMark) {
     let item_of = |w: &glib::WeakRef<gtk::TreeExpander>| {
         w.upgrade()
             .and_then(|e| e.list_row())
@@ -502,41 +587,15 @@ fn add_drag_and_drop(
 
     // Where a drop on this row goes: a folder takes it, a note's folder does
     // (empty: the vault root).
-    let target_of = move |w: &glib::WeakRef<gtk::TreeExpander>| {
-        item_of(w)
-            .filter(|i| !i.is_placeholder())
-            .map(|i| drop_into(&i.rel(), i.is_folder()))
-    };
+    let target_of =
+        |w: &glib::WeakRef<gtk::TreeExpander>| w.upgrade().and_then(|e| row_drop_into(&e));
     // The highlight: the folder's row, or the list for the root.
-    let marked: Rc<RefCell<Option<glib::WeakRef<gtk::Widget>>>> = Rc::default();
-    let mark = {
-        let (store, bound, marked) = (store.clone(), bound.clone(), marked.clone());
-        move |w: &glib::WeakRef<gtk::TreeExpander>, into: Option<&Path>| {
-            let Some(ex) = w.upgrade() else { return };
-            if let Some(old) = marked.take().and_then(|o| o.upgrade()) {
-                old.remove_css_class(DROP_ROW);
-            }
-            let list = ex.ancestor(gtk::ListView::static_type());
-            if let Some(list) = &list {
-                list.remove_css_class(DROP_ROOT);
-            }
-            let Some(into) = into else { return };
-            if into.as_os_str().is_empty() {
-                if let Some(list) = &list {
-                    list.add_css_class(DROP_ROOT);
-                }
-                return;
-            }
-            // The list's own row (the expander's parent), so the whole width
-            // tints. A folder that isn't bound (scrolled away) isn't shown.
-            let row = store
-                .item(into)
-                .and_then(|i| bound_widget(&bound, &i))
-                .and_then(|w| w.parent());
-            if let Some(row) = row {
-                row.add_css_class(DROP_ROW);
-                *marked.borrow_mut() = Some(row.downgrade());
-            }
+    let mark = move |w: &glib::WeakRef<gtk::TreeExpander>, into: Option<&Path>| {
+        let list = w
+            .upgrade()
+            .and_then(|ex| ex.ancestor(gtk::ListView::static_type()));
+        if let Some(list) = list {
+            marks.show(&list, into);
         }
     };
     let target = gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
@@ -857,7 +916,12 @@ impl Sidebar {
 
         let bound: Rc<RefCell<HashMap<usize, Bound>>> = Rc::default();
         let anchored: Rc<RefCell<Option<Anchored>>> = Rc::default();
-        let (for_store, for_bound) = (store.clone(), bound.clone());
+        let marks = DropMark {
+            store: store.clone(),
+            bound: bound.clone(),
+            row: Rc::default(),
+        };
+        let (for_store, for_marks) = (store.clone(), marks.clone());
         let factory = gtk::SignalListItemFactory::new();
         let on = on_event.clone();
         factory.connect_setup(move |_, li| {
@@ -932,7 +996,7 @@ impl Sidebar {
                     .ok();
             });
             ex.add_controller(click);
-            add_drag_and_drop(&ex, for_drag, for_store.clone(), for_bound.clone());
+            add_drag_and_drop(&ex, for_drag, for_store.clone(), for_marks.clone());
             li.set_child(Some(&ex));
         });
         let (bound_b, record_b) = (bound.clone(), record.clone());
@@ -1198,29 +1262,36 @@ impl Sidebar {
             .visible(store.root().n_items() == 0)
             .build();
         // NOTE-06: a drop on the empty area moves to the vault root. A row
-        // takes its own drops (or refuses them); the area is what is left.
+        // takes its own drops (or refuses them). What is left of the list,
+        // a row's padding and the gaps between rows, belongs to the nearest
+        // row, so the highlight holds still across them.
         let root_drop =
             gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
-        let on_empty = {
+        let into_at = {
             let (l, m, bound) = (list.downgrade(), model.clone(), bound.clone());
-            move |_x: f64, y: f64| l.upgrade().is_some_and(|l| below_rows(&l, &m, &bound, y))
-        };
-        let st = store.clone();
-        let can_root = |from: &SidebarItem| can_drop(&from.rel(), Path::new(""));
-        let over = {
-            let l = list.downgrade();
-            let on_empty = on_empty.clone();
-            move |_: &gtk::DropTarget, x: f64, y: f64| {
-                let ok =
-                    on_empty(x, y) && dragged().is_some_and(|f| is_live(&st, &f) && can_root(&f));
-                if let Some(l) = l.upgrade() {
-                    if ok {
-                        l.add_css_class(DROP_ROOT);
-                    } else {
-                        l.remove_css_class(DROP_ROOT);
-                    }
+            move |x: f64, y: f64| {
+                let l = l.upgrade()?;
+                if below_rows(&l, &m, &bound, y) {
+                    return Some(PathBuf::new());
                 }
-                if ok {
+                row_drop_into(&drop_row_at(&l, &bound, x, y)?)
+            }
+        };
+        let over = {
+            let (l, st, marks, into_at) = (
+                list.downgrade(),
+                store.clone(),
+                marks.clone(),
+                into_at.clone(),
+            );
+            move |_: &gtk::DropTarget, x: f64, y: f64| {
+                let into = into_at(x, y).filter(|into| {
+                    dragged().is_some_and(|f| is_live(&st, &f) && can_drop(&f.rel(), into))
+                });
+                if let Some(l) = l.upgrade() {
+                    marks.show(l.upcast_ref(), into.as_deref());
+                }
+                if into.is_some() {
                     gtk::gdk::DragAction::MOVE
                 } else {
                     gtk::gdk::DragAction::empty()
@@ -1231,30 +1302,27 @@ impl Sidebar {
         let o = over.clone();
         root_drop.connect_enter(move |t, x, y| o(t, x, y));
         root_drop.connect_motion(move |t, x, y| over(t, x, y));
-        let l = list.downgrade();
+        let (l, m) = (list.downgrade(), marks.clone());
         root_drop.connect_leave(move |_| {
             if let Some(l) = l.upgrade() {
-                l.remove_css_class(DROP_ROOT);
+                m.show(l.upcast_ref(), None);
             }
         });
-        let (l, on) = (list.downgrade(), on_event.clone());
+        let (l, on, m) = (list.downgrade(), on_event.clone(), marks.clone());
         let st = store.clone();
         root_drop.connect_drop(move |_, value, x, y| {
             if let Some(l) = l.upgrade() {
-                l.remove_css_class(DROP_ROOT);
+                m.show(l.upcast_ref(), None);
             }
             let Ok(from) = value.get::<SidebarItem>() else {
                 return false;
             };
             let live = is_live(&st, &from);
             let from = from.rel();
-            if !on_empty(x, y) || !live || !can_drop(&from, Path::new("")) {
+            let Some(into) = into_at(x, y).filter(|into| live && can_drop(&from, into)) else {
                 return false;
-            }
-            on(SidebarEvent::MoveInto {
-                from,
-                into: PathBuf::new(),
-            });
+            };
+            on(SidebarEvent::MoveInto { from, into });
             true
         });
         list.add_controller(root_drop);
@@ -1648,6 +1716,20 @@ mod tests {
         // An unknown source changes nothing.
         t.rename(Path::new("nope.md"), Path::new("x.md"));
         assert!(!t.contains(Path::new("x.md")));
+    }
+
+    #[test]
+    fn a_gap_between_rows_belongs_to_the_nearest_row() {
+        let rows = [(40.0, 72.0), (0.0, 32.0), (34.0, 38.0)];
+        // Inside a row.
+        assert_eq!(nearest_band(&rows, 10.0), Some(1));
+        // In a gap: the nearer row, and the upper one on a tie.
+        assert_eq!(nearest_band(&rows, 32.5), Some(1));
+        assert_eq!(nearest_band(&rows, 33.0), Some(1));
+        assert_eq!(nearest_band(&rows, 33.5), Some(2));
+        // Too far from any row.
+        assert_eq!(nearest_band(&rows, 79.0), None);
+        assert_eq!(nearest_band(&[], 5.0), None);
     }
 
     #[test]

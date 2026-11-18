@@ -2009,6 +2009,79 @@ fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("alias {in_alias}, embed {in_embed}, after Esc {after_esc}, code {in_code}"),
     );
 
+    // A session belongs to the link it started in: a click into another
+    // link closes the list, even when the key beats the idle update, and
+    // Enter is then an ordinary key.
+    fresh("[[Network notez]] and [[Network printer]]");
+    at(15);
+    press(Key::BackSpace);
+    let mut del_from = ed.view().iter_at(Pos::new(0, 14));
+    let mut del_to = ed.view().iter_at(Pos::new(0, 15));
+    b.begin_user_action();
+    b.delete(&mut del_from, &mut del_to);
+    b.end_user_action();
+    ed.flush_completion();
+    let opened = rows().is_some();
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 30)));
+    ed.flush_completion();
+    let closed = rows().is_none();
+    let taken = press(Key::Return);
+    let kept = text();
+    r.check(
+        "completion: a click into another link closes the list; Enter rewrites nothing",
+        opened && closed && !taken && kept == "[[Network note]] and [[Network printer]]",
+        || format!("opened {opened}, closed {closed}, taken {taken}, text {kept:?}"),
+    );
+    fresh("[[Network notez]] and [[Network printer]]");
+    at(15);
+    ed.type_text("s");
+    let opened = rows().is_some();
+    b.place_cursor(&ed.view().iter_at(Pos::new(0, 30)));
+    let taken = press(Key::Return);
+    let closed = rows().is_none();
+    let kept = text();
+    r.check(
+        "completion: Enter before the update after a click rewrites nothing",
+        opened && closed && !taken && kept == "[[Network notezs]] and [[Network printer]]",
+        || format!("opened {opened}, closed {closed}, taken {taken}, text {kept:?}"),
+    );
+
+    // Esc holds for the link itself, wherever its line goes, and only for it.
+    fresh("[[Network notes]]\n[[Network printer]]");
+    at(4);
+    ed.type_text("x");
+    let opened = rows().is_some();
+    press(Key::Escape);
+    let start = ed.view().iter_at(Pos::new(0, 0));
+    b.insert(&mut start.clone(), "\n");
+    ed.flush_completion();
+    b.place_cursor(&ed.view().iter_at(Pos::new(1, 5)));
+    ed.type_text("y");
+    let held = rows().is_none();
+    b.place_cursor(&ed.view().iter_at(Pos::new(2, 4)));
+    ed.type_text("z");
+    let other = rows().is_some();
+    r.check(
+        "completion: Esc holds in its link when the line moves, and not in the next link",
+        opened && held && other,
+        || format!("opened {opened}, held {held}, other {other}"),
+    );
+
+    // A Tab that would write the same text adds no undo step.
+    fresh("See ");
+    ed.type_text("[[Net");
+    press(Key::Tab);
+    ed.flush_completion();
+    press(Key::Tab);
+    ed.flush_completion();
+    let twice = text();
+    b.undo();
+    r.check(
+        "completion: a second Tab is no undo step",
+        twice == "See [[Network notes]]" && text() == "See [[Net]]",
+        || format!("twice {twice:?}, undone {:?}", text()),
+    );
+
     // While indexing: a spinner row, and Enter and Tab pass through.
     ed.set_completion(Source {
         notes: Box::new(|_| None),

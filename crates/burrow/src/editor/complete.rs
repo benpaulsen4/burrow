@@ -12,8 +12,9 @@
 //!
 //! What the cursor is in is worked out from the cursor's line alone
 //! (`context`), so the popover follows the text however the cursor got
-//! there. Only typing `[[` starts a session; it ends on a choice, Esc, the
-//! cursor leaving the brackets, or focus leaving the view.
+//! there. Typing `[[`, or editing a link that is there already, starts a
+//! session tied to that one link; it ends on a choice, Esc, the cursor
+//! leaving that link (into another one too), or focus leaving the view.
 
 use super::{Inner, LiveEditor, palette, to_pos};
 use crate::i18n::{gettext, gettext_f};
@@ -161,6 +162,13 @@ pub struct Splice {
     pub to: usize,
     pub text: String,
     pub cursor: usize,
+}
+
+impl Splice {
+    /// The columns it replaces already hold its text.
+    fn changes_nothing(&self, line: &str) -> bool {
+        line.get(self.from..self.to) == Some(self.text.as_str())
+    }
 }
 
 /// What a choice writes: `insert` for the part being completed (plus
@@ -353,9 +361,13 @@ pub(super) struct Completion {
     /// The user edited the text since the last update: an edit inside a
     /// link opens the list (`open_on_edit`).
     edited: Cell<bool>,
-    /// The link (line, column after `[[`) Esc closed the list in: edits
-    /// there leave it closed until the user edits somewhere else.
-    dismissed: Cell<Option<(i32, usize)>>,
+    /// Just after the `[[` of the link this session started in: a choice
+    /// may only rewrite that link.
+    anchor: RefCell<Option<gtk::TextMark>>,
+    /// Just after the `[[` of the link Esc closed the list in: edits there
+    /// leave it closed until the user edits somewhere else. A mark, so it
+    /// stays with the link when lines come and go above it.
+    dismissed: RefCell<Option<gtk::TextMark>>,
 }
 
 #[derive(Default)]
@@ -470,7 +482,8 @@ impl Completion {
             closer: RefCell::new(None),
             edit_key: Cell::new(false),
             edited: Cell::new(false),
-            dismissed: Cell::new(None),
+            anchor: RefCell::default(),
+            dismissed: RefCell::default(),
         }
     }
 
@@ -494,19 +507,23 @@ impl Completion {
 
     /// Before the view goes: a popover left parented to it would warn.
     pub(super) fn dispose(&self) {
-        self.closer.borrow_mut().take();
+        drop_mark(&self.closer);
+        drop_mark(&self.anchor);
+        drop_mark(&self.dismissed);
         self.popover.popdown();
         self.popover.unparent();
     }
 
     fn close(&self) {
+        self.stop();
+        drop_mark(&self.closer);
+    }
+
+    /// The session is over, but the `]]` it added can still be stepped over.
+    fn stop(&self) {
         self.active.set(false);
+        drop_mark(&self.anchor);
         self.hide();
-        if let Some(m) = self.closer.borrow_mut().take()
-            && let Some(b) = m.buffer()
-        {
-            b.delete_mark(&m);
-        }
     }
 
     fn hide(&self) {
@@ -514,6 +531,16 @@ impl Completion {
             self.popover.popdown();
         }
         *self.shown.borrow_mut() = Shown::default();
+    }
+}
+
+/// Take a mark out of its slot and out of the buffer.
+fn drop_mark(slot: &RefCell<Option<gtk::TextMark>>) {
+    let mark = slot.borrow_mut().take();
+    if let Some(m) = mark
+        && let Some(b) = m.buffer()
+    {
+        b.delete_mark(&m);
     }
 }
 
@@ -784,6 +811,43 @@ impl Inner {
         Some((context(line.as_str(), at.col as usize)?, at))
     }
 
+    /// A mark just after the `[[` of the link at `ctx` on the cursor's line.
+    /// Left gravity: text typed right there goes after it, so it stays put.
+    fn link_mark(&self, ctx: &Context, at: Pos) -> gtk::TextMark {
+        let it = self.view.iter_at(Pos::new(at.line, ctx.start as i32));
+        self.buffer.create_mark(None, &it, true)
+    }
+
+    /// Does `mark` stand just after the `[[` of the link at `ctx`?
+    fn marks_link(&self, mark: &gtk::TextMark, ctx: &Context, at: Pos) -> bool {
+        let it = self.buffer.iter_at_mark(mark);
+        it.line() == at.line && it.line_index() as usize == ctx.start
+    }
+
+    /// The link the cursor is in, if it is the one this session started in.
+    fn session_link(&self) -> Option<(Context, Pos)> {
+        let (ctx, at) = self.link_context()?;
+        let anchor = self.complete.anchor.borrow();
+        self.marks_link(anchor.as_ref()?, &ctx, at)
+            .then_some((ctx, at))
+    }
+
+    /// End a session whose cursor has left its link. Keys check this too:
+    /// a key can arrive before the idle update that follows a click.
+    fn leave_moved_session(&self) {
+        let c = &self.complete;
+        if !c.active.get() || self.session_link().is_some() {
+            return;
+        }
+        if self.cursor_at_closer() {
+            // Between the two `]` of a step: the list is done, the second
+            // `]` may still step over (ED-16).
+            c.stop();
+        } else {
+            c.close();
+        }
+    }
+
     /// ED-16 (Ben's ruling, 2026-11-17): typing or deleting inside the
     /// target or the heading of a link that is there already starts a
     /// session, as typing `[[` does, so the list shows what the link could
@@ -795,23 +859,30 @@ impl Inner {
             return;
         }
         let Some((ctx, at)) = self.link_context() else {
-            c.dismissed.take();
+            drop_mark(&c.dismissed);
             return;
         };
-        let here = (at.line, ctx.start);
-        if c.dismissed.get() == Some(here) {
+        let held = c
+            .dismissed
+            .borrow()
+            .as_ref()
+            .is_some_and(|m| self.marks_link(m, &ctx, at));
+        if held {
             return;
         }
-        c.dismissed.take();
+        drop_mark(&c.dismissed);
         if ctx.close.is_none() || ctx.stage == Stage::Alias || self.in_code(at) {
             return;
         }
+        drop_mark(&c.anchor);
+        *c.anchor.borrow_mut() = Some(self.link_mark(&ctx, at));
         c.active.set(true);
     }
 
     /// Re-read the cursor's link and show, move or hide the popover.
     pub(super) fn update_completion(&self) {
         let c = &self.complete;
+        self.leave_moved_session();
         self.open_on_edit();
         if !c.active.get() {
             c.hide();
@@ -821,15 +892,8 @@ impl Inner {
             }
             return;
         }
-        let Some((ctx, at)) = self.link_context() else {
-            if self.cursor_at_closer() {
-                // Between the two `]` of a step: the list is done, the
-                // second `]` may still step over (ED-16).
-                c.active.set(false);
-                c.hide();
-            } else {
-                c.close();
-            }
+        let Some((ctx, at)) = self.session_link() else {
+            c.close();
             return;
         };
         if ctx.stage == Stage::Alias {
@@ -959,7 +1023,7 @@ impl Inner {
                 return;
             };
             drop(shown);
-            let Some((ctx, _)) = self.link_context() else {
+            let Some((ctx, _)) = self.session_link() else {
                 self.complete.close();
                 return;
             };
@@ -998,7 +1062,7 @@ impl Inner {
             }
         };
         let Some(s) = suggestion else { return };
-        let Some((ctx, _)) = self.link_context() else {
+        let Some((ctx, _)) = self.session_link() else {
             self.complete.close();
             return;
         };
@@ -1008,10 +1072,15 @@ impl Inner {
 
     /// Replace the columns a splice names on the cursor's line, as one
     /// undo step, and put the cursor where it says (§6.1 G3: columns are
-    /// clamped by `iter_at`).
+    /// clamped by `iter_at`). A splice that would write what is there only
+    /// moves the cursor, so it adds no empty undo step.
     fn apply_splice(&self, s: &Splice) {
         let b = &self.buffer;
         let line = b.iter_at_mark(&b.get_insert()).line();
+        if s.changes_nothing(&self.cursor_line().0) {
+            b.place_cursor(&self.view.iter_at(Pos::new(line, s.cursor as i32)));
+            return;
+        }
         b.begin_user_action();
         let mut from = self.view.iter_at(Pos::new(line, s.from as i32));
         let mut to = self.view.iter_at(Pos::new(line, s.to as i32));
@@ -1069,13 +1138,17 @@ impl Inner {
             return false;
         }
         self.note_edit_key(key, mods);
+        self.leave_moved_session();
         if self.complete.is_open() && mods.is_empty() {
             match key {
                 gdk::Key::Escape => {
                     // Closes it and leaves the text as it is; edits in this
                     // link don't open it again (`open_on_edit`).
-                    let here = self.link_context().map(|(ctx, at)| (at.line, ctx.start));
-                    self.complete.dismissed.set(here);
+                    let here = self
+                        .link_context()
+                        .map(|(ctx, at)| self.link_mark(&ctx, at));
+                    drop_mark(&self.complete.dismissed);
+                    *self.complete.dismissed.borrow_mut() = here;
                     self.complete.close();
                     return true;
                 }
@@ -1164,8 +1237,9 @@ impl Inner {
         cur.backward_chars(2);
         b.place_cursor(&cur);
         self.complete.close();
-        self.complete.dismissed.take();
+        drop_mark(&self.complete.dismissed);
         *self.complete.closer.borrow_mut() = Some(b.create_mark(None, &cur, false));
+        *self.complete.anchor.borrow_mut() = Some(b.create_mark(None, &cur, true));
         self.complete.active.set(true);
         self.schedule_completion();
         true
@@ -1539,6 +1613,17 @@ mod tests {
         assert_eq!((s.from, s.to), (7, 9));
         assert_eq!(s.text, "Setup");
         assert_eq!(s.cursor, 7 + "Setup".len());
+    }
+
+    #[test]
+    fn a_second_tab_changes_nothing() {
+        let line = "a [[Network notes]] b";
+        let c = ctx("a [[Network notes^]] b");
+        assert!(splice_tab(&c, "Network notes", None).changes_nothing(line));
+        assert!(!splice_tab(&c, "Network printer", None).changes_nothing(line));
+        // A link with no `]]` yet still gets one.
+        let c = ctx("[[Net^ and more");
+        assert!(!splice_tab(&c, "Net", None).changes_nothing("[[Net and more"));
     }
 
     #[test]
