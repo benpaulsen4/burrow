@@ -407,6 +407,12 @@ impl<'a> Walk<'a> {
             Ok(v) => (v, None),
             Err(why) => (Value::Empty, Some(why)),
         };
+        let item_spans = match (&value.kind, &value_out) {
+            (Kind::Seq { items, .. }, Value::List { .. }) => {
+                items.iter().map(|item| item.span.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
         let last = value_span.end.max(colon_end);
         Some(Entry {
             scalar_key,
@@ -416,6 +422,7 @@ impl<'a> Walk<'a> {
                 value_span: value_span.clone(),
                 entry_span: self.line_start(key.span.start)..self.next_line(last),
                 value: value_out,
+                item_spans,
                 read_only,
                 raw: self.text[value_span].to_string(),
             },
@@ -517,6 +524,7 @@ fn mark_duplicates(entries: Vec<Entry>) -> Vec<Prop> {
             if e.scalar_key && counts[&e.prop.key] > 1 {
                 e.prop.read_only = Some(ReadOnly::DuplicateKey);
                 e.prop.value = Value::Empty;
+                e.prop.item_spans.clear();
             }
             e.prop
         })

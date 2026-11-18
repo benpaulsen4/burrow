@@ -5,6 +5,7 @@
 //! edit can replace just those bytes (PROP-05). `index::front` stays the
 //! index's own, simpler reader of `tags` and `aliases`.
 
+pub mod edit;
 mod parse;
 
 use crate::markdown::{BOM, Pos, Src, front_matter_close};
@@ -126,6 +127,9 @@ pub struct Prop {
     /// included).
     pub entry_span: Range<usize>,
     pub value: Value,
+    /// For an editable `Value::List`, the bytes of each item's scalar (with
+    /// its quotes), in order. Empty otherwise.
+    pub item_spans: Vec<Range<usize>>,
     /// `Some` when the value can't be edited; `value` is then `Value::Empty`
     /// and `raw` still shows it.
     pub read_only: Option<ReadOnly>,
