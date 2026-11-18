@@ -25304,11 +25304,11 @@ Ben reported five things. All are fixed in abd13e5 and fcd5648, with the decisio
 - **Backlinks popover.** It now shares the autocomplete popup's measurements and matches B4: no row is highlighted on opening, and the link is normal text on a soft chip.
 - **Tab completes in place (ED-16).** Tab fills the selected name and keeps the list open, so `#` or `|` can follow. Enter still inserts and closes. This replaces the spec's original "Enter or Tab inserts".
 - **Editing an existing link opens the list (ED-16).** Only an edit opens it, and a session belongs to the link it started in. Leaving that link closes the list, so a choice can't rewrite another link.
-- **Right-click menu (NAV-02).** It hangs from the row's bottom edge under the pointer, like Shift+F10, instead of pointing into the row. Ben's retest showed the real fault: the menu's left edge was lined up with the pointer, so its arrow hung off the rounded corner. The arrow now sits at the pointer, 32 px in from the menu's left edge, as in D1, D2 and D5.
+- **Right-click menu (NAV-02).** It hangs from the row's bottom edge under the pointer, like Shift+F10, instead of pointing into the row. Ben's retest showed the real fault: the menu's left edge was lined up with the pointer, so its arrow hung off the rounded corner. The arrow now sits at the pointer, 32 px in from the menu's left edge, as in D1, D2 and D5. The empty-space menu (D5) also opened too short, cutting off Show in Files; it now lays out again once open (§6.1 G19).
 - **Drag highlights (NOTE-06).** One highlight per drop row, steady across row padding and gaps, and the whole tree no longer flashes.
 
 **Open for Ben:** the autocomplete popup is about 410 px wide, against B3's 330 px, because the Tab hint doesn't fit otherwise.
 
 **Known limits:** a character committed through an input method or dead key doesn't open the list on an existing link (typing an ordinary character does). The drag highlight was checked with still screenshots under Xvfb, not in motion on GNOME Shell.
 
-**Verification (fcd5648):** fmt, clippy `-D warnings` and `cargo test --workspace` (656 tests) are clean. Fidelity r1 is 133/0.
+**Verification:** fmt, clippy `-D warnings` and `cargo test --workspace` (657 tests) are clean. Fidelity r1 is 133/0 at fcd5648; the later commits change only the sidebar's menus.

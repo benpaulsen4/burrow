@@ -875,6 +875,15 @@ fn show_context_menu(
         });
     });
     popover.popup();
+    // The first layout can leave the menu short of its natural height, with
+    // the last item cut off (§6.1 G19).
+    let p = popover.clone();
+    glib::idle_add_local_once(move || {
+        if p.parent().is_some() && p.is_visible() {
+            p.queue_resize();
+            p.present();
+        }
+    });
 }
 
 impl Sidebar {
