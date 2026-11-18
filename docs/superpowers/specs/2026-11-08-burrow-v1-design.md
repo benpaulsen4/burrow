@@ -1778,6 +1778,37 @@ with rabbit ears, in `design/icon/`).
     rows' rounded corners.
 
 
+**Decided while planning milestone 5 (2026-11-18):**
+- **Rename Property… changes this note only** (Ben). Other notes keep their
+  key.
+- **A wikilink in a property value is a clickable link** (Ben). It is styled
+  resolved or unresolved, and follows LINK-01. A click on the link opens it;
+  a click beside it edits the value as text.
+- **The narrow summary row (G1) moves to milestone 8** (Ben), with the other
+  narrow layouts. Until then the full block shows at every width.
+- **List chips suggest values from the vault** (Ben): existing tags for
+  `tags`, and values other notes use for that key elsewhere.
+- **A property edit is an edit of the note's text.** It goes into the buffer
+  as one undo step and is saved by autosave, so Ctrl+Z undoes it and the
+  FILE-02 conflict rules apply unchanged.
+- **Text and number values commit on Enter or when the field loses focus,**
+  and before the note is left. Esc restores the value.
+- **A property's type belongs to its key, across the vault** (as in
+  Obsidian's `types.json`). Changing a type never rewrites any note: a value
+  that doesn't fit shows PROP-02's warning. A type the user chooses is stored;
+  an inferred type never is.
+- **An empty value is written `key:`,** with nothing after the colon, for
+  every type.
+- **Removing the last property removes the whole block,** unless comments
+  remain in it (PROP-05 never drops them).
+- **A key given twice** shows every occurrence read-only, with PROP-05's
+  tooltip.
+- **Invalid front matter (PROP-06)** stays visible as raw text in the editor,
+  where the user can fix it by typing. Burrow's own controls never touch it.
+  Front matter that is valid YAML but not a map is treated the same way.
+- **"Use Obsidian Property Types" counts as on** until the Preferences dialog
+  exists (milestone 8).
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
