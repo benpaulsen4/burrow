@@ -7,6 +7,7 @@
 
 pub mod edit;
 mod parse;
+pub mod types;
 
 use crate::markdown::{BOM, Pos, Src, front_matter_close};
 use regex::Regex;
