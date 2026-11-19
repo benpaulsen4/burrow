@@ -1894,6 +1894,19 @@ with rabbit ears, in `design/icon/`).
   field's right-click is GTK's menu as for other fields.
 - **Suggestions for `tags` include the parents of nested tags** (`project`
   for `project/burrow`), as Obsidian's do.
+- **The date picker is a grid of buttons, not a `GtkCalendar`** (PROP-02,
+  B2). B2 puts the month and year between one pair of arrows, and every day
+  must be a focusable, named widget: the grid is one keyboard stop, the arrow
+  keys move the day, PageUp and PageDown the month, Enter picks, Esc closes
+  unchanged. A day reads as its full date, with "Selected" and "Today" as its
+  description. The week starts on the locale's first weekday, Monday where the
+  locale has none (C, POSIX).
+- **Picking a day keeps the time; with none it is 09:00** (PROP-02). A value
+  with seconds keeps them when only the day changes; changing the time writes
+  `HH:MM`. The time entry reads `HH:MM`, `H:MM` and, on a 12-hour clock,
+  `h:mm am/pm`; it commits on Enter or focus leaving, and invalid text marks
+  the entry and writes nothing. An empty Date opens on today with nothing
+  selected, and Clear writes an empty value (`key:`).
 
 ## 21. Revision history
 

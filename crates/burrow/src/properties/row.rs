@@ -4,6 +4,7 @@
 
 use super::Host;
 use super::chips::{ChipField, display_chips};
+use super::date::{DateField, medium_date, medium_date_time};
 use super::display::{self, RowModel, RowState, Shown};
 use super::editors::{CheckField, Editor, EditorKind, TextField, ValueStop, editor_kind};
 use super::links::LinkText;
@@ -39,44 +40,6 @@ fn type_name(ty: PropType) -> String {
         PropType::Tags => gettext("Tags"),
         PropType::Aliases => gettext("Aliases"),
     }
-}
-
-/// PROP-02: the locale's medium date. UTC only carries the fields: a date in
-/// a file has no time zone, so nothing may shift it.
-fn medium_date(year: i32, month: u32, day: u32) -> Option<String> {
-    let date = glib::DateTime::from_utc(year, month as i32, day as i32, 0, 0, 0.0).ok()?;
-    // Translators: a date as GLib's g_date_time_format writes it, "14 Nov 2026".
-    let format = gettext("%-e %b %Y");
-    date.format(&format).ok().map(String::from)
-}
-
-/// Whether this locale writes times on a 12-hour clock.
-fn locale_twelve_hour() -> bool {
-    glib::DateTime::from_utc(2026, 1, 1, 13, 0, 0.0)
-        .and_then(|t| t.format("%X"))
-        .is_ok_and(|t| display::twelve_hour_clock(&t))
-}
-
-/// PROP-02: the locale's medium date and short time.
-fn medium_date_time(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Option<String> {
-    let date = glib::DateTime::from_utc(
-        year,
-        month as i32,
-        day as i32,
-        hour as i32,
-        minute as i32,
-        0.0,
-    )
-    .ok()?;
-    let time = date
-        .format(display::short_time_format(locale_twelve_hour()))
-        .ok()?;
-    let day = medium_date(year, month, day)?;
-    // Translators: a date and a time, "14 Nov 2026, 09:30".
-    Some(gettext_f(
-        "{date}, {time}",
-        &[("date", &day), ("time", &time)],
-    ))
 }
 
 /// What a value says, as text.
@@ -304,6 +267,11 @@ impl PropertyRow {
                 slot.append(check.widget());
                 Some(Editor::Check(check))
             }
+            EditorKind::Date { time, value } => {
+                let date = DateField::new(&model, time, &value, host.clone());
+                slot.append(date.widget());
+                Some(Editor::Date(date))
+            }
             EditorKind::None => None,
         });
         let mut texts = Vec::new();
@@ -401,6 +369,11 @@ impl PropertyRow {
             }
             (Some(Editor::Check(check)), EditorKind::Check(on)) => check.set_value(on),
             (Some(Editor::Chips(chips)), EditorKind::Chips(items)) => chips.set_items(&items),
+            (Some(Editor::Date(date)), EditorKind::Date { time, value })
+                if date.with_time() == time =>
+            {
+                date.set_value(&value)
+            }
             _ => return false,
         }
         self.icon.set_icon_name(Some(icon_name(model.ty)));

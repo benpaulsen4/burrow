@@ -21,4 +21,5 @@ crates/burrow/src/properties/row.rs
 crates/burrow/src/properties/rename.rs
 crates/burrow/src/properties/editors.rs
 crates/burrow/src/properties/chips.rs
+crates/burrow/src/properties/date.rs
 crates/burrow/src/properties/suggest.rs

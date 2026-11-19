@@ -2,6 +2,8 @@
 //! a note's front matter as rows, or a warning when it isn't valid (PROP-06).
 
 mod chips;
+mod date;
+mod dates;
 pub mod display;
 mod editors;
 mod links;

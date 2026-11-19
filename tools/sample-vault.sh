@@ -190,7 +190,7 @@ EOF
 # can't edit, and comments that must survive edits (PROP-01 to PROP-06).
 mkdir -p .burrow
 cat > .burrow/types.json <<'EOF'
-{"types": {"reviewed": "date", "owner": "text"}}
+{"types": {"reviewed": "date", "owner": "text", "starts": "date", "call": "datetime"}}
 EOF
 
 cat > Properties.md <<'EOF'
@@ -222,12 +222,15 @@ related: "[[Weekly review]]"
 see:
   - "[[Missing note]]"
   - "[[Garden plan|the garden]]"
+starts:
+call: 2026-11-14T16:45:30
 ---
 # Properties
 
 Every property type, as the block shows it. **Reviewed** doesn't match its
 stored type, and **Address** and **Summary** are read-only. **Related** and
-**See** hold links: [[Missing note]] doesn't exist yet.
+**See** hold links: [[Missing note]] doesn't exist yet. **Starts** is an empty
+date, and **Call** is a date-time with seconds.
 EOF
 
 cat > "Broken properties.md" <<'EOF'

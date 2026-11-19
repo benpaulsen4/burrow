@@ -1,12 +1,12 @@
 //! The value editors of a property row (PROP-02): an inline entry for text,
-//! numbers and values that don't fit their type, a checkbox, and chips for
-//! lists (`chips.rs`). Rows of the other types stay display-only until their
-//! own editors exist.
+//! numbers and values that don't fit their type, a checkbox, chips for lists
+//! (`chips.rs`) and the date picker for dates and date-times (`date.rs`).
 //!
 //! An entry commits on Enter and when focus leaves it, and Esc restores the
 //! value (§20). A commit is a [`PropEdit`] the block turns into one undo step.
 
 use super::chips::ChipField;
+use super::date::DateField;
 use super::display::{RowModel, RowState, Shown};
 use super::links::LinkText;
 use super::{Host, PropEdit};
@@ -34,6 +34,11 @@ pub enum EditorKind {
     Check(bool),
     /// A list's items, as written.
     Chips(Vec<String>),
+    /// A date, or with `time` a date-time, as written; empty for no value.
+    Date {
+        time: bool,
+        value: String,
+    },
     /// Display-only: read-only values, and types whose editors come later.
     None,
 }
@@ -45,12 +50,23 @@ pub fn editor_kind(model: &RowModel) -> EditorKind {
         RowState::Value(Shown::Number(s)) => EditorKind::Field(Mode::Number, s.clone()),
         RowState::Value(Shown::Check(on)) => EditorKind::Check(*on),
         RowState::Value(Shown::Chips(items)) => EditorKind::Chips(items.clone()),
+        RowState::Value(Shown::Date(s)) => EditorKind::Date {
+            time: false,
+            value: s.clone(),
+        },
+        RowState::Value(Shown::DateTime(s)) => EditorKind::Date {
+            time: true,
+            value: s.clone(),
+        },
         RowState::Value(Shown::Empty) => match model.ty {
             PropType::Text => EditorKind::Field(Mode::Text, String::new()),
             PropType::Number => EditorKind::Field(Mode::Number, String::new()),
             PropType::Checkbox => EditorKind::Check(false),
             PropType::List | PropType::Tags | PropType::Aliases => EditorKind::Chips(Vec::new()),
-            _ => EditorKind::None,
+            PropType::Date | PropType::DateTime => EditorKind::Date {
+                time: model.ty == PropType::DateTime,
+                value: String::new(),
+            },
         },
         RowState::Mismatch {
             raw,
@@ -570,6 +586,7 @@ pub enum Editor {
     Field(TextField),
     Check(CheckField),
     Chips(ChipField),
+    Date(DateField),
     Stop(ValueStop),
 }
 
@@ -578,6 +595,7 @@ impl Editor {
         match self {
             Editor::Field(f) => f.commit(how),
             Editor::Chips(c) => c.commit(how),
+            Editor::Date(d) => d.commit(how),
             _ => {}
         }
     }
@@ -587,6 +605,7 @@ impl Editor {
             Editor::Field(f) => f.grab(),
             Editor::Check(c) => c.grab(),
             Editor::Chips(c) => c.grab(),
+            Editor::Date(d) => d.grab(),
             Editor::Stop(s) => {
                 s.grab_focus();
             }
@@ -734,11 +753,23 @@ mod tests {
         for ty in [PropType::List, PropType::Tags, PropType::Aliases] {
             assert_eq!(kind(ty, Shown::Empty), EditorKind::Chips(Vec::new()));
         }
-        // Dates get their editors in a later task.
-        assert_eq!(kind(PropType::Date, Shown::Empty), EditorKind::None);
+        // Dates get the picker, and an empty date an empty picker.
+        let date = |time, value: &str| EditorKind::Date {
+            time,
+            value: value.into(),
+        };
+        assert_eq!(kind(PropType::Date, Shown::Empty), date(false, ""));
+        assert_eq!(kind(PropType::DateTime, Shown::Empty), date(true, ""));
         assert_eq!(
             kind(PropType::Date, Shown::Date("2026-11-14".into())),
-            EditorKind::None
+            date(false, "2026-11-14")
+        );
+        assert_eq!(
+            kind(
+                PropType::DateTime,
+                Shown::DateTime("2026-11-14T09:30:15".into())
+            ),
+            date(true, "2026-11-14T09:30:15")
         );
     }
 
