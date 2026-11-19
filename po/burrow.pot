@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 10:08+1000\n"
+"POT-Creation-Date: 2026-11-19 10:41+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -563,35 +563,70 @@ msgstr ""
 msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
+#: crates/burrow/src/properties/mod.rs:58
+msgid "Warning"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:30
+msgid "Text"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:31
+msgid "List"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:32
+msgid "Number"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:33
+msgid "Checkbox"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:34
+msgid "Date"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:35
+msgid "Date & Time"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:36
+msgid "Tags"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:37
+msgid "Aliases"
+msgstr ""
+
 #. Translators: a date as GLib's g_date_time_format writes it, "14 Nov 2026".
 #: crates/burrow/src/properties/row.rs:46
 msgid "%-e %b %Y"
 msgstr ""
 
-#. Translators: a date and time as GLib's g_date_time_format writes them,
-#. "14 Nov 2026, 09:30".
-#: crates/burrow/src/properties/row.rs:63
-msgid "%-e %b %Y, %H:%M"
+#: crates/burrow/src/properties/row.rs:74
+#, rust-format
+msgid "{date}, {time}"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:72
+#: crates/burrow/src/properties/row.rs:84
 msgid "Checked"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:73
+#: crates/burrow/src/properties/row.rs:85
 msgid "Not checked"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:203
+#: crates/burrow/src/properties/row.rs:217
 #, rust-format
 msgid "Doesn't match the type {type}"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:218
+#: crates/burrow/src/properties/row.rs:232
 msgid "Burrow can't edit this value. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:229
+#: crates/burrow/src/properties/row.rs:243
 #, rust-format
 msgid "{key}: {value}"
 msgstr ""

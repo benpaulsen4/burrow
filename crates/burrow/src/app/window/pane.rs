@@ -405,10 +405,11 @@ impl Pane {
             properties.show(&frontmatter::parse(&opened.text), &|key| {
                 stored_type(&weak, key)
             });
-            let block = properties.clone();
+            let (block, margin) = (properties.clone(), header.clone());
             let w = weak.clone();
             editor.connect_front_matter(move |parsed| {
                 block.show(parsed, &|key| stored_type(&w, key));
+                margin.sync_top_margin();
             });
         }
         if probe::requested().is_some() {
@@ -559,6 +560,7 @@ impl Pane {
     pub fn property_types_changed(&self) {
         let vault = self.vault.clone();
         self.properties.refresh(&|key| stored_type(&vault, key));
+        self.header.sync_top_margin();
     }
 
     /// The note's name: its file name without `.md`.
@@ -640,6 +642,7 @@ impl Pane {
         {
             e.set_raw(raw);
         }
+        self.header.sync_top_margin();
     }
 
     /// Whether leaving needs the user to decide: a write failed (FILE-04), or

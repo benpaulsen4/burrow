@@ -1820,6 +1820,10 @@ with rabbit ears, in `design/icon/`).
 - **Removing one occurrence of a key given twice is allowed.** It is how the
   user resolves the duplicate from the row menu; the other occurrence then
   becomes editable.
+- **Front matter being typed in stays visible and unguarded while the cursor
+  is inside it.** ED-05's hiding applies only once the cursor has left the
+  block, and validity is never judged again in the middle of an action, so a
+  keystroke that makes the block valid can't send the next one into the body.
 
 ## 21. Revision history
 

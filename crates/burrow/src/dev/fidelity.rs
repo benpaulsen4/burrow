@@ -994,11 +994,19 @@ fn front_matter_guard_pending(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
 }
 
-/// PROP-06: front matter that isn't valid YAML stays visible, the cursor can
-/// go into it and typing can fix it. Once it is valid, ED-05 hides it again.
+/// Type `text` at the cursor, as one user action.
+fn type_text(ed: &LiveEditor, text: &str) {
+    let b = ed.buffer();
+    b.begin_user_action();
+    b.insert_at_cursor(text);
+    b.end_user_action();
+}
+
+/// PROP-06, §20: front matter that isn't valid YAML stays visible, and the
+/// user can fix it by typing. It stays open while the cursor is inside it,
+/// and ED-05 hides it once the cursor has left.
 fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
-    let bad = "---\nkey: [open\n---\nBody\n";
-    ed.load(bad);
+    ed.load("---\nkey: [open\n---\nBody\n");
     r.check(
         "invalid front matter isn't hidden",
         ed.with_model(|m| m.front_matter).is_none()
@@ -1012,16 +1020,84 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
         ed.cursor_pos() == inside,
         || format!("placed at {inside:?}, now at {:?}", ed.cursor_pos()),
     );
-    // Remove the `[`, with no re-parse between the edit and the check.
-    ed.view().emit_backspace();
+
+    // The closing bracket makes it valid; the next character stays beside it.
+    ed.load("---\nkey: [open\nb: 1\n---\nBody\n");
+    ed.place_cursor(Pos::new(1, 10));
+    type_text(ed, "]");
+    settle();
+    type_text(ed, "x");
+    settle();
     r.check(
-        "Backspace edits invalid front matter",
-        ed.text() == "---\nkey: open\n---\nBody\n",
-        || format!("the text is {:?}", ed.text()),
+        "typing on after the block turns valid stays in the block",
+        ed.text() == "---\nkey: [open]x\nb: 1\n---\nBody\n" && ed.cursor_pos() == Pos::new(1, 12),
+        || format!("text {:?}, cursor {:?}", ed.text(), ed.cursor_pos()),
     );
-    ed.reparse_now();
+
+    // Replacing a selection deletes first, which alone makes the block valid.
+    ed.load("---\nkey: [a\n---\nBody\n");
+    let b = ed.buffer().clone();
+    b.select_range(
+        &ed.view().iter_at(Pos::new(1, 5)),
+        &ed.view().iter_at(Pos::new(1, 6)),
+    );
+    b.begin_user_action();
+    b.delete_selection(true, true);
+    b.insert_at_cursor("x");
+    b.end_user_action();
+    settle();
     r.check(
-        "front matter that became valid is hidden again",
+        "replacing a selection in invalid front matter stays in the block",
+        ed.text() == "---\nkey: xa\n---\nBody\n" && ed.cursor_pos() == Pos::new(1, 6),
+        || format!("text {:?}, cursor {:?}", ed.text(), ed.cursor_pos()),
+    );
+
+    // Backspace makes it valid, and the next Backspace still works.
+    ed.load("---\nkey: [ab\n---\nBody\n");
+    ed.place_cursor(inside);
+    ed.view().emit_backspace();
+    ed.view().emit_backspace();
+    settle();
+    r.check(
+        "Backspace keeps working as the block turns valid",
+        ed.text() == "---\nkey:ab\n---\nBody\n" && ed.cursor_pos() == Pos::new(1, 4),
+        || format!("text {:?}, cursor {:?}", ed.text(), ed.cursor_pos()),
+    );
+
+    // Valid, with the cursor inside: open. Leaving hides it.
+    ed.load("---\nkey: [a\n---\nBody\n");
+    ed.place_cursor(inside);
+    ed.view().emit_backspace();
+    settle();
+    r.check(
+        "valid front matter stays open while the cursor is inside it",
+        ed.with_model(|m| m.front_matter).is_none() && ed.cursor_pos() == Pos::new(1, 5),
+        || format!("cursor {:?}", ed.cursor_pos()),
+    );
+    ed.place_cursor(Pos::new(3, 2));
+    settle();
+    r.check(
+        "front matter that became valid is hidden once the cursor leaves",
+        ed.with_model(|m| m.front_matter).is_some()
+            && ed.hidden_or_styled_chars(1) > 0
+            && ed.cursor_pos() == Pos::new(3, 2),
+        || format!("cursor {:?}", ed.cursor_pos()),
+    );
+
+    // A block typed from nothing is open until the cursor leaves it too.
+    ed.load("---\nkey: v\n\nBody\n");
+    ed.place_cursor(Pos::new(2, 0));
+    type_text(ed, "---");
+    settle();
+    r.check(
+        "a block being typed stays open while the cursor is inside it",
+        ed.with_model(|m| m.front_matter).is_none() && ed.cursor_pos() == Pos::new(2, 3),
+        || format!("cursor {:?}", ed.cursor_pos()),
+    );
+    ed.place_cursor(Pos::new(3, 1));
+    settle();
+    r.check(
+        "a typed block is hidden once the cursor leaves",
         ed.with_model(|m| m.front_matter).is_some(),
         || "the model has no front matter".into(),
     );

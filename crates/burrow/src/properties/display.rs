@@ -11,7 +11,8 @@ pub struct RowModel {
     pub key: String,
     /// The key with only its first character uppercased (PROP-01).
     pub label: String,
-    /// Stored, else special, else inferred.
+    /// Special (`tags` and `aliases` are always lists), else stored, else
+    /// inferred.
     pub ty: PropType,
     pub state: RowState,
 }
@@ -60,8 +61,8 @@ pub fn rows(block: &Block, types: &dyn Fn(&str) -> Option<PropType>) -> Vec<RowM
         .iter()
         .enumerate()
         .map(|(index, prop)| {
-            let ty = types(&prop.key)
-                .or_else(|| PropType::special(&prop.key))
+            let ty = PropType::special(&prop.key)
+                .or_else(|| types(&prop.key))
                 .unwrap_or_else(|| infer(&prop.value));
             RowModel {
                 index,
@@ -111,6 +112,18 @@ fn shown(prop: &Prop, ty: PropType) -> Shown {
         // A number or a boolean under the Text type: as written.
         (Value::Number(_) | Value::Bool(_), _) => Shown::Text(prop.raw.clone()),
     }
+}
+
+/// Whether the locale's clock is 12-hour, from how it writes 13:00 in its
+/// preferred time format. `%p` can't tell: en_GB has am and pm strings and a
+/// 24-hour clock.
+pub fn twelve_hour_clock(thirteen_hundred: &str) -> bool {
+    !thirteen_hundred.contains("13")
+}
+
+/// PROP-02's short time, as a `g_date_time_format` format.
+pub fn short_time_format(twelve_hour: bool) -> &'static str {
+    if twelve_hour { "%-l:%M %p" } else { "%H:%M" }
 }
 
 /// `YYYY-MM-DD` through `format` (year, month, day). Text that isn't a date,
@@ -259,10 +272,24 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_type_beats_a_special_key() {
-        let row = one("tags: words\n", &|_| Some(PropType::Text));
-        assert_eq!(row.ty, PropType::Text);
-        assert_eq!(row.state, RowState::Value(Shown::Text("words".into())));
+    fn a_special_key_beats_a_stored_type() {
+        let row = one("tags: [a, b]\n", &|_| Some(PropType::Text));
+        assert_eq!(row.ty, PropType::Tags);
+        assert_eq!(
+            row.state,
+            RowState::Value(Shown::Chips(vec!["a".into(), "b".into()]))
+        );
+        let row = one("aliases: [a]\n", &|_| Some(PropType::Date));
+        assert_eq!(row.ty, PropType::Aliases);
+        assert_eq!(row.state, RowState::Value(Shown::Chips(vec!["a".into()])));
+    }
+
+    #[test]
+    fn the_clock_follows_how_the_locale_writes_13_00() {
+        assert!(!twelve_hour_clock("13:00:00"));
+        assert!(twelve_hour_clock("01:00:00 PM"));
+        assert_eq!(short_time_format(false), "%H:%M");
+        assert_eq!(short_time_format(true), "%-l:%M %p");
     }
 
     #[test]

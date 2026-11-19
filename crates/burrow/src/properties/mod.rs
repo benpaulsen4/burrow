@@ -54,7 +54,10 @@ impl PropertiesBlock {
         }
         let message = gettext("This front matter isn't valid YAML, so it is shown as text.");
         invalid.set_tooltip_text(Some(&message));
-        invalid.update_property(&[gtk::accessible::Property::Label(&message)]);
+        invalid.update_property(&[
+            gtk::accessible::Property::Label(&gettext("Warning")),
+            gtk::accessible::Property::Description(&message),
+        ]);
         Self(Rc::new(Inner {
             root,
             list,
@@ -101,7 +104,8 @@ impl PropertiesBlock {
     /// Replace only the rows whose model changed.
     fn update_rows(&self, models: Vec<display::RowModel>) {
         let list = &self.0.list;
-        let mut rows = self.0.rows.borrow_mut();
+        // Out of the cell, so no borrow is held across the GTK calls.
+        let mut rows = self.0.rows.take();
         let count = models.len();
         let mut previous: Option<gtk::Box> = None;
         for (i, model) in models.into_iter().enumerate() {
@@ -121,6 +125,7 @@ impl PropertiesBlock {
         for row in rows.drain(count..) {
             list.remove(row.widget());
         }
+        *self.0.rows.borrow_mut() = rows;
     }
 
     fn update_visibility(&self) {

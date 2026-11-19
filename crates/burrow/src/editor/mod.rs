@@ -82,6 +82,18 @@ struct State {
     /// typing in the body costs nothing (PERF-01).
     front_text: Option<String>,
     front_parsed: Option<Rc<Parsed>>,
+    /// The front matter's range at the last re-parse, hidden or not.
+    front_range: Option<Range>,
+    /// The front matter shows as text and ED-05 doesn't guard it: it isn't
+    /// valid (PROP-06), or the user is typing in it. Valid front matter stays
+    /// open until the cursor leaves the block (§20).
+    front_open: bool,
+    /// The pane hasn't heard about the latest front matter: valid text that
+    /// is still being typed waits until the cursor leaves.
+    front_held: bool,
+    /// An undo or redo ran since the last re-parse: a block it brought back
+    /// wasn't typed.
+    undid: bool,
     /// Each line's text hash at the last re-parse (debug builds check that
     /// lines outside a recorded edit didn't change).
     #[cfg(debug_assertions)]
@@ -440,7 +452,9 @@ impl LiveEditor {
                 let w = Rc::downgrade(&inner);
                 inner.buffer.connect_local(name, after, move |_| {
                     if let Some(i) = w.upgrade() {
-                        i.state.borrow_mut().undoing = !after;
+                        let mut st = i.state.borrow_mut();
+                        st.undoing = !after;
+                        st.undid = true;
                     }
                     None
                 });
@@ -576,7 +590,11 @@ impl LiveEditor {
         // Loading is verbatim (ED-01): no conversion, whatever `set_newline`
         // said for the text before. The caller sets it again afterwards.
         self.inner.ending.set(None);
-        self.inner.state.borrow_mut().full_restyle = true;
+        {
+            let mut st = self.inner.state.borrow_mut();
+            st.full_restyle = true;
+            st.front_open = false;
+        }
         // §6.1 G8: replacing tagged text is pathologically slow in GTK (17 s
         // for a fully styled 1 MB note, measured for the plan); clearing the
         // tags first takes a fraction of that.
@@ -657,15 +675,22 @@ impl LiveEditor {
         // `visible_lines` takes no x position, so it is safe on hidden text
         // (§6.1 G2).
         let top = self.inner.view.visible_lines().0;
-        // At the very top the first visible line can be below hidden front
-        // matter, and scrolling to it would hide the note header (ED-24).
-        let at_start = self
+        // With the note header in view, the top line is the body's first,
+        // and scrolling to it would push the header away (ED-24). The view
+        // keeps its distance from the text's start instead.
+        let margin = f64::from(self.inner.view.top_margin());
+        let above_text = self
             .inner
             .view
             .vadjustment()
-            .is_some_and(|a| a.value() <= 0.0);
+            .map(|a| a.value() - margin)
+            .filter(|offset| *offset < 0.0);
         self.inner.ending.set(None);
-        self.inner.state.borrow_mut().full_restyle = true;
+        {
+            let mut st = self.inner.state.borrow_mut();
+            st.full_restyle = true;
+            st.front_open = false;
+        }
         // §6.1 G8: replacing tagged text is slow, so clear the tags first.
         b.remove_all_tags(&b.start_iter(), &b.end_iter());
         if undoable {
@@ -687,7 +712,21 @@ impl LiveEditor {
         // §6.1 G3: `iter_at` clamps the old position to the new text.
         self.place_cursor(cursor);
         self.inner.leave_front_matter();
-        if top > 0 && !at_start {
+        if let (Some(offset), Some(adj)) = (above_text, self.inner.view.vadjustment()) {
+            // The header's new height is in the margin by now.
+            let value = (f64::from(self.inner.view.top_margin()) + offset).max(0.0);
+            // GTK hasn't measured the new text (§6.1 G9): the view sets the
+            // real upper bound at its next allocation.
+            adj.set_upper(adj.upper().max(value + adj.page_size()));
+            adj.set_value(value);
+            // §6.1 G9: measuring the new lines moves the view again, so the
+            // position is put back once GTK's validation idles have run.
+            let adj = adj.clone();
+            glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
+                adj.set_value(value);
+                glib::ControlFlow::Break
+            });
+        } else if top > 0 {
             // §6.1 G10: scrolls once the lines are measured.
             self.inner.view.scroll_to_pos(Pos::new(top, 0), 0.0);
         } else if let Some(adj) = self.inner.view.vadjustment() {
@@ -728,6 +767,7 @@ impl LiveEditor {
             let mut st = self.inner.state.borrow_mut();
             st.raw = raw;
             st.full_restyle = true;
+            st.front_open = false;
         }
         self.inner.reparse_now();
         self.inner.leave_front_matter();
@@ -1063,6 +1103,12 @@ impl LiveEditor {
     pub fn with_model<R>(&self, f: impl FnOnce(&Model) -> R) -> R {
         f(&self.inner.state.borrow().model)
     }
+}
+
+/// Whether the cursor is in the front matter `block`. A block that ends the
+/// note has no body to leave for, so its very end still counts.
+fn cursor_in_block(block: Range, cursor: Pos, at_buffer_end: bool) -> bool {
+    cursor < block.end || (cursor == block.end && at_buffer_end)
 }
 
 fn to_pos(it: &gtk::TextIter) -> Pos {
@@ -1757,12 +1803,16 @@ impl Inner {
     /// again from the buffer's leading lines, which is cheap.
     fn hidden_front_matter(&self) -> Option<Range> {
         let st = self.state.borrow();
-        if st.raw || st.undoing {
+        // §20: an open block is judged again only at a re-parse, never in
+        // the middle of the edit that is changing it.
+        if st.raw || st.undoing || st.front_open {
             return None;
         }
         if !st.scheduled {
             return st.model.front_matter;
         }
+        // A block being typed from nothing: the re-parse decides.
+        st.model.front_matter?;
         if let (Some(fm), Some(edit)) = (st.model.front_matter, st.pending_edit)
             && Pos::new(edit.first, 0) >= fm.end
         {
@@ -1778,43 +1828,35 @@ impl Inner {
             }
             Some(b.text(&s, &e, true))
         });
-        let fm = burrow_core::markdown::front_matter_in_lines(lines)?;
-        // PROP-06: front matter that isn't valid stays visible and editable.
-        let text = b.text(&b.start_iter(), &self.iter(fm.end), true);
-        let st = self.state.borrow();
-        let invalid = match &st.front_parsed {
-            Some(parsed) if st.front_text.as_deref() == Some(text.as_str()) => {
-                matches!(**parsed, Parsed::Invalid { .. })
-            }
-            _ => matches!(frontmatter::parse(&text), Parsed::Invalid { .. }),
-        };
-        (!invalid).then_some(fm)
+        burrow_core::markdown::front_matter_in_lines(lines)
     }
 
     /// Read the front matter from the buffer, and parse it if its text
-    /// changed. Front matter that isn't valid (PROP-06) leaves `model`
-    /// without its hidden range or markers, so ED-05's hiding and guard don't
-    /// apply to it: the user can read it and fix it by typing. Returns whether
-    /// the text changed.
+    /// changed. Open front matter (PROP-06, §20) leaves `model` without its
+    /// hidden range or markers, so ED-05's hiding and guard don't apply to
+    /// it. Returns whether the pane should hear what it says now.
     pub(super) fn read_front_matter(&self, model: &mut Model) -> bool {
-        let text = model.front_matter.map(|r| {
-            let b = &self.buffer;
-            b.text(&b.start_iter(), &self.iter(r.end), true).to_string()
-        });
+        let range = model.front_matter;
+        let b = &self.buffer;
+        let text = range.map(|r| b.text(&b.start_iter(), &self.iter(r.end), true).to_string());
+        let cursor = b.iter_at_mark(&b.get_insert());
+        let inside = range.is_some_and(|r| cursor_in_block(r, to_pos(&cursor), cursor.is_end()));
         let mut st = self.state.borrow_mut();
         let changed = st.front_text != text;
+        // Typed, not loaded or brought back by an undo.
+        let appeared = st.front_text.is_none() && text.is_some() && !st.full_restyle && !st.undid;
         if changed {
-            let is_invalid = |p: &Option<Rc<Parsed>>| {
-                p.as_deref()
-                    .is_some_and(|p| matches!(p, Parsed::Invalid { .. }))
-            };
-            let parsed = text.as_deref().map(|t| Rc::new(frontmatter::parse(t)));
-            // Every line of the block changes between hidden and shown.
-            st.full_restyle |= is_invalid(&st.front_parsed) != is_invalid(&parsed);
-            st.front_parsed = parsed;
+            st.front_parsed = text.as_deref().map(|t| Rc::new(frontmatter::parse(t)));
             st.front_text = text;
         }
-        if matches!(st.front_parsed.as_deref(), Some(Parsed::Invalid { .. })) {
+        st.undid = false;
+        let invalid = matches!(st.front_parsed.as_deref(), Some(Parsed::Invalid { .. }));
+        let open = range.is_some() && (invalid || (inside && (st.front_open || appeared)));
+        // Every line of the block changes between hidden and shown.
+        st.full_restyle |= open != st.front_open;
+        st.front_open = open;
+        st.front_range = range;
+        if open {
             model.front_matter = None;
             for el in &mut model.elements {
                 if el.kind == ElementKind::FrontMatter {
@@ -1822,7 +1864,24 @@ impl Inner {
                 }
             }
         }
-        changed
+        st.front_held |= changed;
+        let tell = st.front_held && (!open || invalid);
+        if tell {
+            st.front_held = false;
+        }
+        tell
+    }
+
+    /// §20: the cursor has left open front matter that is valid now, so
+    /// ED-05 applies to it again.
+    fn left_open_front_matter(&self, st: &State) -> bool {
+        let valid = !matches!(st.front_parsed.as_deref(), Some(Parsed::Invalid { .. }));
+        let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        st.front_open
+            && valid
+            && st
+                .front_range
+                .is_some_and(|r| !cursor_in_block(r, to_pos(&cursor), cursor.is_end()))
     }
 
     /// Tell the pane what the front matter says now.
@@ -1980,6 +2039,13 @@ impl Inner {
             }
             if st.pointer_down {
                 st.deferred = true;
+                return;
+            }
+            if self.left_open_front_matter(&st) {
+                drop(st);
+                if let Some(me) = self.me.borrow().upgrade() {
+                    Self::schedule(&me);
+                }
                 return;
             }
             active_elements(&st.model, self.cursor())

@@ -26,16 +26,16 @@ fn icon_name(ty: PropType) -> &'static str {
 
 /// The type's name, as the mismatch tooltip says it.
 fn type_name(ty: PropType) -> String {
-    gettext(match ty {
-        PropType::Text => "Text",
-        PropType::List => "List",
-        PropType::Number => "Number",
-        PropType::Checkbox => "Checkbox",
-        PropType::Date => "Date",
-        PropType::DateTime => "Date & Time",
-        PropType::Tags => "Tags",
-        PropType::Aliases => "Aliases",
-    })
+    match ty {
+        PropType::Text => gettext("Text"),
+        PropType::List => gettext("List"),
+        PropType::Number => gettext("Number"),
+        PropType::Checkbox => gettext("Checkbox"),
+        PropType::Date => gettext("Date"),
+        PropType::DateTime => gettext("Date & Time"),
+        PropType::Tags => gettext("Tags"),
+        PropType::Aliases => gettext("Aliases"),
+    }
 }
 
 /// PROP-02: the locale's medium date. UTC only carries the fields: a date in
@@ -45,6 +45,13 @@ fn medium_date(year: i32, month: u32, day: u32) -> Option<String> {
     // Translators: a date as GLib's g_date_time_format writes it, "14 Nov 2026".
     let format = gettext("%-e %b %Y");
     date.format(&format).ok().map(String::from)
+}
+
+/// Whether this locale writes times on a 12-hour clock.
+fn locale_twelve_hour() -> bool {
+    glib::DateTime::from_utc(2026, 1, 1, 13, 0, 0.0)
+        .and_then(|t| t.format("%X"))
+        .is_ok_and(|t| display::twelve_hour_clock(&t))
 }
 
 /// PROP-02: the locale's medium date and short time.
@@ -58,10 +65,15 @@ fn medium_date_time(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> 
         0.0,
     )
     .ok()?;
-    // Translators: a date and time as GLib's g_date_time_format writes them,
-    // "14 Nov 2026, 09:30".
-    let format = gettext("%-e %b %Y, %H:%M");
-    date.format(&format).ok().map(String::from)
+    let time = date
+        .format(display::short_time_format(locale_twelve_hour()))
+        .ok()?;
+    let day = medium_date(year, month, day)?;
+    // Translators: a date and a time, "14 Nov 2026, 09:30".
+    Some(gettext_f(
+        "{date}, {time}",
+        &[("date", &day), ("time", &time)],
+    ))
 }
 
 /// What a value says, as text.
@@ -177,6 +189,8 @@ impl PropertyRow {
                     },
                     gtk::Label {
                         set_label: &model.label,
+                        // A long key ellipsizes: the whole key is here.
+                        set_tooltip_text: Some(&model.key),
                         set_xalign: 0.0,
                         set_hexpand: true,
                         set_valign: gtk::Align::Center,

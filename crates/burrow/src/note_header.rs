@@ -187,6 +187,10 @@ pub struct NoteHeader {
     header: HeaderBox,
     title: gtk::Entry,
     state: Rc<TitleState>,
+    view: gtk::TextView,
+    adjustment: gtk::Adjustment,
+    /// The top margin the view has, or is about to get.
+    reserved: Rc<Cell<i32>>,
 }
 
 impl NoteHeader {
@@ -356,6 +360,34 @@ impl NoteHeader {
             header,
             title,
             state,
+            view,
+            adjustment: adj,
+            reserved,
+        }
+    }
+
+    /// The header's height changed outside an allocation (the properties
+    /// block): reserve its room now, so the frame that shows the new height
+    /// never paints text under the header (ED-24). A scrolled view keeps its
+    /// text where it is. Before the view has a width, the allocation does this.
+    pub fn sync_top_margin(&self) {
+        let v = &self.view;
+        let Some(width) = header_width(v.width(), v.left_margin(), v.right_margin()) else {
+            return;
+        };
+        let (_, height, _, _) = self.header.measure(gtk::Orientation::Vertical, width);
+        let want = HEADER_TOP + height + HEADER_GAP;
+        let was = v.top_margin();
+        self.reserved.set(want);
+        if was == want {
+            return;
+        }
+        v.set_top_margin(want);
+        let (adj, delta) = (&self.adjustment, f64::from(want - was));
+        if adj.value() > 0.0 {
+            // The view sets the real upper bound at its next allocation.
+            adj.set_upper(adj.upper() + delta.max(0.0));
+            adj.set_value(adj.value() + delta);
         }
     }
 
