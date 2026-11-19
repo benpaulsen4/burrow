@@ -1940,6 +1940,11 @@ with rabbit ears, in `design/icon/`).
   current one checked (not for `tags` and `aliases`). The icon is a keyboard
   stop named "Property type: Text".
 
+- **Burrow's own edits never count as typing** (final review). An edit from
+  the properties block or a NOTE-05 link rewrite hides front matter as
+  usual and updates the block at once, even if the user was typing in raw
+  front matter. Cost: in that rare case the raw text closes under the user.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
