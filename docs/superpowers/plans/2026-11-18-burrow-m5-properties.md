@@ -108,7 +108,7 @@ pub fn fits(value: &Value, ty: PropType) -> bool;
 
 **Verification:** unit-tested. `cargo test -p burrow-core frontmatter` ran 51 tests, including every char-boundary truncation of a representative block in LF, CRLF and CR. `cargo test --workspace` (708 passed), `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` all pass.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `crates/burrow-core/src/lib.rs`, add this line after `pub mod fixture;`:
 
@@ -928,13 +928,13 @@ fn odd_characters_never_break_a_span() {
 }
 ````
 
-- [ ] **Step 2: Run the tests and see them fail**
+- [x] **Step 2: Run the tests and see them fail**
 
 Run: `cargo test -p burrow-core frontmatter`
 
 Expected: the test build fails with `error[E0432]` and `use of undeclared type `PropType``, because the module has no items yet.
 
-- [ ] **Step 3: Implement the model**
+- [x] **Step 3: Implement the model**
 
 Replace `crates/burrow-core/src/frontmatter/mod.rs` with:
 
@@ -1764,7 +1764,7 @@ fn mark_duplicates(entries: Vec<Entry>) -> Vec<Prop> {
 }
 ````
 
-- [ ] **Step 4: Run the tests and see them pass**
+- [x] **Step 4: Run the tests and see them pass**
 
 Run: `cargo test -p burrow-core frontmatter`
 
@@ -1774,7 +1774,7 @@ Run: `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --ch
 
 Expected: both exit 0 with no warnings.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ````bash
 git add crates/burrow-core/src/lib.rs crates/burrow-core/src/frontmatter
@@ -1818,7 +1818,7 @@ pub fn apply(text: &str, splice: &Splice) -> String;
 
 **Verification:** unit-tested. `cargo test -p burrow-core --lib frontmatter` ran 146 tests (51 in `tests.rs`, 95 in `edit_tests.rs`), including a table of representative blocks against a table of new values. `cargo test --workspace` (803 passed, 1 ignored), `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` all pass.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `crates/burrow-core/src/frontmatter/mod.rs`, add `pub mod edit;` directly above `mod parse;`:
 
@@ -3812,13 +3812,13 @@ with:
         "t:\n  [x, y] # tail\n",
 ````
 
-- [ ] **Step 2: Run the tests and see them fail**
+- [x] **Step 2: Run the tests and see them fail**
 
 Run: `cargo test -p burrow-core --lib frontmatter`
 
 Expected: the test build fails to compile, with errors such as ``use of undeclared type `Expect` `` and no field `item_spans` on `Prop`.
 
-- [ ] **Step 3: Update the model**
+- [x] **Step 3: Update the model**
 
 In `crates/burrow-core/src/frontmatter/mod.rs`, in `pub struct Prop`:
 
@@ -4075,7 +4075,7 @@ impl Meanings {
 /// One YAML node. `span` is in the note's bytes, ending at the node's last
 ````
 
-- [ ] **Step 4: Implement the edits**
+- [x] **Step 4: Implement the edits**
 
 Replace the whole of `crates/burrow-core/src/frontmatter/edit.rs` with:
 
@@ -4946,7 +4946,7 @@ impl<'a> Comparison<'a> {
 mod tests;
 ````
 
-- [ ] **Step 5: Run the tests and see them pass**
+- [x] **Step 5: Run the tests and see them pass**
 
 Run: `cargo test -p burrow-core --lib frontmatter`
 
@@ -4956,7 +4956,7 @@ Run: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D war
 
 Expected: 803 passed, 1 ignored, and clippy and fmt are clean.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ````bash
 git add crates/burrow-core/src/frontmatter
@@ -4994,12 +4994,12 @@ pub fn save(path: &Path, types: &TypesFile) -> Result<(), TypesError>;
 
 **Verification:** unit-tested (`cargo test -p burrow-core frontmatter::types`: 12 tests; plus clippy and fmt).
 
-- [ ] **Step 1: Add the dependency feature and module line**
+- [x] **Step 1: Add the dependency feature and module line**
 
 In `crates/burrow-core/Cargo.toml` change the serde_json line to
 `serde_json = { version = "1", features = ["preserve_order"] }`. In `crates/burrow-core/src/frontmatter/mod.rs`, directly after `mod parse;`, add `pub mod types;`.
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 Create `crates/burrow-core/src/frontmatter/types.rs` containing first only this test module (the implementation items in Step 4 go above it, in the same file):
 
@@ -5154,12 +5154,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: Run and see them fail**
+- [x] **Step 3: Run and see them fail**
 
 Run: `cargo test -p burrow-core frontmatter::types`
 Expected: compile errors, `TypesFile`, `TypesError`, `load`, `save`, `types_path` not found.
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 Put this at the top of `types.rs`, above the `#[cfg(test)]` module:
 
@@ -5299,12 +5299,12 @@ pub fn save(path: &Path, types: &TypesFile) -> Result<(), TypesError> {
 }
 ```
 
-- [ ] **Step 5: Run and see them pass**
+- [x] **Step 5: Run and see them pass**
 
 Run: `cargo test -p burrow-core frontmatter::types && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`
 Expected: 12 passed; clippy and fmt clean.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```
 git add -A
@@ -5334,7 +5334,7 @@ pub fn properties(text: &str) -> Vec<PropUse>;
 
 **Verification:** unit-tested (`cargo test -p burrow-core`, clippy, fmt), plus `cargo run --release -p burrow-core --example index_bench` (PERF-05 median 211 and 218 ms before, 183 and 188 ms after; `property_names` 0.4 ms, `property_values` 0.3 ms).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `crates/burrow-core/src/index/front.rs`, inside `mod tests`, before `fn lists_and_strings`, add:
 
@@ -5533,12 +5533,12 @@ fn build_reads_properties_from_disk() {
 }
 ```
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run: `cargo test -p burrow-core index`
 Expected: compile errors, `cannot find function properties`, `no method named property_names`, `cannot find type PropertyName`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Apply this diff (against the Task 1 code; the front.rs tests from Step 1 are not repeated):
 
@@ -5787,7 +5787,7 @@ index 18fded5..18cc1ab 100644
  }
 ```
 
-- [ ] **Step 4: Run and see them pass**
+- [x] **Step 4: Run and see them pass**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`
 Expected: all pass (152 tests in the lib).
@@ -5795,13 +5795,13 @@ Expected: all pass (152 tests in the lib).
 Run: `cargo run --release -p burrow-core --example index_bench`
 Expected: PERF-05 PASS, median near 190 ms; `property_names` and `property_values` well under 10 ms.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```
 feat(core): property names and values in the index (PROP-04)
 ```
 
-- [ ] **Step 6: Controller, after merging Tasks 2, 3 and 4 into `m5-draft`: the core rulings in §20 (commit `6a9bb8b`)**
+- [x] **Step 6: Controller, after merging Tasks 2, 3 and 4 into `m5-draft`: the core rulings in §20 (commit `6a9bb8b`)**
 
 Merge `m5-t2` (fast-forward), then `m5-t3` and `m5-t4` (no conflicts beyond `frontmatter/mod.rs`'s `pub mod` lines, which keep all three). Then apply this diff:
 
@@ -5833,7 +5833,7 @@ index 8e6073d..5e34967 100644
  
 ```
 
-- [ ] **Step 7: Controller: a removal can't change a duplicated neighbour (commit `ec54fdc`, from Task 2's scoped re-review)**
+- [x] **Step 7: Controller: a removal can't change a duplicated neighbour (commit `ec54fdc`, from Task 2's scoped re-review)**
 
 Test first: the new test fails with `Ok(Splice { … })` before the change to `unchanged`. Apply:
 
@@ -5978,7 +5978,7 @@ impl Pane { pub fn property_types_changed(&self); }
 
 **Verification:** container-verified on e3c8f57. `cargo test --workspace` (845 passed), clippy and `cargo fmt --check` clean. Fidelity under Xvfb: r1 142 PASS, spacing 114 PASS, home-server 140 PASS, 0 FAIL each. `--release --bench` on long-5000: no FAIL, PERF-01 keystroke median 6.15 ms. Leak probe: 6 switches, 0 alive. Screenshots `shots/final-light.png`, `final-dark.png`, `final-invalid.png`, `final-invalid-dark.png`, `final-none.png`, `final-raw.png`, `final-raw-off.png`, `fx-locales.png` and `fx-scroll-cmp.png`.
 
-- [ ] **Step 1: Write the pure display logic and its tests**
+- [x] **Step 1: Write the pure display logic and its tests**
 
 Create `crates/burrow/src/properties/display.rs`:
 
@@ -6385,7 +6385,7 @@ Run: `cargo test -p burrow properties::display`
 
 Expected: every test in `properties::display::tests` passes.
 
-- [ ] **Step 2: Build the row and the block**
+- [x] **Step 2: Build the row and the block**
 
 Create `crates/burrow/src/properties/row.rs`:
 
@@ -6827,7 +6827,7 @@ index dfc4c70..57d9fc3 100644
  .spike-row label.key { color: alpha(@view_fg_color, 0.62); }
 ````
 
-- [ ] **Step 3: Add the type icons**
+- [x] **Step 3: Add the type icons**
 
 GTK recolours symbolic icons by their fill, so every shape is a filled path.
 
@@ -6880,7 +6880,7 @@ Create `data/icons/hicolor/scalable/actions/burrow-prop-text-symbolic.svg`:
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" d="M2 3.25h12v1.5H2zM2 7.25h12v1.5H2zM2 11.25h8v1.5H2z"/></svg>
 ````
 
-- [ ] **Step 4: Load and follow the vault's stored types**
+- [x] **Step 4: Load and follow the vault's stored types**
 
 The vault watcher ignores dot-folders (VLT-01), so a `GFileMonitor` on `.obsidian/types.json` and on `.burrow/types.json` follows the file. Both are watched because the Obsidian file wins as soon as it appears.
 
@@ -7088,7 +7088,7 @@ Run: `cargo test -p burrow app::vault::properties`
 
 Expected: the three tests pass.
 
-- [ ] **Step 5: Keep front matter open while it is typed in, and report its changes**
+- [x] **Step 5: Keep front matter open while it is typed in, and report its changes**
 
 The editor reads the front matter's text at every re-parse and parses it only when those bytes changed. Open front matter (invalid, or valid with the cursor still inside it) loses its hidden range and markers, so ED-05 doesn't apply. Validity is judged only at a re-parse, and the pane hears about valid text once the cursor has left the block. A reload with the note header in view keeps its distance from the start of the text. Record the ruling in spec §20.
 
@@ -7402,7 +7402,7 @@ index 5e34967..2c9a9f6 100644
  ## 21. Revision history
 ````
 
-- [ ] **Step 6: Feed the block from the pane, and reserve its room at once**
+- [x] **Step 6: Feed the block from the pane, and reserve its room at once**
 
 The pane shows the block when it is built, before the first paint (§6.1 G17). `NoteHeader::sync_top_margin` sets the margin in the same step as a height change.
 
@@ -7565,7 +7565,7 @@ index 3cf5847..9d8150b 100644
      }
 ````
 
-- [ ] **Step 7: Add the fidelity checks and the sample notes**
+- [x] **Step 7: Add the fidelity checks and the sample notes**
 
 ````diff
 diff --git a/crates/burrow/src/dev/fidelity.rs b/crates/burrow/src/dev/fidelity.rs
@@ -7759,7 +7759,7 @@ index 2149db7..fd29bfa 100755
      git add -A
 ````
 
-- [ ] **Step 8: Update the translation catalogue**
+- [x] **Step 8: Update the translation catalogue**
 
 ````diff
 diff --git a/po/POTFILES b/po/POTFILES
@@ -7778,7 +7778,7 @@ Run: `tools/i18n/update-pot.sh`
 
 Expected: `po/burrow.pot: 132 entries (including the header)`.
 
-- [ ] **Step 9: Verify**
+- [x] **Step 9: Verify**
 
 Run the host checks:
 
@@ -7814,7 +7814,7 @@ Expected:
 - `final-invalid.png` and `final-invalid-dark.png` show a warning icon in the header and the raw front matter in the editor.
 - `final-none.png` shows only the title's hairline. `final-raw.png` shows raw YAML with no block.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ````sh
 git add -A
@@ -7877,7 +7877,7 @@ pub fn is_number(text: &str) -> bool;
 
 **Verification:** container-verified. The code is 02a2e2f plus fix round 1 (e971d45). The `tools/xvfb/app.sh` runs and screenshots are listed in Step 7.
 
-- [ ] **Step 1: Core changes (write the tests first)**
+- [x] **Step 1: Core changes (write the tests first)**
 
 The core changes:
 - read-only values can be renamed
@@ -8270,7 +8270,7 @@ index 4053072..39a7459 100644
 
 Run `cargo test -p burrow-core frontmatter`. Expected: every test passes.
 
-- [ ] **Step 2: Share the pointer menu**
+- [x] **Step 2: Share the pointer menu**
 
 Apply this diff. It moves `menu_anchor` and the popup out of the sidebar (§6.1 G18, G19).
 
@@ -8450,7 +8450,7 @@ index 8ee7413..fc9a0c0 100644
  
 ````
 
-- [ ] **Step 3: The editors and the keyboard stop**
+- [x] **Step 3: The editors and the keyboard stop**
 
 Create `crates/burrow/src/properties/editors.rs`:
 
@@ -9174,7 +9174,7 @@ mod tests {
 }
 ````
 
-- [ ] **Step 4: The rename popover**
+- [x] **Step 4: The rename popover**
 
 Create `crates/burrow/src/properties/rename.rs`:
 
@@ -9354,7 +9354,7 @@ mod tests {
 }
 ````
 
-- [ ] **Step 5: The block and its rows**
+- [x] **Step 5: The block and its rows**
 
 Replace `crates/burrow/src/properties/mod.rs` with:
 
@@ -10580,7 +10580,7 @@ index 57d9fc3..61b2f7a 100644
  }
 ````
 
-- [ ] **Step 6: The pane, the window, the decision log and the pot**
+- [x] **Step 6: The pane, the window, the decision log and the pot**
 
 Apply this diff:
 
@@ -10853,7 +10853,7 @@ tools/i18n/update-pot.sh
 
 Expected: `po/burrow.pot: 144 entries (including the header)`.
 
-- [ ] **Step 7: Verify**
+- [x] **Step 7: Verify**
 
 ````sh
 cargo test --workspace
@@ -10921,14 +10921,14 @@ The file must stay identical, checked with `cmp`. `c1-open` must show those valu
 | Change the file outside Burrow with a field uncommitted | The outside text stays on disk | `s4-banner`: the conflict banner, and the field keeps its text |
 | Open the non-UTF-8 note | Unchanged | `m-r2`: no editors and no row menu |
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ````sh
 git add -A crates docs po
 git commit -m "feat(app): edit, rename and remove properties (PROP-01, PROP-02, PROP-05, FILE-03, ED-24)"
 ````
 
-- [ ] **Step 9: Controller: Esc in the title works with Caps Lock on (commit `9173a4f`)**
+- [x] **Step 9: Controller: Esc in the title works with Caps Lock on (commit `9173a4f`)**
 
 Found while fixing Task 6's Caps Lock finding; the sidebar already masks. Apply:
 
@@ -11021,7 +11021,7 @@ impl Pane { pub fn connect_follow(&self, f: impl Fn(Follow) + 'static); } // now
 - Only wikilinks (not embeds or Markdown links) are links in values. A link shows its alias or its target as written, `#heading` included, as the body shows it. A linked text field at rest gives the click to the link: right-click opens the row menu, and a click beside the link edits with the cursor at the end.
 - Suggestions are fetched once per visit to the row, rank by fuzzy score, then use count, then the index's order, and for `tags` include nested-tag parents.
 
-- [ ] **Step 1: Pure rules, test first**
+- [x] **Step 1: Pure rules, test first**
 
 The link spans and `list_items` in `display.rs` (the imports at the top, the items just above `twelve_hour_clock`, `shown` reading lists through `list_items`, and the tests at the end of its `tests` module):
 
@@ -11527,7 +11527,7 @@ index 9a07769..84e4b3c 100644
      for (start, end) in highlight_ranges(text, positions) {
 ````
 
-- [ ] **Step 2: `LinkText`, a label whose wikilinks are links**
+- [x] **Step 2: `LinkText`, a label whose wikilinks are links**
 
 Create `crates/burrow/src/properties/links.rs` (whole file). It hit-tests clicks against the label's Pango layout (never a text view's iter-at-location, §6.1 G1/G2), colours links with the palette's `accent_text` and `unresolved` (THEME-01), and draws R1's dashed underline under an unresolved link:
 
@@ -11847,7 +11847,7 @@ impl LinkText {
 }
 ````
 
-- [ ] **Step 3: The chip editor**
+- [x] **Step 3: The chip editor**
 
 Create `crates/burrow/src/properties/chips.rs` (whole file; its tests cover splitting typed text, spaces in tags, `#` stripping, the duplicate check and the first item of an empty list):
 
@@ -12878,7 +12878,7 @@ mod tests {
 }
 ````
 
-- [ ] **Step 4: The editors, the rows and the block**
+- [x] **Step 4: The editors, the rows and the block**
 
 `editors.rs`: `EditorKind::Chips`, `Editor::Chips`, and the text field's label becomes a `LinkText` (at rest a link takes the click; beside it, or by Tab, the entry edits the raw text):
 
@@ -13671,7 +13671,7 @@ index 0b73dcd..b43eb5d 100644
          let rename = PropEdit::Rename {
 ````
 
-- [ ] **Step 5: The pane and the style**
+- [x] **Step 5: The pane and the style**
 
 `pane.rs`: the lookup from the vault's index (the same `resolve_wiki` the editor's resolver uses, `Index::tags()` for `tags`, `Index::property_values` otherwise), `connect_follow` feeding both the body and the block, and `links_changed` restyling the block on `IndexReady` and `CatalogChanged`:
 
@@ -13889,7 +13889,7 @@ index 61b2f7a..d5bf5f1 100644
  
 ````
 
-- [ ] **Step 6: Decision log, pot and sample vault**
+- [x] **Step 6: Decision log, pot and sample vault**
 
 Spec §20 (appended to "Decided while planning milestone 5"), `po/POTFILES` and the sample vault's `Properties.md`:
 
@@ -13986,7 +13986,7 @@ tools/i18n/update-pot.sh
 
 Expected: `po/burrow.pot: 149 entries (including the header)`, with the new msgids `Remove “{item}”`, `“{item}” is already in the list`, `Suggestions`, `Link. Press Enter to open it, or Delete to remove it.` and `Press Delete to remove it.`.
 
-- [ ] **Step 7: Verify**
+- [x] **Step 7: Verify**
 
 ````sh
 cargo test --workspace
@@ -14022,7 +14022,7 @@ Expected: 888 tests pass; clippy and fmt clean; fidelity r1 142 PASS, 0 FAIL; th
 
 **AT-SPI (`t7a11y`):** with the Tags entry focused and `o` typed, `sh DBUS_SESSION_BUS_ADDRESS=$(cat /tmp/app-t7a11y/bus) python3 /src/shots/a11y-chips.py` lists the chips as `list item` named by their text, the entry as `text box` "Tags", and the popover's `list` "Suggestions" with a `list item` "outdoors".
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ````sh
 git add -A crates docs po tools
@@ -14047,7 +14047,7 @@ git commit -m "feat(app): list chips with suggestions, and links in property val
 
 The steps below reproduce the commit exactly: the two new files whole, then each modified file as a unified diff against 14ec0de (apply with `git apply`).
 
-- [ ] **Step 1: Create `crates/burrow/src/properties/dates.rs`** (whole file; tests included)
+- [x] **Step 1: Create `crates/burrow/src/properties/dates.rs`** (whole file; tests included)
 
 ```rust
 //! The date picker's rules (PROP-02, PROP-05): calendar days, the month
@@ -14563,7 +14563,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Create `crates/burrow/src/properties/date.rs`** (whole file)
+- [x] **Step 2: Create `crates/burrow/src/properties/date.rs`** (whole file)
 
 ```rust
 //! The Date and Date & Time editors (PROP-02, board B2): the value at rest
@@ -15414,7 +15414,7 @@ fn connect_picker(st: &Rc<DateState>, p: &Rc<Picker>, buttons: [&gtk::Button; 4]
 }
 ```
 
-- [ ] **Step 3: Apply the modifications** (`mod.rs` adds `mod date; mod dates;`; `editors.rs` adds `EditorKind::Date`, `Editor::Date`; `row.rs` builds it and drops the moved date helpers; `style.css`; `sample-vault.sh`; `po/POTFILES`; core `is_date` rejects year 0000 with a core test; §20 gets the decisions)
+- [x] **Step 3: Apply the modifications** (`mod.rs` adds `mod date; mod dates;`; `editors.rs` adds `EditorKind::Date`, `Editor::Date`; `row.rs` builds it and drops the moved date helpers; `style.css`; `sample-vault.sh`; `po/POTFILES`; core `is_date` rejects year 0000 with a core test; §20 gets the decisions)
 
 Save as `task-8.diff`, run `git apply task-8.diff`. It is the diff from 14ec0de to the final state, so it already includes the fix round:
 
@@ -15786,7 +15786,7 @@ index 065c979..a1448e4 100755
  cat > "Broken properties.md" <<'EOF'
 ```
 
-- [ ] **Step 4: Regenerate the pot and run the gates**
+- [x] **Step 4: Regenerate the pot and run the gates**
 
 ```
 sh tools/i18n/update-pot.sh          # 159 entries
@@ -15797,7 +15797,7 @@ cargo run -q -p burrow-core --example fixtures -- target/fixtures
 tools/xvfb/run.sh --fidelity target/fixtures/r1.md | grep -c FAIL     # 0
 ```
 
-- [ ] **Step 5: Container runs** (`export BURROW_XVFB_CONTAINER=<yours>`; `sh tools/sample-vault.sh target/sample-vault`; window 1000x1000 via `size 1000,1000`; open Properties at `click 140,455`). Default locale is en_US (12-hour, Sunday first). For 24-hour and Monday use `BURROW_APP_ENV="LC_ALL= LC_TIME=C.UTF-8"`; for dark add `ADW_DEBUG_COLOR_SCHEME=prefer-dark`. After each, `sh grep -n '^due' Properties.md`.
+- [x] **Step 5: Container runs** (`export BURROW_XVFB_CONTAINER=<yours>`; `sh tools/sample-vault.sh target/sample-vault`; window 1000x1000 via `size 1000,1000`; open Properties at `click 140,455`). Default locale is en_US (12-hour, Sunday first). For 24-hour and Monday use `BURROW_APP_ENV="LC_ALL= LC_TIME=C.UTF-8"`; for dark add `ADW_DEBUG_COLOR_SCHEME=prefer-dark`. After each, `sh grep -n '^due' Properties.md`.
 
 | Run | Actions | Expect |
 |---|---|---|
@@ -15825,14 +15825,14 @@ tools/xvfb/run.sh --fidelity target/fixtures/r1.md | grep -c FAIL     # 0
 
 Screenshots to compare with B2 and A2: `v8-24h.png` and `v10-light-open.png` (light), `v10-dark-time.png` (dark). They must show the arrows either side of the month and year, weekday initials, dim neighbouring days, a ringed today, the accent-filled selected day, and Clear/Today at the bottom, with the arrow pointing at the pill's first characters.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```
 git add crates po tools docs
 git commit   # two commits on m5-draft: feat(app): date and date-time pickers (PROP-02, PROP-05), then fix(app): date picker edits are one step each (PROP-02, PROP-05)
 ```
 
-- [ ] **Step 7: Controller: a note holding a NUL byte opens read-only instead of crashing (commit `d0a4e13`)**
+- [x] **Step 7: Controller: a note holding a NUL byte opens read-only instead of crashing (commit `d0a4e13`)**
 
 Found while building Task 9; the crash dates from milestone 3 (`GStrInteriorNulError` when GTK is given the text). Test first: `nul_byte_opens_read_only` fails with `left: "a\0b"` before the change. Apply:
 
@@ -15949,12 +15949,12 @@ Running on the old ThinkPad in the hall cupboard. Backups go to the [[NAS]] ever
 
 ## To do
 - [x] Install **Fedora Server** on the SSD
-- [ ] Move Jellyfin to Podman
+- [x] Move Jellyfin to Podman
 EOT
 cd ../..
 ```
 
-- [ ] **Step 1: The vault stores a type (write the tests first)**
+- [x] **Step 1: The vault stores a type (write the tests first)**
 
 Apply this diff to `crates/burrow/src/app/vault/properties.rs`. Its new tests fail before the code and pass after (`cargo test -p burrow app::vault::properties`).
 
@@ -16084,7 +16084,7 @@ index 711c51c..2204567 100644
  }
 ````
 
-- [ ] **Step 2: The type list (`properties/types_menu.rs`, new file)**
+- [x] **Step 2: The type list (`properties/types_menu.rs`, new file)**
 
 The six types as rows with icon, name and a check mark. `icon_name` and `type_name` move here from `row.rs`.
 
@@ -16550,7 +16550,7 @@ mod tests {
 }
 ````
 
-- [ ] **Step 3: The Add property popover (`properties/add.rs`, new file; pure logic first)**
+- [x] **Step 3: The Add property popover (`properties/add.rs`, new file; pure logic first)**
 
 The three unit tests at the bottom (`the_default_type_is_...`, `tags_and_aliases_are_lists...`, `a_type_is_stored_only_when...`) cover the pure logic. `cargo test -p burrow properties::add`.
 
@@ -17005,7 +17005,7 @@ mod tests {
 }
 ````
 
-- [ ] **Step 4: The block: `PropEdit::Add`, the Add button, the faint row, `Lookup` (`properties/mod.rs`)**
+- [x] **Step 4: The block: `PropEdit::Add`, the Add button, the faint row, `Lookup` (`properties/mod.rs`)**
 
 Apply this diff. It includes four new tests of `splice_for` for the first property (LF, CRLF, BOM, empty file), adding last, and the refusals. `cargo test -p burrow properties::tests`.
 
@@ -17494,7 +17494,7 @@ index 78b7b3d..978fb74 100644
  }
 ````
 
-- [ ] **Step 5: The row: the type icon is a menu (`properties/row.rs`), and the suggestion list shrinks (`properties/suggest.rs`)**
+- [x] **Step 5: The row: the type icon is a menu (`properties/row.rs`), and the suggestion list shrinks (`properties/suggest.rs`)**
 
 ````diff
 diff --git a/crates/burrow/src/properties/row.rs b/crates/burrow/src/properties/row.rs
@@ -17699,7 +17699,7 @@ index d8d85d1..bc5e5f6 100644
              self.popover.popup();
 ````
 
-- [ ] **Step 6: The header and the pane: the faint row floats, the lookup is wired (`note_header.rs`, `app/window/pane.rs`)**
+- [x] **Step 6: The header and the pane: the faint row floats, the lookup is wired (`note_header.rs`, `app/window/pane.rs`)**
 
 The faint row is part of the header, but the text is made no room for it (`overhang`), so showing it never moves the text. Showing is immediate and hiding waits 250 ms, because showing changes the header size and GTK then re-checks the pointer, which otherwise flickers the row.
 
@@ -17948,7 +17948,7 @@ index 44a1fb2..86e00f6 100644
          *self.state.on_event.borrow_mut() = Some(Rc::new(f));
 ````
 
-- [ ] **Step 7: CSS, strings and the spec**
+- [x] **Step 7: CSS, strings and the spec**
 
 ````diff
 diff --git a/crates/burrow/src/style.css b/crates/burrow/src/style.css
@@ -18076,7 +18076,7 @@ index 90384cb..6351edd 100644
 
 Then regenerate the strings: `tools/i18n/update-pot.sh` (167 entries). Run `cargo fmt`.
 
-- [ ] **Step 8: Checks**
+- [x] **Step 8: Checks**
 
 ```sh
 cargo fmt --check
@@ -18089,7 +18089,7 @@ tools/xvfb/run.sh --fidelity target/fixtures/r1.md | grep -c FAIL   # 0 (142 PAS
 
 Expect all green: 916 tests (905 before, plus 11 new: 4 in `app::vault::properties`, 3 in `properties::add`, 4 in `properties::tests`; d0a4e13's core tests are counted in the 905 only if present, so expect the total your tree gives).
 
-- [ ] **Step 9: Real-app runs (container)**
+- [x] **Step 9: Real-app runs (container)**
 
 Every run: `export BURROW_XVFB_CONTAINER=burrow-m5-draft`, then `tools/xvfb/app.sh NAME "ACTIONS" target/sv9`. Click coordinates are for the default 1000 by 760 window. Note on tooling: a popover that reaches past the window's edge doesn't take a click unless the pointer was moved onto the item first (`move X,Y; wait 1; click X,Y`). Keys go to a focused popover row only if sent one at a time (`key Down; wait 0.5; ...`).
 
@@ -18110,15 +18110,15 @@ Sidebar rows (default window, vault sv9): Bom 341, Broken properties 379, Crlf 4
 
 ### Task 10: Close out milestone 5
 
-- [ ] **Step 1: Merge.** With Ben's approval of this plan, merge `m5-draft` into `m5-properties`.
-- [ ] **Step 2: Full verification.** Run:
+- [x] **Step 1: Merge.** With Ben's approval of this plan, merge `m5-draft` into `m5-properties`.
+- [x] **Step 2: Full verification.** Run:
   - fmt, clippy and the tests
   - the fixtures and fidelity on r1, spacing, home-server and long-5000
   - the bench, including PERF-05 on the fixture vault
   - the leak probe
   - the pot.
-- [ ] **Step 3: Final review.** A whole-branch review on the most capable model available, followed by one fix dispatch, one scoped re-review, and adjudication.
-- [ ] **Step 4: As built.** Ticks, rulings, deferrals and known limits.
+- [x] **Step 3: Final review.** A whole-branch review on the most capable model available, followed by one fix dispatch, one scoped re-review, and adjudication.
+- [x] **Step 4: As built.** Ticks, rulings, deferrals and known limits.
 - [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist** (TEST-05 and the roadmap's exit list: edit properties on notes made in Obsidian, and check the YAML diff is minimal):
@@ -18144,3 +18144,55 @@ Open `$HOME/burrow-sample-vault-m5` with Open Existing Folder…, and start at `
 7. **The first property.** Open `Home` (no front matter): hover the title, and a faint "Add property" row appears over the top of the first line. Judge the hover (it hides 250 ms after the pointer leaves) and the overlap. Add one and check the inserted `---` block in `git diff`.
 8. **Types (PROP-03).** Click a row's type icon and change its type: other open windows follow, nothing in any note changes, and `.burrow/types.json` gains one entry. Then make an Obsidian-style vault: `mkdir $HOME/burrow-sample-vault-m5/.obsidian; echo '{"types":{"due":"date","x":"weird"}}' > $HOME/burrow-sample-vault-m5/.obsidian/types.json`, reopen the vault, change a type, and check `.obsidian/types.json` kept `x`.
 9. **Feel.** Dark mode across the block, the pickers and the popovers; Tab from the title through every field into the body; a long note with properties scrolls and types as before.
+
+## As built
+
+### Commits by task
+| Task | Commits |
+|---|---|
+| 0 Planning decisions, plan | 1f04f15, 23f4248 (plan) |
+| 1 Front matter model | bc141e9, e463f9f |
+| 2 Surgical edits | c93718c, a5ab2f2, 6b42b83 |
+| 3 Types storage | 4f4d353 |
+| 4 Index property data | 6c51fbb; controller 6a9bb8b (§20), ec54fdc |
+| 5 The block, displayed | b381e81, e3c8f57 |
+| 6 Editing, rename, remove | 02a2e2f, e971d45; controller 9173a4f |
+| 7 Chips, suggestions, links in values | 929fce7, 14ec0de |
+| 8 Date pickers | 6abbad8, edeefab; controller d0a4e13 |
+| 9 Add property, type changes | 7f2d49d, eb4bb51 |
+| 10 Close out | 489cd55 (merge), e12408c (final review), f362254 (re-review) |
+
+### How it differs from the original plan
+- **Drafted from code.** As in milestones 3 and 4, every task was built and reviewed on `m5-draft`, and this plan records that code. Execution was the merge (489cd55) plus Task 10.
+- **The narrow summary row (G1) moved to milestone 8** (Ben, 2026-11-18).
+- **Tasks 8 and 9 were finished and reviewed on Sonnet** after the Opus subagents hit their weekly limit on 2026-11-19. The final review and its re-review ran on Opus.
+- **A milestone 3 crash was fixed on the way:** a note holding a NUL byte crashed Burrow when opened (d0a4e13).
+
+### Rulings
+Every ruling is in spec §20 under "Decided while planning milestone 5", with its reason and cost. Ben is most likely to notice: lists with comments inside are read-only; rare YAML forms stay raw; front matter being typed stays open until the cursor leaves it, but Burrow's own edits never count as typing; chip suggestions start unselected (Enter adds what was typed, Tab takes the top one) and a space ends a tag; right-click in a field keeps Cut, Copy and Paste; read-only rows are Tab stops; a date-time picked with no time gets 09:00; a types file is written in Obsidian's two-space format when Burrow first changes it.
+
+### Final review (Task 10 Step 3)
+- **Fixed:** Add property on an empty note left the block raw with no row (Important); a types change from elsewhere dropped a value being typed; the block went stale while typed front matter was open.
+- **Re-review:** a types change committed half-typed text in unrelated rows, and a refused add could focus an existing row. Both fixed (f362254).
+
+### Known limits
+- **The faint Add property row covers the top of the first line** while it shows (§20; Ben to judge).
+- **Under Xvfb only:** faint specks after Ctrl+M (a cairo renderer artefact, gone with GL), and popovers without arrows.
+- **Not driven automatically:** input methods in chip and property fields (the container has none), a real 12-hour locale beyond en_US, and a right-click straight after removing a row (failed twice under xdotool, not reproduced since).
+- **A stray types entry** can remain after an add that was refused once the type was saved; harmless, since types are vault-wide.
+- **Two list rewrites** follow Task 2's rules: removing the last chip leaves `key:`, and the first chip edit of `tags: a, b` writes a block list.
+
+### Deferred items
+| Item | Target |
+|---|---|
+| Properties summary row (G1), narrow layouts | M8 |
+| Tags section, tag clicks (C3) | M6 |
+| "Use Obsidian Property Types" in Preferences | M8 |
+
+### Final verification (f362254)
+- **Checks:** `cargo fmt --check`, clippy `-D warnings` and `cargo test --workspace` (916 tests) are clean.
+- **Fidelity:** at 489cd55, r1 142/0, spacing 114/0 (5 SKIP), home-server 140/0, long-5000 (release) 142/0. After the final fixes, r1 150/0, spacing 122/0 (5 SKIP), home-server 148/0.
+- **Bench:** every check passes. Open, first screen styled: median 21.0 ms; keystroke median 7.13 ms.
+- **PERF-05:** median 202 ms (target 3 s); `property_names` 0.5 ms, `property_values` 0.3 ms.
+- **Leak probe:** 20 switches, 0 alive, including the properties block.
+- **pot:** 167 entries.
