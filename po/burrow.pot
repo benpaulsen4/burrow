@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 21:23+1000\n"
+"POT-Creation-Date: 2026-11-19 21:33+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -616,12 +616,12 @@ msgid "Checkbox"
 msgstr ""
 
 #: crates/burrow/src/properties/row.rs:38
-#: crates/burrow/src/properties/date.rs:343
+#: crates/burrow/src/properties/date.rs:350
 msgid "Date"
 msgstr ""
 
 #: crates/burrow/src/properties/row.rs:39
-#: crates/burrow/src/properties/date.rs:341
+#: crates/burrow/src/properties/date.rs:348
 msgid "Date & Time"
 msgstr ""
 
@@ -655,7 +655,7 @@ msgid "Remove Property"
 msgstr ""
 
 #: crates/burrow/src/properties/row.rs:340
-#: crates/burrow/src/properties/date.rs:335
+#: crates/burrow/src/properties/date.rs:342
 #, rust-format
 msgid "{key}: {value}"
 msgstr ""
@@ -730,27 +730,27 @@ msgid "Selected"
 msgstr ""
 
 #: crates/burrow/src/properties/date.rs:171
-#: crates/burrow/src/properties/date.rs:519
+#: crates/burrow/src/properties/date.rs:556
 msgid "Today"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:278
+#: crates/burrow/src/properties/date.rs:285
 msgid "This isn't a time"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:518
+#: crates/burrow/src/properties/date.rs:555
 msgid "Previous Month"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:518
+#: crates/burrow/src/properties/date.rs:555
 msgid "Next Month"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:519
+#: crates/burrow/src/properties/date.rs:556
 msgid "Time"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:519
+#: crates/burrow/src/properties/date.rs:556
 msgid "Clear"
 msgstr ""
 

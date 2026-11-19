@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn leap_february_fills_its_grid() {
+    fn february_fills_its_grid_in_common_and_leap_years() {
         // February 2027 starts on a Monday and has 28 days: four whole weeks,
         // then two of March.
         let grid = month_grid(d(2027, 2, 1), 0);
@@ -496,5 +496,16 @@ mod tests {
         }
         // The locale's own words.
         assert_eq!(parse_time("9:30 nachm.", "vorm.", "nachm."), Some((21, 30)));
+    }
+
+    #[test]
+    fn a_malformed_old_time_gets_the_default_and_months_clamp() {
+        assert_eq!(
+            picked("2026-11-14T99:99", d(2026, 11, 20), true),
+            "2026-11-20T09:00"
+        );
+        assert_eq!(picked("soon", d(2026, 11, 20), true), "2026-11-20T09:00");
+        // Jan 31, a month on twice: the 28th, not back to the 31st.
+        assert_eq!(d(2026, 1, 31).add_months(1).add_months(1), d(2026, 3, 28));
     }
 }

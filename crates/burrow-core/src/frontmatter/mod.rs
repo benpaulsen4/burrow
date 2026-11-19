@@ -278,6 +278,10 @@ fn is_date(s: &str) -> bool {
     else {
         return false;
     };
+    // Year 0000 isn't a date the picker can show (it starts at 0001).
+    if year == 0 {
+        return false;
+    }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let last = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,

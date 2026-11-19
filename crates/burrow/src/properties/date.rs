@@ -195,8 +195,15 @@ struct Picker {
     /// The day the value names.
     selected: Cell<Option<Day>>,
     first_weekday: u32,
-    /// Esc closed the popover, or a commit did: the time isn't committed.
+    /// A commit closed the popover (or it has closed): nothing is left to commit.
     done: Cell<bool>,
+    /// Esc was pressed: the popover is closing without committing the time.
+    /// Cleared again once the key has been handled, so an Esc that only
+    /// closed the entry's own menu doesn't count.
+    esc: Cell<bool>,
+    /// A press on a day, Clear or Today moved focus out of the time entry:
+    /// the click makes the one edit, with the typed time in it.
+    acting: Cell<bool>,
     /// The user has changed the time since it was set.
     time_touched: Cell<bool>,
     programmatic: Cell<bool>,
@@ -368,13 +375,31 @@ impl DateState {
 
     /// PROP-02: picking a day commits at once and closes. A time typed and
     /// not yet committed goes with it.
+    /// A time that isn't one keeps the popover open, the entry marked, and
+    /// writes nothing. A typed time equal to the value's own is no change,
+    /// so seconds survive.
     fn pick(&self, day: Day) {
-        let typed = self.picker().and_then(|p| p.typed_time()).flatten();
+        let typed = match self.picker().and_then(|p| p.typed_time()) {
+            Some(None) if self.with_time => {
+                if let Some(p) = self.picker() {
+                    p.set_time_invalid(true);
+                }
+                return;
+            }
+            Some(Some(time)) if self.with_time && !self.same_time(time) => Some(time),
+            _ => None,
+        };
         let value = match typed {
-            Some((h, m)) if self.with_time => dates::timed(day, h, m),
-            _ => dates::picked(&self.value.borrow(), day, self.with_time),
+            Some((h, m)) => dates::timed(day, h, m),
+            None => dates::picked(&self.value.borrow(), day, self.with_time),
         };
         self.send(NewValue::Text(value));
+    }
+
+    /// Whether the value already has this hour and minute.
+    fn same_time(&self, (hour, minute): (u32, u32)) -> bool {
+        dates::parse_date_time(&self.value.borrow())
+            .is_some_and(|(_, t)| (t.hour, t.minute) == (hour, minute))
     }
 
     /// Commit a typed time on the value's day, or today's. False if what was
@@ -387,7 +412,17 @@ impl DateState {
                 p.set_time_invalid(true);
                 false
             }
+            // Retyping the time the value has changes nothing.
+            Some(Some(time)) if self.same_time(time) => {
+                p.time_touched.set(false);
+                if close {
+                    p.done.set(true);
+                    self.button.popdown();
+                }
+                true
+            }
             Some(Some((h, m))) => {
+                // An empty value gets today's date with the time (§20).
                 let day = p.selected.get().unwrap_or_else(today);
                 let value = NewValue::Text(dates::timed(day, h, m));
                 if close {
@@ -412,6 +447,8 @@ impl DateState {
         p.selected.set(selected);
         p.focus.set(selected.unwrap_or_else(today));
         p.done.set(false);
+        p.esc.set(false);
+        p.acting.set(false);
         p.grid.remove_css_class("keyboard");
         p.set_time_text(&time_text(&value));
         p.refresh();
@@ -631,10 +668,25 @@ fn build_picker(st: &Rc<DateState>) -> Rc<Picker> {
         selected: Cell::new(None),
         first_weekday,
         done: Cell::new(false),
+        esc: Cell::new(false),
+        acting: Cell::new(false),
         time_touched: Cell::new(false),
         programmatic: Cell::new(false),
     });
     connect_picker(st, &picker, [&prev, &next, &clear, &today_button]);
+    // The press that takes focus from the time entry is the start of the
+    // one edit: the entry's own commit mustn't run first.
+    for button in picker.days.iter().chain([&clear, &today_button]) {
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&picker);
+        press.connect_pressed(move |_, _, _, _| {
+            if let Some(p) = weak.upgrade() {
+                p.acting.set(true);
+            }
+        });
+        button.add_controller(press);
+    }
     st.button.set_popover(Some(&popover));
     // B2: the picker's start edge sits just before the value's pill, with
     // its arrow under the pill's first characters.
@@ -728,7 +780,13 @@ fn connect_picker(st: &Rc<DateState>, p: &Rc<Picker>, buttons: [&gtk::Button; 4]
         p.grid.add_css_class("keyboard");
         let plain = !mods.intersects(gtk::accelerator_get_default_mod_mask());
         if key == gdk::Key::Escape && plain {
-            p.done.set(true);
+            p.esc.set(true);
+            let weak = Rc::downgrade(&p);
+            glib::idle_add_local_once(move || {
+                if let Some(p) = weak.upgrade() {
+                    p.esc.set(false);
+                }
+            });
         }
         glib::Propagation::Proceed
     });
@@ -763,9 +821,12 @@ fn connect_picker(st: &Rc<DateState>, p: &Rc<Picker>, buttons: [&gtk::Button; 4]
         // After the focus change, as a text field commits.
         glib::idle_add_local_full(glib::Priority::HIGH, move || {
             if let Some(st) = weak.upgrade()
-                && st.picker().is_some_and(|p| !p.done.get())
+                && let Some(p) = st.picker()
             {
-                st.commit_time(false);
+                let acting = p.acting.replace(false);
+                if !acting && !p.done.get() && !p.esc.get() {
+                    st.commit_time(false);
+                }
             }
             glib::ControlFlow::Break
         });
@@ -775,7 +836,7 @@ fn connect_picker(st: &Rc<DateState>, p: &Rc<Picker>, buttons: [&gtk::Button; 4]
     let weak = Rc::downgrade(st);
     p.popover.connect_closed(move |_| {
         let Some(st) = weak.upgrade() else { return };
-        if st.picker().is_some_and(|p| !p.done.get()) {
+        if st.picker().is_some_and(|p| !p.done.get() && !p.esc.get()) {
             st.commit_time(false);
         }
         if let Some(p) = st.picker() {

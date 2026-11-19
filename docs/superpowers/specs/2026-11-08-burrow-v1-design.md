@@ -1907,6 +1907,13 @@ with rabbit ears, in `design/icon/`).
   `h:mm am/pm`; it commits on Enter or focus leaving, and invalid text marks
   the entry and writes nothing. An empty Date opens on today with nothing
   selected, and Clear writes an empty value (`key:`).
+- **Clear, Today and a picked day are one edit each** (PROP-02). A time typed
+  and not yet committed goes into that edit (Clear drops it). A pick while the
+  typed time isn't a time writes nothing: the entry stays marked, with its
+  text, and the picker stays open. Retyping the time a value already has
+  changes nothing, so its seconds stay. A valid time typed into an empty
+  Date & Time row, then left, writes today's date with that time. Year 0000
+  isn't a date (`fits` and the picker agree).
 
 ## 21. Revision history
 

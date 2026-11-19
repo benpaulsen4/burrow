@@ -861,3 +861,14 @@ fn other_escapes_stay_editable() {
     assert_eq!(b.props[0].read_only, None);
     assert_eq!(b.props[0].value, Value::Text("a\tb\"c".into()));
 }
+
+#[test]
+fn year_zero_is_not_a_date() {
+    for (v, ty) in [
+        ("0000-01-01", PropType::Date),
+        ("0000-01-01T09:00", PropType::DateTime),
+    ] {
+        assert!(!fits(&Value::Text(v.into()), ty), "{v}");
+    }
+    assert!(fits(&Value::Text("0001-01-01".into()), PropType::Date));
+}
