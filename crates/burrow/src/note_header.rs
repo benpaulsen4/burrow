@@ -301,7 +301,9 @@ impl NoteHeader {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (st, t, body) = (state.clone(), title.downgrade(), view.downgrade());
         keys.connect_key_pressed(move |_, key, _, mods| {
-            if key != gtk::gdk::Key::Escape || !mods.is_empty() {
+            if key != gtk::gdk::Key::Escape
+                || mods.intersects(gtk::accelerator_get_default_mod_mask())
+            {
                 return glib::Propagation::Proceed;
             }
             if let Some(t) = t.upgrade() {
