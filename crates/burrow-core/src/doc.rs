@@ -28,13 +28,16 @@ pub struct Opened {
 }
 
 /// Read a note and decide whether it may be edited. Invalid UTF-8 or a NUL
-/// byte gives `NotUtf8` (text is lossy); a valid file over
+/// byte gives `NotUtf8` (text is lossy, a NUL shown as U+FFFD); a valid file over
 /// `LARGE_NOTE_BYTES` gives `TooLarge` (FILE-01).
 pub fn open_note(path: &Path) -> io::Result<Opened> {
     let bytes = std::fs::read(path)?;
     let hash = content_hash(&bytes);
     let (text, read_only) = match String::from_utf8(bytes) {
-        Ok(text) if text.contains('\0') => (text, Some(ReadOnly::NotUtf8)),
+        // GTK can't hold a NUL; the note is read-only, so it's never saved.
+        Ok(text) if text.contains('\0') => {
+            (text.replace('\0', "\u{FFFD}"), Some(ReadOnly::NotUtf8))
+        }
         Ok(text) if text.len() as u64 > LARGE_NOTE_BYTES => (text, Some(ReadOnly::TooLarge)),
         Ok(text) => (text, None),
         Err(e) => (
