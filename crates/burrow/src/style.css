@@ -58,6 +58,67 @@ entry.property-entry:focus-within {
   outline-offset: 3px;
 }
 entry.property-entry.error:focus-within { outline-color: alpha(@error_color, 0.5); }
+/* Add property (PROP-01, A1, B1): a flat button under the rows, its text on
+   the column's edge, so its padding lies outside it. With no rows it is a
+   faint row over the text's first lines (the block says how far it
+   overhangs), so it has a background of its own. */
+menubutton.property-add-button > button {
+  min-height: 20px;
+  padding: 5px 8px;
+  margin: -5px 0 7px -8px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: normal;
+  color: rgb(from @view_fg_color r g b / 0.6);
+}
+menubutton.property-add-button > button:checked {
+  background-color: alpha(currentColor, 0.1);
+}
+.properties-block.faint { background-color: @view_bg_color; }
+.properties-block.faint menubutton.property-add-button > button {
+  min-height: 20px;
+  padding: 0 8px;
+  margin: 0 0 0 -8px;
+  font-size: 13px;
+  color: rgb(from @view_fg_color r g b / 0.45);
+}
+/* The type icon is a button on a note that can be edited. Its padding lies
+   outside the 16 px the icon takes in the key column. */
+menubutton.property-type > button {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 4px;
+  margin: -4px;
+  border-radius: 6px;
+  color: inherit;
+}
+/* The Add property popover (B1) and the type menu: the six types as rows
+   with a check mark on the chosen one. */
+popover.property-add > contents { padding: 10px; }
+popover.property-add entry {
+  background-color: @popover_bg_color;
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.2);
+}
+popover.property-add label.error {
+  color: @error_color;
+  font-size: 12px;
+  margin: 6px 6px 0 6px;
+}
+popover.property-add label.type-heading {
+  font-size: 12px;
+  font-weight: 700;
+  margin: 12px 6px 4px 6px;
+  color: rgb(from @view_fg_color r g b / 0.6);
+}
+popover.property-add separator.type-separator { margin: 6px 0 10px 0; }
+popover.type-menu > contents { padding: 6px; }
+list.type-list { padding: 0; }
+list.type-list > row {
+  margin: 0;
+  min-height: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
 /* A value that can't be edited here is still a keyboard stop (§20). */
 .property-stop { border-radius: 4px; }
 .property-stop:focus-visible {

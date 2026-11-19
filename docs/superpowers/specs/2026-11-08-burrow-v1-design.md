@@ -1914,6 +1914,25 @@ with rabbit ears, in `design/icon/`).
   changes nothing, so its seconds stay. A valid time typed into an empty
   Date & Time row, then left, writes today's date with that time. Year 0000
   isn't a date (`fits` and the picker agree).
+- **The faint Add property row floats over the body** (PROP-01). A note with
+  no properties has no gap under its title (A3), so the row takes no room: it
+  shows over the text's first lines while the pointer or focus is in the
+  header, and goes a moment after both have left, and the text never moves
+  for it. A valid block with no keys shows it the same way. Tab from the
+  title reaches it. A note Burrow won't change, and front matter that isn't
+  valid (PROP-06), have no Add property.
+- **Add property keeps a type the user chose** (PROP-04). The list starts on
+  the name's type (stored, else the notes') and follows the name until the
+  user picks one. `tags` and `aliases` show List and can't be changed. A type
+  is stored only if it isn't what an empty value infers (Text) or what the
+  vault stores already, so a new Text property writes no types file. Enter in
+  the name is Add; Enter on a suggestion the user arrowed to takes it; the
+  type list is one Tab stop between the name and Add. When the new row is a
+  date, its button takes the focus and the picker stays closed.
+- **A property's type icon is its menu** (PROP-04). On a note Burrow can
+  change, a click, Enter or Space on the icon opens the six types with the
+  current one checked (not for `tags` and `aliases`). The icon is a keyboard
+  stop named "Property type: Text".
 
 ## 21. Revision history
 

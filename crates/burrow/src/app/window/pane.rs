@@ -22,6 +22,7 @@ use crate::note_header::{NoteHeader, TitleEvent};
 use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal};
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::frontmatter::edit::EditError;
+use burrow_core::frontmatter::types::TypesError;
 use burrow_core::frontmatter::{self, PropType};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
 use burrow_core::links::ImageTarget;
@@ -327,9 +328,12 @@ fn install_property_lookup(
     vault: &Vault,
     from: &Rc<RefCell<PathBuf>>,
     follow: &FollowSlot,
+    toast: &Rc<dyn Fn(String)>,
 ) {
     let (w1, n1) = (vault.downgrade(), from.clone());
     let w2 = vault.downgrade();
+    let (w3, w4, w5) = (vault.downgrade(), vault.downgrade(), vault.downgrade());
+    let toast = toast.clone();
     let slot = follow.clone();
     block.set_lookup(Lookup {
         resolves: Box::new(move |target| {
@@ -354,7 +358,37 @@ fn install_property_lookup(
                 h(f);
             }
         }),
+        names: Box::new(move || {
+            let vault = w3.upgrade();
+            vault
+                .and_then(|v| v.with_index(|ix| ix.property_names()))
+                .unwrap_or_default()
+        }),
+        stored_type: Box::new(move |key| stored_type(&w4, key)),
+        set_type: Box::new(move |key, ty| {
+            let Some(vault) = w5.upgrade() else {
+                return false;
+            };
+            match vault.set_property_type(key, ty) {
+                Ok(()) => true,
+                Err(e) => {
+                    toast(types_error_text(&e));
+                    false
+                }
+            }
+        }),
     });
+}
+
+/// What the toast says when a property's type couldn't be stored (§15). A
+/// types file that isn't valid JSON is left as it is.
+fn types_error_text(e: &TypesError) -> String {
+    match e {
+        TypesError::Malformed => {
+            gettext("The vault's property types file isn't valid, so the type wasn't changed")
+        }
+        TypesError::Io(_) => gettext("The property type couldn't be saved"),
+    }
 }
 
 /// PROP-03: the type stored for a key, while the vault is there.
@@ -474,10 +508,19 @@ impl Pane {
                 block.show(parsed, &|key| stored_type(&w, key));
                 margin.sync_top_margin();
             });
-            install_property_lookup(&properties, vault, &link_from, &follow);
-            properties.set_title_widget(header.title());
-            properties.set_editable(opened.read_only.is_none());
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
+            install_property_lookup(&properties, vault, &link_from, &follow, &on_toast);
+            properties.set_title_widget(header.title());
+            // Weak: the header holds these handlers, and the block lives in it.
+            let block = properties.downgrade();
+            header.set_overhang(move || block.upgrade().map_or(0, |b| b.overhang()));
+            let block = properties.downgrade();
+            header.connect_active(move |on| {
+                if let Some(b) = block.upgrade() {
+                    b.set_header_active(on);
+                }
+            });
+            properties.set_editable(opened.read_only.is_none());
             let toast = on_toast.clone();
             properties.connect_notice(move |text| toast(text));
             // Weak: the editor's handler above holds the block.

@@ -151,6 +151,12 @@ impl SuggestList {
             }
             *self.shown.borrow_mut() = items;
             self.list.unselect_all();
+            // A popover that is open keeps the height it had, so a shorter
+            // list would sit in a tall empty box (§6.1 G19).
+            if self.popover.is_visible() {
+                self.popover.queue_resize();
+                self.popover.present();
+            }
         }
         if !self.popover.is_visible() {
             self.popover.popup();

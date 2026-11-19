@@ -19,6 +19,8 @@ crates/burrow/src/app/vault/trashing.rs
 crates/burrow/src/properties/mod.rs
 crates/burrow/src/properties/row.rs
 crates/burrow/src/properties/rename.rs
+crates/burrow/src/properties/add.rs
+crates/burrow/src/properties/types_menu.rs
 crates/burrow/src/properties/editors.rs
 crates/burrow/src/properties/chips.rs
 crates/burrow/src/properties/date.rs

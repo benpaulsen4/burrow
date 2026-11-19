@@ -7,7 +7,7 @@
 use super::{Inner, Vault};
 use crate::app::window::WinMsg;
 use burrow_core::frontmatter::PropType;
-use burrow_core::frontmatter::types::{TypesFile, load, types_path};
+use burrow_core::frontmatter::types::{TypesError, TypesFile, load, save, types_path};
 use relm4::gtk::gio::{self, prelude::*};
 use std::path::Path;
 use std::rc::Rc;
@@ -20,7 +20,46 @@ pub(super) fn read_types(root: &Path) -> TypesFile {
     load(&types_path(root, USE_OBSIDIAN)).unwrap_or_default()
 }
 
+/// Why a type couldn't be stored (PROP-03). `Malformed` means the types
+/// file isn't one Burrow understands: it is left exactly as it was.
+pub type TypesSaveError = TypesError;
+
+/// `key`'s type stored in the vault's types file. `Ok(None)` when it already
+/// was this type, so nothing is written (FILE-03); otherwise the file as
+/// saved. Only that entry changes: the file is loaded, one entry set and the
+/// rest written back as it was (PROP-03).
+fn store_type(
+    root: &Path,
+    use_obsidian: bool,
+    key: &str,
+    ty: PropType,
+) -> Result<Option<TypesFile>, TypesSaveError> {
+    let path = types_path(root, use_obsidian);
+    let mut file = load(&path)?;
+    if !file.set(key, ty) {
+        return Ok(None);
+    }
+    save(&path, &file)?;
+    Ok(Some(file))
+}
+
 impl Vault {
+    /// PROP-03: store `ty` as the type of `key` across the vault, and tell
+    /// every window. No note changes. A types file that can't be read is
+    /// never overwritten.
+    pub fn set_property_type(&self, key: &str, ty: PropType) -> Result<(), TypesSaveError> {
+        let stored = store_type(&self.root(), USE_OBSIDIAN, key, ty)?;
+        if let Some(file) = stored {
+            // The watcher would find this too, but a window shouldn't wait.
+            // Replaced before the message, so the reload that follows the
+            // write finds nothing new and doesn't send it again.
+            if replace_types(&mut self.0.borrow_mut(), file) {
+                self.send_all(|| WinMsg::PropertyTypesChanged);
+            }
+        }
+        Ok(())
+    }
+
     /// PROP-03: the type stored for this key.
     pub fn property_type(&self, key: &str) -> Option<PropType> {
         self.0.borrow().types.get(key)
@@ -113,5 +152,63 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_types(dir.path()).get("due"), Some(PropType::Date));
+    }
+
+    fn put(root: &Path, rel: &str, text: &str) -> std::path::PathBuf {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_new_type_creates_the_burrow_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let stored = store_type(dir.path(), true, "due", PropType::Date).unwrap();
+        assert_eq!(stored.unwrap().get("due"), Some(PropType::Date));
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".burrow/types.json")).unwrap(),
+            "{\n  \"types\": {\n    \"due\": \"date\"\n  }\n}"
+        );
+        assert!(!dir.path().join(".obsidian").exists());
+    }
+
+    #[test]
+    fn the_same_type_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = "{\"types\":{\"due\":\"date\"}}";
+        let path = put(dir.path(), ".burrow/types.json", src);
+        assert!(
+            store_type(dir.path(), true, "due", PropType::Date)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), src);
+    }
+
+    #[test]
+    fn only_the_one_entry_changes_in_obsidians_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = "{\n  \"other\": {\n    \"a\": 1\n  },\n  \"types\": {\n    \"odd\": \"rating\",\n    \"due\": \"text\"\n  },\n  \"z\": [\n    true\n  ]\n}\n";
+        let path = put(dir.path(), ".obsidian/types.json", src);
+        put(dir.path(), ".burrow/types.json", "{}");
+        store_type(dir.path(), true, "due", PropType::Date).unwrap();
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            src.replace("\"text\"", "\"date\"")
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".burrow/types.json")).unwrap(),
+            "{}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_file_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = put(dir.path(), ".burrow/types.json", "{not json");
+        let got = store_type(dir.path(), true, "due", PropType::Date);
+        assert!(matches!(got, Err(TypesError::Malformed)));
+        assert_eq!(fs::read_to_string(path).unwrap(), "{not json");
     }
 }

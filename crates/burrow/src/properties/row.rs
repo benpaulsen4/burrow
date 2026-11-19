@@ -8,39 +8,15 @@ use super::date::{DateField, medium_date, medium_date_time};
 use super::display::{self, RowModel, RowState, Shown};
 use super::editors::{CheckField, Editor, EditorKind, TextField, ValueStop, editor_kind};
 use super::links::LinkText;
+use super::types_menu::{TypeList, icon_name, type_name};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
 use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// Where the value column starts, measured on A1.
 const KEY_COLUMN: i32 = 148;
-
-/// PROP-02's icon for a type. Aliases are a list.
-fn icon_name(ty: PropType) -> &'static str {
-    match ty {
-        PropType::Text => "burrow-prop-text-symbolic",
-        PropType::List | PropType::Aliases => "burrow-prop-list-symbolic",
-        PropType::Number => "burrow-prop-number-symbolic",
-        PropType::Checkbox => "burrow-prop-checkbox-symbolic",
-        PropType::Date => "burrow-prop-date-symbolic",
-        PropType::DateTime => "burrow-prop-datetime-symbolic",
-        PropType::Tags => "burrow-prop-tags-symbolic",
-    }
-}
-
-/// The type's name, as the mismatch tooltip says it.
-fn type_name(ty: PropType) -> String {
-    match ty {
-        PropType::Text => gettext("Text"),
-        PropType::List => gettext("List"),
-        PropType::Number => gettext("Number"),
-        PropType::Checkbox => gettext("Checkbox"),
-        PropType::Date => gettext("Date"),
-        PropType::DateTime => gettext("Date & Time"),
-        PropType::Tags => gettext("Tags"),
-        PropType::Aliases => gettext("Aliases"),
-    }
-}
 
 /// What a value says, as text.
 fn value_text(shown: &Shown) -> String {
@@ -175,9 +151,97 @@ fn row_menu(index: usize, key: &str) -> gio::Menu {
     menu
 }
 
+/// The row's type icon. On a note that can be edited it opens the menu of
+/// types (PROP-04), except for `tags` and `aliases`, whose type is fixed.
+enum TypeIcon {
+    Plain(gtk::Image),
+    Menu {
+        button: gtk::MenuButton,
+        /// The type the menu checks, kept current by `set`.
+        current: Rc<Cell<PropType>>,
+    },
+}
+
+/// What the icon says to a screen reader.
+fn type_label(ty: PropType) -> String {
+    gettext_f("Property type: {type}", &[("type", &type_name(ty))])
+}
+
+impl TypeIcon {
+    fn new(model: &RowModel, host: &Host, changeable: bool) -> Self {
+        if !changeable || PropType::special(&model.key).is_some() {
+            relm4::view! {
+                icon = gtk::Image {
+                    set_icon_name: Some(icon_name(model.ty)),
+                    set_valign: gtk::Align::Center,
+                }
+            }
+            return TypeIcon::Plain(icon);
+        }
+        relm4::view! {
+            button = gtk::MenuButton {
+                set_icon_name: icon_name(model.ty),
+                set_valign: gtk::Align::Center,
+                set_has_frame: false,
+                set_direction: gtk::ArrowType::Down,
+                add_css_class: "property-type",
+            }
+        }
+        let current = Rc::new(Cell::new(model.ty));
+        let (host, key, shown) = (host.clone(), model.key.clone(), current.clone());
+        // The menu is built when it opens, not for every row.
+        button.set_create_popup_func(move |button| {
+            let (host, key) = (host.clone(), key.clone());
+            let popover = gtk::Popover::new();
+            popover.add_css_class("type-menu");
+            let weak = popover.downgrade();
+            let list = TypeList::new(Some(shown.get()), move |ty| {
+                if let Some(p) = weak.upgrade() {
+                    p.popdown();
+                }
+                // After the menu has closed, so the row can be rebuilt.
+                let (host, key) = (host.clone(), key.clone());
+                glib::idle_add_local_once(move || {
+                    host.set_type(&key, ty);
+                });
+            });
+            popover.set_child(Some(list.widget()));
+            // The list's handlers hold it weakly: it lives as long as the
+            // popover does.
+            popover.connect_destroy(move |_| {
+                let _ = &list;
+            });
+            button.set_popover(Some(&popover));
+        });
+        let icon = TypeIcon::Menu { button, current };
+        icon.set(model.ty);
+        icon
+    }
+
+    fn set(&self, ty: PropType) {
+        match self {
+            TypeIcon::Plain(icon) => icon.set_icon_name(Some(icon_name(ty))),
+            TypeIcon::Menu { button, current } => {
+                current.set(ty);
+                button.set_icon_name(icon_name(ty));
+                let label = type_label(ty);
+                button.set_tooltip_text(Some(&label));
+                button.update_property(&[gtk::accessible::Property::Label(&label)]);
+            }
+        }
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        match self {
+            TypeIcon::Plain(i) => i.clone().upcast(),
+            TypeIcon::Menu { button, .. } => button.clone().upcast(),
+        }
+    }
+}
+
 pub struct PropertyRow {
     root: gtk::Box,
-    icon: gtk::Image,
+    icon: TypeIcon,
     slot: gtk::Box,
     warning: gtk::Image,
     editor: Option<Editor>,
@@ -214,6 +278,7 @@ impl PropertyRow {
             root = gtk::Box::builder().accessible_role(gtk::AccessibleRole::Group).build() {
                 add_css_class: "property-row",
 
+                #[name = "key_box"]
                 gtk::Box {
                     add_css_class: "property-key",
                     set_size_request: (KEY_COLUMN, -1),
@@ -222,11 +287,6 @@ impl PropertyRow {
                     set_valign: gtk::Align::Start,
                     set_spacing: 8,
 
-                    #[name = "icon"]
-                    gtk::Image {
-                        set_icon_name: Some(icon_name(model.ty)),
-                        set_valign: gtk::Align::Center,
-                    },
                     gtk::Label {
                         set_label: &model.label,
                         // A long key ellipsizes: the whole key is here.
@@ -247,6 +307,8 @@ impl PropertyRow {
                 },
             }
         }
+        let icon = TypeIcon::new(&model, host, editable);
+        key_box.prepend(&icon.widget());
         let warning = warning_icon();
         let edit_host = editable.then_some(host);
         let mut editor = edit_host.and_then(|host| match editor_kind(&model) {
@@ -376,7 +438,7 @@ impl PropertyRow {
             }
             _ => return false,
         }
-        self.icon.set_icon_name(Some(icon_name(model.ty)));
+        self.icon.set(model.ty);
         self.model = model.clone();
         self.show_state();
         true

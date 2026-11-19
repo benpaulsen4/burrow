@@ -1,6 +1,7 @@
 //! The properties block in the note header (PROP-01, ED-24, boards A1, A2):
 //! a note's front matter as rows, or a warning when it isn't valid (PROP-06).
 
+mod add;
 mod chips;
 mod date;
 mod dates;
@@ -10,12 +11,14 @@ mod links;
 mod rename;
 mod row;
 mod suggest;
+mod types_menu;
 
 use crate::app::context_menu::{menu_anchor, popup_menu};
 use crate::editor::links::Follow;
 use crate::i18n::gettext;
 use burrow_core::frontmatter::edit::{self, EditError, NewValue, Splice};
 use burrow_core::frontmatter::{Parsed, PropType, parse};
+use burrow_core::index::PropertyName;
 use burrow_core::markdown::{LinkKind, LinkRef, Pos, Range};
 use display::ValueLink;
 use editors::{Commit, Editor};
@@ -54,15 +57,24 @@ pub enum PropEdit {
         index: usize,
         key: String,
     },
+    /// Add property (PROP-04): `key` goes last, with an empty value. `ty` is
+    /// the type the user chose. The vault has stored it already, and the
+    /// note's text doesn't say it.
+    Add {
+        key: String,
+        ty: PropType,
+    },
 }
 
 impl PropEdit {
-    fn target(&self) -> (usize, &str) {
+    /// The row an edit of an existing property is for.
+    fn target(&self) -> Option<(usize, &str)> {
         match self {
             PropEdit::Set { index, key, .. }
             | PropEdit::SetList { index, key, .. }
             | PropEdit::Rename { index, key, .. }
-            | PropEdit::Remove { index, key } => (*index, key),
+            | PropEdit::Remove { index, key } => Some((*index, key)),
+            PropEdit::Add { .. } => None,
         }
     }
 }
@@ -78,10 +90,18 @@ pub enum Refusal {
 /// The splice for `edit` against `text`, the note as it is now. `Ok(None)`
 /// when the note already says this (FILE-03).
 pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal> {
+    if let PropEdit::Add { key, .. } = edit {
+        // The first property makes the block, so there may be none yet.
+        return edit::add(text, &parse(text), key, &NewValue::Empty)
+            .map(Some)
+            .map_err(Refusal::Core);
+    }
     let Parsed::Block(block) = parse(text) else {
         return Err(Refusal::Stale);
     };
-    let (index, key) = edit.target();
+    let Some((index, key)) = edit.target() else {
+        return Err(Refusal::Stale);
+    };
     let Some(prop) = block.props.get(index).filter(|p| p.key == key) else {
         return Err(Refusal::Stale);
     };
@@ -97,6 +117,7 @@ pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal
         }
         PropEdit::Rename { new_key, .. } => edit::rename_key(text, &block, index, new_key),
         PropEdit::Remove { .. } => edit::remove(text, &block, index).map(Some),
+        PropEdit::Add { .. } => Ok(None),
     }
     .map_err(Refusal::Core)
 }
@@ -104,13 +125,17 @@ pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal
 /// What the toast says about a refused edit (§15, §20).
 pub fn refusal_text(refusal: &Refusal, edit: &PropEdit) -> String {
     let rename = matches!(edit, PropEdit::Rename { .. });
+    let add = matches!(edit, PropEdit::Add { .. });
     match refusal {
         Refusal::Stale => gettext("This property has changed, so the edit wasn't made"),
         Refusal::Core(EditError::KeyTaken) => gettext("This name is already taken"),
-        Refusal::Core(EditError::BadInput) if rename => {
+        Refusal::Core(EditError::BadInput) if rename || add => {
             gettext("This name can't be used for a property")
         }
         Refusal::Core(EditError::BadInput) => gettext("This value can't be written"),
+        Refusal::Core(EditError::NotEditable) if add => {
+            gettext("Burrow can't add a property here. Use Show Markdown Syntax to change it.")
+        }
         Refusal::Core(EditError::NotEditable) if rename => {
             gettext("Burrow can't rename this property. Use Show Markdown Syntax to change it.")
         }
@@ -122,6 +147,12 @@ pub fn refusal_text(refusal: &Refusal, edit: &PropEdit) -> String {
         }
     }
 }
+
+/// The type stored for a key.
+pub type TypeOf = Box<dyn Fn(&str) -> Option<PropType>>;
+
+/// Stores a key's type; false if it couldn't be.
+pub type SetType = Box<dyn Fn(&str, PropType) -> bool>;
 
 /// A key's values across the vault, with how many notes use each.
 pub type ValuesFn = Box<dyn Fn(&str) -> Option<Vec<(String, usize)>>>;
@@ -138,6 +169,14 @@ pub struct Lookup {
     pub values: ValuesFn,
     /// ED-10: the user followed a link in a value.
     pub follow: Box<dyn Fn(Follow)>,
+    /// PROP-04: the property names the vault uses, for Add property's
+    /// suggestions. Empty until the index is built.
+    pub names: Box<dyn Fn() -> Vec<PropertyName>>,
+    /// PROP-03: the type stored for a key.
+    pub stored_type: TypeOf,
+    /// PROP-03, PROP-04: store a key's type across the vault. False when it
+    /// couldn't be (the window has said so): nothing changed.
+    pub set_type: SetType,
 }
 
 type EditHandler = Rc<dyn Fn(PropEdit)>;
@@ -147,9 +186,20 @@ type NoticeHandler = Rc<dyn Fn(String)>;
 
 struct Inner {
     root: gtk::Box,
+    /// The rule under the title, which a block of only an Add property row
+    /// has no use for.
+    rule: gtk::Separator,
     list: gtk::Box,
+    /// PROP-01, PROP-04: Add property, under the rows.
+    add: gtk::MenuButton,
     invalid: gtk::Image,
     rows: RefCell<Vec<PropertyRow>>,
+    /// The title or the header is hovered or has focus: a note with no
+    /// properties shows its faint Add property row (PROP-01).
+    header_active: Cell<bool>,
+    /// The Add property popover is open (or opening): its button stays,
+    /// though the pointer and focus are in the popover, not the header.
+    add_open: Cell<bool>,
     /// What `show` was last given, to show again when the types change.
     parsed: RefCell<Parsed>,
     /// Show Markdown Syntax is on (ED-06).
@@ -301,6 +351,14 @@ impl Host {
         });
     }
 
+    /// PROP-03: store `ty` for `key`; false if it couldn't be.
+    pub(crate) fn set_type(&self, key: &str, ty: PropType) -> bool {
+        match self.lookup() {
+            Some(l) => (l.set_type)(key, ty),
+            None => false,
+        }
+    }
+
     fn notice(&self, text: String) {
         let handler = self
             .0
@@ -344,6 +402,10 @@ impl Host {
 /// column.
 const RENAME_ANCHOR_X: i32 = 148;
 
+/// The width of the rectangle the Add property popover points at, which
+/// puts its arrow near its start (B1).
+const ADD_ANCHOR_WIDTH: i32 = 64;
+
 /// How far along the row a menu opened from the keyboard points.
 const MENU_KEY_X: i32 = 48;
 
@@ -363,12 +425,14 @@ impl WeakBlock {
 
 impl PropertiesBlock {
     pub fn new() -> Self {
+        let add_label = gettext("Add property");
         relm4::view! {
             root = gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
                 set_visible: false,
                 add_css_class: "properties-block",
 
+                #[name = "rule"]
                 gtk::Separator {
                     set_orientation: gtk::Orientation::Horizontal,
                 },
@@ -376,6 +440,27 @@ impl PropertiesBlock {
                 gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
                     add_css_class: "property-list",
+                },
+                #[name = "add"]
+                gtk::MenuButton {
+                    set_halign: gtk::Align::Start,
+                    set_has_frame: false,
+                    set_visible: false,
+                    set_direction: gtk::ArrowType::Down,
+                    add_css_class: "property-add-button",
+                    update_property: &[gtk::accessible::Property::Label(&add_label)],
+
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_spacing: 8,
+
+                        gtk::Image {
+                            set_icon_name: Some("list-add-symbolic"),
+                        },
+                        gtk::Label {
+                            set_label: &add_label,
+                        },
+                    },
                 },
                 #[name = "invalid"]
                 gtk::Image {
@@ -395,9 +480,13 @@ impl PropertiesBlock {
         ]);
         let block = Self(Rc::new(Inner {
             root,
+            rule,
             list,
+            add,
             invalid,
             rows: RefCell::default(),
+            header_active: Cell::new(false),
+            add_open: Cell::new(false),
             parsed: RefCell::new(Parsed::None),
             raw: Cell::new(false),
             editable: Cell::new(true),
@@ -410,6 +499,13 @@ impl PropertiesBlock {
             focus_before: RefCell::default(),
         }));
         block.install_actions();
+        let weak = block.downgrade();
+        block.0.add.set_create_popup_func(move |button| {
+            if let Some(block) = weak.upgrade() {
+                block.0.add_open.set(true);
+                button.set_popover(Some(&block.add_popover(button)));
+            }
+        });
         // THEME-01: the links' colours follow the style and the accent.
         let sm = adw::StyleManager::default();
         for prop in ["dark", "accent-color"] {
@@ -509,6 +605,7 @@ impl PropertiesBlock {
             self.0.list.remove(row.widget());
         }
         self.update_rows(models);
+        self.update_visibility();
     }
 
     /// The edit of row `index` couldn't be written: its field shows that and
@@ -583,6 +680,110 @@ impl PropertiesBlock {
         }
         *inner.popover.borrow_mut() = Some(popover.clone());
         popover.popup();
+    }
+
+    /// PROP-04: the Add property popover, built as it opens, from what the
+    /// vault and this note hold now.
+    fn add_popover(&self, button: &gtk::MenuButton) -> gtk::Popover {
+        let lookup = self.0.lookup.borrow().clone();
+        let names = lookup.as_ref().map(|l| (l.names)()).unwrap_or_default();
+        let taken = (self.0.rows.borrow().iter())
+            .map(|r| r.model().key.clone())
+            .collect();
+        let (weak, host) = (self.downgrade(), Host(Rc::downgrade(&self.0)));
+        let popover = add::build(add::Init {
+            names,
+            taken,
+            stored: Box::new(move |key| host.lookup().and_then(|l| (l.stored_type)(key))),
+            add: Box::new(move |key, ty| {
+                if let Some(block) = weak.upgrade() {
+                    block.add_property(key, ty);
+                }
+            }),
+        });
+        let weak = self.downgrade();
+        popover.connect_closed(move |_| {
+            if let Some(block) = weak.upgrade() {
+                block.0.add_open.set(false);
+                block.update_visibility();
+            }
+        });
+        // As the context menus: the arrow near the popover's start, which
+        // lines up with the button's (B1).
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+            0,
+            0,
+            ADD_ANCHOR_WIDTH,
+            button.height(),
+        )));
+        popover
+    }
+
+    /// Add property (PROP-04, PROP-05): store the type the user chose, if
+    /// the vault has to hold it, then add the key, last and empty, and give
+    /// its editor the focus. A types file Burrow can't read stops it all.
+    fn add_property(&self, key: &str, ty: PropType) {
+        let host = Host(Rc::downgrade(&self.0));
+        let stored = host.lookup().and_then(|l| (l.stored_type)(key));
+        if let Some(store) = add::type_to_store(key, ty, stored)
+            && !host.set_type(key, store)
+        {
+            return;
+        }
+        let index = self.0.rows.borrow().len();
+        let handler = self.0.on_edit.borrow().clone();
+        if let Some(f) = handler {
+            f(PropEdit::Add {
+                key: key.to_string(),
+                ty,
+            });
+        }
+        // Once the popover has closed and given focus back, and the new
+        // row has been made from the edit.
+        let weak = self.downgrade();
+        let key = key.to_string();
+        glib::idle_add_local_once(move || {
+            let Some(block) = weak.upgrade() else { return };
+            let editor = {
+                let rows = block.0.rows.borrow();
+                rows.get(index)
+                    .filter(|r| r.model().key == key)
+                    .and_then(|r| r.editor().cloned())
+            };
+            if let Some(editor) = editor {
+                editor.grab();
+            }
+        });
+    }
+
+    /// The header (the title, or anything in it) is hovered or has focus:
+    /// a note without properties shows its faint Add property row (PROP-01).
+    pub fn set_header_active(&self, active: bool) {
+        if self.0.header_active.replace(active) != active {
+            self.update_visibility();
+        }
+    }
+
+    /// How much of the block lies below what the note's text is made room
+    /// for: the faint Add property row, which floats over the text's first
+    /// lines while it shows, so that showing it never moves them.
+    pub fn overhang(&self) -> i32 {
+        if self.0.root.is_visible() && self.faint() {
+            self.0.root.measure(gtk::Orientation::Vertical, -1).1
+        } else {
+            0
+        }
+    }
+
+    /// Whether the block is only the Add property row: no rows to show.
+    fn faint(&self) -> bool {
+        self.0.rows.borrow().is_empty() && !self.0.invalid.get_visible()
+    }
+
+    /// PROP-04, PROP-06: a note with valid or no front matter, that Burrow
+    /// can change, can have a property added.
+    fn can_add(&self) -> bool {
+        self.0.editable.get() && matches!(&*self.0.parsed.borrow(), Parsed::Block(_) | Parsed::None)
     }
 
     /// Remove Property (PROP-01): at once, one undo step, no dialog.
@@ -679,7 +880,25 @@ impl PropertiesBlock {
     }
 
     fn update_visibility(&self) {
-        let content = !self.0.rows.borrow().is_empty() || self.0.invalid.get_visible();
+        let faint = self.faint();
+        let can_add = self.can_add();
+        // With rows, Add property is part of the block. Without, it is a
+        // faint row that shows while the title or the header is hovered or
+        // focused (PROP-01).
+        let add = can_add && (!faint || self.0.header_active.get());
+        // The popover that is open keeps its button, whatever is hovered.
+        let add = add || (can_add && self.0.add_open.get());
+        self.0.add.set_visible(add);
+        if faint {
+            self.0.root.add_css_class("faint");
+        } else {
+            self.0.root.remove_css_class("faint");
+        }
+        self.0
+            .rule
+            .set_visible(!faint || self.0.invalid.get_visible());
+        self.0.list.set_visible(!faint);
+        let content = !faint || self.0.invalid.get_visible() || add;
         self.0.root.set_visible(content && !self.0.raw.get());
     }
 }
@@ -807,5 +1026,79 @@ mod tests {
             key: "a".into(),
         };
         assert_eq!(applied(t, &remove), "---\nc: 2\n---\n");
+    }
+
+    fn add_edit(key: &str) -> PropEdit {
+        PropEdit::Add {
+            key: key.into(),
+            ty: PropType::Text,
+        }
+    }
+
+    #[test]
+    fn the_first_property_makes_the_block_in_the_notes_line_ending() {
+        assert_eq!(applied("Body\n", &add_edit("k")), "---\nk:\n---\nBody\n");
+        assert_eq!(
+            applied("one\r\ntwo\r\n", &add_edit("k")),
+            "---\r\nk:\r\n---\r\none\r\ntwo\r\n"
+        );
+        // After a byte order mark, which stays first.
+        assert_eq!(
+            applied("\u{feff}Body\n", &add_edit("k")),
+            "\u{feff}---\nk:\n---\nBody\n"
+        );
+        assert_eq!(applied("", &add_edit("k")), "---\nk:\n---\n");
+    }
+
+    #[test]
+    fn a_new_property_goes_last_with_an_empty_value() {
+        let t = "---\na: 1 # why\nb: [x]\n---\nBody\n";
+        assert_eq!(
+            applied(t, &add_edit("c")),
+            "---\na: 1 # why\nb: [x]\nc:\n---\nBody\n"
+        );
+        let crlf = "---\r\na: 1\r\n---\r\n";
+        assert_eq!(
+            applied(crlf, &add_edit("c")),
+            "---\r\na: 1\r\nc:\r\n---\r\n"
+        );
+    }
+
+    #[test]
+    fn adding_is_refused_for_a_taken_or_unusable_name_or_invalid_front_matter() {
+        let t = "---\na: 1\n---\n";
+        assert_eq!(
+            splice_for(t, &add_edit("a")),
+            Err(Refusal::Core(EditError::KeyTaken))
+        );
+        for bad in ["", "two\nlines", "<<"] {
+            assert_eq!(
+                splice_for(t, &add_edit(bad)),
+                Err(Refusal::Core(EditError::BadInput)),
+                "{bad:?}"
+            );
+        }
+        // Front matter that isn't valid is never changed (PROP-06).
+        assert_eq!(
+            splice_for("---\na: [\n---\nBody\n", &add_edit("b")),
+            Err(Refusal::Core(EditError::NotEditable))
+        );
+    }
+
+    #[test]
+    fn the_refusal_for_an_add_says_what_happened() {
+        let e = add_edit("k");
+        assert_eq!(
+            refusal_text(&Refusal::Core(EditError::KeyTaken), &e),
+            "This name is already taken"
+        );
+        assert_eq!(
+            refusal_text(&Refusal::Core(EditError::BadInput), &e),
+            "This name can't be used for a property"
+        );
+        assert!(
+            refusal_text(&Refusal::Core(EditError::NotEditable), &e)
+                .starts_with("Burrow can't add a property here")
+        );
     }
 }

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 21:33+1000\n"
+"POT-Creation-Date: 2026-11-19 22:10+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -152,7 +152,7 @@ msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:337
 #: crates/burrow/src/app/folder_popover.rs:32
-#: crates/burrow/src/properties/mod.rs:109
+#: crates/burrow/src/properties/mod.rs:131
 #: crates/burrow/src/properties/rename.rs:20
 msgid "This name is already taken"
 msgstr ""
@@ -334,12 +334,20 @@ msgstr ""
 msgid "Retry"
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:92
+#: crates/burrow/src/app/window/pane.rs:93
 msgid "This note isn't valid UTF-8 text, so Burrow won't edit it."
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:98
+#: crates/burrow/src/app/window/pane.rs:99
 msgid "This note is too large to edit in Burrow."
+msgstr ""
+
+#: crates/burrow/src/app/window/pane.rs:388
+msgid "The vault's property types file isn't valid, so the type wasn't changed"
+msgstr ""
+
+#: crates/burrow/src/app/window/pane.rs:390
+msgid "The property type couldn't be saved"
 msgstr ""
 
 #: crates/burrow/src/app/sidebar.rs:107
@@ -563,98 +571,78 @@ msgstr ""
 msgid "This location has no trash"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:108
+#: crates/burrow/src/properties/mod.rs:130
 msgid "This property has changed, so the edit wasn't made"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:111
+#: crates/burrow/src/properties/mod.rs:133
 #: crates/burrow/src/properties/rename.rs:18
 msgid "This name can't be used for a property"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:113
+#: crates/burrow/src/properties/mod.rs:135
 #: crates/burrow/src/properties/editors.rs:445
 msgid "This value can't be written"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:115
+#: crates/burrow/src/properties/mod.rs:137
+msgid ""
+"Burrow can't add a property here. Use Show Markdown Syntax to change it."
+msgstr ""
+
+#: crates/burrow/src/properties/mod.rs:140
 msgid ""
 "Burrow can't rename this property. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:118
-#: crates/burrow/src/properties/row.rs:156
+#: crates/burrow/src/properties/mod.rs:143
+#: crates/burrow/src/properties/row.rs:132
 msgid "Burrow can't edit this value. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:121
+#: crates/burrow/src/properties/mod.rs:146
 msgid "Burrow couldn't make this edit safely, so the note wasn't changed"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:390
+#: crates/burrow/src/properties/mod.rs:422
+msgid "Add property"
+msgstr ""
+
+#: crates/burrow/src/properties/mod.rs:469
 msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:393
+#: crates/burrow/src/properties/mod.rs:472
 msgid "Warning"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:34
-msgid "Text"
-msgstr ""
-
-#: crates/burrow/src/properties/row.rs:35
-msgid "List"
-msgstr ""
-
-#: crates/burrow/src/properties/row.rs:36
-msgid "Number"
-msgstr ""
-
-#: crates/burrow/src/properties/row.rs:37
-msgid "Checkbox"
-msgstr ""
-
-#: crates/burrow/src/properties/row.rs:38
-#: crates/burrow/src/properties/date.rs:350
-msgid "Date"
-msgstr ""
-
-#: crates/burrow/src/properties/row.rs:39
-#: crates/burrow/src/properties/date.rs:348
-msgid "Date & Time"
-msgstr ""
-
-#: crates/burrow/src/properties/row.rs:40
-msgid "Tags"
-msgstr ""
-
-#: crates/burrow/src/properties/row.rs:41
-msgid "Aliases"
-msgstr ""
-
-#: crates/burrow/src/properties/row.rs:50
+#: crates/burrow/src/properties/row.rs:26
 msgid "Checked"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:51
+#: crates/burrow/src/properties/row.rs:27
 msgid "Not checked"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:149
+#: crates/burrow/src/properties/row.rs:125
 #, rust-format
 msgid "Doesn't match the type {type}"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:168
+#: crates/burrow/src/properties/row.rs:144
 msgid "Rename Property…"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:169
+#: crates/burrow/src/properties/row.rs:145
 msgid "Remove Property"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:340
+#: crates/burrow/src/properties/row.rs:167
+#, rust-format
+msgid "Property type: {type}"
+msgstr ""
+
+#: crates/burrow/src/properties/row.rs:402
 #: crates/burrow/src/properties/date.rs:342
 #, rust-format
 msgid "{key}: {value}"
@@ -669,7 +657,52 @@ msgid "A property name can't have line breaks"
 msgstr ""
 
 #: crates/burrow/src/properties/rename.rs:72
+#: crates/burrow/src/properties/add.rs:91
+#: crates/burrow/src/properties/add.rs:125
 msgid "Property name"
+msgstr ""
+
+#: crates/burrow/src/properties/add.rs:77
+#: crates/burrow/src/properties/types_menu.rs:72
+msgid "Type"
+msgstr ""
+
+#: crates/burrow/src/properties/add.rs:117
+msgid "Add"
+msgstr ""
+
+#: crates/burrow/src/properties/types_menu.rs:38
+msgid "Text"
+msgstr ""
+
+#: crates/burrow/src/properties/types_menu.rs:39
+msgid "List"
+msgstr ""
+
+#: crates/burrow/src/properties/types_menu.rs:40
+msgid "Number"
+msgstr ""
+
+#: crates/burrow/src/properties/types_menu.rs:41
+msgid "Checkbox"
+msgstr ""
+
+#: crates/burrow/src/properties/types_menu.rs:42
+#: crates/burrow/src/properties/date.rs:350
+msgid "Date"
+msgstr ""
+
+#: crates/burrow/src/properties/types_menu.rs:43
+#: crates/burrow/src/properties/date.rs:348
+msgid "Date & Time"
+msgstr ""
+
+#: crates/burrow/src/properties/types_menu.rs:44
+msgid "Tags"
+msgstr ""
+
+#: crates/burrow/src/properties/types_menu.rs:45
+msgid "Aliases"
 msgstr ""
 
 #: crates/burrow/src/properties/editors.rs:241

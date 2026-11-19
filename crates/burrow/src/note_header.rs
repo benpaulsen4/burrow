@@ -19,6 +19,10 @@ use std::rc::Rc;
 pub const HEADER_TOP: i32 = 40;
 pub const HEADER_GAP: i32 = 16;
 
+/// How long the faint Add property row stays after the pointer and the
+/// focus have left the header.
+const ACTIVE_LINGER: std::time::Duration = std::time::Duration::from_millis(250);
+
 mod imp {
     use super::*;
 
@@ -191,6 +195,26 @@ pub struct NoteHeader {
     adjustment: gtk::Adjustment,
     /// The top margin the view has, or is about to get.
     reserved: Rc<Cell<i32>>,
+    /// How much of the header's height the text isn't made room for.
+    overhang: Overhang,
+    /// Told when the pointer or focus enters or leaves the header.
+    on_active: ActiveHandler,
+}
+
+/// Where "the header is active" goes.
+type ActiveHandler = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
+
+/// Height at the header's bottom that the text's top margin leaves out: the
+/// properties block's faint Add property row (PROP-01), which floats over the
+/// text's first lines while it shows.
+type Overhang = Rc<RefCell<Option<Rc<dyn Fn() -> i32>>>>;
+
+/// How tall the part of the header the text has room for is.
+fn reserved_height(overhang: &Overhang, height: i32) -> i32 {
+    // Cloned out: the source measures widgets.
+    let source = overhang.borrow().clone();
+    let over = source.map_or(0, |f| f());
+    HEADER_TOP + (height - over).max(0) + HEADER_GAP
 }
 
 impl NoteHeader {
@@ -320,8 +344,14 @@ impl NoteHeader {
         overlay.add_overlay(&header);
 
         let reserved = Rc::new(Cell::new(-1));
+        let overhang: Overhang = Rc::default();
         let adj = scroller.vadjustment();
-        let (v, a, r) = (view.clone(), adj.clone(), reserved.clone());
+        let (v, a, r, oh) = (
+            view.clone(),
+            adj.clone(),
+            reserved.clone(),
+            overhang.clone(),
+        );
         overlay.connect_get_child_position(move |_, child| {
             let x = v.left_margin();
             let avail = header_width(v.width(), x, v.right_margin());
@@ -329,7 +359,7 @@ impl NoteHeader {
             // Before the view has a width the header can't be measured at
             // one: measure it unconstrained, and don't reserve room yet.
             let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, avail.unwrap_or(-1));
-            let want = HEADER_TOP + height + HEADER_GAP;
+            let want = reserved_height(&oh, height);
             if avail.is_some() && r.get() != want {
                 r.set(want);
                 // Changing the margin re-lays out the view; never do that from
@@ -357,6 +387,40 @@ impl NoteHeader {
                 o.queue_allocate();
             }
         });
+        // PROP-01: a note with no properties shows its faint Add property row
+        // while the pointer or the focus is anywhere in the header. It
+        // shows at once and goes after a moment: showing it changes the
+        // header's size, which makes GTK re-check what the pointer is over,
+        // and the row would flicker.
+        let on_active: ActiveHandler = Rc::default();
+        let (cb, was) = (on_active.clone(), Cell::new(false));
+        let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+        header.connect_state_flags_changed(move |h, _| {
+            let flags = h.state_flags();
+            let now = flags.intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUS_WITHIN);
+            if was.replace(now) == now {
+                return;
+            }
+            if let Some(id) = pending.take() {
+                id.remove();
+            }
+            if now {
+                let f = cb.borrow().clone();
+                if let Some(f) = f {
+                    f(true);
+                }
+                return;
+            }
+            let (cb, slot) = (cb.clone(), pending.clone());
+            let id = glib::timeout_add_local_once(ACTIVE_LINGER, move || {
+                slot.take();
+                let f = cb.borrow().clone();
+                if let Some(f) = f {
+                    f(false);
+                }
+            });
+            *pending.borrow_mut() = Some(id);
+        });
         Self {
             overlay,
             header,
@@ -365,6 +429,8 @@ impl NoteHeader {
             view,
             adjustment: adj,
             reserved,
+            overhang,
+            on_active,
         }
     }
 
@@ -378,7 +444,7 @@ impl NoteHeader {
             return;
         };
         let (_, height, _, _) = self.header.measure(gtk::Orientation::Vertical, width);
-        let want = HEADER_TOP + height + HEADER_GAP;
+        let want = reserved_height(&self.overhang, height);
         let was = v.top_margin();
         self.reserved.set(want);
         if was == want {
@@ -391,6 +457,16 @@ impl NoteHeader {
             adj.set_upper(adj.upper() + delta.max(0.0));
             adj.set_value(adj.value() + delta);
         }
+    }
+
+    /// Where the height the text isn't made room for comes from (one source).
+    pub fn set_overhang(&self, f: impl Fn() -> i32 + 'static) {
+        *self.overhang.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Where "the header is hovered or has focus" goes (one handler).
+    pub fn connect_active(&self, f: impl Fn(bool) + 'static) {
+        *self.on_active.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Where `TitleEvent`s go (one handler).
