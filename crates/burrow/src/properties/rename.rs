@@ -14,6 +14,8 @@ pub fn key_problem(name: &str, others: &[String]) -> Option<String> {
         Some(gettext("Enter a name"))
     } else if name.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
         Some(gettext("A property name can't have line breaks"))
+    } else if name == "<<" {
+        Some(gettext("This name can't be used for a property"))
     } else if others.iter().any(|k| k == name) {
         Some(gettext("This name is already taken"))
     } else {
@@ -73,24 +75,31 @@ pub fn build(init: Init) -> gtk::Popover {
     ])]);
 
     let others = init.others;
+    // Weak throughout: the entry's own signal handlers hold these closures.
+    let (weak_entry, weak_button, weak_error) =
+        (entry.downgrade(), button.downgrade(), error.downgrade());
     // Show what's wrong with the entry now; true if it can be confirmed.
-    let refresh = Rc::new({
-        let (entry, button, error) = (entry.clone(), button.clone(), error.clone());
-        move || {
-            let problem = key_problem(&entry.text(), &others);
-            button.set_sensitive(problem.is_none());
-            error.set_label(problem.as_deref().unwrap_or(""));
-            error.set_visible(problem.is_some());
-            let state = if problem.is_some() {
-                entry.add_css_class("error");
-                gtk::AccessibleInvalidState::True
-            } else {
-                entry.remove_css_class("error");
-                gtk::AccessibleInvalidState::False
-            };
-            entry.update_state(&[gtk::accessible::State::Invalid(state)]);
-            problem.is_none()
-        }
+    let refresh = Rc::new(move || {
+        let (Some(entry), Some(button), Some(error)) = (
+            weak_entry.upgrade(),
+            weak_button.upgrade(),
+            weak_error.upgrade(),
+        ) else {
+            return false;
+        };
+        let problem = key_problem(&entry.text(), &others);
+        button.set_sensitive(problem.is_none());
+        error.set_label(problem.as_deref().unwrap_or(""));
+        error.set_visible(problem.is_some());
+        let state = if problem.is_some() {
+            entry.add_css_class("error");
+            gtk::AccessibleInvalidState::True
+        } else {
+            entry.remove_css_class("error");
+            gtk::AccessibleInvalidState::False
+        };
+        entry.update_state(&[gtk::accessible::State::Invalid(state)]);
+        problem.is_none()
     });
     refresh();
     let r = refresh.clone();
@@ -99,11 +108,11 @@ pub fn build(init: Init) -> gtk::Popover {
     });
     let commit = init.commit;
     let go = Rc::new({
-        let (popover, entry) = (popover.downgrade(), entry.clone());
+        let (popover, entry) = (popover.downgrade(), entry.downgrade());
         move || {
-            if !refresh() {
+            let Some(entry) = entry.upgrade().filter(|_| refresh()) else {
                 return;
-            }
+            };
             commit(entry.text().trim());
             if let Some(p) = popover.upgrade() {
                 p.popdown();
@@ -126,9 +135,11 @@ pub fn build(init: Init) -> gtk::Popover {
         });
     });
     // The entry takes focus as the popover opens.
-    let e = entry.clone();
+    let e = entry.downgrade();
     popover.connect_map(move |_| {
-        e.grab_focus();
+        if let Some(e) = e.upgrade() {
+            e.grab_focus();
+        }
     });
     popover
 }
@@ -151,6 +162,10 @@ mod tests {
         assert_eq!(
             key_problem("status", &others).as_deref(),
             Some("This name is already taken")
+        );
+        assert_eq!(
+            key_problem("<<", &others).as_deref(),
+            Some("This name can't be used for a property")
         );
         // Keys are exact: YAML tells these apart.
         assert_eq!(key_problem("due", &others), None);

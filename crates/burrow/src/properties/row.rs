@@ -4,7 +4,7 @@
 
 use super::Host;
 use super::display::{self, RowModel, RowState, Shown};
-use super::editors::{CheckField, Editor, EditorKind, TextField, editor_kind};
+use super::editors::{CheckField, Editor, EditorKind, TextField, ValueStop, editor_kind};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
 use relm4::adw;
@@ -187,9 +187,10 @@ fn describe(model: &RowModel) -> (String, Option<String>) {
     }
 }
 
-/// PROP-01: the row menu. Each item carries the row's index and key.
+/// PROP-01: the row menu. Each item carries the row's index and key, the key
+/// as bytes because a string variant can't hold an escaped NUL.
 fn row_menu(index: usize, key: &str) -> gio::Menu {
-    let target = (index as i32, key).to_variant();
+    let target = (index as i32, key.as_bytes().to_vec()).to_variant();
     let menu = gio::Menu::new();
     for (label, action) in [
         (gettext("Rename Property…"), "prop.rename"),
@@ -235,7 +236,7 @@ impl PropertyRow {
                     gtk::Label {
                         set_label: &model.label,
                         // A long key ellipsizes: the whole key is here.
-                        set_tooltip_text: Some(&model.key),
+                        set_tooltip_text: Some(&display::shown_key(&model.key)),
                         set_xalign: 0.0,
                         set_hexpand: true,
                         set_valign: gtk::Align::Center,
@@ -253,9 +254,10 @@ impl PropertyRow {
             }
         }
         let warning = warning_icon();
-        let editor = host.and_then(|host| match editor_kind(&model) {
+        let mut editor = host.and_then(|host| match editor_kind(&model) {
             EditorKind::Field(mode, value) => {
-                let field = TextField::new(&model, mode, &value, host.clone());
+                let menu = row_menu(model.index, &model.key);
+                let field = TextField::new(&model, mode, &value, &menu, host.clone());
                 slot.append(field.widget());
                 Some(Editor::Field(field))
             }
@@ -267,19 +269,27 @@ impl PropertyRow {
             EditorKind::None => None,
         });
         if editor.is_none() {
-            match &model.state {
-                RowState::Value(shown) => slot.append(&value_widget(model.ty, shown)),
+            let shown: gtk::Widget = match &model.state {
+                RowState::Value(shown) => value_widget(model.ty, shown),
                 RowState::Mismatch { raw, .. } => {
                     // Short of the column, so the warning sits beside the text.
                     let label = text_label(raw);
                     label.set_hexpand(false);
-                    slot.append(&label);
+                    label.upcast()
                 }
                 RowState::ReadOnly { raw } => {
                     let label = text_label(raw);
                     label.add_css_class("dim-label");
-                    slot.append(&label);
+                    label.upcast()
                 }
+            };
+            if host.is_some() {
+                let stop = ValueStop::new(&shown);
+                stop.set_hexpand(shown.hexpands());
+                slot.append(&stop);
+                editor = Some(Editor::Stop(stop));
+            } else {
+                slot.append(&shown);
             }
         }
         slot.append(&warning);
@@ -319,10 +329,17 @@ impl PropertyRow {
                 &[("key", &model.label), ("value", &spoken)],
             )
         };
+        let description = note.as_deref().unwrap_or("");
         self.root.update_property(&[
             gtk::accessible::Property::Label(&name),
-            gtk::accessible::Property::Description(note.as_deref().unwrap_or("")),
+            gtk::accessible::Property::Description(description),
         ]);
+        if let Some(Editor::Stop(stop)) = &self.editor {
+            stop.update_property(&[
+                gtk::accessible::Property::Label(&name),
+                gtk::accessible::Property::Description(description),
+            ]);
+        }
     }
 
     /// Take `model` without replacing the widgets, so a field being edited
@@ -367,13 +384,13 @@ impl PropertyRow {
     }
 }
 
-/// PROP-01: right-click, the Menu key or Shift+F10 opens the row's menu. In
-/// the capture phase, ahead of the entry's own context menu.
+/// PROP-01: right-click, the Menu key or Shift+F10 opens the row's menu. A
+/// text field has GTK's own context menu, with the row's items added to it
+/// (§20), so both are left to the field there.
 fn connect_menu(root: &gtk::Box, model: &RowModel, host: &Host) {
     let (index, key) = (model.index, model.key.clone());
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_SECONDARY);
-    click.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (h, k) = (host.clone(), key.clone());
     click.connect_pressed(move |gesture, _, x, y| {
         gesture.set_state(gtk::EventSequenceState::Claimed);
@@ -383,9 +400,10 @@ fn connect_menu(root: &gtk::Box, model: &RowModel, host: &Host) {
     });
     root.add_controller(click);
     let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let host = host.clone();
     keys.connect_key_pressed(move |ctl, pressed, _, mods| {
+        // Caps Lock and Num Lock don't count as modifiers.
+        let mods = mods & gtk::accelerator_get_default_mod_mask();
         let menu_key = pressed == gdk::Key::Menu
             || (pressed == gdk::Key::F10 && mods == gdk::ModifierType::SHIFT_MASK);
         if !menu_key {

@@ -509,7 +509,7 @@ impl<'a> Walk<'a> {
                 tagged,
             } => {
                 let unnamed = text.is_empty() && *style == ScalarStyle::Plain;
-                let simple = !tagged && !unnamed && same_line && plain_line;
+                let simple = !tagged && !unnamed && same_line && plain_line && fits_one_line(text);
                 (text.to_string(), true, simple)
             }
             _ => (raw_key.to_string(), false, false),
@@ -606,18 +606,30 @@ impl<'a> Walk<'a> {
 
     /// Whether a scalar is one Burrow can rewrite.
     fn check_scalar(&self, node: &Node<'a>, span: &Range<usize>) -> Result<(), ReadOnly> {
-        let Kind::Scalar { style, tagged, .. } = &node.kind else {
+        let Kind::Scalar {
+            text,
+            style,
+            tagged,
+            ..
+        } = &node.kind
+        else {
             return Ok(());
         };
         if *tagged {
             return Err(ReadOnly::AnchorOrAlias);
         }
         let block = matches!(style, ScalarStyle::Literal | ScalarStyle::Folded);
-        if block || self.text[span.clone()].contains(['\n', '\r']) {
+        if block || self.text[span.clone()].contains(['\n', '\r']) || !fits_one_line(text) {
             return Err(ReadOnly::MultiLine);
         }
         Ok(())
     }
+}
+
+/// Whether a decoded scalar can be shown and edited on one line. An escape
+/// can put NUL, which ends a string in GTK, or a line break in a quoted value.
+fn fits_one_line(text: &str) -> bool {
+    !text.contains(['\0', '\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
 }
 
 struct Entry {

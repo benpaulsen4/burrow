@@ -1115,6 +1115,45 @@ fn a_read_only_value_keeps_its_bytes_when_its_key_is_renamed() {
 }
 
 #[test]
+fn renaming_a_key_leaves_what_depends_on_its_anchor_alone() {
+    renamed(
+        "---\nk: &x 1\nz: *x\n---\n",
+        "k",
+        "n",
+        "---\nn: &x 1\nz: *x\n---\n",
+    );
+    renamed(
+        "---\nb: &b\n  x: 1\nm:\n  <<: *b\n---\n",
+        "b",
+        "base",
+        "---\nbase: &b\n  x: 1\nm:\n  <<: *b\n---\n",
+    );
+    renamed(
+        "---\nb: &b\n  x: 1\nm:\n  <<: *b\n---\n",
+        "m",
+        "merged",
+        "---\nb: &b\n  x: 1\nmerged:\n  <<: *b\n---\n",
+    );
+}
+
+#[test]
+fn the_merge_key_is_not_a_name() {
+    for t in ["---\nm: {x: 1}\nx: 2\n---\n", "---\na: 1\n---\n"] {
+        let b = block(t);
+        assert_eq!(
+            rename_key(t, &b, 0, "<<"),
+            Err(EditError::BadInput),
+            "{t:?}"
+        );
+        assert_eq!(
+            add(t, &parse(t), "<<", &NewValue::Empty),
+            Err(EditError::BadInput),
+            "{t:?}"
+        );
+    }
+}
+
+#[test]
 fn a_key_given_twice_or_a_complex_key_is_not_renamed() {
     for yaml in ["k: 1\nk: 2\n", "? k\n: 1\n"] {
         let t = format!("---\n{yaml}---\n");
@@ -1724,31 +1763,15 @@ fn adding_after_an_explicit_key_starts_at_the_maps_indentation() {
 }
 
 #[test]
-fn a_value_with_an_escaped_line_break_can_stay() {
-    no_edit("---\nk: \"a\\nb\"\n---\n", "k", &text("a\nb"));
-    no_edit("---\nk:\n  - \"a\\nb\"\n---\n", "k", &list(&["a\nb"]));
-}
-
-#[test]
-fn a_list_holding_an_escaped_line_break_can_take_a_new_item() {
-    set(
+fn a_value_with_an_escaped_line_break_is_not_edited() {
+    for t in [
+        "---\nk: \"a\\nb\"\n---\n",
         "---\nk:\n  - \"a\\nb\"\n---\n",
-        "k",
-        &list(&["a\nb", "c"]),
-        "---\nk:\n  - \"a\\nb\"\n  - c\n---\n",
-    );
-    set(
         "---\nk: [\"a\\nb\"]\n---\n",
-        "k",
-        &list(&["c", "a\nb"]),
-        "---\nk: [c, \"a\\nb\"]\n---\n",
-    );
-    refused(
-        "---\nk:\n  - \"a\\nb\"\n---\n",
-        "k",
-        &list(&["a\nb", "c\nd"]),
-        EditError::BadInput,
-    );
+    ] {
+        refused(t, "k", &text("c"), EditError::NotEditable);
+        refused(t, "k", &list(&["a\nb", "c"]), EditError::NotEditable);
+    }
 }
 
 #[test]

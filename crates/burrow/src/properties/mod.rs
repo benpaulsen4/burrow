@@ -151,14 +151,14 @@ impl Inner {
     }
 
     /// Back to where focus was, unless another popover has it now. An entry
-    /// keeps its cursor.
-    fn restore_focus(&self) {
+    /// keeps its cursor. False if there is nowhere to go back to.
+    fn restore_focus(&self) -> bool {
         if self.popover.borrow().is_some() {
-            return;
+            return true;
         }
         let before = self.focus_before.take().and_then(|w| w.upgrade());
         let Some(w) = before.filter(|w| w.root().is_some()) else {
-            return;
+            return false;
         };
         match w.downcast_ref::<gtk::Text>() {
             Some(text) => {
@@ -168,6 +168,7 @@ impl Inner {
                 w.grab_focus();
             }
         }
+        true
     }
 
     /// Focus the editor at `index`, the next one after it, the one before
@@ -186,8 +187,16 @@ impl Inner {
             Some(editor) => editor.grab(),
             None => {
                 let title = self.title.borrow().as_ref().and_then(|t| t.upgrade());
-                if let Some(title) = title {
-                    title.grab_focus();
+                // Without selecting: one keystroke would replace the title.
+                match title.as_ref().map(|t| (t, t.downcast_ref::<gtk::Entry>())) {
+                    Some((_, Some(entry))) => {
+                        entry.grab_focus_without_selecting();
+                        entry.set_position(-1);
+                    }
+                    Some((title, None)) => {
+                        title.grab_focus();
+                    }
+                    None => {}
                 }
             }
         }
@@ -323,7 +332,7 @@ impl PropertiesBlock {
     /// the row's index and key.
     fn install_actions(&self) {
         let group = gio::SimpleActionGroup::new();
-        let target = glib::VariantTy::new("(is)").expect("a valid variant type");
+        let target = glib::VariantTy::new("(iay)").expect("a valid variant type");
         let actions: [(&str, RowAction); 2] = [
             ("rename", PropertiesBlock::start_rename),
             ("remove", PropertiesBlock::remove_row),
@@ -332,7 +341,8 @@ impl PropertiesBlock {
             let action = gio::SimpleAction::new(name, Some(target));
             let weak = self.downgrade();
             action.connect_activate(move |_, arg| {
-                let row = arg.and_then(|v| v.get::<(i32, String)>());
+                let row = arg.and_then(|v| v.get::<(i32, Vec<u8>)>());
+                let row = row.and_then(|(i, key)| Some((i, String::from_utf8(key).ok()?)));
                 if let (Some(block), Some((index, key))) = (weak.upgrade(), row) {
                     run(&block, index as usize, key);
                 }
@@ -434,13 +444,16 @@ impl PropertiesBlock {
         };
         let weak = self.downgrade();
         let popover = rename::build(rename::Init {
-            key,
+            key: display::shown_key(&key),
             others,
             commit: Box::new(commit),
             closed: Box::new(move |p| {
                 if let Some(block) = weak.upgrade() {
                     block.0.forget_popover(p);
-                    block.0.restore_focus();
+                    // Opened from a field's own context menu, focus was there.
+                    if !block.0.restore_focus() {
+                        block.0.focus_near(index);
+                    }
                 }
             }),
         });

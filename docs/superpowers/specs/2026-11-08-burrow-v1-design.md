@@ -1847,6 +1847,19 @@ with rabbit ears, in `design/icon/`).
   leaving, or leaving the note does, so a pause while typing adds no undo step.
 - **A value being typed when the file changes outside Burrow counts as an
   unsaved edit.** It goes into the buffer and FILE-02's conflict banner decides.
+- **A value holding an escaped NUL or line break is read-only** (PROP-05,
+  FILE-03). It shows as written and is edited in Show Markdown Syntax. A list
+  holding such an item is read-only too, and a key holding one is a complex key.
+- **A field commits only after the user has changed its text,** so leaving a
+  note never writes a row nobody touched (FILE-03).
+- **`<<` can't be a property name.** YAML 1.1 readers take it as a merge.
+- **Right-clicking in a text field keeps GTK's Cut, Copy and Paste** (PROP-01).
+  Rename Property… and Remove Property are a section of the same menu.
+  Right-clicking a row's icon, key or empty part opens the row menu.
+- **Read-only and display-only values are keyboard stops** (PROP-01, ED-24).
+  This replaces skipping them. Tab lands on the value, which reads its key,
+  value and why it can't be edited, and the Menu key and Shift+F10 open the row
+  menu there.
 
 ## 21. Revision history
 

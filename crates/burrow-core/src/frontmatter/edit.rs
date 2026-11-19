@@ -56,7 +56,7 @@ pub fn set_value(
     if already_says(&prop.value, value) {
         return Ok(None);
     }
-    check_value(value, Some(&prop.value))?;
+    check_value(value)?;
     let splice = value_splice(text, block.newline, prop, value);
     verify(text, Some(block), &splice, Expect::Value { index, value })?;
     Ok(Some(splice))
@@ -142,7 +142,7 @@ pub fn add(text: &str, parsed: &Parsed, key: &str, value: &NewValue) -> Result<S
         Parsed::None => None,
     };
     let written = written_key(key)?;
-    check_value(value, None)?;
+    check_value(value)?;
     if block.is_some_and(|b| b.props.iter().any(|p| p.key == key)) {
         return Err(EditError::KeyTaken);
     }
@@ -200,18 +200,13 @@ fn single_line(s: &str) -> bool {
     !s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
 }
 
-/// Whether `value` can be written. A list item that `old` already holds can
-/// stay, because it keeps its own bytes.
-fn check_value(value: &NewValue, old: Option<&Value>) -> Result<(), EditError> {
-    let held: &[String] = match old {
-        Some(Value::List { items, .. }) => items,
-        _ => &[],
-    };
+/// Whether `value` can be written.
+fn check_value(value: &NewValue) -> Result<(), EditError> {
     let usable = match value {
         NewValue::Empty | NewValue::Bool(_) => true,
         NewValue::Number(n) => NUMBER_RE.is_match(n),
         NewValue::Text(s) => single_line(s),
-        NewValue::List(items) => items.iter().all(|s| single_line(s) || held.contains(s)),
+        NewValue::List(items) => items.iter().all(|s| single_line(s)),
     };
     usable.then_some(()).ok_or(EditError::BadInput)
 }
@@ -330,7 +325,8 @@ fn quoted(s: &str) -> String {
 
 /// `key` as it will be written, or why it can't be one.
 fn written_key(key: &str) -> Result<String, EditError> {
-    if key.trim().is_empty() || !single_line(key) {
+    // `<<` is a merge for YAML 1.1 readers, not a name.
+    if key.trim().is_empty() || !single_line(key) || key == "<<" {
         return Err(EditError::BadInput);
     }
     let written = scalar(key, Context::Key);

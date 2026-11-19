@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 11:13+1000\n"
+"POT-Creation-Date: 2026-11-19 13:56+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -153,7 +153,7 @@ msgstr ""
 #: crates/burrow/src/app/window/mod.rs:337
 #: crates/burrow/src/app/folder_popover.rs:32
 #: crates/burrow/src/properties/mod.rs:80
-#: crates/burrow/src/properties/rename.rs:18
+#: crates/burrow/src/properties/rename.rs:20
 msgid "This name is already taken"
 msgstr ""
 
@@ -272,7 +272,7 @@ msgid "A note with this name already exists"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:1657
-#: crates/burrow/src/properties/rename.rs:55
+#: crates/burrow/src/properties/rename.rs:57
 msgid "Rename"
 msgstr ""
 
@@ -568,11 +568,12 @@ msgid "This property has changed, so the edit wasn't made"
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:82
+#: crates/burrow/src/properties/rename.rs:18
 msgid "This name can't be used for a property"
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:84
-#: crates/burrow/src/properties/editors.rs:360
+#: crates/burrow/src/properties/editors.rs:385
 msgid "This value can't be written"
 msgstr ""
 
@@ -590,11 +591,11 @@ msgstr ""
 msgid "Burrow couldn't make this edit safely, so the note wasn't changed"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:298
+#: crates/burrow/src/properties/mod.rs:307
 msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:301
+#: crates/burrow/src/properties/mod.rs:310
 msgid "Warning"
 msgstr ""
 
@@ -653,15 +654,15 @@ msgstr ""
 msgid "Doesn't match the type {type}"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:195
+#: crates/burrow/src/properties/row.rs:196
 msgid "Rename Property…"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:196
+#: crates/burrow/src/properties/row.rs:197
 msgid "Remove Property"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:318
+#: crates/burrow/src/properties/row.rs:328
 #, rust-format
 msgid "{key}: {value}"
 msgstr ""
@@ -674,15 +675,15 @@ msgstr ""
 msgid "A property name can't have line breaks"
 msgstr ""
 
-#: crates/burrow/src/properties/rename.rs:70
+#: crates/burrow/src/properties/rename.rs:72
 msgid "Property name"
 msgstr ""
 
-#: crates/burrow/src/properties/editors.rs:183
+#: crates/burrow/src/properties/editors.rs:192
 msgid "This isn't a number"
 msgstr ""
 
-#: crates/burrow/src/properties/editors.rs:186
+#: crates/burrow/src/properties/editors.rs:195
 #, rust-format
 msgid "“{value}” isn't a number, so {key} keeps its value"
 msgstr ""

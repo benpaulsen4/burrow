@@ -49,11 +49,17 @@ pub enum Shown {
 
 /// PROP-01: only the first character is uppercased; the rest stay as stored.
 pub fn label(key: &str) -> String {
+    let key = shown_key(key);
     let mut chars = key.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// A key as a widget can hold it: an escaped NUL would end the string in GTK.
+pub fn shown_key(key: &str) -> String {
+    key.replace('\0', "\u{fffd}")
 }
 
 /// The block's rows, in file order. `types` answers with a key's stored type
@@ -206,6 +212,12 @@ mod tests {
         assert_eq!(label("été"), "Été");
         assert_eq!(label("ßeta"), "SSeta");
         assert_eq!(label(""), "");
+    }
+
+    #[test]
+    fn a_key_holding_nul_can_be_shown() {
+        assert_eq!(shown_key("a\0b"), "a\u{fffd}b");
+        assert_eq!(label("a\0b"), "A\u{fffd}b");
     }
 
     #[test]

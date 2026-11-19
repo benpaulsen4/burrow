@@ -10,7 +10,7 @@ use super::{Host, PropEdit};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::edit::NewValue;
 use burrow_core::frontmatter::{Parsed, PropType, Value, is_number, parse};
-use relm4::gtk::{self, gdk, glib, pango, prelude::*};
+use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -131,6 +131,12 @@ struct FieldState {
     /// The value the note holds; Esc and a refusal go back to it.
     base: RefCell<String>,
     mode: Cell<Mode>,
+    /// The user has changed the text since the program last set it. Only
+    /// then can the field commit, so a row nobody touched is never written
+    /// (FILE-03), whatever GTK made of its value.
+    touched: Cell<bool>,
+    /// The program is setting the text.
+    programmatic: Cell<bool>,
     index: usize,
     key: String,
     /// The key as the row shows it, for messages.
@@ -140,7 +146,7 @@ struct FieldState {
 
 impl FieldState {
     fn dirty(&self) -> bool {
-        *self.entry.text() != **self.base.borrow()
+        self.touched.get() && *self.entry.text() != **self.base.borrow()
     }
 
     fn set_invalid(&self, reason: Option<&str>) {
@@ -161,8 +167,11 @@ impl FieldState {
     }
 
     fn show_text(&self, text: &str) {
+        self.programmatic.set(true);
         self.entry.set_text(text);
         self.entry.set_position(-1);
+        self.programmatic.set(false);
+        self.touched.set(false);
     }
 
     fn restore(&self) {
@@ -194,6 +203,8 @@ impl FieldState {
         let written = committed_text(mode, &text);
         if written != text {
             self.show_text(written);
+            // Still the user's text, and still to be committed.
+            self.touched.set(true);
         }
         self.host.edit(PropEdit::Set {
             index: self.index,
@@ -215,7 +226,8 @@ impl FieldState {
 pub struct TextField(Rc<FieldState>);
 
 impl TextField {
-    pub fn new(model: &RowModel, mode: Mode, value: &str, host: Host) -> Self {
+    /// `menu` is the row menu, added to the entry's own context menu.
+    pub fn new(model: &RowModel, mode: Mode, value: &str, menu: &gio::Menu, host: Host) -> Self {
         relm4::view! {
             root = gtk::Overlay {
                 add_css_class: "property-field",
@@ -240,6 +252,7 @@ impl TextField {
                     // The label sizes the field; the entry only fills it.
                     set_width_chars: 1,
                     set_valign: gtk::Align::Start,
+                    set_extra_menu: Some(menu),
                     add_css_class: "property-entry",
                 },
             }
@@ -251,6 +264,8 @@ impl TextField {
             shown,
             base: RefCell::new(value.to_string()),
             mode: Cell::new(mode),
+            touched: Cell::new(false),
+            programmatic: Cell::new(false),
             index: model.index,
             key: model.key.clone(),
             label: model.label.clone(),
@@ -266,6 +281,9 @@ impl TextField {
         let weak = Rc::downgrade(st);
         st.entry.connect_changed(move |e| {
             let Some(st) = weak.upgrade() else { return };
+            if !st.programmatic.get() {
+                st.touched.set(true);
+            }
             st.shown.set_label(&e.text());
             if value_for(st.mode.get(), &e.text()).is_some() {
                 st.set_invalid(None);
@@ -274,8 +292,10 @@ impl TextField {
         // A paste keeps to one line. GtkEntry delegates to a GtkText, which
         // is where the signal runs.
         if let Some(delegate) = st.entry.delegate() {
-            delegate.connect_insert_text(|ed, text, pos| {
-                if text.contains(is_line_break) {
+            let weak = Rc::downgrade(st);
+            delegate.connect_insert_text(move |ed, text, pos| {
+                let by_program = weak.upgrade().is_none_or(|st| st.programmatic.get());
+                if !by_program && text.contains(is_line_break) {
                     ed.stop_signal_emission_by_name("insert-text");
                     ed.insert_text(&flatten(text), pos);
                 }
@@ -294,7 +314,9 @@ impl TextField {
             let Some(st) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            if key != gdk::Key::Escape || !mods.is_empty() || !st.dirty() {
+            // Caps Lock and Num Lock don't count as modifiers.
+            let plain = !mods.intersects(gtk::accelerator_get_default_mod_mask());
+            if key != gdk::Key::Escape || !plain || !st.dirty() {
                 return glib::Propagation::Proceed;
             }
             st.restore();
@@ -341,6 +363,9 @@ impl TextField {
         st.mode.set(mode);
         if !typing && *st.entry.text() != *value {
             st.show_text(value);
+        }
+        if *st.entry.text() == *value {
+            st.touched.set(false);
         }
         if !st.dirty() {
             st.set_invalid(None);
@@ -440,11 +465,67 @@ impl CheckState {
     }
 }
 
-/// A row's editor.
+mod stop {
+    use super::*;
+
+    /// A value with no editor, as a keyboard stop.
+    #[derive(Default)]
+    pub struct ValueStop;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for ValueStop {
+        const NAME: &'static str = "BurrowValueStop";
+        type Type = super::ValueStop;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_layout_manager_type::<gtk::BinLayout>();
+        }
+    }
+
+    impl ObjectImpl for ValueStop {
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for ValueStop {
+        // Focus lands here, never on what the value is drawn with.
+        fn focus(&self, _direction: gtk::DirectionType) -> bool {
+            let obj = self.obj();
+            !obj.is_focus() && obj.grab_focus()
+        }
+    }
+}
+
+glib::wrapper! {
+    /// PROP-01, §20: Tab stops on a value that can't be edited here, which
+    /// reads as its key, value and reason, and takes the row menu's keys.
+    pub struct ValueStop(ObjectSubclass<stop::ValueStop>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl ValueStop {
+    pub fn new(child: &impl IsA<gtk::Widget>) -> Self {
+        let stop: Self = glib::Object::builder()
+            .property("accessible-role", gtk::AccessibleRole::Group)
+            .property("focusable", true)
+            .build();
+        stop.add_css_class("property-stop");
+        child.set_parent(&stop);
+        stop
+    }
+}
+
+/// A row's editor, or the keyboard stop of a value without one.
 #[derive(Clone)]
 pub enum Editor {
     Field(TextField),
     Check(CheckField),
+    Stop(ValueStop),
 }
 
 impl Editor {
@@ -458,6 +539,9 @@ impl Editor {
         match self {
             Editor::Field(f) => f.grab(),
             Editor::Check(c) => c.grab(),
+            Editor::Stop(s) => {
+                s.grab_focus();
+            }
         }
     }
 }

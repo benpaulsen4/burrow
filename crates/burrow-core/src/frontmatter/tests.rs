@@ -158,15 +158,15 @@ fn lone_cr() {
 
 #[test]
 fn plain_and_quoted_scalars() {
-    let t = note("a: plain words\nb: 'it''s'\nc: \"say \\\"hi\\\"\\n\\u00e9\"\nd: ''\n");
+    let t = note("a: plain words\nb: 'it''s'\nc: \"say \\\"hi\\\"\\t\\u00e9\"\nd: ''\n");
     let b = block(&t);
     spans(&t, &b.props[0], "a", "plain words", "a: plain words\n");
     assert_eq!(b.props[0].value, text("plain words"));
     spans(&t, &b.props[1], "b", "'it''s'", "b: 'it''s'\n");
     assert_eq!(b.props[1].value, text("it's"));
-    let c = "\"say \\\"hi\\\"\\n\\u00e9\"";
+    let c = "\"say \\\"hi\\\"\\t\\u00e9\"";
     spans(&t, &b.props[2], "c", c, &format!("c: {c}\n"));
-    assert_eq!(b.props[2].value, text("say \"hi\"\né"));
+    assert_eq!(b.props[2].value, text("say \"hi\"\té"));
     spans(&t, &b.props[3], "d", "''", "d: ''\n");
     assert_eq!(b.props[3].value, text(""));
 }
@@ -809,4 +809,55 @@ fn numbers_are_yaml_numbers() {
     for n in ["", " 1", "1 ", "1,5", "abc", "1e", "-", "0x", "1.2.3", "٣"] {
         assert!(!is_number(n), "{n}");
     }
+}
+
+#[test]
+fn a_scalar_holding_nul_or_a_line_break_is_read_only() {
+    for value in [
+        r#""a\0b""#,
+        r#""a\nb""#,
+        r#""a\rb""#,
+        r#""a\x85b""#,
+        r#""a\u2028b""#,
+        r#""a\u2029b""#,
+    ] {
+        let text = note(&format!("k: {value}\n"));
+        let b = block(&text);
+        assert_eq!(b.props[0].read_only, Some(ReadOnly::MultiLine), "{value}");
+        assert_eq!(b.props[0].value, Value::Empty, "{value}");
+        // The escape as written, which any widget can show.
+        assert_eq!(b.props[0].raw, value);
+    }
+}
+
+#[test]
+fn a_list_item_holding_nul_or_a_line_break_makes_the_list_read_only() {
+    for yaml in ["k: [a, \"b\\0c\"]\n", "k:\n  - a\n  - \"b\\nc\"\n"] {
+        let text = note(yaml);
+        assert_eq!(
+            block(&text).props[0].read_only,
+            Some(ReadOnly::MultiLine),
+            "{yaml:?}"
+        );
+    }
+}
+
+#[test]
+fn a_key_holding_nul_or_a_line_break_is_complex() {
+    for yaml in ["\"a\\0b\": 1\n", "\"a\\nb\": 1\n"] {
+        let text = note(yaml);
+        assert_eq!(
+            block(&text).props[0].read_only,
+            Some(ReadOnly::ComplexKey),
+            "{yaml:?}"
+        );
+    }
+}
+
+#[test]
+fn other_escapes_stay_editable() {
+    let text = note("k: \"a\\tb\\\"c\"\n");
+    let b = block(&text);
+    assert_eq!(b.props[0].read_only, None);
+    assert_eq!(b.props[0].value, Value::Text("a\tb\"c".into()));
 }
