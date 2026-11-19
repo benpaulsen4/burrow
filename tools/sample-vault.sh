@@ -186,6 +186,55 @@ A note embed (shows the missing placeholder in v1):
 ![[Home]]
 EOF
 
+# Every property type, a value that doesn't fit its stored type, values Burrow
+# can't edit, and comments that must survive edits (PROP-01 to PROP-06).
+mkdir -p .burrow
+cat > .burrow/types.json <<'EOF'
+{"types": {"reviewed": "date", "owner": "text"}}
+EOF
+
+cat > Properties.md <<'EOF'
+---
+# Comments in front matter stay where they are.
+status: In progress
+tags: [homelab, linux]
+aliases:
+  - Property tour
+  - Every type
+rating: 4.5
+due: 2026-11-14
+meeting: 2026-11-14T09:30
+ordered parts: true
+shipped: false
+parts: [SSD, RAM, "Power supply"] # a trailing comment
+reviewed: next week
+owner: 42
+notes:
+empty list: []
+address:
+  street: 1 Hall Cupboard
+  city: Burrowville
+summary: |
+  Two lines
+  of text
+a long value: This value is long enough that it has to wrap onto a second line instead of widening the note header past its column.
+---
+# Properties
+
+Every property type, as the block shows it. **Reviewed** doesn't match its
+stored type, and **Address** and **Summary** are read-only.
+EOF
+
+cat > "Broken properties.md" <<'EOF'
+---
+status: [in progress
+tags: homelab
+---
+# Broken properties
+
+This front matter isn't valid YAML, so it stays visible as text.
+EOF
+
 if command -v git > /dev/null; then
     git init -q
     git add -A

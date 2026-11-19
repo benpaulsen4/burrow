@@ -76,6 +76,8 @@ pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
     ed.load(original);
     undo_front_matter_edit(ed, original, &mut r);
     ed.load(original);
+    invalid_front_matter(ed, &mut r);
+    ed.load(original);
     deferred_reveal(ed, &mut r);
     ed.load(original);
     checkbox_toggle(ed, &mut r);
@@ -989,6 +991,39 @@ fn front_matter_guard_pending(ed: &LiveEditor, original: &str, r: &mut Report) {
             let near: Vec<&str> = t.lines().skip(l.saturating_sub(2)).take(3).collect();
             format!("re-parse pending {pending}; the lines near the body start are now {near:?}")
         },
+    );
+}
+
+/// PROP-06: front matter that isn't valid YAML stays visible, the cursor can
+/// go into it and typing can fix it. Once it is valid, ED-05 hides it again.
+fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
+    let bad = "---\nkey: [open\n---\nBody\n";
+    ed.load(bad);
+    r.check(
+        "invalid front matter isn't hidden",
+        ed.with_model(|m| m.front_matter).is_none()
+            && (0..3).all(|l| ed.hidden_or_styled_chars(l) == 0),
+        || "a line of the block carries a hiding tag".into(),
+    );
+    let inside = Pos::new(1, 6);
+    ed.place_cursor(inside);
+    r.check(
+        "the cursor can rest in invalid front matter",
+        ed.cursor_pos() == inside,
+        || format!("placed at {inside:?}, now at {:?}", ed.cursor_pos()),
+    );
+    // Remove the `[`, with no re-parse between the edit and the check.
+    ed.view().emit_backspace();
+    r.check(
+        "Backspace edits invalid front matter",
+        ed.text() == "---\nkey: open\n---\nBody\n",
+        || format!("the text is {:?}", ed.text()),
+    );
+    ed.reparse_now();
+    r.check(
+        "front matter that became valid is hidden again",
+        ed.with_model(|m| m.front_matter).is_some(),
+        || "the model has no front matter".into(),
     );
 }
 

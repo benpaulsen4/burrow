@@ -11,7 +11,7 @@
 
 use super::notice::{DiskNotice, NoticeAction, NoticeKind};
 use crate::app::probe;
-use crate::app::vault::Vault;
+use crate::app::vault::{Vault, WeakVault};
 use crate::app::{follow, suggest};
 use crate::editor::LiveEditor;
 use crate::editor::complete::Source;
@@ -19,7 +19,9 @@ use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
+use crate::properties::PropertiesBlock;
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
+use burrow_core::frontmatter::{self, PropType};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
 use burrow_core::links::ImageTarget;
 use burrow_core::markdown::Pos;
@@ -166,6 +168,10 @@ pub struct Pane {
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
     header: NoteHeader,
+    /// The note's front matter, in the header (PROP-01).
+    properties: PropertiesBlock,
+    /// Answers the block's questions about stored types (PROP-03).
+    vault: WeakVault,
     banner: adw::Banner,
     /// The changed-on-disk and deleted banner (VLT-08).
     notice: DiskNotice,
@@ -306,6 +312,11 @@ fn install_completion(
     });
 }
 
+/// PROP-03: the type stored for a key, while the vault is there.
+fn stored_type(vault: &WeakVault, key: &str) -> Option<PropType> {
+    vault.upgrade()?.property_type(key)
+}
+
 /// The pane's start, for the developer trace (`BURROW_TRACE_OPEN=1`).
 fn trace_open() -> bool {
     std::env::var_os("BURROW_TRACE_OPEN").is_some()
@@ -384,6 +395,22 @@ impl Pane {
         let header = NoteHeader::new(&scroller, &view);
         header.set_title(&stem(rel), vault.is_auto_titled(rel));
         header.connect_title(on_title);
+        let properties = PropertiesBlock::new();
+        header.append_row(properties.widget());
+        properties.set_hidden_for_raw(raw.get());
+        if let Body::Live(editor) = &body {
+            // Shown now, not at the load: the block is in the first frame,
+            // so the body's top margin never jumps (ED-24, §6.1 G17).
+            let weak = vault.downgrade();
+            properties.show(&frontmatter::parse(&opened.text), &|key| {
+                stored_type(&weak, key)
+            });
+            let block = properties.clone();
+            let w = weak.clone();
+            editor.connect_front_matter(move |parsed| {
+                block.show(parsed, &|key| stored_type(&w, key));
+            });
+        }
         if probe::requested().is_some() {
             // The leak probe (BURROW_LEAK_PROBE): weak handles on what must die.
             let (b, v, s, h) = (
@@ -423,6 +450,8 @@ impl Pane {
             doc,
             body,
             header,
+            properties,
+            vault: vault.downgrade(),
             banner,
             notice,
             root,
@@ -526,6 +555,12 @@ impl Pane {
         }
     }
 
+    /// PROP-03: the vault's stored property types changed.
+    pub fn property_types_changed(&self) {
+        let vault = self.vault.clone();
+        self.properties.refresh(&|key| stored_type(&vault, key));
+    }
+
     /// The note's name: its file name without `.md`.
     pub fn name(&self) -> String {
         stem(&self.rel)
@@ -599,6 +634,7 @@ impl Pane {
     /// ED-06 for this window.
     pub fn set_raw(&self, raw: bool) {
         self.raw.set(raw);
+        self.properties.set_hidden_for_raw(raw);
         if self.loaded.get()
             && let Body::Live(e) = &self.body
         {

@@ -9,6 +9,7 @@ mod dev;
 mod editor;
 mod i18n;
 mod note_header;
+mod properties;
 mod settings;
 
 use relm4::prelude::*;

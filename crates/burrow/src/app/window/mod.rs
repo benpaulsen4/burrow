@@ -108,6 +108,8 @@ pub enum WinMsg {
     ToggleSidebar,
     /// Ctrl+M (ED-06), for this window only.
     SetRaw(bool),
+    /// PROP-03: the vault's stored property types changed.
+    PropertyTypesChanged,
     /// Rename Note… and F2: the title field takes focus.
     RenameNote,
     /// `win.rename-folder`, and F2 on a folder row (NAV-03): the folder's
@@ -873,6 +875,11 @@ impl Component for NoteWindow {
                 // The spinner goes, and the count appears (VLT-07).
                 if ready {
                     self.backlinks.sender().send(backlinks::Msg::Refresh).ok();
+                }
+            }
+            WinMsg::PropertyTypesChanged => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.property_types_changed();
                 }
             }
             WinMsg::IndexChanged(paths) => {

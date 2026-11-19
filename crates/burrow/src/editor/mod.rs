@@ -12,6 +12,7 @@ mod restyle;
 pub mod tags;
 pub mod view;
 
+use burrow_core::frontmatter::{self, Parsed};
 use burrow_core::fs::{LineEnding, normalize_line_endings};
 use burrow_core::markdown::{
     BlockKind, Caret, Cursor, Deco, Edit, ElementKind, LineSpan, Model, PillKind, Pos, Range,
@@ -76,6 +77,11 @@ struct State {
     full_restyle: bool,
     /// How long the last `load` took, in µs (PERF-03).
     load_us: u128,
+    /// The front matter's text at the last re-parse, through its closing
+    /// fence, and what it parsed to: parsed again only when it changes, so
+    /// typing in the body costs nothing (PERF-01).
+    front_text: Option<String>,
+    front_parsed: Option<Rc<Parsed>>,
     /// Each line's text hash at the last re-parse (debug builds check that
     /// lines outside a recorded edit didn't change).
     #[cfg(debug_assertions)]
@@ -135,6 +141,8 @@ struct Inner {
     press_at: Cell<Option<(f64, f64)>>,
     /// ED-16: the wikilink autocomplete popover.
     complete: complete::Completion,
+    /// PROP-01: called when the front matter's text changes.
+    on_front_matter: RefCell<Option<FrontMatterHandler>>,
 }
 
 impl Inner {
@@ -157,6 +165,9 @@ impl Drop for Inner {
         self.disconnect_adjustment();
     }
 }
+
+/// Hears what the note's front matter says now (PROP-01).
+type FrontMatterHandler = Rc<dyn Fn(&Parsed)>;
 
 /// A non-owning handle on an editor, for callbacks that outlive it.
 #[derive(Clone)]
@@ -215,6 +226,7 @@ impl LiveEditor {
             press: RefCell::default(),
             press_at: Cell::new(None),
             complete,
+            on_front_matter: RefCell::new(None),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
@@ -517,6 +529,12 @@ impl LiveEditor {
         WeakEditor(Rc::downgrade(&self.inner))
     }
 
+    /// PROP-01: `f` runs whenever the front matter's text has changed, after
+    /// the re-parse that found it.
+    pub fn connect_front_matter(&self, f: impl Fn(&Parsed) + 'static) {
+        *self.inner.on_front_matter.borrow_mut() = Some(Rc::new(f));
+    }
+
     /// FILE-01: from now on typed and pasted line breaks become `nl` (`"\n"`
     /// or `"\r\n"`), as one undo step with the text they come with. Call it
     /// after `load`, with the note's own ending.
@@ -639,6 +657,13 @@ impl LiveEditor {
         // `visible_lines` takes no x position, so it is safe on hidden text
         // (§6.1 G2).
         let top = self.inner.view.visible_lines().0;
+        // At the very top the first visible line can be below hidden front
+        // matter, and scrolling to it would hide the note header (ED-24).
+        let at_start = self
+            .inner
+            .view
+            .vadjustment()
+            .is_some_and(|a| a.value() <= 0.0);
         self.inner.ending.set(None);
         self.inner.state.borrow_mut().full_restyle = true;
         // §6.1 G8: replacing tagged text is slow, so clear the tags first.
@@ -662,7 +687,7 @@ impl LiveEditor {
         // §6.1 G3: `iter_at` clamps the old position to the new text.
         self.place_cursor(cursor);
         self.inner.leave_front_matter();
-        if top > 0 {
+        if top > 0 && !at_start {
             // §6.1 G10: scrolls once the lines are measured.
             self.inner.view.scroll_to_pos(Pos::new(top, 0), 0.0);
         } else if let Some(adj) = self.inner.view.vadjustment() {
@@ -1753,7 +1778,60 @@ impl Inner {
             }
             Some(b.text(&s, &e, true))
         });
-        burrow_core::markdown::front_matter_in_lines(lines)
+        let fm = burrow_core::markdown::front_matter_in_lines(lines)?;
+        // PROP-06: front matter that isn't valid stays visible and editable.
+        let text = b.text(&b.start_iter(), &self.iter(fm.end), true);
+        let st = self.state.borrow();
+        let invalid = match &st.front_parsed {
+            Some(parsed) if st.front_text.as_deref() == Some(text.as_str()) => {
+                matches!(**parsed, Parsed::Invalid { .. })
+            }
+            _ => matches!(frontmatter::parse(&text), Parsed::Invalid { .. }),
+        };
+        (!invalid).then_some(fm)
+    }
+
+    /// Read the front matter from the buffer, and parse it if its text
+    /// changed. Front matter that isn't valid (PROP-06) leaves `model`
+    /// without its hidden range or markers, so ED-05's hiding and guard don't
+    /// apply to it: the user can read it and fix it by typing. Returns whether
+    /// the text changed.
+    pub(super) fn read_front_matter(&self, model: &mut Model) -> bool {
+        let text = model.front_matter.map(|r| {
+            let b = &self.buffer;
+            b.text(&b.start_iter(), &self.iter(r.end), true).to_string()
+        });
+        let mut st = self.state.borrow_mut();
+        let changed = st.front_text != text;
+        if changed {
+            let is_invalid = |p: &Option<Rc<Parsed>>| {
+                p.as_deref()
+                    .is_some_and(|p| matches!(p, Parsed::Invalid { .. }))
+            };
+            let parsed = text.as_deref().map(|t| Rc::new(frontmatter::parse(t)));
+            // Every line of the block changes between hidden and shown.
+            st.full_restyle |= is_invalid(&st.front_parsed) != is_invalid(&parsed);
+            st.front_parsed = parsed;
+            st.front_text = text;
+        }
+        if matches!(st.front_parsed.as_deref(), Some(Parsed::Invalid { .. })) {
+            model.front_matter = None;
+            for el in &mut model.elements {
+                if el.kind == ElementKind::FrontMatter {
+                    el.markers.clear();
+                }
+            }
+        }
+        changed
+    }
+
+    /// Tell the pane what the front matter says now.
+    pub(super) fn emit_front_matter(&self) {
+        let handler = self.on_front_matter.borrow().clone();
+        let parsed = self.state.borrow().front_parsed.clone();
+        if let Some(f) = handler {
+            f(parsed.as_deref().unwrap_or(&Parsed::None));
+        }
     }
 
     /// ED-05: a deletion may not reach into hidden front matter, unless it
