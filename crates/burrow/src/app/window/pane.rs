@@ -11,7 +11,7 @@
 
 use super::notice::{DiskNotice, NoticeAction, NoticeKind};
 use crate::app::probe;
-use crate::app::vault::Vault;
+use crate::app::vault::{Vault, WeakVault};
 use crate::app::{follow, suggest};
 use crate::editor::LiveEditor;
 use crate::editor::complete::Source;
@@ -19,7 +19,11 @@ use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
+use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal};
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
+use burrow_core::frontmatter::edit::EditError;
+use burrow_core::frontmatter::types::TypesError;
+use burrow_core::frontmatter::{self, PropType};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
 use burrow_core::links::ImageTarget;
 use burrow_core::markdown::Pos;
@@ -166,6 +170,10 @@ pub struct Pane {
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
     header: NoteHeader,
+    /// The note's front matter, in the header (PROP-01).
+    properties: PropertiesBlock,
+    /// Answers the block's questions about stored types (PROP-03).
+    vault: WeakVault,
     banner: adw::Banner,
     /// The changed-on-disk and deleted banner (VLT-08).
     notice: DiskNotice,
@@ -190,7 +198,12 @@ pub struct Pane {
     /// Where a note made from the autocomplete goes (NOTE-02): the window
     /// knows (it has the sidebar).
     note_folder: NoteFolder,
+    /// Where a link followed in a property value goes (ED-10): the window's
+    /// handler, once `connect_follow` gives it.
+    follow: FollowSlot,
 }
+
+type FollowSlot = Rc<RefCell<Option<Rc<dyn Fn(Follow)>>>>;
 
 impl Drop for Pane {
     fn drop(&mut self) {
@@ -306,6 +319,90 @@ fn install_completion(
     });
 }
 
+/// §20: the properties block asks the vault's index which wikilinks in
+/// values resolve (as the editor's resolver does) and which values to
+/// suggest for a list, and hands followed links to the window. The vault is
+/// held weakly (see `install_resolvers`).
+fn install_property_lookup(
+    block: &PropertiesBlock,
+    vault: &Vault,
+    from: &Rc<RefCell<PathBuf>>,
+    follow: &FollowSlot,
+) {
+    let (w1, n1) = (vault.downgrade(), from.clone());
+    let w2 = vault.downgrade();
+    let (w3, w4, w5) = (vault.downgrade(), vault.downgrade(), vault.downgrade());
+    let slot = follow.clone();
+    block.set_lookup(Lookup {
+        resolves: Box::new(move |target| {
+            let Some(vault) = w1.upgrade() else {
+                return true;
+            };
+            let from = n1.borrow().clone();
+            vault
+                .with_index(|ix| ix.catalog().resolve_wiki(&from, target.trim()).is_some())
+                .unwrap_or(true)
+        }),
+        values: Box::new(move |key| {
+            let vault = w2.upgrade()?;
+            vault.with_index(|ix| match PropType::special(key) {
+                Some(PropType::Tags) => ix.tags(),
+                _ => ix.property_values(key),
+            })
+        }),
+        follow: Box::new(move |f| {
+            let handler = slot.borrow().clone();
+            if let Some(h) = handler {
+                h(f);
+            }
+        }),
+        names: Box::new(move || {
+            let vault = w3.upgrade();
+            vault
+                .and_then(|v| v.with_index(|ix| ix.property_names()))
+                .unwrap_or_default()
+        }),
+        stored_type: Box::new(move |key| stored_type(&w4, key)),
+        set_type: Box::new(move |key, ty| {
+            let vault = w5.upgrade().ok_or_else(|| gettext("The vault is closed"))?;
+            vault
+                .set_property_type(key, ty)
+                .map_err(|e| types_error_text(&e))
+        }),
+    });
+}
+
+/// What the toast says when a property's type couldn't be stored (§15). A
+/// types file that isn't valid JSON is left as it is.
+fn types_error_text(e: &TypesError) -> String {
+    match e {
+        TypesError::Malformed => {
+            gettext("The vault's property types file isn't valid, so the type wasn't changed")
+        }
+        TypesError::Io(_) => gettext("The property type couldn't be saved"),
+    }
+}
+
+/// PROP-03: the type stored for a key, while the vault is there.
+fn stored_type(vault: &WeakVault, key: &str) -> Option<PropType> {
+    vault.upgrade()?.property_type(key)
+}
+
+/// PROP-05, §20: put a row's edit into the buffer as one undo step, computed
+/// against the text as it is now. An edit that changes nothing is no step at
+/// all (FILE-03).
+fn apply_property_edit(editor: &LiveEditor, edit: &PropEdit) -> Result<(), Refusal> {
+    let text = editor.text();
+    let Some(splice) = properties::splice_for(&text, edit)? else {
+        return Ok(());
+    };
+    if editor.apply_edits(&text, &[(splice.range, splice.text)]) {
+        Ok(())
+    } else {
+        Err(Refusal::Stale)
+    }
+}
+
 /// The pane's start, for the developer trace (`BURROW_TRACE_OPEN=1`).
 fn trace_open() -> bool {
     std::env::var_os("BURROW_TRACE_OPEN").is_some()
@@ -326,7 +423,8 @@ impl Pane {
     /// `Err` if the file can't be read; the caller keeps what it had.
     /// `on_edit` runs after every edit the user makes (the autosave timer);
     /// `on_title` gets what the title field asks for (NOTE-01); `on_notice`
-    /// gets the disk banner's buttons (VLT-08).
+    /// gets the disk banner's buttons (VLT-08); `on_toast` shows a message
+    /// about a property edit.
     pub fn open(
         vault: &Vault,
         rel: &Path,
@@ -334,6 +432,7 @@ impl Pane {
         on_edit: impl Fn() + 'static,
         on_title: impl Fn(TitleEvent) + 'static,
         on_notice: impl Fn(NoticeAction) + 'static,
+        on_toast: impl Fn(String) + 'static,
     ) -> io::Result<Pane> {
         let t0 = Instant::now();
         let full = vault.root().join(rel);
@@ -343,6 +442,7 @@ impl Pane {
         let raw = Rc::new(Cell::new(raw));
         let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
         let note_folder = NoteFolder::default();
+        let follow = FollowSlot::default();
 
         // The text area. A fresh editor, empty until the first paint.
         let (body, view): (Body, gtk::TextView) = match opened.read_only {
@@ -384,8 +484,59 @@ impl Pane {
         let header = NoteHeader::new(&scroller, &view);
         header.set_title(&stem(rel), vault.is_auto_titled(rel));
         header.connect_title(on_title);
+        let properties = PropertiesBlock::new();
+        header.append_row(properties.widget());
+        properties.set_hidden_for_raw(raw.get());
+        if let Body::Live(editor) = &body {
+            // Shown now, not at the load: the block is in the first frame,
+            // so the body's top margin never jumps (ED-24, §6.1 G17).
+            let weak = vault.downgrade();
+            properties.show(&frontmatter::parse(&opened.text), &|key| {
+                stored_type(&weak, key)
+            });
+            let (block, margin) = (properties.clone(), header.clone());
+            let w = weak.clone();
+            editor.connect_front_matter(move |parsed| {
+                block.show(parsed, &|key| stored_type(&w, key));
+                margin.sync_top_margin();
+            });
+            let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
+            install_property_lookup(&properties, vault, &link_from, &follow);
+            properties.set_title_widget(header.title());
+            // Weak: the header holds these handlers, and the block lives in it.
+            let block = properties.downgrade();
+            header.set_overhang(move || block.upgrade().map_or(0, |b| b.overhang()));
+            let block = properties.downgrade();
+            header.connect_active(move |on| {
+                if let Some(b) = block.upgrade() {
+                    b.set_header_active(on);
+                }
+            });
+            properties.set_editable(opened.read_only.is_none());
+            let toast = on_toast.clone();
+            properties.connect_notice(move |text| toast(text));
+            // Weak: the editor's handler above holds the block.
+            let (ed, block, l) = (editor.downgrade(), properties.downgrade(), loaded.clone());
+            properties.connect_edit(move |edit| {
+                let Some(ed) = ed.upgrade().filter(|_| l.get()) else {
+                    // Not loaded yet, or gone: an edit is never dropped silently.
+                    on_toast(properties::refusal_text(&Refusal::Stale, &edit));
+                    return;
+                };
+                if let Err(refusal) = apply_property_edit(&ed, &edit) {
+                    on_toast(properties::refusal_text(&refusal, &edit));
+                    if let (Refusal::Core(EditError::BadInput), PropEdit::Set { index, .. }) =
+                        (refusal, &edit)
+                        && let Some(block) = block.upgrade()
+                    {
+                        block.mark_refused(*index);
+                    }
+                }
+            });
+        }
         if probe::requested().is_some() {
             // The leak probe (BURROW_LEAK_PROBE): weak handles on what must die.
+            let p = properties.downgrade();
             let (b, v, s, h) = (
                 view.buffer().downgrade(),
                 view.downgrade(),
@@ -397,6 +548,7 @@ impl Pane {
                 ("view", Box::new(move || v.upgrade().is_some())),
                 ("scroller", Box::new(move || s.upgrade().is_some())),
                 ("header", Box::new(move || h.upgrade().is_some())),
+                ("properties", Box::new(move || p.upgrade().is_some())),
             ];
             if let Body::Live(e) = &body {
                 let w = e.downgrade();
@@ -423,6 +575,8 @@ impl Pane {
             doc,
             body,
             header,
+            properties,
+            vault: vault.downgrade(),
             banner,
             notice,
             root,
@@ -434,6 +588,7 @@ impl Pane {
             retitle: None,
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
             note_folder,
+            follow,
         };
         pane.defer_load(opened, t0);
         Ok(pane)
@@ -497,10 +652,13 @@ impl Pane {
         &self.rel
     }
 
-    /// ED-10: `f` runs when the user follows a link in the note.
+    /// ED-10: `f` runs when the user follows a link in the note, in its
+    /// text or in a property value (§20).
     pub fn connect_follow(&self, f: impl Fn(Follow) + 'static) {
+        let f: Rc<dyn Fn(Follow)> = Rc::new(f);
+        *self.follow.borrow_mut() = Some(f.clone());
         if let Body::Live(e) = &self.body {
-            e.connect_follow(f);
+            e.connect_follow(move |link| f(link));
         }
     }
 
@@ -515,6 +673,7 @@ impl Pane {
         if let Body::Live(e) = &self.body {
             e.links_changed();
         }
+        self.properties.links_changed();
     }
 
     /// LINK-01, LINK-03: scroll to a heading or a position, now, or once the
@@ -524,6 +683,13 @@ impl Pane {
             Body::Live(e) if self.loaded.get() => to.go(e),
             _ => *self.heading.borrow_mut() = Some(to),
         }
+    }
+
+    /// PROP-03: the vault's stored property types changed.
+    pub fn property_types_changed(&self) {
+        let vault = self.vault.clone();
+        self.properties.refresh(&|key| stored_type(&vault, key));
+        self.header.sync_top_margin();
     }
 
     /// The note's name: its file name without `.md`.
@@ -599,11 +765,13 @@ impl Pane {
     /// ED-06 for this window.
     pub fn set_raw(&self, raw: bool) {
         self.raw.set(raw);
+        self.properties.set_hidden_for_raw(raw);
         if self.loaded.get()
             && let Body::Live(e) = &self.body
         {
             e.set_raw(raw);
         }
+        self.header.sync_top_margin();
     }
 
     /// Whether leaving needs the user to decide: a write failed (FILE-04), or
@@ -674,6 +842,7 @@ impl Pane {
                 // The file may have become, or stopped being, one Burrow
                 // won't edit.
                 e.view().set_editable(opened.read_only.is_none());
+                self.properties.set_editable(opened.read_only.is_none());
             }
             Body::Plain(v) => v.buffer().set_text(&opened.text),
         }
@@ -704,11 +873,18 @@ impl Pane {
             }
         };
         // A discarded pane holds text the user gave up: it has no edits.
-        let step = if self.discarded {
+        let mut step = if self.discarded {
             DiskStep::Reload
         } else {
             self.doc.borrow().on_disk(Some(opened.hash))
         };
+        // A value still being typed is an unsaved edit: it goes into the
+        // buffer, and the conflict banner decides (FILE-02), rather than a
+        // reload taking the field's row away.
+        if matches!(step, DiskStep::Reload) && !self.discarded {
+            self.properties.commit_pending();
+            step = self.doc.borrow().on_disk(Some(opened.hash));
+        }
         match step {
             DiskStep::Ignore => {
                 // The file is what this pane last saved or read: a change
@@ -748,6 +924,8 @@ impl Pane {
     /// the replaced text back, as a new edit). False if the file couldn't be
     /// read (gone: the deleted banner replaces this one).
     pub fn reload_undoable(&mut self) -> bool {
+        // A value still being typed goes into the step Ctrl+Z brings back.
+        self.properties.commit_pending();
         match open_note(&self.full) {
             Ok(opened) => {
                 self.reload_with(opened, Reload::Undoable);
@@ -776,8 +954,19 @@ impl Pane {
 
     /// FILE-02: save if the note changed. Checks the file against the last
     /// version this pane read or wrote immediately before writing, and never
-    /// writes an unchanged note (FILE-03).
+    /// writes an unchanged note (FILE-03). A property value still being
+    /// typed is committed first (§20): this is the save before a note is
+    /// left, a window closes or the app quits.
     pub fn save(&mut self, vault: &Vault) -> SaveOutcome {
+        if !self.discarded {
+            self.properties.commit_pending();
+        }
+        self.autosave(vault)
+    }
+
+    /// FILE-02's timer: saves the buffer. A property value being typed stays
+    /// in its field, because only Enter or leaving the field commits it (§20).
+    pub fn autosave(&mut self, vault: &Vault) -> SaveOutcome {
         if self.discarded {
             return SaveOutcome::Clean;
         }
@@ -834,6 +1023,7 @@ impl Pane {
         if !self.loaded.get() {
             return SaveOutcome::Clean;
         }
+        self.properties.commit_pending();
         if let Some(held) = self.hold(vault) {
             return held;
         }

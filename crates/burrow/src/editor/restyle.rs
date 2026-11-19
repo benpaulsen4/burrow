@@ -333,7 +333,8 @@ impl Inner {
     pub(super) fn reparse_now(&self) -> Timing {
         let t0 = Instant::now();
         let text = self.text();
-        let model = parse(&text);
+        let mut model = parse(&text);
+        let front_changed = self.read_front_matter(&mut model);
         let t1 = Instant::now();
         let lines = self.buffer.line_count();
         let sigs = line_signatures(&model, lines);
@@ -492,6 +493,9 @@ impl Inner {
             style_us: t1.elapsed().as_micros(),
         };
         self.state.borrow_mut().timing = timing;
+        if front_changed {
+            self.emit_front_matter();
+        }
         timing
     }
 

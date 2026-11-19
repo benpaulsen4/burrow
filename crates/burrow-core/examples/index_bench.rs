@@ -129,4 +129,13 @@ fn main() {
     });
     time("unresolved", &mut || ix.unresolved().len());
     time("tags", &mut || ix.tags().len());
+    time("property_names", &mut || ix.property_names().len());
+    let key = ix
+        .property_names()
+        .into_iter()
+        .max_by_key(|n| n.notes)
+        .map_or(String::new(), |n| n.key);
+    time(&format!("property_values ({key})"), &mut || {
+        ix.property_values(&key).len()
+    });
 }

@@ -35,6 +35,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod moving;
+mod properties;
 mod trashing;
 pub use moving::{
     MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
@@ -251,6 +252,10 @@ struct Inner {
     sidebars: BTreeMap<WinId, Sidebar>,
     /// Dropping it stops the watch (VLT-08).
     watcher: Option<VaultWatcher>,
+    /// The vault's stored property types (PROP-03).
+    types: burrow_core::frontmatter::types::TypesFile,
+    /// Follow the types file, in the dot-folders the watcher skips.
+    type_monitors: Vec<gio::FileMonitor>,
     /// The vault index (VLT-07): building until the worker is done.
     index: IndexState,
     /// How the workers reach the main loop; set by `start_indexing`.
@@ -346,6 +351,7 @@ impl Vault {
     pub fn open(root: PathBuf, settings: gio::Settings) -> io::Result<Vault> {
         let entries = vault::scan(&root)?;
         let tree = TreeStore::new(&entries);
+        let types = properties::read_types(&root);
         Ok(Vault(Rc::new(RefCell::new(Inner {
             settings: state::load_settings(&root),
             state: state::load_state(&root),
@@ -362,6 +368,8 @@ impl Vault {
             confirming: false,
             sidebars: BTreeMap::new(),
             watcher: None,
+            types,
+            type_monitors: Vec::new(),
             index: IndexState::default(),
             index_tx: None,
             index_started: Instant::now(),
@@ -1165,6 +1173,7 @@ impl Vault {
             Ok(w) => self.0.borrow_mut().watcher = Some(w),
             Err(e) => eprintln!("burrow: can't watch {}: {e}", root.display()),
         }
+        self.watch_types();
         let weak = Rc::downgrade(&self.0);
         relm4::spawn_local(async move {
             while let Some(batch) = rx.recv().await {

@@ -108,6 +108,8 @@ pub enum WinMsg {
     ToggleSidebar,
     /// Ctrl+M (ED-06), for this window only.
     SetRaw(bool),
+    /// PROP-03: the vault's stored property types changed.
+    PropertyTypesChanged,
     /// Rename Note… and F2: the title field takes focus.
     RenameNote,
     /// `win.rename-folder`, and F2 on a folder row (NAV-03): the folder's
@@ -875,6 +877,11 @@ impl Component for NoteWindow {
                     self.backlinks.sender().send(backlinks::Msg::Refresh).ok();
                 }
             }
+            WinMsg::PropertyTypesChanged => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.property_types_changed();
+                }
+            }
             WinMsg::IndexChanged(paths) => {
                 self.backlinks
                     .sender()
@@ -927,7 +934,7 @@ impl Component for NoteWindow {
             WinMsg::Forward => self.step_history(false, &sender),
             WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown, root),
             WinMsg::Edited => self.restart_autosave(&sender),
-            WinMsg::Autosave => self.save_current(),
+            WinMsg::Autosave => self.save_shown(Pane::autosave),
             WinMsg::RetrySave => {
                 // The toast is being dismissed by its own button: drop it
                 // here, so a second failure always shows a fresh one.
@@ -1299,6 +1306,11 @@ impl NoteWindow {
     /// FILE-02: save the shown note now, and show or clear the failed-save
     /// toast (FILE-04).
     fn save_current(&mut self) {
+        self.save_shown(Pane::save);
+    }
+
+    /// Save the shown note with `save`, and settle the failed-save toast.
+    fn save_shown(&mut self, save: fn(&mut Pane, &Vault) -> SaveOutcome) {
         // The timer is spent or no longer needed.
         if let Some(id) = self.autosave.take() {
             id.remove();
@@ -1307,7 +1319,7 @@ impl NoteWindow {
             .shown
             .borrow_mut()
             .as_mut()
-            .map(|p| (p.name(), p.save(&self.vault)));
+            .map(|p| (p.name(), save(p, &self.vault)));
         match outcome {
             Some((name, SaveOutcome::Failed)) => self.show_save_failed(&name),
             Some((_, SaveOutcome::Saved | SaveOutcome::Clean)) => self.clear_save_toast(),
@@ -2289,6 +2301,7 @@ impl NoteWindow {
         let s3 = s.clone();
         let serial = self.serial.wrapping_add(1);
         let s4 = s.clone();
+        let s5 = s.clone();
         let pane = match Pane::open(
             &self.vault,
             &rel,
@@ -2301,6 +2314,9 @@ impl NoteWindow {
             },
             move |a| {
                 s3.send(WinMsg::Notice(serial, a)).ok();
+            },
+            move |text| {
+                s5.send(WinMsg::Toast(text)).ok();
             },
         ) {
             Ok(p) => p,

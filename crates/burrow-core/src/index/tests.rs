@@ -581,3 +581,156 @@ fn aliases_follow_a_moved_note_in_the_after_catalog() {
     let r = plan.after.resolve_wiki(Path::new("L.md"), "Ay").unwrap();
     assert_eq!(r.path, p("Sub/A.md"));
 }
+
+fn name_of(ix: &Index, key: &str) -> Option<PropertyName> {
+    ix.property_names().into_iter().find(|n| n.key == key)
+}
+
+#[test]
+fn property_names_are_sorted_naturally_with_counts() {
+    let ix = index(&[
+        ("a.md", "---\nitem 10: x\nitem 2: y\nStatus: z\n---\n"),
+        ("b.md", "---\nitem 2: q\nstatus: z\n---\n"),
+        ("c.md", "# no front matter\n"),
+    ]);
+    let names = ix.property_names();
+    let keys: Vec<_> = names.iter().map(|n| n.key.as_str()).collect();
+    assert_eq!(keys, ["item 2", "item 10", "Status", "status"]);
+    assert_eq!(names[0].notes, 2);
+    assert_eq!(names[2].notes, 1, "keys are case-sensitive");
+    assert_eq!(names[3].notes, 1);
+}
+
+#[test]
+fn property_type_is_the_majority_ties_go_to_table_order() {
+    let ix = index(&[
+        ("a.md", "---\nk: 1\nt: 2026-11-14\nonly:\nmix: 1\n---\n"),
+        ("b.md", "---\nk: 2\nt: hello\nonly:\nmix: [a]\n---\n"),
+        ("c.md", "---\nk: three\nt: 2026-11-15\nmix: x\n---\n"),
+        ("d.md", "---\nk: 4\nmix:\n---\n"),
+    ]);
+    assert_eq!(name_of(&ix, "k").unwrap().ty, PropType::Number);
+    assert_eq!(name_of(&ix, "t").unwrap().ty, PropType::Date);
+    assert_eq!(name_of(&ix, "only").unwrap().ty, PropType::Text);
+    // Text, List and Text again: Text 2, List 1.
+    assert_eq!(name_of(&ix, "mix").unwrap().ty, PropType::Text);
+    let ix = index(&[
+        ("a.md", "---\nk: 1\n---\n"),
+        ("b.md", "---\nk: [x]\n---\n"),
+        ("c.md", "---\nk: true\n---\n"),
+    ]);
+    assert_eq!(
+        name_of(&ix, "k").unwrap().ty,
+        PropType::List,
+        "three-way tie: List comes before Number and Checkbox"
+    );
+}
+
+#[test]
+fn empty_and_read_only_values_name_the_key_without_voting() {
+    let ix = index(&[
+        ("a.md", "---\nk:\nn:\n  x: 1\ns: 5\n---\n"),
+        ("b.md", "---\nk: [a]\nn: 3\ns: 5\ns: 6\n---\n"),
+    ]);
+    let k = name_of(&ix, "k").unwrap();
+    assert_eq!((k.ty, k.notes), (PropType::List, 2));
+    let n = name_of(&ix, "n").unwrap();
+    assert_eq!((n.ty, n.notes), (PropType::Number, 2));
+    let s = name_of(&ix, "s").unwrap();
+    assert_eq!((s.ty, s.notes), (PropType::Number, 2));
+    assert_eq!(
+        ix.property_values("s"),
+        [("5".to_string(), 1)],
+        "the duplicated key in b.md is read-only and offers no value"
+    );
+}
+
+#[test]
+fn tags_and_aliases_keep_their_special_types() {
+    let ix = index(&[("a.md", "---\ntags: a, b\naliases:\n---\n")]);
+    assert_eq!(name_of(&ix, "tags").unwrap().ty, PropType::Tags);
+    assert_eq!(name_of(&ix, "aliases").unwrap().ty, PropType::Aliases);
+}
+
+#[test]
+fn property_values_count_notes_and_list_items_most_used_first() {
+    let ix = index(&[
+        ("a.md", "---\nstatus: Draft\nlabels: [x, y, x]\nn: 2\n---\n"),
+        ("b.md", "---\nstatus: Done\nlabels: [y, item 10]\n---\n"),
+        (
+            "c.md",
+            "---\nstatus: Draft\nlabels: [item 2]\nok: true\n---\n",
+        ),
+        ("d.md", "---\nstatus:\nlabels: ''\n---\n"),
+    ]);
+    assert_eq!(
+        ix.property_values("status"),
+        [("Draft".to_string(), 2), ("Done".to_string(), 1)]
+    );
+    assert_eq!(
+        ix.property_values("labels"),
+        [
+            ("y".to_string(), 2),
+            ("item 2".to_string(), 1),
+            ("item 10".to_string(), 1),
+            ("x".to_string(), 1),
+        ],
+        "a note counts once per value, ties in natural order"
+    );
+    assert_eq!(ix.property_values("n"), [("2".to_string(), 1)]);
+    assert_eq!(ix.property_values("ok"), [("true".to_string(), 1)]);
+    assert!(ix.property_values("missing").is_empty());
+    assert!(ix.property_values("Status").is_empty(), "case-sensitive");
+}
+
+#[test]
+fn an_update_replaces_a_notes_old_properties() {
+    let mut ix = index(&[("a.md", "---\nold: 1\nshared: x\n---\n")]);
+    ix.update(Path::new("a.md"), "---\nnew: true\nshared: y\n---\n");
+    assert!(name_of(&ix, "old").is_none());
+    assert_eq!(name_of(&ix, "new").unwrap().ty, PropType::Checkbox);
+    assert_eq!(ix.property_values("shared"), [("y".to_string(), 1)]);
+    ix.update(Path::new("a.md"), "# front matter removed\n");
+    assert!(ix.property_names().is_empty());
+}
+
+#[test]
+fn remove_and_rename_keep_properties_current() {
+    let mut ix = index(&[
+        ("dir/a.md", "---\nk: 1\n---\n"),
+        ("b.md", "---\nk: 2\nonly-b: x\n---\n"),
+    ]);
+    ix.rename(Path::new("dir"), Path::new("moved"));
+    assert_eq!(name_of(&ix, "k").unwrap().notes, 2);
+    ix.remove(Path::new("b.md"));
+    assert!(name_of(&ix, "only-b").is_none());
+    assert_eq!(ix.property_values("k"), [("1".to_string(), 1)]);
+    ix.remove(Path::new("moved"));
+    assert!(ix.property_names().is_empty());
+    // A rename over a note replaces the note that was there.
+    let mut ix = index(&[
+        ("a.md", "---\nfrom-a: 1\n---\n"),
+        ("b.md", "---\nfrom-b: 1\n---\n"),
+    ]);
+    ix.rename(Path::new("a.md"), Path::new("b.md"));
+    let keys: Vec<_> = ix.property_names().into_iter().map(|n| n.key).collect();
+    assert_eq!(keys, ["from-a"]);
+}
+
+#[test]
+fn invalid_front_matter_contributes_nothing() {
+    let ix = index(&[
+        ("a.md", "---\nk: [unclosed\n  : : {\n---\n"),
+        ("b.md", "---\n- a\n- b\n---\n"),
+        ("c.md", "---\nk: 1\n"),
+    ]);
+    assert!(ix.property_names().is_empty());
+}
+
+#[test]
+fn build_reads_properties_from_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("A.md"), "---\nk: 1\n---\n# A\n").unwrap();
+    let ix = Index::build(dir.path(), &[p("A.md")]);
+    assert_eq!(name_of(&ix, "k").unwrap().ty, PropType::Number);
+}

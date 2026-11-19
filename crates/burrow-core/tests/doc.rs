@@ -46,7 +46,8 @@ fn invalid_utf8_opens_read_only_lossy() {
 fn nul_byte_opens_read_only() {
     let (_d, _p, o) = open_text("a\0b");
     assert_eq!(o.read_only, Some(ReadOnly::NotUtf8));
-    assert_eq!(o.text, "a\0b");
+    // Shown as U+FFFD: GTK can't take a NUL, and the note is never saved.
+    assert_eq!(o.text, "a\u{FFFD}b");
 }
 
 #[test]

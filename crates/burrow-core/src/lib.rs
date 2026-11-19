@@ -2,6 +2,7 @@
 
 pub mod doc;
 pub mod fixture;
+pub mod frontmatter;
 pub mod fs;
 pub mod fuzzy;
 pub mod history;

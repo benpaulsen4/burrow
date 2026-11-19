@@ -9,9 +9,61 @@
 //! bind keys (the keys are the tree's own, NAV-03).
 
 use crate::i18n::gettext;
-use relm4::gtk::gio;
 use relm4::gtk::prelude::*;
+use relm4::gtk::{self, gio, glib};
 use std::path::Path;
+
+/// How far in from the menu's left edge its arrow sits (D1, D2, D5).
+pub const MENU_ARROW_INSET: i32 = 32;
+
+/// Where a menu opened at the pointer points: `height` tall from `y`, and
+/// centred on `x`. A popover aligned to the start lines its edge up with the
+/// rectangle's and puts its arrow at the rectangle's middle, so a thin
+/// rectangle would leave the arrow hanging off the menu's rounded corner.
+pub fn menu_anchor(x: i32, y: i32, height: i32) -> gtk::gdk::Rectangle {
+    gtk::gdk::Rectangle::new(x - MENU_ARROW_INSET, y, MENU_ARROW_INSET * 2, height)
+}
+
+/// Pop `menu` up over `parent`, pointing at `at` (a rectangle in `parent`'s
+/// coordinates) or, with none, at the whole widget. `closed` runs once the
+/// menu has closed and its item has acted, just before it is unparented.
+pub fn popup_menu(
+    parent: &gtk::Widget,
+    at: Option<gtk::gdk::Rectangle>,
+    menu: &gio::Menu,
+    closed: impl Fn(&gtk::PopoverMenu) + Clone + 'static,
+) -> gtk::PopoverMenu {
+    let popover = gtk::PopoverMenu::from_model(Some(menu));
+    popover.set_has_arrow(true);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_parent(parent);
+    if let Some(at) = at {
+        popover.set_pointing_to(Some(&at));
+    }
+    popover.connect_closed(move |p| {
+        // From an idle, not here: the menu closes before the clicked item's
+        // action has run, and an unparented popover no longer finds the
+        // window's actions (§6.1 G18).
+        let (p, closed) = (p.clone(), closed.clone());
+        glib::idle_add_local_once(move || {
+            closed(&p);
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
+    });
+    popover.popup();
+    // The first layout can leave the menu short of its natural height, with
+    // the last item cut off (§6.1 G19).
+    let p = popover.clone();
+    glib::idle_add_local_once(move || {
+        if p.parent().is_some() && p.is_visible() {
+            p.queue_resize();
+            p.present();
+        }
+    });
+    popover
+}
 
 /// One item: `label` runs `action` on `target`. `accel` is the key shown at
 /// the right, in GTK's accelerator syntax.

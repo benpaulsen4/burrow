@@ -1808,6 +1808,137 @@ with rabbit ears, in `design/icon/`).
   Front matter that is valid YAML but not a map is treated the same way.
 - **"Use Obsidian Property Types" counts as on** until the Preferences dialog
   exists (milestone 8).
+- **A list with a comment inside it is read-only** (PROP-05), with the same
+  tooltip as other values Burrow can't edit. That covers a comment before the
+  first item, between items, before a flow list's `]`, and on a block list's
+  last item's line, because a comment must never end up beside a different
+  item. A comment after a flow list's `]` stays where it is, and the list
+  stays editable.
+- **Rare forms count as invalid (PROP-06):** a top-level flow map (`{a: 1}`),
+  a block closed by `...`, a tab after a key's colon, and a block holding
+  U+2029. A new key or a changed value could break them, so they stay raw.
+- **Removing one occurrence of a key given twice is allowed.** It is how the
+  user resolves the duplicate from the row menu; the other occurrence then
+  becomes editable.
+- **Front matter being typed in stays visible and unguarded while the cursor
+  is inside it.** ED-05's hiding applies only once the cursor has left the
+  block, and validity is never judged again in the middle of an action, so a
+  keystroke that makes the block valid can't send the next one into the body.
+- **Refused property edits say why in a toast, and the note isn't touched**
+  (PROP-05, §15):
+  - The note changed under the row: "This property has changed, so the edit
+    wasn't made".
+  - A value Burrow can't edit: "Burrow can't edit this value. Use Show Markdown
+    Syntax to change it."
+  - A key it can't rename: "Burrow can't rename this property. Use Show
+    Markdown Syntax to change it."
+  - An edit that fails the safety check: "Burrow couldn't make this edit
+    safely, so the note wasn't changed".
+  - An invalid number when focus leaves: "“{value}” isn't a number, so {key}
+    keeps its value".
+- **A read-only value's key can be renamed** (PROP-01), because only the key's
+  bytes change. A key given twice and a complex key can't be: which entry the
+  name means isn't clear.
+- **A value that doesn't fit its type is edited as the file writes it,** so
+  quotes are read as YAML's, and `true` or `12` become a boolean or a number. A
+  list that doesn't fit stays display-only: typing over it would replace the
+  list with one string.
+- **The autosave timer doesn't commit a value being typed.** Only Enter, focus
+  leaving, or leaving the note does, so a pause while typing adds no undo step.
+- **A value being typed when the file changes outside Burrow counts as an
+  unsaved edit.** It goes into the buffer and FILE-02's conflict banner decides.
+- **A value holding an escaped NUL or line break is read-only** (PROP-05,
+  FILE-03). It shows as written and is edited in Show Markdown Syntax. A list
+  holding such an item is read-only too, and a key holding one is a complex key.
+- **A field commits only after the user has changed its text,** so leaving a
+  note never writes a row nobody touched (FILE-03).
+- **`<<` can't be a property name.** YAML 1.1 readers take it as a merge.
+- **Right-clicking in a text field keeps GTK's Cut, Copy and Paste** (PROP-01).
+  Rename Property… and Remove Property are a section of the same menu.
+  Right-clicking a row's icon, key or empty part opens the row menu.
+- **Read-only and display-only values are keyboard stops** (PROP-01, ED-24).
+  This replaces skipping them. Tab lands on the value, which reads its key,
+  value and why it can't be edited, and the Menu key and Shift+F10 open the row
+  menu there.
+- **A list's chips are one keyboard stop, the entry after them** (PROP-02),
+  as in GNOME's tag entries. Left at the entry's start, or Backspace in the
+  empty entry, moves onto the last chip; Left and Right move between chips;
+  Backspace or Delete removes the chip with focus; Enter on a chip that is a
+  link follows it. Tab and Shift+Tab from the entry leave the row; from a
+  chip, Tab goes to the entry first. A click on a chip beside its link
+  selects it; chips aren't edited in place.
+- **Nothing is preselected in a list's suggestions** (Ben). Enter adds the
+  text as typed unless the user arrowed to a suggestion; Tab takes the
+  arrowed one, else the top one. A new tag that partly matches an existing
+  one never silently becomes it. Focus leaving the row adds what was typed.
+- **In `tags`, a space ends a tag like a comma** (Ben): tags can't hold
+  spaces. Other lists split only on a comma or a line break (and Enter).
+  Neither splits inside a `[[…]]`.
+- **A refused add keeps the typed text in the entry** (Ben), marked as an
+  error. **An item already in the list is a refused add** (Ben): the text
+  stays, the existing chip is highlighted for a moment, and a screen reader
+  hears "“{item}” is already in the list". Tags compare without `#` and
+  without case, as the tag index does; other items compare exactly.
+- **A list edit is made against the list the row showed.** If the note's
+  list changed meanwhile (an outside reload or an undo not yet shown), the
+  edit is refused as stale, so it can't undo the other change.
+- **A chip's remove button shows on hover and on keyboard focus,** and the chip
+  widens by the button while it shows.
+- **Only wikilinks are links in a property value** (§20 above). A Markdown link
+  and an embed stay text. A link shows its alias, or its target as written
+  (with any `#heading`), as the editor shows it.
+- **A text value with a link, at rest, gives the click to the link** (PROP-01).
+  So right-clicking it opens the row menu, not GTK's Cut, Copy and Paste
+  (there is nothing selected to cut), and a click beside the link edits the
+  raw text with the cursor at its end, not where clicked. Once editing, the
+  field's right-click is GTK's menu as for other fields.
+- **Suggestions for `tags` include the parents of nested tags** (`project`
+  for `project/burrow`), as Obsidian's do.
+- **The date picker is a grid of buttons, not a `GtkCalendar`** (PROP-02,
+  B2). B2 puts the month and year between one pair of arrows, and every day
+  must be a focusable, named widget: the grid is one keyboard stop, the arrow
+  keys move the day, PageUp and PageDown the month, Enter picks, Esc closes
+  unchanged. A day reads as its full date, with "Selected" and "Today" as its
+  description. The week starts on the locale's first weekday, Monday where the
+  locale has none (C, POSIX).
+- **Picking a day keeps the time; with none it is 09:00** (PROP-02). A value
+  with seconds keeps them when only the day changes; changing the time writes
+  `HH:MM`. The time entry reads `HH:MM`, `H:MM` and, on a 12-hour clock,
+  `h:mm am/pm`; it commits on Enter or focus leaving, and invalid text marks
+  the entry and writes nothing. An empty Date opens on today with nothing
+  selected, and Clear writes an empty value (`key:`).
+- **Clear, Today and a picked day are one edit each** (PROP-02). A time typed
+  and not yet committed goes into that edit (Clear drops it). A pick while the
+  typed time isn't a time writes nothing: the entry stays marked, with its
+  text, and the picker stays open. Retyping the time a value already has
+  changes nothing, so its seconds stay. A valid time typed into an empty
+  Date & Time row, then left, writes today's date with that time. Year 0000
+  isn't a date (`fits` and the picker agree).
+- **The faint Add property row floats over the body** (PROP-01). A note with
+  no properties has no gap under its title (A3), so the row takes no room: it
+  shows over the text's first lines while the pointer or focus is in the
+  header, and goes a moment after both have left, and the text never moves
+  for it. A valid block with no keys shows it the same way. Tab from the
+  title reaches it. A note Burrow won't change, and front matter that isn't
+  valid (PROP-06), have no Add property.
+- **Add property keeps a type the user chose** (PROP-04). The list starts on
+  the name's type (stored, else the notes') and follows the name until the
+  user picks one. `tags` and `aliases` show List and can't be changed. A type
+  is stored unless the vault stores it already or the key would show it
+  without: an empty value reads as Text, and the other notes' values as what
+  they infer. So a new Text property in a vault with no other use of the key
+  writes no types file, but a Text pick on a key other notes use as a number is
+  stored. A types file that can't be read stops the add: the popover stays
+  open, with the name and the reason under it. When Burrow first changes a
+  types file it writes it in Obsidian's own format (two-space JSON); only that
+  entry's value changes, and other members, unknown types and the order stay. Enter in
+  the name is Add; Enter on a suggestion the user arrowed to takes it; the
+  type list is one Tab stop between the name and Add. When the new row is a
+  date, its button takes the focus and the picker stays closed.
+- **A property's type icon is its menu** (PROP-04). On a note Burrow can
+  change, a click, Enter or Space on the icon opens the six types with the
+  current one checked (not for `tags` and `aliases`). The icon is a keyboard
+  stop named "Property type: Text".
 
 ## 21. Revision history
 
