@@ -94,6 +94,11 @@ struct State {
     /// An undo or redo ran since the last re-parse: a block it brought back
     /// wasn't typed.
     undid: bool,
+    /// Burrow itself changed the text since the last re-parse (a property
+    /// edit or a link rewrite, through `apply_edits`): front matter it
+    /// wrote or changed was never typed, so it closes as usual and the pane
+    /// hears about it at once (ED-05, ED-24, §20).
+    burrow_edit: bool,
     /// Each line's text hash at the last re-parse (debug builds check that
     /// lines outside a recorded edit didn't change).
     #[cfg(debug_assertions)]
@@ -663,10 +668,30 @@ impl LiveEditor {
             b.insert(&mut at, new);
         }
         b.end_user_action();
-        self.inner.state.borrow_mut().undoing = false;
+        {
+            let mut st = self.inner.state.borrow_mut();
+            st.undoing = false;
+            st.burrow_edit = true;
+        }
         self.inner.reparse_now();
         self.inner.leave_front_matter();
         true
+    }
+
+    /// §20: front matter the user is typing in closes now, as if the cursor
+    /// had left it, and the pane hears what it says: a property edit acts
+    /// on the note as it is, even one that changes nothing or is refused.
+    /// Invalid front matter stays open (PROP-06).
+    pub fn close_front_matter(&self) {
+        {
+            let mut st = self.inner.state.borrow_mut();
+            if !st.front_open {
+                return;
+            }
+            st.burrow_edit = true;
+        }
+        self.inner.reparse_now();
+        self.inner.leave_front_matter();
     }
 
     fn replace_keeping_position(&self, text: &str, undoable: bool) {
@@ -1843,6 +1868,10 @@ impl Inner {
         let inside = range.is_some_and(|r| cursor_in_block(r, to_pos(&cursor), cursor.is_end()));
         let mut st = self.state.borrow_mut();
         let changed = st.front_text != text;
+        // Burrow's own edit is never typing: it closes a block the user had
+        // open, and a block it wrote from nothing (Add property on an empty
+        // note) isn't open either.
+        let burrow_edit = std::mem::take(&mut st.burrow_edit);
         // Typed, not loaded or brought back by an undo.
         let appeared = st.front_text.is_none() && text.is_some() && !st.full_restyle && !st.undid;
         if changed {
@@ -1851,7 +1880,8 @@ impl Inner {
         }
         st.undid = false;
         let invalid = matches!(st.front_parsed.as_deref(), Some(Parsed::Invalid { .. }));
-        let open = range.is_some() && (invalid || (inside && (st.front_open || appeared)));
+        let typing = inside && !burrow_edit && (st.front_open || appeared);
+        let open = range.is_some() && (invalid || typing);
         // Every line of the block changes between hidden and shown.
         st.full_restyle |= open != st.front_open;
         st.front_open = open;

@@ -729,7 +729,7 @@ impl PropertiesBlock {
     /// the vault has to hold it, then add the key, last and empty, and give
     /// its editor the focus. A types file Burrow can't read stops it all,
     /// and the reason comes back for the popover to show.
-    fn add_property(&self, key: &str, ty: PropType) -> Result<(), String> {
+    pub(crate) fn add_property(&self, key: &str, ty: PropType) -> Result<(), String> {
         let host = Host(Rc::downgrade(&self.0));
         let lookup = host.lookup();
         let stored = lookup.as_ref().and_then(|l| (l.stored_type)(key));
@@ -739,7 +739,6 @@ impl PropertiesBlock {
         if let Some(store) = add::type_to_store(key, ty, stored, inferred) {
             host.set_type(key, store)?;
         }
-        let index = self.0.rows.borrow().len();
         let handler = self.0.on_edit.borrow().clone();
         if let Some(f) = handler {
             f(PropEdit::Add {
@@ -748,15 +747,17 @@ impl PropertiesBlock {
             });
         }
         // Once the popover has closed and given focus back, and the new
-        // row has been made from the edit.
+        // row has been made from the edit. It is the last row with the key:
+        // rows the block hadn't been told about (front matter that was being
+        // typed, §20) may have come before it.
         let weak = self.downgrade();
         let key = key.to_string();
         glib::idle_add_local_once(move || {
             let Some(block) = weak.upgrade() else { return };
             let editor = {
                 let rows = block.0.rows.borrow();
-                rows.get(index)
-                    .filter(|r| r.model().key == key)
+                (rows.iter().rev())
+                    .find(|r| r.model().key == key)
                     .and_then(|r| r.editor().cloned())
             };
             if let Some(editor) = editor {
@@ -818,6 +819,13 @@ impl PropertiesBlock {
 
     pub fn widget(&self) -> &gtk::Widget {
         self.0.root.upcast_ref()
+    }
+
+    /// Each row's key and widget, for the fidelity checks (TEST-02).
+    pub(crate) fn rows_for_checks(&self) -> Vec<(String, gtk::Widget)> {
+        (self.0.rows.borrow().iter())
+            .map(|r| (r.model().key.clone(), r.widget().clone().upcast()))
+            .collect()
     }
 
     /// Show this note's front matter. A row whose model is unchanged keeps

@@ -391,7 +391,10 @@ fn stored_type(vault: &WeakVault, key: &str) -> Option<PropType> {
 /// PROP-05, §20: put a row's edit into the buffer as one undo step, computed
 /// against the text as it is now. An edit that changes nothing is no step at
 /// all (FILE-03).
-fn apply_property_edit(editor: &LiveEditor, edit: &PropEdit) -> Result<(), Refusal> {
+pub(crate) fn apply_property_edit(editor: &LiveEditor, edit: &PropEdit) -> Result<(), Refusal> {
+    // A property edit leaves front matter being typed in: the block is told
+    // what the note says, whether or not the edit goes in (§20).
+    editor.close_front_matter();
     let text = editor.text();
     let Some(splice) = properties::splice_for(&text, edit)? else {
         return Ok(());
@@ -687,6 +690,11 @@ impl Pane {
 
     /// PROP-03: the vault's stored property types changed.
     pub fn property_types_changed(&self) {
+        // A value still being typed goes in first: a row whose type changed
+        // is built again, and would drop it.
+        if !self.discarded {
+            self.properties.commit_pending();
+        }
         let vault = self.vault.clone();
         self.properties.refresh(&|key| stored_type(&vault, key));
         self.header.sync_top_margin();

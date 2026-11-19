@@ -2,9 +2,15 @@
 //! Each check prints `PASS name` or `FAIL name: why`; the process exits 1
 //! if any failed. Run it under Xvfb: `tools/xvfb/run.sh --fidelity FILE`.
 
+use crate::app::window::pane::apply_property_edit;
 use crate::editor::LiveEditor;
+use crate::note_header::NoteHeader;
+use crate::properties::PropertiesBlock;
+use burrow_core::frontmatter::{Parsed, PropType};
 use burrow_core::markdown::{ElementKind, Pos, Style};
 use relm4::gtk::{self, prelude::*};
+use std::cell::Cell;
+use std::rc::Rc;
 
 pub struct Report {
     failed: usize,
@@ -46,7 +52,7 @@ impl Report {
 
 /// Run every check against a freshly loaded `original`. Leaves the editor
 /// holding `original` again.
-pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
+pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -> Report {
     let mut r = Report::new(strict);
     ed.load(original);
     r.check(
@@ -122,7 +128,185 @@ pub fn run(ed: &LiveEditor, original: &str, strict: bool) -> Report {
     ed.load(original);
     scrolled_into_queue(ed, &mut r);
     ed.load(original);
+    properties_block(ed, header, &mut r);
+    ed.load(original);
     r
+}
+
+/// The text field inside a property row.
+fn row_entry(row: &gtk::Widget) -> Option<gtk::Entry> {
+    let mut stack = vec![row.clone()];
+    while let Some(w) = stack.pop() {
+        if let Ok(entry) = w.clone().downcast::<gtk::Entry>() {
+            return Some(entry);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+    }
+    None
+}
+
+/// ED-05, ED-24, PROP-04, PROP-05, §20: an edit Burrow makes from the
+/// properties block is never front matter being typed. It hides as usual
+/// and the block hears about it at once: on an empty note (Add property's
+/// first block) and while the user has typed front matter open.
+fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
+    // Wired as the pane wires it.
+    let block = PropertiesBlock::new();
+    header.append_row(block.widget());
+    let told = Rc::new(Cell::new(0));
+    let (b, n) = (block.downgrade(), told.clone());
+    ed.connect_front_matter(move |parsed| {
+        n.set(n.get() + 1);
+        if let Some(b) = b.upgrade() {
+            b.show(parsed, &|_| None);
+        }
+    });
+    let w = ed.downgrade();
+    block.connect_edit(move |edit| {
+        if let Some(ed) = w.upgrade()
+            && let Err(refusal) = apply_property_edit(&ed, &edit)
+        {
+            println!("info property edit refused: {refusal:?}");
+        }
+    });
+    let keys = |block: &PropertiesBlock| -> Vec<String> {
+        block
+            .rows_for_checks()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect()
+    };
+    let focus_in_row = |block: &PropertiesBlock, i: usize| -> bool {
+        let rows = block.rows_for_checks();
+        let focus = block.widget().root().and_then(|root| root.focus());
+        rows.get(i)
+            .zip(focus)
+            .is_some_and(|((_, row), f)| f == *row || f.is_ancestor(row))
+    };
+
+    // A new note: the buffer is empty (NOTE-02).
+    ed.load("");
+    block.show(&Parsed::None, &|_| None);
+    told.set(0);
+    let added = block.add_property("due", PropType::Text);
+    settle();
+    r.check(
+        "Add property on an empty note writes the block",
+        added.is_ok() && ed.text() == "---\ndue:\n---\n",
+        || format!("result {added:?}, text {:?}", ed.text()),
+    );
+    r.check(
+        "Add property on an empty note hides the new front matter",
+        ed.with_model(|m| m.front_matter).is_some() && ed.hidden_or_styled_chars(1) > 0,
+        || format!("model {:?}", ed.with_model(|m| m.front_matter)),
+    );
+    r.check(
+        "Add property on an empty note shows the row",
+        told.get() == 1 && keys(&block) == ["due"],
+        || format!("told {} times, rows {:?}", told.get(), keys(&block)),
+    );
+    r.check(
+        "Add property on an empty note focuses the new field",
+        focus_in_row(&block, 0),
+        || {
+            let focus = block.widget().root().and_then(|root| root.focus());
+            format!("focus on {:?}", focus.map(|f| f.type_().name()))
+        },
+    );
+    ed.view().grab_focus();
+    type_text(ed, "x");
+    settle();
+    r.check(
+        "typing after Add property on an empty note goes below the block",
+        ed.text() == "---\ndue:\n---\nx" && ed.with_model(|m| m.front_matter).is_some(),
+        || format!("text {:?}", ed.text()),
+    );
+
+    // A block typed from nothing stays open while the cursor is in it (§20)
+    // and the block isn't told about it yet.
+    let type_block = || {
+        ed.load("---\ntitle: a\n\nBody\n");
+        ed.view().grab_focus();
+        ed.place_cursor(Pos::new(2, 0));
+        type_text(ed, "---");
+        settle();
+        ed.with_model(|m| m.front_matter).is_none()
+    };
+
+    // Add property then shows its row, and hides the block.
+    let open = type_block();
+    told.set(0);
+    let added = block.add_property("due", PropType::Text);
+    settle();
+    r.check(
+        "Add property while typed front matter is open shows the row and hides it",
+        open && added.is_ok()
+            && ed.text() == "---\ntitle: a\ndue:\n---\nBody\n"
+            && ed.with_model(|m| m.front_matter).is_some()
+            && told.get() >= 1
+            && keys(&block) == ["title", "due"]
+            && focus_in_row(&block, 1),
+        || {
+            let text = ed.text();
+            let (fm, rows) = (ed.with_model(|m| m.front_matter), keys(&block));
+            let (told, focus) = (told.get(), focus_in_row(&block, 1));
+            format!(
+                "open {open}, result {added:?}, text {text:?}, front matter {fm:?}, \
+                 told {told}, rows {rows:?}, focus on the row {focus}"
+            )
+        },
+    );
+
+    // A value edited in the block while typed front matter is open. The
+    // block is given rows for the typed text here, as it would hold if it
+    // had been told; under the old rule its field fell back to the old
+    // value once focus left.
+    let open = type_block();
+    block.show(&burrow_core::frontmatter::parse(&ed.text()), &|_| None);
+    let entry = block
+        .rows_for_checks()
+        .first()
+        .filter(|(k, _)| k == "title")
+        .and_then(|(_, row)| row_entry(row));
+    let Some(entry) = entry.filter(|_| open) else {
+        r.check(
+            "a block edit while typed front matter is open goes in and hides it",
+            false,
+            || format!("open {open}, rows {:?}", keys(&block)),
+        );
+        return;
+    };
+    told.set(0);
+    entry.grab_focus();
+    entry.set_text("c");
+    entry.emit_activate();
+    settle();
+    r.check(
+        "a block edit while typed front matter is open goes in and hides it",
+        ed.text() == "---\ntitle: c\n---\nBody\n"
+            && ed.with_model(|m| m.front_matter).is_some()
+            && ed.cursor_pos() >= ed.first_body_pos(),
+        || format!("text {:?}, cursor {:?}", ed.text(), ed.cursor_pos()),
+    );
+    ed.view().grab_focus();
+    settle();
+    r.check(
+        "the block is told at once, and the field keeps the value once focus leaves",
+        told.get() >= 1 && entry.text() == "c" && ed.text() == "---\ntitle: c\n---\nBody\n",
+        || {
+            format!(
+                "told {}, field {:?}, text {:?}",
+                told.get(),
+                entry.text(),
+                ed.text()
+            )
+        },
+    );
+    block.widget().set_visible(false);
 }
 
 /// §6.1 G11, PERF-01: a heading's space below is above the next line, so
