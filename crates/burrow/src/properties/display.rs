@@ -110,16 +110,11 @@ fn shown(prop: &Prop, ty: PropType) -> Shown {
         (Value::Number(n), PropType::Number) => Shown::Number(n.clone()),
         (Value::Text(s), PropType::Date) => Shown::Date(s.clone()),
         (Value::Text(s), PropType::DateTime) => Shown::DateTime(s.clone()),
-        (Value::List { items, .. }, _) => Shown::Chips(items.clone()),
-        // `tags: a, b` reads as two tags, as the index reads it.
-        (Value::Text(s), PropType::Tags) => Shown::Chips(
-            s.split(|c: char| c == ',' || c.is_whitespace())
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-                .collect(),
-        ),
-        // An alias may hold spaces: a single string is one alias.
-        (Value::Text(s), PropType::Aliases) => Shown::Chips(vec![s.clone()]),
+        (Value::List { .. }, _)
+        | (Value::Text(_), PropType::Tags)
+        | (Value::Text(_), PropType::Aliases) => {
+            Shown::Chips(list_items(&prop.value, ty).unwrap_or_default())
+        }
         (Value::Text(s), _) => Shown::Text(s.clone()),
         // A number or a boolean under the Text type: as written.
         (Value::Number(_) | Value::Bool(_), _) => Shown::Text(prop.raw.clone()),
@@ -177,6 +172,25 @@ pub fn linked(value: &str) -> Linked {
     }
     out.text.push_str(&value[at..]);
     out
+}
+
+/// The items a list row shows as chips for `value` under `ty`, or `None`
+/// if it isn't shown as a list. An empty value is an empty list.
+pub fn list_items(value: &Value, ty: PropType) -> Option<Vec<String>> {
+    match (value, ty) {
+        (Value::Empty, _) => Some(Vec::new()),
+        (Value::List { items, .. }, _) => Some(items.clone()),
+        // `tags: a, b` reads as two tags, as the index reads it.
+        (Value::Text(s), PropType::Tags) => Some(
+            s.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect(),
+        ),
+        // An alias may hold spaces: a single string is one alias.
+        (Value::Text(s), PropType::Aliases) => Some(vec![s.clone()]),
+        _ => None,
+    }
 }
 
 /// Whether the locale's clock is 12-hour, from how it writes 13:00 in its

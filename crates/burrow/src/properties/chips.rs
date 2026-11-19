@@ -13,11 +13,10 @@
 use super::display::{RowModel, ValueLink};
 use super::editors::{Commit, flatten};
 use super::links::LinkText;
-use super::suggest::{MAX_SUGGESTIONS, SuggestList, rank};
+use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::{Host, PropEdit};
-use crate::i18n::gettext_f;
+use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
-use burrow_core::frontmatter::edit::NewValue;
 use relm4::adw;
 use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
@@ -64,14 +63,16 @@ pub fn chip_text(item: &str, tags: bool) -> &str {
     }
 }
 
-fn is_separator(c: char) -> bool {
+/// What ends an item: a comma or a line break, and in `tags` any space too,
+/// since a tag can't hold one (§20).
+fn is_separator(c: char, tags: bool) -> bool {
     matches!(c, ',' | '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+        || (tags && c.is_whitespace())
 }
 
-/// Typed text cut at commas and line breaks that aren't inside a `[[…]]`:
-/// the finished pieces, and the text after the last cut (still being
-/// typed).
-pub fn split_typed(text: &str) -> (Vec<String>, String) {
+/// Typed text cut at separators that aren't inside a `[[…]]`: the finished
+/// pieces, and the text after the last cut (still being typed).
+pub fn split_typed(text: &str, tags: bool) -> (Vec<String>, String) {
     let mut done = Vec::new();
     let mut piece = String::new();
     let mut depth = 0usize;
@@ -88,16 +89,18 @@ pub fn split_typed(text: &str) -> (Vec<String>, String) {
                 depth -= 1;
                 piece.push_str("]]");
             }
-            c if depth == 0 && is_separator(c) => done.push(std::mem::take(&mut piece)),
+            c if depth == 0 && is_separator(c, tags) => {
+                done.push(std::mem::take(&mut piece));
+            }
             c => piece.push(c),
         }
     }
     (done, piece)
 }
 
-/// The items typed text adds, cut at commas and line breaks.
+/// The items typed text adds, cut at separators.
 pub fn typed_items(text: &str, tags: bool) -> Vec<String> {
-    let (mut pieces, rest) = split_typed(text);
+    let (mut pieces, rest) = split_typed(text, tags);
     pieces.push(rest);
     pieces
         .iter()
@@ -207,7 +210,16 @@ impl Chip {
             }
         }
         remove.set_parent(&chip);
-        chip.update_property(&[gtk::accessible::Property::Label(&label.label())]);
+        // What the chip's keys do, since a list item doesn't say (M4).
+        let keys = if text.has_links() {
+            gettext("Link. Press Enter to open it, or Delete to remove it.")
+        } else {
+            gettext("Press Delete to remove it.")
+        };
+        chip.update_property(&[
+            gtk::accessible::Property::Label(&label.label()),
+            gtk::accessible::Property::Description(&keys),
+        ]);
         *chip.imp().text.borrow_mut() = Some(text);
         *chip.imp().remove.borrow_mut() = Some(remove);
         // The remove button shows on hover and on keyboard focus.
@@ -303,6 +315,9 @@ struct ChipState {
     values: RefCell<Option<Rc<Values>>>,
     /// The user has typed since the program last set the text.
     touched: Cell<bool>,
+    /// An input method is composing text in the entry.
+    preedit: Cell<bool>,
+    ty: PropType,
     programmatic: Cell<bool>,
     index: usize,
     key: String,
@@ -327,21 +342,44 @@ impl ChipState {
         self.touched.set(false);
     }
 
-    /// Send the list as `items` (one undo step), unless it is unchanged.
-    fn send(&self, items: Vec<String>) {
-        if *self.items.borrow() == items {
-            return;
+    /// Send the list as `items` (one undo step), against the list the row
+    /// shows (M1: a list that changed meanwhile refuses the edit as stale).
+    /// True if the note now holds `items`: the edit goes into the buffer and
+    /// is parsed back into this row before `edit` returns.
+    fn send(&self, items: Vec<String>) -> bool {
+        let base = self.items.borrow().clone();
+        if base == items {
+            return true;
         }
-        self.host.edit(PropEdit::Set {
+        self.host.edit(PropEdit::SetList {
             index: self.index,
             key: self.key.clone(),
-            value: NewValue::List(items),
+            ty: self.ty,
+            base,
+            items: items.clone(),
         });
+        *self.items.borrow() == items
     }
 
-    /// Add what is typed, refusing quietly an item that is there already:
-    /// that chip flashes and a screen reader hears why.
-    fn add(&self, typed: &[String]) {
+    /// The add couldn't go in: the entry keeps the text and says so.
+    fn refused(&self) {
+        self.entry.add_css_class("error");
+        self.entry.update_state(&[gtk::accessible::State::Invalid(
+            gtk::AccessibleInvalidState::True,
+        )]);
+    }
+
+    fn clear_refused(&self) {
+        self.entry.remove_css_class("error");
+        self.entry.update_state(&[gtk::accessible::State::Invalid(
+            gtk::AccessibleInvalidState::False,
+        )]);
+    }
+
+    /// Add what is typed. True if it went in, and the entry is cleared.
+    /// An item that is there already refuses the add (§20): the text stays,
+    /// the existing chip is highlighted and a screen reader hears why.
+    fn add(&self, typed: &[String]) -> bool {
         let added = add_items(&self.items.borrow(), typed, self.tags);
         if let Some(at) = added.duplicate {
             let chip = self.chips.borrow().get(at).cloned();
@@ -353,10 +391,16 @@ impl ChipState {
                     gtk::AccessibleAnnouncementPriority::Medium,
                 );
             }
+            return false;
+        }
+        if !self.send(added.items) {
+            // Refused: a toast has said why.
+            self.refused();
+            return false;
         }
         self.suggest.close();
         self.set_text("");
-        self.send(added.items);
+        true
     }
 
     fn remove(&self, at: usize) {
@@ -428,6 +472,9 @@ impl ChipState {
 
     fn take_suggestion(&self, value: Option<String>) {
         if let Some(value) = value {
+            // A suggestion taken replaces what was typed, even if refused.
+            self.set_text(&value);
+            self.touched.set(true);
             self.add(&[value]);
         }
     }
@@ -539,7 +586,10 @@ impl ChipState {
     /// moves onto the chips.
     fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         let mods = mods & gtk::accelerator_get_default_mod_mask();
-        if !mods.is_empty() {
+        // An input method composing text owns the keys until it commits:
+        // the preedit isn't in the entry's text, so it would look empty
+        // (M4's rule, `editor/complete.rs`).
+        if !mods.is_empty() || self.preedit.get() {
             return false;
         }
         let empty = self.entry.text().is_empty();
@@ -547,9 +597,18 @@ impl ChipState {
             match key {
                 gdk::Key::Up | gdk::Key::KP_Up => self.suggest.step(-1),
                 gdk::Key::Down | gdk::Key::KP_Down => self.suggest.step(1),
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::Tab => {
-                    self.take_suggestion(self.suggest.selected());
+                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+                    // §20: Enter takes a suggestion only if the user arrowed
+                    // to it; otherwise it adds the text as typed.
+                    match self.suggest.take(Take::Enter) {
+                        Some(v) => self.take_suggestion(Some(v)),
+                        None => {
+                            self.suggest.close();
+                            self.commit(Commit::Enter);
+                        }
+                    }
                 }
+                gdk::Key::Tab => self.take_suggestion(self.suggest.take(Take::Tab)),
                 gdk::Key::Escape => self.suggest.close(),
                 _ => return false,
             }
@@ -622,6 +681,8 @@ impl ChipField {
             values: RefCell::default(),
             tags: model.ty == PropType::Tags,
             touched: Cell::new(false),
+            preedit: Cell::new(false),
+            ty: model.ty,
             programmatic: Cell::new(false),
             index: model.index,
             key: model.key.clone(),
@@ -639,18 +700,20 @@ impl ChipField {
             let Some(st) = weak.upgrade() else { return };
             if !st.programmatic.get() {
                 st.touched.set(true);
+                st.clear_refused();
                 // Typing opens the suggestions (§20).
                 st.update_suggestions();
             }
         });
-        // A comma or a line break ends an item, unless it is inside a
-        // `[[…]]`. GtkEntry delegates to a GtkText, which is where the signal
-        // runs.
+        // A comma or a line break ends an item (a space too in `tags`),
+        // unless it is inside a `[[…]]`. GtkEntry delegates to a GtkText,
+        // which is where the signals run.
         if let Some(delegate) = st.entry.delegate() {
             let weak = Rc::downgrade(st);
             delegate.connect_insert_text(move |ed, text, pos| {
                 let Some(st) = weak.upgrade() else { return };
-                if st.programmatic.get() || !text.contains(is_separator) {
+                let tags = st.tags;
+                if st.programmatic.get() || !text.contains(|c| is_separator(c, tags)) {
                     return;
                 }
                 let now = st.entry.text().to_string();
@@ -659,7 +722,7 @@ impl ChipField {
                     .nth(*pos as usize)
                     .map_or(now.len(), |(i, _)| i);
                 let full = format!("{}{text}{}", &now[..at], &now[at..]);
-                let (done, rest) = split_typed(&full);
+                let (done, rest) = split_typed(&full, tags);
                 ed.stop_signal_emission_by_name("insert-text");
                 if done.is_empty() {
                     // Inside a link: one line, as a text field takes it.
@@ -667,17 +730,33 @@ impl ChipField {
                     return;
                 }
                 let typed: Vec<String> = (done.iter())
-                    .filter_map(|p| clean_item(&flatten(p), st.tags))
+                    .filter_map(|p| clean_item(&flatten(p), tags))
                     .collect();
-                let rest = flatten(&rest);
-                if typed.is_empty() {
-                    st.set_text(rest.trim_start());
-                } else {
-                    st.add(&typed);
-                    st.set_text(rest.trim_start());
+                if !typed.is_empty() && !st.add(&typed) {
+                    // Refused (§20): the typed text stays. A single typed
+                    // separator isn't inserted; a paste goes in as text.
+                    if text.chars().count() > 1 {
+                        ed.insert_text(&flatten(text), pos);
+                    }
+                    return;
                 }
-                st.touched.set(!st.entry.text().is_empty());
+                let rest = flatten(&rest);
+                let rest = rest.trim_start();
+                st.set_text(rest);
+                st.touched.set(!rest.is_empty());
+                if !rest.is_empty() {
+                    st.update_suggestions();
+                }
             });
+            // GtkText reports an input method's composition.
+            if let Ok(text) = delegate.downcast::<gtk::Text>() {
+                let weak = Rc::downgrade(st);
+                text.connect_preedit_changed(move |_, preedit| {
+                    if let Some(st) = weak.upgrade() {
+                        st.preedit.set(!preedit.is_empty());
+                    }
+                });
+            }
         }
         let weak = Rc::downgrade(st);
         st.entry.connect_activate(move |_| {
@@ -789,9 +868,16 @@ impl ChipField {
     /// LINK-05, THEME-01: restyle the chips' links.
     pub fn restyle(&self) {
         let host = self.0.host.clone();
-        for chip in self.0.chips.borrow().iter() {
+        // Cloned out: no borrow is held across GTK calls or the lookup.
+        let chips = self.0.chips.borrow().clone();
+        for chip in chips {
             chip.text().restyle(&|t| host.resolves(t));
         }
+    }
+
+    /// The add couldn't be written: the entry says so and keeps the text.
+    pub fn refused(&self) {
+        self.0.refused();
     }
 }
 
@@ -861,9 +947,22 @@ mod tests {
             typed_items("[[Salt, pepper]], x", false),
             s(&["[[Salt, pepper]]", "x"])
         );
-        assert_eq!(split_typed("[[a, b"), (Vec::new(), "[[a, b".to_string()));
-        assert_eq!(split_typed("a,b"), (s(&["a"]), "b".to_string()));
-        assert_eq!(split_typed("a,"), (s(&["a"]), String::new()));
+        assert_eq!(
+            split_typed("[[a, b", false),
+            (Vec::new(), "[[a, b".to_string())
+        );
+        assert_eq!(split_typed("a,b", false), (s(&["a"]), "b".to_string()));
+        assert_eq!(split_typed("a,", false), (s(&["a"]), String::new()));
+    }
+
+    #[test]
+    fn a_space_ends_a_tag_but_not_another_item() {
+        assert_eq!(typed_items("foo bar", true), s(&["foo", "bar"]));
+        assert_eq!(typed_items("a b, c", true), s(&["a", "b", "c"]));
+        assert_eq!(typed_items("foo bar", false), s(&["foo bar"]));
+        assert_eq!(typed_items("[[My note]] x", true), s(&["[[My note]]", "x"]));
+        assert_eq!(split_typed("foo ", true), (s(&["foo"]), String::new()));
+        assert_eq!(split_typed("foo ", false), (Vec::new(), "foo ".to_string()));
     }
 
     #[test]

@@ -1864,20 +1864,36 @@ with rabbit ears, in `design/icon/`).
   as in GNOME's tag entries. Left at the entry's start, or Backspace in the
   empty entry, moves onto the last chip; Left and Right move between chips;
   Backspace or Delete removes the chip with focus; Enter on a chip that is a
-  link follows it. A click on a chip beside its link selects it; chips aren't
-  edited in place.
-- **Enter takes the highlighted suggestion while the list is open** (PROP-02,
-  ED-16's model). A comma adds the text as typed, and so does Enter once Esc
-  has closed the list. Focus leaving the row adds what was typed.
-- **An item already in the list is refused quietly** (PROP-02): the entry
-  clears, the existing chip is tinted for a moment, and a screen reader hears
-  "“{item}” is already in the list". Tags compare without `#` and without
-  case, as the tag index does; other items compare exactly.
+  link follows it. Tab and Shift+Tab from the entry leave the row; from a
+  chip, Tab goes to the entry first. A click on a chip beside its link
+  selects it; chips aren't edited in place.
+- **Nothing is preselected in a list's suggestions** (Ben). Enter adds the
+  text as typed unless the user arrowed to a suggestion; Tab takes the
+  arrowed one, else the top one. A new tag that partly matches an existing
+  one never silently becomes it. Focus leaving the row adds what was typed.
+- **In `tags`, a space ends a tag like a comma** (Ben): tags can't hold
+  spaces. Other lists split only on a comma or a line break (and Enter).
+  Neither splits inside a `[[…]]`.
+- **A refused add keeps the typed text in the entry** (Ben), marked as an
+  error. **An item already in the list is a refused add** (Ben): the text
+  stays, the existing chip is highlighted for a moment, and a screen reader
+  hears "“{item}” is already in the list". Tags compare without `#` and
+  without case, as the tag index does; other items compare exactly.
+- **A list edit is made against the list the row showed.** If the note's
+  list changed meanwhile (an outside reload or an undo not yet shown), the
+  edit is refused as stale, so it can't undo the other change.
 - **A chip's remove button shows on hover and on keyboard focus,** and the chip
   widens by the button while it shows.
 - **Only wikilinks are links in a property value** (§20 above). A Markdown link
   and an embed stay text. A link shows its alias, or its target as written
   (with any `#heading`), as the editor shows it.
+- **A text value with a link, at rest, gives the click to the link** (PROP-01).
+  So right-clicking it opens the row menu, not GTK's Cut, Copy and Paste
+  (there is nothing selected to cut), and a click beside the link edits the
+  raw text with the cursor at its end, not where clicked. Once editing, the
+  field's right-click is GTK's menu as for other fields.
+- **Suggestions for `tags` include the parents of nested tags** (`project`
+  for `project/burrow`), as Obsidian's do.
 
 ## 21. Revision history
 

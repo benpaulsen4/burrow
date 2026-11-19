@@ -32,6 +32,17 @@ pub enum PropEdit {
         key: String,
         value: NewValue,
     },
+    /// A list row's new items. `base` is the list the row showed when the
+    /// user acted: if the note's list is different now, the edit is stale
+    /// and refused rather than undoing the other change.
+    SetList {
+        index: usize,
+        key: String,
+        /// The row's type, which says how a scalar reads as a list.
+        ty: PropType,
+        base: Vec<String>,
+        items: Vec<String>,
+    },
     Rename {
         index: usize,
         key: String,
@@ -47,6 +58,7 @@ impl PropEdit {
     fn target(&self) -> (usize, &str) {
         match self {
             PropEdit::Set { index, key, .. }
+            | PropEdit::SetList { index, key, .. }
             | PropEdit::Rename { index, key, .. }
             | PropEdit::Remove { index, key } => (*index, key),
         }
@@ -68,11 +80,19 @@ pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal
         return Err(Refusal::Stale);
     };
     let (index, key) = edit.target();
-    if block.props.get(index).is_none_or(|p| p.key != key) {
+    let Some(prop) = block.props.get(index).filter(|p| p.key == key) else {
         return Err(Refusal::Stale);
-    }
+    };
     match edit {
         PropEdit::Set { value, .. } => edit::set_value(text, &block, index, value),
+        PropEdit::SetList {
+            ty, base, items, ..
+        } => {
+            if display::list_items(&prop.value, *ty).as_ref() != Some(base) {
+                return Err(Refusal::Stale);
+            }
+            edit::set_value(text, &block, index, &NewValue::List(items.clone()))
+        }
         PropEdit::Rename { new_key, .. } => edit::rename_key(text, &block, index, new_key),
         PropEdit::Remove { .. } => edit::remove(text, &block, index).map(Some),
     }
@@ -498,8 +518,10 @@ impl PropertiesBlock {
             .borrow()
             .get(index)
             .and_then(|r| r.editor().cloned());
-        if let Some(Editor::Field(field)) = editor {
-            field.refused();
+        match editor {
+            Some(Editor::Field(field)) => field.refused(),
+            Some(Editor::Chips(chips)) => chips.refused(),
+            _ => {}
         }
     }
 
@@ -730,6 +752,43 @@ mod tests {
             splice_for(t, &taken),
             Err(Refusal::Core(EditError::KeyTaken))
         );
+    }
+
+    fn set_list(
+        t: &str,
+        key: &str,
+        base: &[&str],
+        items: &[&str],
+    ) -> Result<Option<Splice>, Refusal> {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect();
+        splice_for(
+            t,
+            &PropEdit::SetList {
+                index: 0,
+                key: key.into(),
+                ty: PropType::special(key).unwrap_or(PropType::List),
+                base: v(base),
+                items: v(items),
+            },
+        )
+    }
+
+    #[test]
+    fn a_list_edit_against_a_list_that_changed_is_stale() {
+        let t = "---\ntags: [a, b]\n---\n";
+        let s = set_list(t, "tags", &["a", "b"], &["a", "b", "c"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(edit::apply(t, &s), "---\ntags: [a, b, c]\n---\n");
+        assert_eq!(
+            set_list(t, "tags", &["a"], &["a", "c"]),
+            Err(Refusal::Stale)
+        );
+        // A scalar `tags` reads as its split items, and an empty value as [].
+        let t = "---\ntags: a, b\nl:\n---\n";
+        assert!(set_list(t, "tags", &["a", "b"], &["a"]).unwrap().is_some());
+        let t = "---\nl:\n---\n";
+        assert!(set_list(t, "l", &[], &["x"]).unwrap().is_some());
     }
 
     #[test]

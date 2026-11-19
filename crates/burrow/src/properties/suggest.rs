@@ -56,6 +56,39 @@ pub fn rank(
     found.into_iter().take(limit).map(|f| f.3).collect()
 }
 
+/// Where Up or Down (`by`) moves the selection among `count` rows. Nothing
+/// is selected at first (§20): Down selects the top row, and Up from the top
+/// row selects nothing again.
+pub fn stepped(current: Option<usize>, by: i32, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let to = match current {
+        None if by > 0 => by as i64 - 1,
+        None => return None,
+        Some(i) => i as i64 + by as i64,
+    };
+    (to >= 0).then(|| (to as usize).min(count - 1))
+}
+
+/// How a suggestion is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// Enter: only a row the user arrowed to; otherwise the typed text.
+    Enter,
+    /// Tab: the row the user arrowed to, else the top one.
+    Tab,
+}
+
+/// The row a key takes, if any (§20).
+pub fn chosen(how: Take, selected: Option<usize>, count: usize) -> Option<usize> {
+    match how {
+        Take::Enter => selected,
+        Take::Tab => selected.or((count > 0).then_some(0)),
+    }
+    .filter(|&i| i < count)
+}
+
 /// The popover under a chip entry. It never takes focus.
 pub struct SuggestList {
     pub popover: gtk::Popover,
@@ -80,7 +113,9 @@ impl SuggestList {
                 #[wrap(Some)]
                 #[name = "list"]
                 set_child = &gtk::ListBox {
-                    set_selection_mode: gtk::SelectionMode::Browse,
+                    // Single, not Browse: nothing is selected until the user
+                    // arrows (§20), and Browse can't select nothing.
+                    set_selection_mode: gtk::SelectionMode::Single,
                     set_focusable: false,
                     set_width_request: 220,
                     add_css_class: "navigation-sidebar",
@@ -115,7 +150,7 @@ impl SuggestList {
                 self.list.append(&row_for(s));
             }
             *self.shown.borrow_mut() = items;
-            self.list.select_row(self.list.row_at_index(0).as_ref());
+            self.list.unselect_all();
         }
         if !self.popover.is_visible() {
             self.popover.popup();
@@ -130,22 +165,26 @@ impl SuggestList {
         self.list.remove_all();
     }
 
-    /// Move the selection by `by` rows, stopping at the ends.
-    pub fn step(&self, by: i32) {
-        let count = self.shown.borrow().len() as i32;
-        if count == 0 {
-            return;
-        }
-        let at = self.list.selected_row().map_or(0, |r| r.index());
-        let to = (at + by).clamp(0, count - 1);
-        self.list.select_row(self.list.row_at_index(to).as_ref());
+    fn selected_index(&self) -> Option<usize> {
+        usize::try_from(self.list.selected_row()?.index()).ok()
     }
 
-    /// The selected value.
-    pub fn selected(&self) -> Option<String> {
-        let row = self.list.selected_row()?;
-        let at = usize::try_from(row.index()).ok()?;
-        self.shown.borrow().get(at).map(|s| s.value.clone())
+    /// Move the selection by `by` rows (`stepped`).
+    pub fn step(&self, by: i32) {
+        let count = self.shown.borrow().len();
+        match stepped(self.selected_index(), by, count) {
+            Some(to) => self
+                .list
+                .select_row(self.list.row_at_index(to as i32).as_ref()),
+            None => self.list.unselect_all(),
+        }
+    }
+
+    /// The value `how` takes (`chosen`).
+    pub fn take(&self, how: Take) -> Option<String> {
+        let shown = self.shown.borrow();
+        let at = chosen(how, self.selected_index(), shown.len())?;
+        shown.get(at).map(|s| s.value.clone())
     }
 
     /// The value at row `index`.
@@ -230,6 +269,26 @@ mod tests {
     fn a_typed_hash_is_not_matched_for_tags() {
         let cands = c(&[("homelab", 3), ("hash", 1)]);
         assert_eq!(values(&rank(&cands, "#home", true, &[], 10)), ["homelab"]);
+    }
+
+    #[test]
+    fn nothing_is_selected_until_the_user_arrows() {
+        assert_eq!(stepped(None, 1, 3), Some(0));
+        assert_eq!(stepped(None, -1, 3), None);
+        assert_eq!(stepped(Some(0), 1, 3), Some(1));
+        assert_eq!(stepped(Some(2), 1, 3), Some(2));
+        assert_eq!(stepped(Some(0), -1, 3), None);
+        assert_eq!(stepped(Some(1), -1, 3), Some(0));
+        assert_eq!(stepped(None, 1, 0), None);
+    }
+
+    #[test]
+    fn enter_takes_only_a_chosen_row_and_tab_the_top_one() {
+        assert_eq!(chosen(Take::Enter, None, 3), None);
+        assert_eq!(chosen(Take::Enter, Some(1), 3), Some(1));
+        assert_eq!(chosen(Take::Tab, None, 3), Some(0));
+        assert_eq!(chosen(Take::Tab, Some(2), 3), Some(2));
+        assert_eq!(chosen(Take::Tab, None, 0), None);
     }
 
     #[test]

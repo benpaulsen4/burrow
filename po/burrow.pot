@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 14:22+1000\n"
+"POT-Creation-Date: 2026-11-19 20:45+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -152,7 +152,7 @@ msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:337
 #: crates/burrow/src/app/folder_popover.rs:32
-#: crates/burrow/src/properties/mod.rs:87
+#: crates/burrow/src/properties/mod.rs:107
 #: crates/burrow/src/properties/rename.rs:20
 msgid "This name is already taken"
 msgstr ""
@@ -563,39 +563,39 @@ msgstr ""
 msgid "This location has no trash"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:86
+#: crates/burrow/src/properties/mod.rs:106
 msgid "This property has changed, so the edit wasn't made"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:89
+#: crates/burrow/src/properties/mod.rs:109
 #: crates/burrow/src/properties/rename.rs:18
 msgid "This name can't be used for a property"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:91
+#: crates/burrow/src/properties/mod.rs:111
 #: crates/burrow/src/properties/editors.rs:429
 msgid "This value can't be written"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:93
+#: crates/burrow/src/properties/mod.rs:113
 msgid ""
 "Burrow can't rename this property. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:96
+#: crates/burrow/src/properties/mod.rs:116
 #: crates/burrow/src/properties/row.rs:193
 msgid "Burrow can't edit this value. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:99
+#: crates/burrow/src/properties/mod.rs:119
 msgid "Burrow couldn't make this edit safely, so the note wasn't changed"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:368
+#: crates/burrow/src/properties/mod.rs:388
 msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:371
+#: crates/burrow/src/properties/mod.rs:391
 msgid "Warning"
 msgstr ""
 
@@ -688,16 +688,24 @@ msgstr ""
 msgid "“{value}” isn't a number, so {key} keeps its value"
 msgstr ""
 
-#: crates/burrow/src/properties/chips.rs:196
+#: crates/burrow/src/properties/chips.rs:199
 #, rust-format
 msgid "Remove “{item}”"
 msgstr ""
 
-#: crates/burrow/src/properties/chips.rs:349
+#: crates/burrow/src/properties/chips.rs:215
+msgid "Link. Press Enter to open it, or Delete to remove it."
+msgstr ""
+
+#: crates/burrow/src/properties/chips.rs:217
+msgid "Press Delete to remove it."
+msgstr ""
+
+#: crates/burrow/src/properties/chips.rs:390
 #, rust-format
 msgid "“{item}” is already in the list"
 msgstr ""
 
-#: crates/burrow/src/properties/suggest.rs:87
+#: crates/burrow/src/properties/suggest.rs:122
 msgid "Suggestions"
 msgstr ""
