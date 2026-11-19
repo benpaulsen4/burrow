@@ -1088,8 +1088,38 @@ fn read_only_values_are_refused() {
             Err(EditError::NotEditable),
             "{yaml:?}"
         );
+    }
+}
+
+#[test]
+fn a_read_only_value_keeps_its_bytes_when_its_key_is_renamed() {
+    renamed(
+        "---\nk:\n  a: 1\nz: 2\n---\n",
+        "k",
+        "n",
+        "---\nn:\n  a: 1\nz: 2\n---\n",
+    );
+    renamed(
+        "---\nk: |\n  a\n  b\n---\n",
+        "k",
+        "n",
+        "---\nn: |\n  a\n  b\n---\n",
+    );
+    renamed("---\nk: &x 1\n---\n", "k", "n", "---\nn: &x 1\n---\n");
+    renamed(
+        "---\nk:\n  - a\n  # c\n  - b\n---\n",
+        "k",
+        "n",
+        "---\nn:\n  - a\n  # c\n  - b\n---\n",
+    );
+}
+
+#[test]
+fn a_key_given_twice_or_a_complex_key_is_not_renamed() {
+    for yaml in ["k: 1\nk: 2\n", "? k\n: 1\n"] {
+        let t = format!("---\n{yaml}---\n");
         assert_eq!(
-            rename_key(&t, &b, 0, "z"),
+            rename_key(&t, &block(&t), 0, "z"),
             Err(EditError::NotEditable),
             "{yaml:?}"
         );

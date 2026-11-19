@@ -798,3 +798,15 @@ fn odd_characters_never_break_a_span() {
         check_invariants(&note(yaml));
     }
 }
+
+#[test]
+fn numbers_are_yaml_numbers() {
+    for n in [
+        "0", "-3", "+4", "1.5", ".5", "1e3", "0x1F", "0o17", ".inf", "-.INF", ".nan",
+    ] {
+        assert!(is_number(n), "{n}");
+    }
+    for n in ["", " 1", "1 ", "1,5", "abc", "1e", "-", "0x", "1.2.3", "٣"] {
+        assert!(!is_number(n), "{n}");
+    }
+}

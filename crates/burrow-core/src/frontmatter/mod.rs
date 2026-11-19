@@ -23,6 +23,11 @@ static NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Whether `text` is a YAML number, as PROP-02's Number type accepts it.
+pub fn is_number(text: &str) -> bool {
+    NUMBER_RE.is_match(text)
+}
+
 /// PROP-02's types, plus the two special stored kinds of PROP-03.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PropType {

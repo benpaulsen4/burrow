@@ -29,6 +29,32 @@ textview.burrow-editor > text > selection {
 .property-key { min-height: 36px; color: rgb(from @view_fg_color r g b / 0.6); }
 .property-value { min-height: 36px; }
 .property-text { padding: 8px 0; font-size: 14.5px; }
+/* A value's entry lies over its label (PROP-02). At rest only the label shows,
+   so a row reads as A1. Hover and focus draw the frame outside the text with a
+   shadow and an outline, which take no room, so nothing moves. */
+.property-field > label.property-text { min-height: 20px; }
+.property-field.editing > label.property-text { opacity: 0; }
+entry.property-entry {
+  min-height: 20px;
+  margin-top: 8px;
+  padding: 0;
+  border-radius: 4px;
+  background: none;
+  font-size: 14.5px;
+}
+entry.property-entry > text { min-height: 20px; }
+entry.property-entry:not(:focus-within) > text { color: transparent; }
+entry.property-entry:hover {
+  background-color: alpha(currentColor, 0.07);
+  box-shadow: 0 0 0 4px alpha(currentColor, 0.07);
+}
+entry.property-entry:focus-within {
+  background-color: alpha(currentColor, 0.07);
+  box-shadow: 0 0 0 4px alpha(currentColor, 0.07);
+  outline: 2px solid alpha(@accent_color, 0.5);
+  outline-offset: 3px;
+}
+entry.property-entry.error:focus-within { outline-color: alpha(@error_color, 0.5); }
 .property-chips { padding: 5px 0; }
 .property-chip {
   min-height: 18px;
@@ -152,7 +178,8 @@ button.flat > label.vault-action { font-weight: normal; }
 }
 
 /* The folder name popover (NAV-02): the error line under the entry. */
-popover.folder-name label.error {
+popover.folder-name label.error,
+popover.property-rename label.error {
   color: @error_color;
   font-size: 12px;
 }

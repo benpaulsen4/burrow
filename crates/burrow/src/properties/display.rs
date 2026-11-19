@@ -24,6 +24,9 @@ pub enum RowState {
     Mismatch {
         raw: String,
         expected: PropType,
+        /// A scalar can be edited as raw text. A list can't: what is typed
+        /// would replace the list with one string.
+        editable: bool,
     },
     /// PROP-05: raw text, tooltip pointing to Show Markdown Syntax.
     ReadOnly {
@@ -85,6 +88,7 @@ fn state(prop: &Prop, ty: PropType) -> RowState {
         return RowState::Mismatch {
             raw: prop.raw.clone(),
             expected: ty,
+            editable: !matches!(prop.value, Value::List { .. }),
         };
     }
     RowState::Value(shown(prop, ty))
@@ -315,6 +319,7 @@ mod tests {
             RowState::Mismatch {
                 raw: "\"soon\"".into(),
                 expected: PropType::Date,
+                editable: true,
             }
         );
         let row = one("n: [1, 2]\n", &|_| Some(PropType::Number));
@@ -323,6 +328,7 @@ mod tests {
             RowState::Mismatch {
                 raw: "[1, 2]".into(),
                 expected: PropType::Number,
+                editable: false,
             }
         );
         // A special key has a type too.
@@ -332,6 +338,7 @@ mod tests {
             RowState::Mismatch {
                 raw: "5".into(),
                 expected: PropType::Tags,
+                editable: true,
             }
         );
     }

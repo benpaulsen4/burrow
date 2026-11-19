@@ -19,8 +19,9 @@ use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
-use crate::properties::PropertiesBlock;
+use crate::properties::{self, PropEdit, PropertiesBlock, Refusal};
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
+use burrow_core::frontmatter::edit::EditError;
 use burrow_core::frontmatter::{self, PropType};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
 use burrow_core::links::ImageTarget;
@@ -317,6 +318,21 @@ fn stored_type(vault: &WeakVault, key: &str) -> Option<PropType> {
     vault.upgrade()?.property_type(key)
 }
 
+/// PROP-05, §20: put a row's edit into the buffer as one undo step, computed
+/// against the text as it is now. An edit that changes nothing is no step at
+/// all (FILE-03).
+fn apply_property_edit(editor: &LiveEditor, edit: &PropEdit) -> Result<(), Refusal> {
+    let text = editor.text();
+    let Some(splice) = properties::splice_for(&text, edit)? else {
+        return Ok(());
+    };
+    if editor.apply_edits(&text, &[(splice.range, splice.text)]) {
+        Ok(())
+    } else {
+        Err(Refusal::Stale)
+    }
+}
+
 /// The pane's start, for the developer trace (`BURROW_TRACE_OPEN=1`).
 fn trace_open() -> bool {
     std::env::var_os("BURROW_TRACE_OPEN").is_some()
@@ -337,7 +353,8 @@ impl Pane {
     /// `Err` if the file can't be read; the caller keeps what it had.
     /// `on_edit` runs after every edit the user makes (the autosave timer);
     /// `on_title` gets what the title field asks for (NOTE-01); `on_notice`
-    /// gets the disk banner's buttons (VLT-08).
+    /// gets the disk banner's buttons (VLT-08); `on_toast` shows a message
+    /// about a property edit.
     pub fn open(
         vault: &Vault,
         rel: &Path,
@@ -345,6 +362,7 @@ impl Pane {
         on_edit: impl Fn() + 'static,
         on_title: impl Fn(TitleEvent) + 'static,
         on_notice: impl Fn(NoticeAction) + 'static,
+        on_toast: impl Fn(String) + 'static,
     ) -> io::Result<Pane> {
         let t0 = Instant::now();
         let full = vault.root().join(rel);
@@ -410,6 +428,27 @@ impl Pane {
             editor.connect_front_matter(move |parsed| {
                 block.show(parsed, &|key| stored_type(&w, key));
                 margin.sync_top_margin();
+            });
+            properties.set_title_widget(header.title());
+            properties.set_editable(opened.read_only.is_none());
+            let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
+            let toast = on_toast.clone();
+            properties.connect_notice(move |text| toast(text));
+            // Weak: the editor's handler above holds the block.
+            let (ed, block, l) = (editor.downgrade(), properties.downgrade(), loaded.clone());
+            properties.connect_edit(move |edit| {
+                let Some(ed) = ed.upgrade().filter(|_| l.get()) else {
+                    return;
+                };
+                if let Err(refusal) = apply_property_edit(&ed, &edit) {
+                    on_toast(properties::refusal_text(&refusal, &edit));
+                    if let (Refusal::Core(EditError::BadInput), PropEdit::Set { index, .. }) =
+                        (refusal, &edit)
+                        && let Some(block) = block.upgrade()
+                    {
+                        block.mark_refused(*index);
+                    }
+                }
             });
         }
         if probe::requested().is_some() {
@@ -713,6 +752,7 @@ impl Pane {
                 // The file may have become, or stopped being, one Burrow
                 // won't edit.
                 e.view().set_editable(opened.read_only.is_none());
+                self.properties.set_editable(opened.read_only.is_none());
             }
             Body::Plain(v) => v.buffer().set_text(&opened.text),
         }
@@ -743,11 +783,18 @@ impl Pane {
             }
         };
         // A discarded pane holds text the user gave up: it has no edits.
-        let step = if self.discarded {
+        let mut step = if self.discarded {
             DiskStep::Reload
         } else {
             self.doc.borrow().on_disk(Some(opened.hash))
         };
+        // A value still being typed is an unsaved edit: it goes into the
+        // buffer, and the conflict banner decides (FILE-02), rather than a
+        // reload taking the field's row away.
+        if matches!(step, DiskStep::Reload) && !self.discarded {
+            self.properties.commit_pending();
+            step = self.doc.borrow().on_disk(Some(opened.hash));
+        }
         match step {
             DiskStep::Ignore => {
                 // The file is what this pane last saved or read: a change
@@ -787,6 +834,8 @@ impl Pane {
     /// the replaced text back, as a new edit). False if the file couldn't be
     /// read (gone: the deleted banner replaces this one).
     pub fn reload_undoable(&mut self) -> bool {
+        // A value still being typed goes into the step Ctrl+Z brings back.
+        self.properties.commit_pending();
         match open_note(&self.full) {
             Ok(opened) => {
                 self.reload_with(opened, Reload::Undoable);
@@ -815,8 +864,19 @@ impl Pane {
 
     /// FILE-02: save if the note changed. Checks the file against the last
     /// version this pane read or wrote immediately before writing, and never
-    /// writes an unchanged note (FILE-03).
+    /// writes an unchanged note (FILE-03). A property value still being
+    /// typed is committed first (§20): this is the save before a note is
+    /// left, a window closes or the app quits.
     pub fn save(&mut self, vault: &Vault) -> SaveOutcome {
+        if !self.discarded {
+            self.properties.commit_pending();
+        }
+        self.autosave(vault)
+    }
+
+    /// FILE-02's timer: saves the buffer. A property value being typed stays
+    /// in its field, because only Enter or leaving the field commits it (§20).
+    pub fn autosave(&mut self, vault: &Vault) -> SaveOutcome {
         if self.discarded {
             return SaveOutcome::Clean;
         }
@@ -873,6 +933,7 @@ impl Pane {
         if !self.loaded.get() {
             return SaveOutcome::Clean;
         }
+        self.properties.commit_pending();
         if let Some(held) = self.hold(vault) {
             return held;
         }

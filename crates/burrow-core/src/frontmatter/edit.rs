@@ -6,7 +6,9 @@
 //! with [`EditError::Unsafe`], so nothing reaches the note.
 
 use super::parse::Meanings;
-use super::{BOM, Block, ListStyle, NUMBER_RE, Parsed, Prop, Value, newline, parse, plain_scalar};
+use super::{
+    BOM, Block, ListStyle, NUMBER_RE, Parsed, Prop, ReadOnly, Value, newline, parse, plain_scalar,
+};
 use std::ops::Range;
 
 /// YAML's limit on the length of an implicit key, in characters.
@@ -61,14 +63,26 @@ pub fn set_value(
 }
 
 /// Renames property `index`, changing only its key's bytes. `Ok(None)` when
-/// it already has that key.
+/// it already has that key. A read-only value keeps its bytes, so it can be
+/// renamed too (PROP-01's row menu), but a key given twice or a complex key
+/// can't: which entry a name means isn't clear.
 pub fn rename_key(
     text: &str,
     block: &Block,
     index: usize,
     new_key: &str,
 ) -> Result<Option<Splice>, EditError> {
-    let prop = editable(text, block, index)?;
+    current(text, block)?;
+    let prop = block
+        .props
+        .get(index)
+        .filter(|p| {
+            !matches!(
+                p.read_only,
+                Some(ReadOnly::DuplicateKey | ReadOnly::ComplexKey)
+            )
+        })
+        .ok_or(EditError::NotEditable)?;
     if prop.key == new_key {
         return Ok(None);
     }
@@ -811,7 +825,7 @@ impl<'a> Comparison<'a> {
                     && b.key == key
                     && a.value == b.value
                     && a.raw == b.raw
-                    && b.read_only.is_none()
+                    && a.read_only == b.read_only
                     && self.inside_entry(a, b, range)
             }
             Expect::Removed { index } => {

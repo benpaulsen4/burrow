@@ -1,12 +1,14 @@
 //! One row of the properties block (PROP-01, PROP-02, board A1): the type's
-//! icon, the key, then the value. The value sits in a slot of its own, so an
-//! editor per type can take the label's place.
+//! icon, the key, then the value. The value sits in a slot of its own, where
+//! an editor per type takes the label's place.
 
+use super::Host;
 use super::display::{self, RowModel, RowState, Shown};
+use super::editors::{CheckField, Editor, EditorKind, TextField, editor_kind};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
 use relm4::adw;
-use relm4::gtk::{self, glib, pango, prelude::*};
+use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*};
 
 /// Where the value column starts, measured on A1.
 const KEY_COLUMN: i32 = 148;
@@ -129,7 +131,7 @@ fn chips(items: &[String]) -> adw::WrapBox {
     wrap
 }
 
-/// PROP-02: a checkbox, insensitive until values can be edited.
+/// PROP-02: a checkbox on a note that can't be edited.
 fn checkbox(active: bool) -> gtk::CheckButton {
     relm4::view! {
         check = gtk::CheckButton {
@@ -164,13 +166,55 @@ fn warning_icon() -> gtk::Image {
     icon
 }
 
+/// What a row says about its value: the text a screen reader hears, and the
+/// tooltip and description for a value with something to explain.
+fn describe(model: &RowModel) -> (String, Option<String>) {
+    match &model.state {
+        RowState::Value(shown) => (value_text(shown), None),
+        RowState::Mismatch { raw, expected, .. } => (
+            raw.clone(),
+            Some(gettext_f(
+                "Doesn't match the type {type}",
+                &[("type", &type_name(*expected))],
+            )),
+        ),
+        RowState::ReadOnly { raw } => (
+            raw.clone(),
+            Some(gettext(
+                "Burrow can't edit this value. Use Show Markdown Syntax to change it.",
+            )),
+        ),
+    }
+}
+
+/// PROP-01: the row menu. Each item carries the row's index and key.
+fn row_menu(index: usize, key: &str) -> gio::Menu {
+    let target = (index as i32, key).to_variant();
+    let menu = gio::Menu::new();
+    for (label, action) in [
+        (gettext("Rename Property…"), "prop.rename"),
+        (gettext("Remove Property"), "prop.remove"),
+    ] {
+        let item = gio::MenuItem::new(Some(&label), None);
+        item.set_action_and_target_value(Some(action), Some(&target));
+        menu.append_item(&item);
+    }
+    menu
+}
+
 pub struct PropertyRow {
     root: gtk::Box,
+    icon: gtk::Image,
+    slot: gtk::Box,
+    warning: gtk::Image,
+    editor: Option<Editor>,
     model: RowModel,
 }
 
 impl PropertyRow {
-    pub fn new(model: RowModel) -> Self {
+    /// `host` is `None` on a note that can't be edited: values are shown
+    /// without editors, and the row has no menu.
+    pub fn new(model: RowModel, host: Option<&Host>) -> Self {
         relm4::view! {
             root = gtk::Box::builder().accessible_role(gtk::AccessibleRole::Group).build() {
                 add_css_class: "property-row",
@@ -183,6 +227,7 @@ impl PropertyRow {
                     set_valign: gtk::Align::Start,
                     set_spacing: 8,
 
+                    #[name = "icon"]
                     gtk::Image {
                         set_icon_name: Some(icon_name(model.ty)),
                         set_valign: gtk::Align::Center,
@@ -207,33 +252,63 @@ impl PropertyRow {
                 },
             }
         }
-        let (spoken, note) = match &model.state {
-            RowState::Value(shown) => {
-                slot.append(&value_widget(model.ty, shown));
-                (value_text(shown), None)
+        let warning = warning_icon();
+        let editor = host.and_then(|host| match editor_kind(&model) {
+            EditorKind::Field(mode, value) => {
+                let field = TextField::new(&model, mode, &value, host.clone());
+                slot.append(field.widget());
+                Some(Editor::Field(field))
             }
-            RowState::Mismatch { raw, expected } => {
-                let note = gettext_f(
-                    "Doesn't match the type {type}",
-                    &[("type", &type_name(*expected))],
-                );
-                // Short of the column, so the warning sits beside the text.
-                let label = text_label(raw);
-                label.set_hexpand(false);
-                slot.append(&label);
-                slot.append(&warning_icon());
-                (raw.clone(), Some(note))
+            EditorKind::Check(on) => {
+                let check = CheckField::new(&model, on, host.clone());
+                slot.append(check.widget());
+                Some(Editor::Check(check))
             }
-            RowState::ReadOnly { raw } => {
-                let label = text_label(raw);
-                label.add_css_class("dim-label");
-                slot.append(&label);
-                let note =
-                    gettext("Burrow can't edit this value. Use Show Markdown Syntax to change it.");
-                (raw.clone(), Some(note))
+            EditorKind::None => None,
+        });
+        if editor.is_none() {
+            match &model.state {
+                RowState::Value(shown) => slot.append(&value_widget(model.ty, shown)),
+                RowState::Mismatch { raw, .. } => {
+                    // Short of the column, so the warning sits beside the text.
+                    let label = text_label(raw);
+                    label.set_hexpand(false);
+                    slot.append(&label);
+                }
+                RowState::ReadOnly { raw } => {
+                    let label = text_label(raw);
+                    label.add_css_class("dim-label");
+                    slot.append(&label);
+                }
             }
+        }
+        slot.append(&warning);
+        if let Some(host) = host {
+            connect_menu(&root, &model, host);
+        }
+        let row = Self {
+            root,
+            icon,
+            slot,
+            warning,
+            editor,
+            model,
         };
-        slot.set_tooltip_text(note.as_deref());
+        row.show_state();
+        row
+    }
+
+    /// The warning, the tooltip and what the row reads as, from the model.
+    fn show_state(&self) {
+        let model = &self.model;
+        let mismatch = matches!(model.state, RowState::Mismatch { .. });
+        self.warning.set_visible(mismatch);
+        // Short of the column, so the warning sits beside the text.
+        if let Some(Editor::Field(field)) = &self.editor {
+            field.widget().set_hexpand(!mismatch);
+        }
+        let (spoken, note) = describe(model);
+        self.slot.set_tooltip_text(note.as_deref());
         // Each row reads as its key and value, and a warning as its
         // description.
         let name = if spoken.is_empty() {
@@ -244,11 +319,32 @@ impl PropertyRow {
                 &[("key", &model.label), ("value", &spoken)],
             )
         };
-        root.update_property(&[
+        self.root.update_property(&[
             gtk::accessible::Property::Label(&name),
             gtk::accessible::Property::Description(note.as_deref().unwrap_or("")),
         ]);
-        Self { root, model }
+    }
+
+    /// Take `model` without replacing the widgets, so a field being edited
+    /// keeps its focus and cursor. False if the row must be rebuilt.
+    pub fn update(&mut self, model: &RowModel) -> bool {
+        if self.model == *model {
+            return true;
+        }
+        if self.model.key != model.key || self.model.index != model.index {
+            return false;
+        }
+        match (&self.editor, editor_kind(model)) {
+            (Some(Editor::Field(field)), EditorKind::Field(mode, value)) => {
+                field.set_value(mode, &value);
+            }
+            (Some(Editor::Check(check)), EditorKind::Check(on)) => check.set_value(on),
+            _ => return false,
+        }
+        self.icon.set_icon_name(Some(icon_name(model.ty)));
+        self.model = model.clone();
+        self.show_state();
+        true
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -258,4 +354,47 @@ impl PropertyRow {
     pub fn model(&self) -> &RowModel {
         &self.model
     }
+
+    pub fn editor(&self) -> Option<&Editor> {
+        self.editor.as_ref()
+    }
+
+    /// Whether keyboard focus is in this row.
+    pub fn has_focus(&self) -> bool {
+        self.root
+            .state_flags()
+            .contains(gtk::StateFlags::FOCUS_WITHIN)
+    }
+}
+
+/// PROP-01: right-click, the Menu key or Shift+F10 opens the row's menu. In
+/// the capture phase, ahead of the entry's own context menu.
+fn connect_menu(root: &gtk::Box, model: &RowModel, host: &Host) {
+    let (index, key) = (model.index, model.key.clone());
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_SECONDARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (h, k) = (host.clone(), key.clone());
+    click.connect_pressed(move |gesture, _, x, y| {
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        if let Some(row) = gesture.widget() {
+            h.open_menu(row_menu(index, &k), &row, Some((x, y)));
+        }
+    });
+    root.add_controller(click);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let host = host.clone();
+    keys.connect_key_pressed(move |ctl, pressed, _, mods| {
+        let menu_key = pressed == gdk::Key::Menu
+            || (pressed == gdk::Key::F10 && mods == gdk::ModifierType::SHIFT_MASK);
+        if !menu_key {
+            return glib::Propagation::Proceed;
+        }
+        if let Some(row) = ctl.widget() {
+            host.open_menu(row_menu(index, &key), &row, None);
+        }
+        glib::Propagation::Stop
+    });
+    root.add_controller(keys);
 }

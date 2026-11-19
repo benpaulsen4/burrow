@@ -1824,6 +1824,29 @@ with rabbit ears, in `design/icon/`).
   is inside it.** ED-05's hiding applies only once the cursor has left the
   block, and validity is never judged again in the middle of an action, so a
   keystroke that makes the block valid can't send the next one into the body.
+- **Refused property edits say why in a toast, and the note isn't touched**
+  (PROP-05, §15):
+  - The note changed under the row: "This property has changed, so the edit
+    wasn't made".
+  - A value Burrow can't edit: "Burrow can't edit this value. Use Show Markdown
+    Syntax to change it."
+  - A key it can't rename: "Burrow can't rename this property. Use Show
+    Markdown Syntax to change it."
+  - An edit that fails the safety check: "Burrow couldn't make this edit
+    safely, so the note wasn't changed".
+  - An invalid number when focus leaves: "“{value}” isn't a number, so {key}
+    keeps its value".
+- **A read-only value's key can be renamed** (PROP-01), because only the key's
+  bytes change. A key given twice and a complex key can't be: which entry the
+  name means isn't clear.
+- **A value that doesn't fit its type is edited as the file writes it,** so
+  quotes are read as YAML's, and `true` or `12` become a boolean or a number. A
+  list that doesn't fit stays display-only: typing over it would replace the
+  list with one string.
+- **The autosave timer doesn't commit a value being typed.** Only Enter, focus
+  leaving, or leaving the note does, so a pause while typing adds no undo step.
+- **A value being typed when the file changes outside Burrow counts as an
+  unsaved edit.** It goes into the buffer and FILE-02's conflict banner decides.
 
 ## 21. Revision history
 

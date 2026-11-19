@@ -18,3 +18,5 @@ crates/burrow/src/app/context_menu.rs
 crates/burrow/src/app/vault/trashing.rs
 crates/burrow/src/properties/mod.rs
 crates/burrow/src/properties/row.rs
+crates/burrow/src/properties/rename.rs
+crates/burrow/src/properties/editors.rs
