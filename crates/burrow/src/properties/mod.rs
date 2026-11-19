@@ -599,6 +599,30 @@ impl PropertiesBlock {
         }
     }
 
+    /// Before a types change: commit the fields of rows whose type it
+    /// changes, since those rows are built again. Other fields keep their
+    /// text as it is being typed.
+    pub fn commit_retyped(&self, types: &dyn Fn(&str) -> Option<PropType>) {
+        let retyped: Vec<(usize, PropType)> = match &*self.0.parsed.borrow() {
+            Parsed::Block(block) => display::rows(block, types)
+                .into_iter()
+                .map(|m| (m.index, m.ty))
+                .collect(),
+            _ => Vec::new(),
+        };
+        // Cloned out: a commit comes back here through `show`.
+        let editors: Vec<Editor> = (self.0.rows.borrow().iter())
+            .filter(|r| {
+                let m = r.model();
+                retyped.iter().any(|&(i, ty)| i == m.index && ty != m.ty)
+            })
+            .filter_map(|r| r.editor().cloned())
+            .collect();
+        for editor in editors {
+            editor.commit(Commit::Leave);
+        }
+    }
+
     /// Read-only notes and notes the editor can't change show values without
     /// editors.
     pub fn set_editable(&self, editable: bool) {
@@ -739,6 +763,12 @@ impl PropertiesBlock {
         if let Some(store) = add::type_to_store(key, ty, stored, inferred) {
             host.set_type(key, store)?;
         }
+        let count = |block: &PropertiesBlock, key: &str| {
+            (block.0.rows.borrow().iter())
+                .filter(|r| r.model().key == key)
+                .count()
+        };
+        let before = count(self, key);
         let handler = self.0.on_edit.borrow().clone();
         if let Some(f) = handler {
             f(PropEdit::Add {
@@ -754,6 +784,10 @@ impl PropertiesBlock {
         let key = key.to_string();
         glib::idle_add_local_once(move || {
             let Some(block) = weak.upgrade() else { return };
+            // A refused add (a name the note already has) made no row.
+            if count(&block, &key) <= before {
+                return;
+            }
             let editor = {
                 let rows = block.0.rows.borrow();
                 (rows.iter().rev())

@@ -690,12 +690,13 @@ impl Pane {
 
     /// PROP-03: the vault's stored property types changed.
     pub fn property_types_changed(&self) {
-        // A value still being typed goes in first: a row whose type changed
-        // is built again, and would drop it.
-        if !self.discarded {
-            self.properties.commit_pending();
-        }
+        // A value still being typed in a row whose type changed goes in
+        // first: that row is built again, and would drop it.
         let vault = self.vault.clone();
+        if !self.discarded {
+            self.properties
+                .commit_retyped(&|key| stored_type(&vault, key));
+        }
         self.properties.refresh(&|key| stored_type(&vault, key));
         self.header.sync_top_margin();
     }
