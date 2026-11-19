@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 22:10+1000\n"
+"POT-Creation-Date: 2026-11-19 22:21+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -342,11 +342,16 @@ msgstr ""
 msgid "This note is too large to edit in Burrow."
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:388
+#: crates/burrow/src/app/window/pane.rs:367
+msgid "The vault is closed"
+msgstr ""
+
+#: crates/burrow/src/app/window/pane.rs:380
 msgid "The vault's property types file isn't valid, so the type wasn't changed"
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:390
+#: crates/burrow/src/app/window/pane.rs:382
+#: crates/burrow/src/properties/mod.rs:358
 msgid "The property type couldn't be saved"
 msgstr ""
 
@@ -604,15 +609,15 @@ msgstr ""
 msgid "Burrow couldn't make this edit safely, so the note wasn't changed"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:422
+#: crates/burrow/src/properties/mod.rs:435
 msgid "Add property"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:469
+#: crates/burrow/src/properties/mod.rs:482
 msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:472
+#: crates/burrow/src/properties/mod.rs:485
 msgid "Warning"
 msgstr ""
 
@@ -642,7 +647,7 @@ msgstr ""
 msgid "Property type: {type}"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:402
+#: crates/burrow/src/properties/row.rs:400
 #: crates/burrow/src/properties/date.rs:342
 #, rust-format
 msgid "{key}: {value}"
@@ -657,17 +662,17 @@ msgid "A property name can't have line breaks"
 msgstr ""
 
 #: crates/burrow/src/properties/rename.rs:72
-#: crates/burrow/src/properties/add.rs:91
-#: crates/burrow/src/properties/add.rs:125
+#: crates/burrow/src/properties/add.rs:102
+#: crates/burrow/src/properties/add.rs:136
 msgid "Property name"
 msgstr ""
 
-#: crates/burrow/src/properties/add.rs:77
-#: crates/burrow/src/properties/types_menu.rs:72
+#: crates/burrow/src/properties/add.rs:88
+#: crates/burrow/src/properties/types_menu.rs:75
 msgid "Type"
 msgstr ""
 
-#: crates/burrow/src/properties/add.rs:117
+#: crates/burrow/src/properties/add.rs:128
 msgid "Add"
 msgstr ""
 

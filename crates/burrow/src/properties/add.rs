@@ -31,19 +31,27 @@ pub fn default_type(key: &str, stored: Option<PropType>, names: &[PropertyName])
 }
 
 /// The type to store for a new property, if any (§20): never for `tags` and
-/// `aliases`, never when the vault already stores it, and not Text for a key
-/// with nothing stored, because an empty value infers Text. An inferred type
-/// is never written, so a Number that only the notes' values imply is
-/// stored: the new row's empty value couldn't say it.
-pub fn type_to_store(key: &str, chosen: PropType, stored: Option<PropType>) -> Option<PropType> {
+/// `aliases`, never when the vault already stores it. Otherwise whenever the
+/// choice differs from what the key would show without it: the new row's
+/// empty value says Text, and the other notes' values say `inferred`. So a
+/// Text pick is kept when the notes imply something else, and a Number that
+/// only the notes imply is kept too, since an empty value couldn't say it.
+pub fn type_to_store(
+    key: &str,
+    chosen: PropType,
+    stored: Option<PropType>,
+    inferred: Option<PropType>,
+) -> Option<PropType> {
     if PropType::special(key).is_some() || stored == Some(chosen) {
         return None;
     }
-    (stored.is_some() || chosen != PropType::Text).then_some(chosen)
+    let implied_text = matches!(inferred, None | Some(PropType::Text));
+    (stored.is_some() || chosen != PropType::Text || !implied_text).then_some(chosen)
 }
 
-/// Where the trimmed name and the chosen type go.
-pub type AddHandler = Box<dyn Fn(&str, PropType)>;
+/// Where the trimmed name and the chosen type go. An error is the reason
+/// they couldn't be used: the popover shows it and stays open.
+pub type AddHandler = Box<dyn Fn(&str, PropType) -> Result<(), String>>;
 
 /// What the popover needs.
 pub struct Init {
@@ -205,11 +213,25 @@ impl State {
     /// popover doesn't open with a complaint (`say_empty`).
     fn refresh(&self, say_empty: bool) -> bool {
         let name = self.name();
-        let problem = key_problem(&name, &self.init.taken)
-            .filter(|_| !name.is_empty() || say_empty && self.entry.text().is_empty());
+        let problem =
+            key_problem(&name, &self.init.taken).filter(|_| !name.is_empty() || say_empty);
         let ok = !name.is_empty() && problem.is_none();
         self.button.set_sensitive(ok);
-        self.error.set_label(problem.as_deref().unwrap_or(""));
+        self.show_problem(problem.as_deref());
+        let special = PropType::special(&name).is_some();
+        // A special key's type can't be changed, so its list is shown, off.
+        self.types.widget().set_sensitive(!special);
+        if special || !self.chosen.get() {
+            let stored = (self.init.stored)(&name);
+            let ty = default_type(&name, stored, &self.init.names);
+            self.types.set_current(Some(ty));
+        }
+        ok
+    }
+
+    /// The line under the entry, and the entry's error state.
+    fn show_problem(&self, problem: Option<&str>) {
+        self.error.set_label(problem.unwrap_or(""));
         self.error.set_visible(problem.is_some());
         let state = if problem.is_some() {
             self.entry.add_css_class("error");
@@ -220,15 +242,6 @@ impl State {
         };
         self.entry
             .update_state(&[gtk::accessible::State::Invalid(state)]);
-        let special = PropType::special(&name).is_some();
-        // A special key's type can't be changed, so its list is shown, off.
-        self.types.widget().set_sensitive(!special);
-        if special || !self.chosen.get() {
-            let stored = (self.init.stored)(&name);
-            let ty = default_type(&name, stored, &self.init.names);
-            self.types.set_current(Some(ty));
-        }
-        ok
     }
 
     fn suggestions(&self) {
@@ -260,9 +273,14 @@ impl State {
         let name = self.name();
         let ty = self.types.current().unwrap_or(PropType::Text);
         let ty = PropType::special(&name).unwrap_or(ty);
-        (self.init.add)(&name, ty);
-        if let Some(p) = self.popover.upgrade() {
-            p.popdown();
+        match (self.init.add)(&name, ty) {
+            Ok(()) => {
+                if let Some(p) = self.popover.upgrade() {
+                    p.popdown();
+                }
+            }
+            // The name stays, with the reason under it.
+            Err(reason) => self.show_problem(Some(&reason)),
         }
     }
 
@@ -415,34 +433,27 @@ mod tests {
 
     #[test]
     fn a_type_is_stored_only_when_the_key_wouldnt_say_it() {
-        // Nothing stored: an empty value infers Text, so only others are kept.
-        assert_eq!(type_to_store("k", PropType::Text, None), None);
+        let (text, num) = (PropType::Text, PropType::Number);
+        // Nothing stored, notes say nothing or Text: an empty value infers Text.
+        assert_eq!(type_to_store("k", text, None, None), None);
+        assert_eq!(type_to_store("k", text, None, Some(text)), None);
+        assert_eq!(type_to_store("k", num, None, None), Some(num));
+        assert_eq!(type_to_store("k", num, None, Some(num)), Some(num));
         assert_eq!(
-            type_to_store("k", PropType::Number, None),
-            Some(PropType::Number)
-        );
-        assert_eq!(
-            type_to_store("k", PropType::DateTime, None),
+            type_to_store("k", PropType::DateTime, None, None),
             Some(PropType::DateTime)
         );
+        // Other notes imply Number: an explicit Text is kept.
+        assert_eq!(type_to_store("k", text, None, Some(num)), Some(text));
         // Already stored: nothing to write, unless it differs, Text included.
+        assert_eq!(type_to_store("k", num, Some(num), None), None);
+        assert_eq!(type_to_store("k", text, Some(num), None), Some(text));
         assert_eq!(
-            type_to_store("k", PropType::Number, Some(PropType::Number)),
-            None
-        );
-        assert_eq!(
-            type_to_store("k", PropType::Text, Some(PropType::Number)),
-            Some(PropType::Text)
-        );
-        assert_eq!(
-            type_to_store("k", PropType::List, Some(PropType::Tags)),
+            type_to_store("k", PropType::List, Some(PropType::Tags), None),
             Some(PropType::List)
         );
         // The special keys are never stored.
-        assert_eq!(type_to_store("tags", PropType::List, None), None);
-        assert_eq!(
-            type_to_store("aliases", PropType::Number, Some(PropType::Text)),
-            None
-        );
+        assert_eq!(type_to_store("tags", PropType::List, None, None), None);
+        assert_eq!(type_to_store("aliases", num, Some(text), Some(num)), None);
     }
 }

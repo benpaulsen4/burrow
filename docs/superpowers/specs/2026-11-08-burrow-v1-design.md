@@ -1924,8 +1924,14 @@ with rabbit ears, in `design/icon/`).
 - **Add property keeps a type the user chose** (PROP-04). The list starts on
   the name's type (stored, else the notes') and follows the name until the
   user picks one. `tags` and `aliases` show List and can't be changed. A type
-  is stored only if it isn't what an empty value infers (Text) or what the
-  vault stores already, so a new Text property writes no types file. Enter in
+  is stored unless the vault stores it already or the key would show it
+  without: an empty value reads as Text, and the other notes' values as what
+  they infer. So a new Text property in a vault with no other use of the key
+  writes no types file, but a Text pick on a key other notes use as a number is
+  stored. A types file that can't be read stops the add: the popover stays
+  open, with the name and the reason under it. When Burrow first changes a
+  types file it writes it in Obsidian's own format (two-space JSON); only that
+  entry's value changes, and other members, unknown types and the order stay. Enter in
   the name is Add; Enter on a suggestion the user arrowed to takes it; the
   type list is one Tab stop between the name and Add. When the new row is a
   date, its button takes the focus and the picker stays closed.

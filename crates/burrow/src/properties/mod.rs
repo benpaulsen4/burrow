@@ -151,8 +151,8 @@ pub fn refusal_text(refusal: &Refusal, edit: &PropEdit) -> String {
 /// The type stored for a key.
 pub type TypeOf = Box<dyn Fn(&str) -> Option<PropType>>;
 
-/// Stores a key's type; false if it couldn't be.
-pub type SetType = Box<dyn Fn(&str, PropType) -> bool>;
+/// Stores a key's type, or says why it couldn't (a message for the user).
+pub type SetType = Box<dyn Fn(&str, PropType) -> Result<(), String>>;
 
 /// A key's values across the vault, with how many notes use each.
 pub type ValuesFn = Box<dyn Fn(&str) -> Option<Vec<(String, usize)>>>;
@@ -174,8 +174,8 @@ pub struct Lookup {
     pub names: Box<dyn Fn() -> Vec<PropertyName>>,
     /// PROP-03: the type stored for a key.
     pub stored_type: TypeOf,
-    /// PROP-03, PROP-04: store a key's type across the vault. False when it
-    /// couldn't be (the window has said so): nothing changed.
+    /// PROP-03, PROP-04: store a key's type across the vault. An error is
+    /// the reason it couldn't be: nothing changed.
     pub set_type: SetType,
 }
 
@@ -351,11 +351,18 @@ impl Host {
         });
     }
 
-    /// PROP-03: store `ty` for `key`; false if it couldn't be.
-    pub(crate) fn set_type(&self, key: &str, ty: PropType) -> bool {
+    /// PROP-03: store `ty` for `key`, or why it couldn't be.
+    pub(crate) fn set_type(&self, key: &str, ty: PropType) -> Result<(), String> {
         match self.lookup() {
             Some(l) => (l.set_type)(key, ty),
-            None => false,
+            None => Err(gettext("The property type couldn't be saved")),
+        }
+    }
+
+    /// The type menu's pick: a toast if it couldn't be stored.
+    pub(crate) fn change_type(&self, key: &str, ty: PropType) {
+        if let Err(text) = self.set_type(key, ty) {
+            self.notice(text);
         }
     }
 
@@ -695,10 +702,9 @@ impl PropertiesBlock {
             names,
             taken,
             stored: Box::new(move |key| host.lookup().and_then(|l| (l.stored_type)(key))),
-            add: Box::new(move |key, ty| {
-                if let Some(block) = weak.upgrade() {
-                    block.add_property(key, ty);
-                }
+            add: Box::new(move |key, ty| match weak.upgrade() {
+                Some(block) => block.add_property(key, ty),
+                None => Ok(()),
             }),
         });
         let weak = self.downgrade();
@@ -721,14 +727,17 @@ impl PropertiesBlock {
 
     /// Add property (PROP-04, PROP-05): store the type the user chose, if
     /// the vault has to hold it, then add the key, last and empty, and give
-    /// its editor the focus. A types file Burrow can't read stops it all.
-    fn add_property(&self, key: &str, ty: PropType) {
+    /// its editor the focus. A types file Burrow can't read stops it all,
+    /// and the reason comes back for the popover to show.
+    fn add_property(&self, key: &str, ty: PropType) -> Result<(), String> {
         let host = Host(Rc::downgrade(&self.0));
-        let stored = host.lookup().and_then(|l| (l.stored_type)(key));
-        if let Some(store) = add::type_to_store(key, ty, stored)
-            && !host.set_type(key, store)
-        {
-            return;
+        let lookup = host.lookup();
+        let stored = lookup.as_ref().and_then(|l| (l.stored_type)(key));
+        let inferred = lookup
+            .as_ref()
+            .and_then(|l| (l.names)().into_iter().find(|n| n.key == key).map(|n| n.ty));
+        if let Some(store) = add::type_to_store(key, ty, stored, inferred) {
+            host.set_type(key, store)?;
         }
         let index = self.0.rows.borrow().len();
         let handler = self.0.on_edit.borrow().clone();
@@ -754,6 +763,7 @@ impl PropertiesBlock {
                 editor.grab();
             }
         });
+        Ok(())
     }
 
     /// The header (the title, or anything in it) is hovered or has focus:

@@ -328,12 +328,10 @@ fn install_property_lookup(
     vault: &Vault,
     from: &Rc<RefCell<PathBuf>>,
     follow: &FollowSlot,
-    toast: &Rc<dyn Fn(String)>,
 ) {
     let (w1, n1) = (vault.downgrade(), from.clone());
     let w2 = vault.downgrade();
     let (w3, w4, w5) = (vault.downgrade(), vault.downgrade(), vault.downgrade());
-    let toast = toast.clone();
     let slot = follow.clone();
     block.set_lookup(Lookup {
         resolves: Box::new(move |target| {
@@ -366,16 +364,10 @@ fn install_property_lookup(
         }),
         stored_type: Box::new(move |key| stored_type(&w4, key)),
         set_type: Box::new(move |key, ty| {
-            let Some(vault) = w5.upgrade() else {
-                return false;
-            };
-            match vault.set_property_type(key, ty) {
-                Ok(()) => true,
-                Err(e) => {
-                    toast(types_error_text(&e));
-                    false
-                }
-            }
+            let vault = w5.upgrade().ok_or_else(|| gettext("The vault is closed"))?;
+            vault
+                .set_property_type(key, ty)
+                .map_err(|e| types_error_text(&e))
         }),
     });
 }
@@ -509,7 +501,7 @@ impl Pane {
                 margin.sync_top_margin();
             });
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
-            install_property_lookup(&properties, vault, &link_from, &follow, &on_toast);
+            install_property_lookup(&properties, vault, &link_from, &follow);
             properties.set_title_widget(header.title());
             // Weak: the header holds these handlers, and the block lives in it.
             let block = properties.downgrade();
@@ -527,6 +519,8 @@ impl Pane {
             let (ed, block, l) = (editor.downgrade(), properties.downgrade(), loaded.clone());
             properties.connect_edit(move |edit| {
                 let Some(ed) = ed.upgrade().filter(|_| l.get()) else {
+                    // Not loaded yet, or gone: an edit is never dropped silently.
+                    on_toast(properties::refusal_text(&Refusal::Stale, &edit));
                     return;
                 };
                 if let Err(refusal) = apply_property_edit(&ed, &edit) {
@@ -542,6 +536,7 @@ impl Pane {
         }
         if probe::requested().is_some() {
             // The leak probe (BURROW_LEAK_PROBE): weak handles on what must die.
+            let p = properties.downgrade();
             let (b, v, s, h) = (
                 view.buffer().downgrade(),
                 view.downgrade(),
@@ -553,6 +548,7 @@ impl Pane {
                 ("view", Box::new(move || v.upgrade().is_some())),
                 ("scroller", Box::new(move || s.upgrade().is_some())),
                 ("header", Box::new(move || h.upgrade().is_some())),
+                ("properties", Box::new(move || p.upgrade().is_some())),
             ];
             if let Body::Live(e) = &body {
                 let w = e.downgrade();

@@ -201,9 +201,7 @@ impl TypeIcon {
                 }
                 // After the menu has closed, so the row can be rebuilt.
                 let (host, key) = (host.clone(), key.clone());
-                glib::idle_add_local_once(move || {
-                    host.set_type(&key, ty);
-                });
+                glib::idle_add_local_once(move || host.change_type(&key, ty));
             });
             popover.set_child(Some(list.widget()));
             // The list's handlers hold it weakly: it lives as long as the
