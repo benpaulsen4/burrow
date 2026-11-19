@@ -218,11 +218,16 @@ summary: |
   Two lines
   of text
 a long value: This value is long enough that it has to wrap onto a second line instead of widening the note header past its column.
+related: "[[Weekly review]]"
+see:
+  - "[[Missing note]]"
+  - "[[Garden plan|the garden]]"
 ---
 # Properties
 
 Every property type, as the block shows it. **Reviewed** doesn't match its
-stored type, and **Address** and **Summary** are read-only.
+stored type, and **Address** and **Summary** are read-only. **Related** and
+**See** hold links: [[Missing note]] doesn't exist yet.
 EOF
 
 cat > "Broken properties.md" <<'EOF'

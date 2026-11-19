@@ -1,16 +1,23 @@
 //! The properties block in the note header (PROP-01, ED-24, boards A1, A2):
 //! a note's front matter as rows, or a warning when it isn't valid (PROP-06).
 
+mod chips;
 pub mod display;
 mod editors;
+mod links;
 mod rename;
 mod row;
+mod suggest;
 
 use crate::app::context_menu::{menu_anchor, popup_menu};
+use crate::editor::links::Follow;
 use crate::i18n::gettext;
 use burrow_core::frontmatter::edit::{self, EditError, NewValue, Splice};
 use burrow_core::frontmatter::{Parsed, PropType, parse};
+use burrow_core::markdown::{LinkKind, LinkRef, Pos, Range};
+use display::ValueLink;
 use editors::{Commit, Editor};
+use relm4::adw;
 use relm4::gtk::{self, gio, glib, graphene, prelude::*};
 use row::PropertyRow;
 use std::cell::{Cell, RefCell};
@@ -94,6 +101,23 @@ pub fn refusal_text(refusal: &Refusal, edit: &PropEdit) -> String {
     }
 }
 
+/// A key's values across the vault, with how many notes use each.
+pub type ValuesFn = Box<dyn Fn(&str) -> Option<Vec<(String, usize)>>>;
+
+/// What the block asks the vault and the window (§20): which wikilinks
+/// resolve, which values to suggest, and where a followed link goes.
+pub struct Lookup {
+    /// Does this wikilink target name a note? `true` until the index is
+    /// built (VLT-07), as in the editor.
+    pub resolves: Box<dyn Fn(&str) -> bool>,
+    /// The values the vault uses for a key, with how many notes use each:
+    /// `Index::tags()` for `tags`, `Index::property_values` for the rest.
+    /// `None` until the index is built: no suggestions then.
+    pub values: ValuesFn,
+    /// ED-10: the user followed a link in a value.
+    pub follow: Box<dyn Fn(Follow)>,
+}
+
 type EditHandler = Rc<dyn Fn(PropEdit)>;
 /// What a row menu item does to the row with this index and key.
 type RowAction = fn(&PropertiesBlock, usize, String);
@@ -112,6 +136,9 @@ struct Inner {
     editable: Cell<bool>,
     on_edit: RefCell<Option<EditHandler>>,
     on_notice: RefCell<Option<NoticeHandler>>,
+    lookup: RefCell<Option<Rc<Lookup>>>,
+    /// THEME-01: the style manager handlers that restyle the links.
+    style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
     /// Takes focus when the last row with an editor goes (the note's title).
     title: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     /// The row menu or rename popover that's open.
@@ -123,6 +150,10 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        let sm = adw::StyleManager::default();
+        for h in self.style_handlers.take() {
+            sm.disconnect(h);
+        }
         // A popover can't outlive the widget it is parented to.
         if let Some(p) = self.popover.take()
             && p.parent().is_some()
@@ -216,6 +247,36 @@ impl Host {
         if let Some(f) = handler {
             f(edit);
         }
+    }
+
+    fn lookup(&self) -> Option<Rc<Lookup>> {
+        self.0.upgrade()?.lookup.borrow().clone()
+    }
+
+    /// Does a wikilink to `target` resolve? Yes while nothing can say.
+    pub(crate) fn resolves(&self, target: &str) -> bool {
+        self.lookup().is_none_or(|l| (l.resolves)(target))
+    }
+
+    /// The vault's values for `key`; `None` before the index is ready.
+    pub(crate) fn values(&self, key: &str) -> Option<Vec<(String, usize)>> {
+        self.lookup().and_then(|l| (l.values)(key))
+    }
+
+    /// ED-10: follow a link in a value, as a click in the body does.
+    pub(crate) fn follow(&self, link: &ValueLink, new_window: bool) {
+        let Some(lookup) = self.lookup() else { return };
+        let at = Pos::new(0, 0);
+        (lookup.follow)(Follow {
+            link: LinkRef {
+                kind: LinkKind::Wiki,
+                range: Range { start: at, end: at },
+                target: link.target.clone(),
+                heading: link.heading.clone(),
+                alias: link.alias.clone(),
+            },
+            new_window,
+        });
     }
 
     fn notice(&self, text: String) {
@@ -320,12 +381,42 @@ impl PropertiesBlock {
             editable: Cell::new(true),
             on_edit: RefCell::default(),
             on_notice: RefCell::default(),
+            lookup: RefCell::default(),
+            style_handlers: RefCell::default(),
             title: RefCell::default(),
             popover: RefCell::default(),
             focus_before: RefCell::default(),
         }));
         block.install_actions();
+        // THEME-01: the links' colours follow the style and the accent.
+        let sm = adw::StyleManager::default();
+        for prop in ["dark", "accent-color"] {
+            let weak = block.downgrade();
+            let h = sm.connect_notify_local(Some(prop), move |_, _| {
+                if let Some(b) = weak.upgrade() {
+                    b.links_changed();
+                }
+            });
+            block.0.style_handlers.borrow_mut().push(h);
+        }
         block
+    }
+
+    /// What the block asks the vault and the window (§20).
+    pub fn set_lookup(&self, lookup: Lookup) {
+        *self.0.lookup.borrow_mut() = Some(Rc::new(lookup));
+        self.links_changed();
+    }
+
+    /// LINK-05, VLT-07: what links resolve against changed, or the index
+    /// became ready: restyle the links in values.
+    pub fn links_changed(&self) {
+        // Cloned out: restyling asks the lookup, which may reach the vault.
+        let rows: Vec<row::Restyle> = self.0.rows.borrow().iter().map(|r| r.restyler()).collect();
+        let host = Host(Rc::downgrade(&self.0));
+        for r in rows {
+            r.restyle(&host);
+        }
     }
 
     /// `prop.rename` and `prop.remove`, for the row menu. Their target is
@@ -528,7 +619,7 @@ impl PropertiesBlock {
     fn update_rows(&self, models: Vec<display::RowModel>) {
         let list = &self.0.list;
         let host = Host(Rc::downgrade(&self.0));
-        let host = self.0.editable.get().then_some(host);
+        let editable = self.0.editable.get();
         // Out of the cell, so no borrow is held across the GTK calls.
         let mut rows = self.0.rows.take();
         let count = models.len();
@@ -536,7 +627,7 @@ impl PropertiesBlock {
         let mut refocus = None;
         for (i, model) in models.into_iter().enumerate() {
             if !rows.get_mut(i).is_some_and(|row| row.update(&model)) {
-                let row = PropertyRow::new(model, host.as_ref());
+                let row = PropertyRow::new(model, &host, editable);
                 list.insert_child_after(row.widget(), previous.as_ref());
                 match rows.get_mut(i) {
                     Some(old) => {

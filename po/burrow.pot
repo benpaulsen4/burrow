@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 13:56+1000\n"
+"POT-Creation-Date: 2026-11-19 14:22+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -152,7 +152,7 @@ msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:337
 #: crates/burrow/src/app/folder_popover.rs:32
-#: crates/burrow/src/properties/mod.rs:80
+#: crates/burrow/src/properties/mod.rs:87
 #: crates/burrow/src/properties/rename.rs:20
 msgid "This name is already taken"
 msgstr ""
@@ -563,106 +563,106 @@ msgstr ""
 msgid "This location has no trash"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:79
+#: crates/burrow/src/properties/mod.rs:86
 msgid "This property has changed, so the edit wasn't made"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:82
+#: crates/burrow/src/properties/mod.rs:89
 #: crates/burrow/src/properties/rename.rs:18
 msgid "This name can't be used for a property"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:84
-#: crates/burrow/src/properties/editors.rs:385
+#: crates/burrow/src/properties/mod.rs:91
+#: crates/burrow/src/properties/editors.rs:429
 msgid "This value can't be written"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:86
+#: crates/burrow/src/properties/mod.rs:93
 msgid ""
 "Burrow can't rename this property. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:89
-#: crates/burrow/src/properties/row.rs:184
+#: crates/burrow/src/properties/mod.rs:96
+#: crates/burrow/src/properties/row.rs:193
 msgid "Burrow can't edit this value. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:92
+#: crates/burrow/src/properties/mod.rs:99
 msgid "Burrow couldn't make this edit safely, so the note wasn't changed"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:307
+#: crates/burrow/src/properties/mod.rs:368
 msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:310
+#: crates/burrow/src/properties/mod.rs:371
 msgid "Warning"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:32
+#: crates/burrow/src/properties/row.rs:33
 msgid "Text"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:33
+#: crates/burrow/src/properties/row.rs:34
 msgid "List"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:34
+#: crates/burrow/src/properties/row.rs:35
 msgid "Number"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:35
+#: crates/burrow/src/properties/row.rs:36
 msgid "Checkbox"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:36
+#: crates/burrow/src/properties/row.rs:37
 msgid "Date"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:37
+#: crates/burrow/src/properties/row.rs:38
 msgid "Date & Time"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:38
+#: crates/burrow/src/properties/row.rs:39
 msgid "Tags"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:39
+#: crates/burrow/src/properties/row.rs:40
 msgid "Aliases"
 msgstr ""
 
 #. Translators: a date as GLib's g_date_time_format writes it, "14 Nov 2026".
-#: crates/burrow/src/properties/row.rs:48
+#: crates/burrow/src/properties/row.rs:49
 msgid "%-e %b %Y"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:76
+#: crates/burrow/src/properties/row.rs:77
 #, rust-format
 msgid "{date}, {time}"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:86
+#: crates/burrow/src/properties/row.rs:87
 msgid "Checked"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:87
+#: crates/burrow/src/properties/row.rs:88
 msgid "Not checked"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:177
+#: crates/burrow/src/properties/row.rs:186
 #, rust-format
 msgid "Doesn't match the type {type}"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:196
+#: crates/burrow/src/properties/row.rs:205
 msgid "Rename Property…"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:197
+#: crates/burrow/src/properties/row.rs:206
 msgid "Remove Property"
 msgstr ""
 
-#: crates/burrow/src/properties/row.rs:328
+#: crates/burrow/src/properties/row.rs:372
 #, rust-format
 msgid "{key}: {value}"
 msgstr ""
@@ -679,11 +679,25 @@ msgstr ""
 msgid "Property name"
 msgstr ""
 
-#: crates/burrow/src/properties/editors.rs:192
+#: crates/burrow/src/properties/editors.rs:225
 msgid "This isn't a number"
 msgstr ""
 
-#: crates/burrow/src/properties/editors.rs:195
+#: crates/burrow/src/properties/editors.rs:228
 #, rust-format
 msgid "“{value}” isn't a number, so {key} keeps its value"
+msgstr ""
+
+#: crates/burrow/src/properties/chips.rs:196
+#, rust-format
+msgid "Remove “{item}”"
+msgstr ""
+
+#: crates/burrow/src/properties/chips.rs:349
+#, rust-format
+msgid "“{item}” is already in the list"
+msgstr ""
+
+#: crates/burrow/src/properties/suggest.rs:87
+msgid "Suggestions"
 msgstr ""

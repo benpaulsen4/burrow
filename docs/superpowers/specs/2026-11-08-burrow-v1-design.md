@@ -1860,6 +1860,24 @@ with rabbit ears, in `design/icon/`).
   This replaces skipping them. Tab lands on the value, which reads its key,
   value and why it can't be edited, and the Menu key and Shift+F10 open the row
   menu there.
+- **A list's chips are one keyboard stop, the entry after them** (PROP-02),
+  as in GNOME's tag entries. Left at the entry's start, or Backspace in the
+  empty entry, moves onto the last chip; Left and Right move between chips;
+  Backspace or Delete removes the chip with focus; Enter on a chip that is a
+  link follows it. A click on a chip beside its link selects it; chips aren't
+  edited in place.
+- **Enter takes the highlighted suggestion while the list is open** (PROP-02,
+  ED-16's model). A comma adds the text as typed, and so does Enter once Esc
+  has closed the list. Focus leaving the row adds what was typed.
+- **An item already in the list is refused quietly** (PROP-02): the entry
+  clears, the existing chip is tinted for a moment, and a screen reader hears
+  "“{item}” is already in the list". Tags compare without `#` and without
+  case, as the tag index does; other items compare exactly.
+- **A chip's remove button shows on hover and on keyboard focus,** and the chip
+  widens by the button while it shows.
+- **Only wikilinks are links in a property value** (§20 above). A Markdown link
+  and an embed stay text. A link shows its alias, or its target as written
+  (with any `#heading`), as the editor shows it.
 
 ## 21. Revision history
 

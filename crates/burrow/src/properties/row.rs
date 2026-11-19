@@ -3,11 +3,12 @@
 //! an editor per type takes the label's place.
 
 use super::Host;
+use super::chips::{ChipField, display_chips};
 use super::display::{self, RowModel, RowState, Shown};
 use super::editors::{CheckField, Editor, EditorKind, TextField, ValueStop, editor_kind};
+use super::links::LinkText;
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
-use relm4::adw;
 use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*};
 
 /// Where the value column starts, measured on A1.
@@ -108,27 +109,21 @@ fn text_label(text: &str) -> gtk::Label {
     label
 }
 
-/// PROP-02: lists and tags as chips.
-fn chips(items: &[String]) -> adw::WrapBox {
+/// A text value on a note that can't be edited: its links still open.
+fn linked_label(text: &str, host: &Host) -> LinkText {
     relm4::view! {
-        wrap = adw::WrapBox {
-            set_child_spacing: 6,
-            set_line_spacing: 6,
+        shown = LinkText {
             set_hexpand: true,
-            add_css_class: "property-chips",
+            add_css_class: "property-text",
         }
     }
-    for item in items {
-        relm4::view! {
-            chip = gtk::Label {
-                set_label: item,
-                set_ellipsize: pango::EllipsizeMode::End,
-                add_css_class: "property-chip",
-            }
-        }
-        wrap.append(&chip);
-    }
-    wrap
+    let label = shown.label();
+    label.set_wrap(true);
+    label.set_wrap_mode(pango::WrapMode::WordChar);
+    shown.set_value(text, &|t| host.resolves(t));
+    let h = host.clone();
+    shown.connect_follow(move |link, new_window| h.follow(link, new_window));
+    shown
 }
 
 /// PROP-02: a checkbox on a note that can't be edited.
@@ -144,13 +139,27 @@ fn checkbox(active: bool) -> gtk::CheckButton {
     check
 }
 
-/// The widget for a value that fits its type. An empty checkbox is unchecked.
-fn value_widget(ty: PropType, shown: &Shown) -> gtk::Widget {
+/// The widget for a value that fits its type, and the links in it. An
+/// empty checkbox is unchecked.
+fn value_widget(ty: PropType, shown: &Shown, host: &Host) -> (gtk::Widget, Vec<LinkText>) {
     match shown {
-        Shown::Check(on) => checkbox(*on).upcast(),
-        Shown::Empty if ty == PropType::Checkbox => checkbox(false).upcast(),
-        Shown::Chips(items) => chips(items).upcast(),
-        other => text_label(&value_text(other)).upcast(),
+        Shown::Check(on) => (checkbox(*on).upcast(), Vec::new()),
+        Shown::Empty if ty == PropType::Checkbox => (checkbox(false).upcast(), Vec::new()),
+        Shown::Chips(items) => {
+            let wrap = display_chips(items, ty == PropType::Tags, host);
+            let mut texts = Vec::new();
+            let mut child = wrap.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                texts.extend(c.downcast::<LinkText>().ok());
+            }
+            (wrap.upcast(), texts)
+        }
+        Shown::Text(s) => {
+            let shown = linked_label(s, host);
+            (shown.clone().upcast(), vec![shown])
+        }
+        other => (text_label(&value_text(other)).upcast(), Vec::new()),
     }
 }
 
@@ -209,13 +218,35 @@ pub struct PropertyRow {
     slot: gtk::Box,
     warning: gtk::Image,
     editor: Option<Editor>,
+    /// Links in a value shown without an editor.
+    texts: Vec<LinkText>,
     model: RowModel,
 }
 
+/// What restyles a row's links (LINK-05, THEME-01), held without a borrow
+/// of the block's rows.
+pub struct Restyle {
+    editor: Option<Editor>,
+    texts: Vec<LinkText>,
+}
+
+impl Restyle {
+    pub fn restyle(&self, host: &Host) {
+        match &self.editor {
+            Some(Editor::Field(f)) => f.restyle(),
+            Some(Editor::Chips(c)) => c.restyle(),
+            _ => {}
+        }
+        for t in &self.texts {
+            t.restyle(&|target| host.resolves(target));
+        }
+    }
+}
+
 impl PropertyRow {
-    /// `host` is `None` on a note that can't be edited: values are shown
-    /// without editors, and the row has no menu.
-    pub fn new(model: RowModel, host: Option<&Host>) -> Self {
+    /// On a note that can't be edited (`editable` false) values are shown
+    /// without editors, and the row has no menu. Links open either way.
+    pub fn new(model: RowModel, host: &Host, editable: bool) -> Self {
         relm4::view! {
             root = gtk::Box::builder().accessible_role(gtk::AccessibleRole::Group).build() {
                 add_css_class: "property-row",
@@ -254,12 +285,19 @@ impl PropertyRow {
             }
         }
         let warning = warning_icon();
-        let mut editor = host.and_then(|host| match editor_kind(&model) {
+        let edit_host = editable.then_some(host);
+        let mut editor = edit_host.and_then(|host| match editor_kind(&model) {
             EditorKind::Field(mode, value) => {
                 let menu = row_menu(model.index, &model.key);
                 let field = TextField::new(&model, mode, &value, &menu, host.clone());
                 slot.append(field.widget());
                 Some(Editor::Field(field))
+            }
+            EditorKind::Chips(items) => {
+                let menu = row_menu(model.index, &model.key);
+                let chips = ChipField::new(&model, &items, &menu, host.clone());
+                slot.append(chips.widget());
+                Some(Editor::Chips(chips))
             }
             EditorKind::Check(on) => {
                 let check = CheckField::new(&model, on, host.clone());
@@ -268,9 +306,14 @@ impl PropertyRow {
             }
             EditorKind::None => None,
         });
+        let mut texts = Vec::new();
         if editor.is_none() {
             let shown: gtk::Widget = match &model.state {
-                RowState::Value(shown) => value_widget(model.ty, shown),
+                RowState::Value(shown) => {
+                    let (widget, links) = value_widget(model.ty, shown, host);
+                    texts = links;
+                    widget
+                }
                 RowState::Mismatch { raw, .. } => {
                     // Short of the column, so the warning sits beside the text.
                     let label = text_label(raw);
@@ -283,7 +326,7 @@ impl PropertyRow {
                     label.upcast()
                 }
             };
-            if host.is_some() {
+            if editable {
                 let stop = ValueStop::new(&shown);
                 stop.set_hexpand(shown.hexpands());
                 slot.append(&stop);
@@ -293,7 +336,7 @@ impl PropertyRow {
             }
         }
         slot.append(&warning);
-        if let Some(host) = host {
+        if editable {
             connect_menu(&root, &model, host);
         }
         let row = Self {
@@ -302,6 +345,7 @@ impl PropertyRow {
             slot,
             warning,
             editor,
+            texts,
             model,
         };
         row.show_state();
@@ -356,6 +400,7 @@ impl PropertyRow {
                 field.set_value(mode, &value);
             }
             (Some(Editor::Check(check)), EditorKind::Check(on)) => check.set_value(on),
+            (Some(Editor::Chips(chips)), EditorKind::Chips(items)) => chips.set_items(&items),
             _ => return false,
         }
         self.icon.set_icon_name(Some(icon_name(model.ty)));
@@ -374,6 +419,13 @@ impl PropertyRow {
 
     pub fn editor(&self) -> Option<&Editor> {
         self.editor.as_ref()
+    }
+
+    pub fn restyler(&self) -> Restyle {
+        Restyle {
+            editor: self.editor.clone(),
+            texts: self.texts.clone(),
+        }
     }
 
     /// Whether keyboard focus is in this row.

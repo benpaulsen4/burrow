@@ -1,11 +1,14 @@
 //! The value editors of a property row (PROP-02): an inline entry for text,
-//! numbers and values that don't fit their type, and a checkbox. Rows of the
-//! other types stay display-only until their own editors exist.
+//! numbers and values that don't fit their type, a checkbox, and chips for
+//! lists (`chips.rs`). Rows of the other types stay display-only until their
+//! own editors exist.
 //!
 //! An entry commits on Enter and when focus leaves it, and Esc restores the
 //! value (§20). A commit is a [`PropEdit`] the block turns into one undo step.
 
+use super::chips::ChipField;
 use super::display::{RowModel, RowState, Shown};
+use super::links::LinkText;
 use super::{Host, PropEdit};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::edit::NewValue;
@@ -29,6 +32,8 @@ pub enum Mode {
 pub enum EditorKind {
     Field(Mode, String),
     Check(bool),
+    /// A list's items, as written.
+    Chips(Vec<String>),
     /// Display-only: read-only values, and types whose editors come later.
     None,
 }
@@ -39,10 +44,12 @@ pub fn editor_kind(model: &RowModel) -> EditorKind {
         RowState::Value(Shown::Text(s)) => EditorKind::Field(Mode::Text, s.clone()),
         RowState::Value(Shown::Number(s)) => EditorKind::Field(Mode::Number, s.clone()),
         RowState::Value(Shown::Check(on)) => EditorKind::Check(*on),
+        RowState::Value(Shown::Chips(items)) => EditorKind::Chips(items.clone()),
         RowState::Value(Shown::Empty) => match model.ty {
             PropType::Text => EditorKind::Field(Mode::Text, String::new()),
             PropType::Number => EditorKind::Field(Mode::Number, String::new()),
             PropType::Checkbox => EditorKind::Check(false),
+            PropType::List | PropType::Tags | PropType::Aliases => EditorKind::Chips(Vec::new()),
             _ => EditorKind::None,
         },
         RowState::Mismatch {
@@ -127,7 +134,8 @@ pub enum Commit {
 struct FieldState {
     root: gtk::Overlay,
     entry: gtk::Entry,
-    shown: gtk::Label,
+    /// The value at rest, with its wikilinks as links (§20).
+    shown: LinkText,
     /// The value the note holds; Esc and a refusal go back to it.
     base: RefCell<String>,
     mode: Cell<Mode>,
@@ -147,6 +155,31 @@ struct FieldState {
 impl FieldState {
     fn dirty(&self) -> bool {
         self.touched.get() && *self.entry.text() != **self.base.borrow()
+    }
+
+    fn editing(&self) -> bool {
+        self.root.has_css_class("editing")
+    }
+
+    /// The label under the entry: what is typed while editing, and at rest
+    /// the value with its links, which a click can follow. Beside a link, a
+    /// click goes through to the entry and edits the raw text.
+    fn show_label(&self) {
+        let text = self.entry.text();
+        if self.editing() || self.mode.get() != Mode::Text {
+            self.shown.set_plain(&text);
+        } else {
+            let host = self.host.clone();
+            self.shown.set_value(&text, &|t| host.resolves(t));
+        }
+        let linked = self.shown.has_links() && !self.editing();
+        if linked {
+            self.root.add_css_class("linked");
+        } else {
+            self.root.remove_css_class("linked");
+        }
+        // A link at rest takes the click; the entry takes it otherwise.
+        self.entry.set_can_target(!linked);
     }
 
     fn set_invalid(&self, reason: Option<&str>) {
@@ -235,14 +268,8 @@ impl TextField {
 
                 #[wrap(Some)]
                 #[name = "shown"]
-                set_child = &gtk::Label::builder()
-                    .accessible_role(gtk::AccessibleRole::Presentation)
-                    .build() {
-                    set_label: value,
-                    set_xalign: 0.0,
+                set_child = &LinkText {
                     set_hexpand: true,
-                    set_wrap: true,
-                    set_wrap_mode: pango::WrapMode::WordChar,
                     add_css_class: "property-text",
                 },
                 #[name = "entry"]
@@ -258,6 +285,9 @@ impl TextField {
             }
         }
         entry.update_property(&[gtk::accessible::Property::Label(&model.label)]);
+        let label = shown.label();
+        label.set_wrap(true);
+        label.set_wrap_mode(pango::WrapMode::WordChar);
         let field = Self(Rc::new(FieldState {
             root,
             entry,
@@ -272,11 +302,15 @@ impl TextField {
             host,
         }));
         field.connect();
+        field.0.show_label();
         field
     }
 
     fn connect(&self) {
         let st = &self.0;
+        let host = st.host.clone();
+        st.shown
+            .connect_follow(move |link, new_window| host.follow(link, new_window));
         // Weak: these controllers belong to the field's own widgets.
         let weak = Rc::downgrade(st);
         st.entry.connect_changed(move |e| {
@@ -284,7 +318,7 @@ impl TextField {
             if !st.programmatic.get() {
                 st.touched.set(true);
             }
-            st.shown.set_label(&e.text());
+            st.show_label();
             if value_for(st.mode.get(), &e.text()).is_some() {
                 st.set_invalid(None);
             }
@@ -328,12 +362,14 @@ impl TextField {
         focus.connect_enter(move |_| {
             if let Some(st) = weak.upgrade() {
                 st.root.add_css_class("editing");
+                st.show_label();
             }
         });
         let weak = Rc::downgrade(st);
         focus.connect_leave(move |_| {
             let Some(st) = weak.upgrade() else { return };
             st.root.remove_css_class("editing");
+            st.show_label();
             // §6.1 G13: an unfocused GtkText draws its selection as a grey box.
             let pos = st.entry.position();
             st.entry.select_region(pos, pos);
@@ -378,6 +414,14 @@ impl TextField {
 
     pub fn grab(&self) {
         self.0.entry.grab_focus_without_selecting();
+    }
+
+    /// LINK-05, THEME-01: restyle the value's links.
+    pub fn restyle(&self) {
+        if !self.0.editing() && self.0.shown.has_links() {
+            let host = self.0.host.clone();
+            self.0.shown.restyle(&|t| host.resolves(t));
+        }
     }
 
     pub fn refused(&self) {
@@ -525,13 +569,16 @@ impl ValueStop {
 pub enum Editor {
     Field(TextField),
     Check(CheckField),
+    Chips(ChipField),
     Stop(ValueStop),
 }
 
 impl Editor {
     pub fn commit(&self, how: Commit) {
-        if let Editor::Field(f) = self {
-            f.commit(how);
+        match self {
+            Editor::Field(f) => f.commit(how),
+            Editor::Chips(c) => c.commit(how),
+            _ => {}
         }
     }
 
@@ -539,6 +586,7 @@ impl Editor {
         match self {
             Editor::Field(f) => f.grab(),
             Editor::Check(c) => c.grab(),
+            Editor::Chips(c) => c.grab(),
             Editor::Stop(s) => {
                 s.grab_focus();
             }
@@ -678,14 +726,18 @@ mod tests {
             kind(PropType::Checkbox, Shown::Empty),
             EditorKind::Check(false)
         );
-        // Lists and dates get their editors in later tasks.
+        // Lists are chips, and an empty list is a list with no chips.
+        assert_eq!(
+            kind(PropType::List, Shown::Chips(vec!["a".into()])),
+            EditorKind::Chips(vec!["a".into()])
+        );
+        for ty in [PropType::List, PropType::Tags, PropType::Aliases] {
+            assert_eq!(kind(ty, Shown::Empty), EditorKind::Chips(Vec::new()));
+        }
+        // Dates get their editors in a later task.
         assert_eq!(kind(PropType::Date, Shown::Empty), EditorKind::None);
         assert_eq!(
             kind(PropType::Date, Shown::Date("2026-11-14".into())),
-            EditorKind::None
-        );
-        assert_eq!(
-            kind(PropType::List, Shown::Chips(vec!["a".into()])),
             EditorKind::None
         );
     }

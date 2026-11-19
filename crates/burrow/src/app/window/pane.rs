@@ -19,7 +19,7 @@ use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
-use crate::properties::{self, PropEdit, PropertiesBlock, Refusal};
+use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal};
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::frontmatter::edit::EditError;
 use burrow_core::frontmatter::{self, PropType};
@@ -197,7 +197,12 @@ pub struct Pane {
     /// Where a note made from the autocomplete goes (NOTE-02): the window
     /// knows (it has the sidebar).
     note_folder: NoteFolder,
+    /// Where a link followed in a property value goes (ED-10): the window's
+    /// handler, once `connect_follow` gives it.
+    follow: FollowSlot,
 }
+
+type FollowSlot = Rc<RefCell<Option<Rc<dyn Fn(Follow)>>>>;
 
 impl Drop for Pane {
     fn drop(&mut self) {
@@ -313,6 +318,45 @@ fn install_completion(
     });
 }
 
+/// §20: the properties block asks the vault's index which wikilinks in
+/// values resolve (as the editor's resolver does) and which values to
+/// suggest for a list, and hands followed links to the window. The vault is
+/// held weakly (see `install_resolvers`).
+fn install_property_lookup(
+    block: &PropertiesBlock,
+    vault: &Vault,
+    from: &Rc<RefCell<PathBuf>>,
+    follow: &FollowSlot,
+) {
+    let (w1, n1) = (vault.downgrade(), from.clone());
+    let w2 = vault.downgrade();
+    let slot = follow.clone();
+    block.set_lookup(Lookup {
+        resolves: Box::new(move |target| {
+            let Some(vault) = w1.upgrade() else {
+                return true;
+            };
+            let from = n1.borrow().clone();
+            vault
+                .with_index(|ix| ix.catalog().resolve_wiki(&from, target.trim()).is_some())
+                .unwrap_or(true)
+        }),
+        values: Box::new(move |key| {
+            let vault = w2.upgrade()?;
+            vault.with_index(|ix| match PropType::special(key) {
+                Some(PropType::Tags) => ix.tags(),
+                _ => ix.property_values(key),
+            })
+        }),
+        follow: Box::new(move |f| {
+            let handler = slot.borrow().clone();
+            if let Some(h) = handler {
+                h(f);
+            }
+        }),
+    });
+}
+
 /// PROP-03: the type stored for a key, while the vault is there.
 fn stored_type(vault: &WeakVault, key: &str) -> Option<PropType> {
     vault.upgrade()?.property_type(key)
@@ -372,6 +416,7 @@ impl Pane {
         let raw = Rc::new(Cell::new(raw));
         let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
         let note_folder = NoteFolder::default();
+        let follow = FollowSlot::default();
 
         // The text area. A fresh editor, empty until the first paint.
         let (body, view): (Body, gtk::TextView) = match opened.read_only {
@@ -429,6 +474,7 @@ impl Pane {
                 block.show(parsed, &|key| stored_type(&w, key));
                 margin.sync_top_margin();
             });
+            install_property_lookup(&properties, vault, &link_from, &follow);
             properties.set_title_widget(header.title());
             properties.set_editable(opened.read_only.is_none());
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
@@ -503,6 +549,7 @@ impl Pane {
             retitle: None,
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
             note_folder,
+            follow,
         };
         pane.defer_load(opened, t0);
         Ok(pane)
@@ -566,10 +613,13 @@ impl Pane {
         &self.rel
     }
 
-    /// ED-10: `f` runs when the user follows a link in the note.
+    /// ED-10: `f` runs when the user follows a link in the note, in its
+    /// text or in a property value (§20).
     pub fn connect_follow(&self, f: impl Fn(Follow) + 'static) {
+        let f: Rc<dyn Fn(Follow)> = Rc::new(f);
+        *self.follow.borrow_mut() = Some(f.clone());
         if let Body::Live(e) = &self.body {
-            e.connect_follow(f);
+            e.connect_follow(move |link| f(link));
         }
     }
 
@@ -584,6 +634,7 @@ impl Pane {
         if let Body::Live(e) = &self.body {
             e.links_changed();
         }
+        self.properties.links_changed();
     }
 
     /// LINK-01, LINK-03: scroll to a heading or a position, now, or once the

@@ -626,7 +626,7 @@ fn row_for(entry: &Entry) -> gtk::ListBoxRow {
 
 /// Bold accent-coloured Pango attributes over the characters at `positions`
 /// (and the combining marks after them).
-fn highlight(text: &str, positions: &[usize]) -> pango::AttrList {
+pub(crate) fn highlight(text: &str, positions: &[usize]) -> pango::AttrList {
     let list = pango::AttrList::new();
     let accent = palette::current().accent_text;
     let to16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;

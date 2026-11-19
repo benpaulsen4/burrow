@@ -2,6 +2,8 @@
 //! GTK, so every rule is unit-tested without a display or a locale.
 
 use burrow_core::frontmatter::{Block, Prop, PropType, Value, fits, infer};
+use burrow_core::links::scan::{SpanKind, scan};
+use std::ops::Range;
 
 /// One row of the properties block.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +124,59 @@ fn shown(prop: &Prop, ty: PropType) -> Shown {
         // A number or a boolean under the Text type: as written.
         (Value::Number(_) | Value::Bool(_), _) => Shown::Text(prop.raw.clone()),
     }
+}
+
+/// A wikilink in a value (§20): where it shows, and where it points.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValueLink {
+    /// The link's bytes in [`Linked::text`].
+    pub shown: Range<usize>,
+    pub target: String,
+    /// After `#`: a heading, or a block reference starting `^`.
+    pub heading: Option<String>,
+    pub alias: Option<String>,
+}
+
+/// A value as it shows with its wikilinks as links: each `[[target]]` shows
+/// its inner text and each `[[target|alias]]` its alias. Embeds stay text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Linked {
+    pub text: String,
+    pub links: Vec<ValueLink>,
+}
+
+/// `value` with its wikilinks found by the vault's own scanner (§8).
+pub fn linked(value: &str) -> Linked {
+    let mut out = Linked::default();
+    let mut at = 0;
+    for span in scan(value, &[]) {
+        if span.kind != (SpanKind::Wiki { embed: false }) || span.range.start < at {
+            continue;
+        }
+        let part = |r: &Range<usize>| value[r.clone()].trim().to_string();
+        let alias = span.alias.as_ref().map(part).filter(|a| !a.is_empty());
+        let inner_end = span
+            .alias
+            .as_ref()
+            .map_or(span.range.end - 2, |a| a.start - 1);
+        let inner = value[span.range.start + 2..inner_end].trim();
+        let label = alias.clone().unwrap_or_else(|| inner.to_string());
+        if label.is_empty() {
+            continue;
+        }
+        out.text.push_str(&value[at..span.range.start]);
+        let start = out.text.len();
+        out.text.push_str(&label);
+        out.links.push(ValueLink {
+            shown: start..out.text.len(),
+            target: part(&span.target),
+            heading: span.suffix.as_ref().map(part),
+            alias,
+        });
+        at = span.range.end;
+    }
+    out.text.push_str(&value[at..]);
+    out
 }
 
 /// Whether the locale's clock is 12-hour, from how it writes 13:00 in its
@@ -394,5 +449,62 @@ mod tests {
         assert_eq!(date_time_text("2026-11-04T09:05", &t), "2026-11-04T09:05");
         let u = |y, _, _, _, _| Some(format!("{y}"));
         assert_eq!(date_time_text("2026-11-04", &u), "2026-11-04");
+    }
+
+    fn link(
+        shown: Range<usize>,
+        target: &str,
+        heading: Option<&str>,
+        alias: Option<&str>,
+    ) -> ValueLink {
+        ValueLink {
+            shown,
+            target: target.into(),
+            heading: heading.map(Into::into),
+            alias: alias.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_value_without_links_shows_as_written() {
+        assert_eq!(
+            linked("plain [text] here"),
+            Linked {
+                text: "plain [text] here".into(),
+                links: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn a_wikilink_shows_its_inner_text_or_its_alias() {
+        let l = linked("[[Weekly review]]");
+        assert_eq!(l.text, "Weekly review");
+        assert_eq!(l.links, vec![link(0..13, "Weekly review", None, None)]);
+        let l = linked("See [[Garden plan|the patch]] and [[Home#Backups]].");
+        assert_eq!(l.text, "See the patch and Home#Backups.");
+        assert_eq!(
+            l.links,
+            vec![
+                link(4..13, "Garden plan", None, Some("the patch")),
+                link(18..30, "Home", Some("Backups"), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn embeds_and_empty_links_stay_text() {
+        assert_eq!(linked("![[image.png]]").links, vec![]);
+        assert_eq!(linked("![[image.png]]").text, "![[image.png]]");
+        assert_eq!(linked("[[]]").text, "[[]]");
+        assert_eq!(linked("[[a|]]").text, "a");
+        assert_eq!(linked("[[unclosed").links, vec![]);
+    }
+
+    #[test]
+    fn a_heading_only_link_points_into_the_note() {
+        let l = linked("[[#Top]]");
+        assert_eq!(l.text, "#Top");
+        assert_eq!(l.links, vec![link(0..4, "", Some("Top"), None)]);
     }
 }
