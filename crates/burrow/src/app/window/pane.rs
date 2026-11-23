@@ -780,7 +780,7 @@ impl Pane {
         {
             e.set_raw(raw);
         }
-        self.header.sync_top_margin();
+        self.header.sync_top_margin_after_raw_switch();
     }
 
     /// Whether leaving needs the user to decide: a write failed (FILE-04), or

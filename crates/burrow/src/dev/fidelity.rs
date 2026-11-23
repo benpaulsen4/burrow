@@ -83,6 +83,7 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     undo_front_matter_edit(ed, original, &mut r);
     ed.load(original);
     invalid_front_matter(ed, &mut r);
+    raw_switch_keeps_the_top(ed, header, &mut r);
     ed.load(original);
     deferred_reveal(ed, &mut r);
     ed.load(original);
@@ -1285,6 +1286,100 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
         ed.with_model(|m| m.front_matter).is_some(),
         || "the model has no front matter".into(),
     );
+}
+
+/// The first line the view shows, the scroll position, and where the view
+/// itself draws from, less the top margin: out of step with the scroll
+/// position when GTK moved it on its own (§6.1 G20).
+fn view_top(ed: &LiveEditor) -> (i32, f64, f64) {
+    let v = ed.view();
+    let value = v.vadjustment().map_or(-1.0, |a| a.value());
+    let drawn = f64::from(v.visible_rect().y() + v.top_margin());
+    (v.visible_lines().0, value, drawn)
+}
+
+/// ED-06, ED-24 (Ben's M5 checklist): Show Markdown Syntax, switched at the
+/// top of a note, keeps the top of the note in view. The switch hides the
+/// properties block, so the header (here a stand-in row as tall as a block)
+/// gets shorter and the text's top margin shrinks; switching back grows it
+/// again. Checked on a short note after fixing invalid YAML by typing, and
+/// on one longer than the window.
+fn raw_switch_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
+    let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    block.set_size_request(-1, 300);
+    header.append_row(&block);
+    let switch = |raw: bool| {
+        block.set_visible(!raw);
+        ed.set_raw(raw);
+        header.sync_top_margin_after_raw_switch();
+        settle();
+    };
+    let long_front: String = (0..40).map(|i| format!("key{i}: {i}\n")).collect();
+    let long_body: String = (0..120).map(|i| format!("Line {i}\n\n")).collect();
+    let notes = [
+        (
+            "a short note fixed by typing",
+            "---\nkey: [a\n---\n# Title\n\nBody\n".to_string(),
+        ),
+        (
+            "a long note",
+            format!("---\n{long_front}---\n# Title\n\n{long_body}"),
+        ),
+    ];
+    for (what, text) in notes {
+        ed.load(&text);
+        header.sync_top_margin();
+        settle();
+        if what.contains("fixed") {
+            ed.place_cursor(Pos::new(1, 8));
+            type_text(ed, "]");
+            settle();
+            ed.place_cursor(Pos::new(5, 2));
+            settle();
+        }
+        let before = view_top(ed);
+        switch(true);
+        let raw = view_top(ed);
+        switch(false);
+        let back = view_top(ed);
+        r.check(
+            &format!("Show Markdown Syntax at the top keeps the top in view: {what}"),
+            ed.with_model(|m| m.front_matter).is_some()
+                && before.1 == 0.0
+                && before.2 == 0.0
+                && raw.0 == 0
+                && raw.1 == 0.0
+                && raw.2 == 0.0
+                && back.1 == 0.0
+                && back.2 == 0.0,
+            || {
+                format!(
+                    "(first line, value, drawn from): before {before:?}, raw {raw:?}, back {back:?}"
+                )
+            },
+        );
+    }
+    // Scrolled into the text, the first line in view stays.
+    ed.view().scroll_to_pos(Pos::new(120, 0), 0.0);
+    settle();
+    let before = view_top(ed);
+    switch(true);
+    let raw = view_top(ed);
+    switch(false);
+    let back = view_top(ed);
+    r.check(
+        "Show Markdown Syntax in the text keeps its first line in view",
+        before.0 > 50 && raw.0 == before.0 && back.0 == before.0 && raw.1 == raw.2,
+        || {
+            format!(
+                "(first line, value, drawn from): before {before:?}, raw {raw:?}, back {back:?}"
+            )
+        },
+    );
+    if let Some(parent) = block.parent().and_downcast::<gtk::Box>() {
+        parent.remove(&block);
+    }
+    header.sync_top_margin();
 }
 
 /// ED-05: undo and redo pass the guard. Edit the YAML in raw mode, switch

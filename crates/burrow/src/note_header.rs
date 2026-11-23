@@ -217,6 +217,63 @@ fn reserved_height(overhang: &Overhang, height: i32) -> i32 {
     HEADER_TOP + (height - over).max(0) + HEADER_GAP
 }
 
+/// Give `view` the top margin `want` (it has `was`). A scrolled view keeps
+/// its text where it is. With `keep_header` and the header in view (the
+/// view scrolled less than the margin, or at the top), the scroll position
+/// stays instead, so the title doesn't move.
+///
+/// §6.1 G20: a top margin change makes GtkTextView measure every line
+/// again, and while it does it keeps the line it last saw at the top in
+/// place. With text at the top that is what is wanted. With the header
+/// there it isn't: a hidden line has no height, so with hidden front matter
+/// the line GTK keeps is the first body line, even at the very top, and
+/// when the front matter shows (Show Markdown Syntax hides the block, so
+/// the margin shrinks as it shows) the view moves down by its height. A note
+/// longer than the window scrolls; on a shorter one the adjustment can't
+/// follow, so the text draws out of step with the scroll position, under
+/// the header. So the position is put back once GTK has measured the lines,
+/// and the view resynced from the adjustment.
+fn set_margin_keeping_view(
+    view: &gtk::TextView,
+    adj: &gtk::Adjustment,
+    was: i32,
+    want: i32,
+    keep_header: bool,
+) {
+    let value = adj.value();
+    view.set_top_margin(want);
+    if !(keep_header && value < f64::from(was)) {
+        if value > 0.0 {
+            put_value(adj, value + f64::from(want - was));
+        }
+        return;
+    }
+    // Scrolled into the block, the view shows the text's start at most.
+    let target = value.min(f64::from(want));
+    put_value(adj, target);
+    // §6.1 G9: GTK measures the lines from idles that outrank this one.
+    let adj = adj.downgrade();
+    glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
+        if let Some(adj) = adj.upgrade() {
+            put_value(&adj, target);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// Scroll to `value`, and resync the view even if the adjustment has it
+/// already (§6.1 G20).
+fn put_value(adj: &gtk::Adjustment, value: f64) {
+    // The view sets the real upper bound at its next allocation.
+    adj.set_upper(adj.upper().max(value + adj.page_size()));
+    if (adj.value() - value).abs() < 0.5 {
+        // An unchanged value notifies nobody, and the view stays out of step.
+        adj.emit_by_name::<()>("value-changed", &[]);
+    } else {
+        adj.set_value(value);
+    }
+}
+
 impl NoteHeader {
     /// Wrap `scroller`, whose direct child must be `view`.
     pub fn new(scroller: &gtk::ScrolledWindow, view: &impl IsA<gtk::TextView>) -> Self {
@@ -439,6 +496,18 @@ impl NoteHeader {
     /// never paints text under the header (ED-24). A scrolled view keeps its
     /// text where it is. Before the view has a width, the allocation does this.
     pub fn sync_top_margin(&self) {
+        self.sync_margin(false);
+    }
+
+    /// `sync_top_margin` after Show Markdown Syntax was switched (ED-06),
+    /// which shows or hides the front matter's lines as the block hides or
+    /// shows: what is at the top of the view stays there, the header (at
+    /// the top of the note, the top) or the text's first line (§6.1 G20).
+    pub fn sync_top_margin_after_raw_switch(&self) {
+        self.sync_margin(true);
+    }
+
+    fn sync_margin(&self, keep_header: bool) {
         let v = &self.view;
         let Some(width) = header_width(v.width(), v.left_margin(), v.right_margin()) else {
             return;
@@ -450,13 +519,7 @@ impl NoteHeader {
         if was == want {
             return;
         }
-        v.set_top_margin(want);
-        let (adj, delta) = (&self.adjustment, f64::from(want - was));
-        if adj.value() > 0.0 {
-            // The view sets the real upper bound at its next allocation.
-            adj.set_upper(adj.upper() + delta.max(0.0));
-            adj.set_value(adj.value() + delta);
-        }
+        set_margin_keeping_view(v, &self.adjustment, was, want, keep_header);
     }
 
     /// Where the height the text isn't made room for comes from (one source).
