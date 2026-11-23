@@ -7,7 +7,16 @@ use relm4::gtk::{self, glib, prelude::*};
 use relm4::view;
 use std::rc::Rc;
 
-/// What's wrong with a typed name, for the line under the entry.
+/// Whether two keys are the same name as the rows show them: keys show
+/// capitalised, so a name that differs only in case is taken (PROP-01,
+/// PROP-04, Ben's ruling 2026-11-23).
+pub fn same_key(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// What's wrong with a typed name, for the line under the entry. `others`
+/// are the note's other keys: a key renamed to itself in another case is
+/// fine.
 pub fn key_problem(name: &str, others: &[String]) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
@@ -16,7 +25,7 @@ pub fn key_problem(name: &str, others: &[String]) -> Option<String> {
         Some(gettext("A property name can't have line breaks"))
     } else if name == "<<" {
         Some(gettext("This name can't be used for a property"))
-    } else if others.iter().any(|k| k == name) {
+    } else if others.iter().any(|k| same_key(k, name)) {
         Some(gettext("This name is already taken"))
     } else {
         None
@@ -167,7 +176,23 @@ mod tests {
             key_problem("<<", &others).as_deref(),
             Some("This name can't be used for a property")
         );
-        // Keys are exact: YAML tells these apart.
-        assert_eq!(key_problem("due", &others), None);
+    }
+
+    #[test]
+    fn a_name_that_differs_only_in_case_is_taken() {
+        // Ben's ruling (2026-11-23): rows show keys capitalised, so `due`
+        // and `Due` would look the same. Unicode case, not only ASCII.
+        let others = vec!["status".to_string(), "Due".to_string(), "Ärger".to_string()];
+        for twin in ["due", "DUE", "Status", "ärger", "ÄRGER"] {
+            assert_eq!(
+                key_problem(twin, &others).as_deref(),
+                Some("This name is already taken"),
+                "{twin}"
+            );
+        }
+        assert_eq!(key_problem("dues", &others), None);
+        // Renaming a key to its own name in another case: `others` doesn't
+        // hold the key itself, so it is allowed.
+        assert_eq!(key_problem("Call", &["due".to_string()]), None);
     }
 }

@@ -2,7 +2,7 @@
 //! suggests the vault's property names, the six types with the chosen one
 //! checked, and an Add button. Enter in the name is the same as Add.
 
-use super::rename::key_problem;
+use super::rename::{key_problem, same_key};
 use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::types_menu::TypeList;
 use crate::i18n::gettext;
@@ -245,13 +245,12 @@ impl State {
     }
 
     fn suggestions(&self) {
-        let found = rank(
-            &self.candidates,
-            &self.entry.text(),
-            false,
-            &self.init.taken,
-            MAX_SUGGESTIONS,
-        );
+        // Not the note's own keys, in any case: those are taken.
+        let free: Vec<(String, usize)> = (self.candidates.iter())
+            .filter(|(name, _)| !self.init.taken.iter().any(|t| same_key(t, name)))
+            .cloned()
+            .collect();
+        let found = rank(&free, &self.entry.text(), false, &[], MAX_SUGGESTIONS);
         self.suggest.show(found);
     }
 

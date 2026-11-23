@@ -8,13 +8,15 @@ mod date;
 mod dates;
 pub mod display;
 mod editors;
+mod link_entry;
 mod links;
 mod rename;
 mod row;
 mod suggest;
 mod types_menu;
 
-use crate::app::context_menu::{menu_anchor, popup_menu};
+use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor, popup_menu};
+use crate::editor::complete::Source;
 use crate::editor::links::Follow;
 use crate::i18n::gettext;
 use burrow_core::frontmatter::edit::{self, EditError, NewValue, Splice};
@@ -178,6 +180,9 @@ pub struct Lookup {
     /// PROP-03, PROP-04: store a key's type across the vault. An error is
     /// the reason it couldn't be: nothing changed.
     pub set_type: SetType,
+    /// ED-16: what `[[` in a Text value or a List's entry completes from,
+    /// as in the editor.
+    pub links: Source,
 }
 
 type EditHandler = Rc<dyn Fn(PropEdit)>;
@@ -408,10 +413,6 @@ impl Host {
 /// Where the rename popover points along the row: the start of the value
 /// column.
 const RENAME_ANCHOR_X: i32 = 148;
-
-/// The width of the rectangle the Add property popover points at, which
-/// puts its arrow near its start (B1).
-const ADD_ANCHOR_WIDTH: i32 = 64;
 
 /// How far along the row a menu opened from the keyboard points.
 const MENU_KEY_X: i32 = 48;
@@ -723,14 +724,9 @@ impl PropertiesBlock {
                 block.update_visibility();
             }
         });
-        // As the context menus: the arrow near the popover's start, which
-        // lines up with the button's (B1).
-        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
-            0,
-            0,
-            ADD_ANCHOR_WIDTH,
-            button.height(),
-        )));
+        // As the context menus: the arrow as far in from the popover's start
+        // as theirs, and the start lined up with the button's (B1).
+        popover.set_pointing_to(Some(&menu_anchor(MENU_ARROW_INSET, 0, button.height())));
         popover
     }
 

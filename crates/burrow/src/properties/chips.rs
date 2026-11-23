@@ -12,6 +12,7 @@
 
 use super::display::{RowModel, ValueLink};
 use super::editors::{Commit, flatten};
+use super::link_entry::{EntryLinks, KeyOutcome};
 use super::links::LinkText;
 use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::{Host, PropEdit};
@@ -322,6 +323,9 @@ struct ChipState {
     index: usize,
     key: String,
     host: Host,
+    /// ED-16: `[[` in a List's entry completes a link. Set once the field
+    /// is built.
+    links: RefCell<Option<EntryLinks>>,
 }
 
 impl Drop for ChipState {
@@ -429,8 +433,20 @@ impl ChipState {
         self.add(&typed);
     }
 
+    fn links(&self) -> Option<EntryLinks> {
+        self.links.borrow().clone()
+    }
+
     /// The suggestions for what is typed. None before the index is ready.
+    /// Inside a `[[…` the link list shows instead (ED-16).
     fn update_suggestions(&self) {
+        if let Some(links) = self.links() {
+            links.edited();
+            if links.in_link() {
+                self.suggest.close();
+                return;
+            }
+        }
         let cached = self.values.borrow().clone();
         let values = match cached {
             Some(v) => v,
@@ -585,6 +601,16 @@ impl ChipState {
     /// The entry's keys, ahead of the entry: the suggestion list's, and the
     /// moves onto the chips.
     fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
+        // The link list's keys first (ED-16). Enter on a result writes the
+        // link, and the item goes in as typed text does.
+        match self.links().map(|l| l.key(key, mods)) {
+            Some(KeyOutcome::Took) => return true,
+            Some(KeyOutcome::Chose) => {
+                self.commit(Commit::Enter);
+                return true;
+            }
+            _ => {}
+        }
         let mods = mods & gtk::accelerator_get_default_mod_mask();
         // An input method composing text owns the keys until it commits:
         // the preedit isn't in the entry's text, so it would look empty
@@ -631,6 +657,13 @@ impl ChipState {
             }
             (gdk::Key::Escape, _) if !empty && self.touched.get() => {
                 self.set_text("");
+                true
+            }
+            // Enter adds what is typed. Handled here rather than left to
+            // the entry's `activate`, so nothing between the key and the
+            // entry (an input method) can swallow it.
+            (gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter, _) => {
+                self.commit(Commit::Enter);
                 true
             }
             _ => false,
@@ -687,7 +720,24 @@ impl ChipField {
             index: model.index,
             key: model.key.clone(),
             host,
+            links: RefCell::default(),
         }));
+        // A List's items can be links; tags and aliases are names, not links.
+        if model.ty == PropType::List {
+            let weak = Rc::downgrade(&field.0);
+            let links = EntryLinks::new(
+                &field.0.entry,
+                &field.0.root,
+                field.0.host.clone(),
+                || true,
+                move || {
+                    if let Some(st) = weak.upgrade() {
+                        st.commit(Commit::Enter);
+                    }
+                },
+            );
+            *field.0.links.borrow_mut() = Some(links);
+        }
         field.0.build_chips();
         field.connect();
         field
@@ -724,9 +774,21 @@ impl ChipField {
                 let full = format!("{}{text}{}", &now[..at], &now[at..]);
                 let (done, rest) = split_typed(&full, tags);
                 ed.stop_signal_emission_by_name("insert-text");
+                // The text goes in as typed text, through this handler's
+                // emission again: marked, so it isn't cut again (an
+                // unmarked insert recursed until the stack overflowed).
+                let insert_as_typed = |text: &str, pos: &mut i32| {
+                    st.programmatic.set(true);
+                    ed.insert_text(text, pos);
+                    st.programmatic.set(false);
+                    // What `changed` does for typed text, which it skipped.
+                    st.touched.set(true);
+                    st.update_suggestions();
+                };
                 if done.is_empty() {
                     // Inside a link: one line, as a text field takes it.
-                    ed.insert_text(&flatten(text), pos);
+                    st.clear_refused();
+                    insert_as_typed(&flatten(text), pos);
                     return;
                 }
                 let typed: Vec<String> = (done.iter())
@@ -736,7 +798,7 @@ impl ChipField {
                     // Refused (§20): the typed text stays. A single typed
                     // separator isn't inserted; a paste goes in as text.
                     if text.chars().count() > 1 {
-                        ed.insert_text(&flatten(text), pos);
+                        insert_as_typed(&flatten(text), pos);
                     }
                     return;
                 }
@@ -793,11 +855,15 @@ impl ChipField {
             }
         });
         // Accessibility: the entry says it has a list open, and which.
+        let link_list = st.links().map(|l| l.list());
+        let mut lists: Vec<&gtk::Accessible> = vec![st.suggest.list().upcast_ref()];
+        lists.extend(
+            link_list
+                .as_ref()
+                .map(|l| l.upcast_ref::<gtk::Accessible>()),
+        );
         st.entry
-            .update_relation(&[gtk::accessible::Relation::Controls(&[st
-                .suggest
-                .list()
-                .upcast_ref()])]);
+            .update_relation(&[gtk::accessible::Relation::Controls(&lists)]);
         st.entry
             .update_state(&[gtk::accessible::State::Expanded(Some(false))]);
         for (signal, open) in [("map", true), ("unmap", false)] {

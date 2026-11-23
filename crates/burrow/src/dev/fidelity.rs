@@ -308,6 +308,143 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         },
     );
     block.widget().set_visible(false);
+    chip_links(ed, header, r);
+}
+
+/// PROP-02 (Ben's checklist, 2026-11-23): a link typed into a list's chip
+/// entry, key by key, goes in as one item on Enter, a separator inside the
+/// `[[…]]` included (a space in Tags, a comma in a List).
+fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
+    let block = PropertiesBlock::new();
+    header.append_row(block.widget());
+    let b = block.downgrade();
+    ed.connect_front_matter(move |parsed| {
+        if let Some(b) = b.upgrade() {
+            b.show(parsed, &|_| None);
+        }
+    });
+    let w = ed.downgrade();
+    block.connect_edit(move |edit| {
+        if let Some(ed) = w.upgrade()
+            && let Err(refusal) = apply_property_edit(&ed, &edit)
+        {
+            println!("info property edit refused: {refusal:?}");
+        }
+    });
+    let start = "---\ntags: [a]\nsee: [x]\n---\nBody\n";
+    for (key, typed, want) in [
+        (
+            "tags",
+            "[[My note]]",
+            "---\ntags: [a, \"[[My note]]\"]\nsee: [x]\n---\nBody\n",
+        ),
+        (
+            "see",
+            "[[Salt, pepper]]",
+            "---\ntags: [a]\nsee: [x, \"[[Salt, pepper]]\"]\n---\nBody\n",
+        ),
+    ] {
+        ed.load(start);
+        block.show(&burrow_core::frontmatter::parse(start), &|_| None);
+        let entry = (block.rows_for_checks().into_iter())
+            .find(|(k, _)| k == key)
+            .and_then(|(_, row)| row_entry(&row));
+        let Some(entry) = entry else {
+            r.check(
+                &format!("a link typed into {key} is one item"),
+                false,
+                || "no chip entry".into(),
+            );
+            continue;
+        };
+        entry.grab_focus();
+        // Key by key, as typing inserts it.
+        for c in typed.chars() {
+            let at = entry.position();
+            let mut pos = at;
+            entry.insert_text(&c.to_string(), &mut pos);
+            entry.set_position(pos);
+        }
+        entry.emit_activate();
+        settle();
+        r.check(
+            &format!("a link typed into {key} is one item"),
+            ed.text() == want && entry.text().is_empty(),
+            || format!("text {:?}, entry {:?}", ed.text(), entry.text()),
+        );
+    }
+
+    // ED-16 in values: `[[` in a List's entry opens the editor's link list;
+    // Tags hold names, not links, so theirs doesn't.
+    use crate::editor::complete::{Notes, Source, Suggestion};
+    block.set_lookup(crate::properties::Lookup {
+        resolves: Box::new(|_| true),
+        values: Box::new(|_| Some(vec![("[[Weekly review]]".to_string(), 1)])),
+        follow: Box::new(|_| {}),
+        names: Box::new(Vec::new),
+        stored_type: Box::new(|_| None),
+        set_type: Box::new(|_, _| Ok(())),
+        links: Source {
+            notes: Box::new(|_| {
+                Some(Notes {
+                    items: vec![Suggestion {
+                        label: "Weekly review".into(),
+                        positions: vec![0, 1, 2],
+                        detail: String::new(),
+                        insert: "Weekly review".into(),
+                        alias: None,
+                    }],
+                    create: None,
+                })
+            }),
+            resolves: Box::new(|_| true),
+            headings: Box::new(|_| None),
+            create: Box::new(|_| None),
+        },
+    });
+    // The visible popovers of a CSS class in the block.
+    let open = |class: &str| -> usize {
+        let mut stack = vec![block.widget().clone()];
+        let mut n = 0;
+        while let Some(w) = stack.pop() {
+            if w.is::<gtk::Popover>() && w.has_css_class(class) && w.is_visible() {
+                n += 1;
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
+        }
+        n
+    };
+    for (key, opens) in [("see", true), ("tags", false)] {
+        ed.load(start);
+        block.show(&burrow_core::frontmatter::parse(start), &|_| None);
+        let entry = (block.rows_for_checks().into_iter())
+            .find(|(k, _)| k == key)
+            .and_then(|(_, row)| row_entry(&row));
+        let Some(entry) = entry else { continue };
+        entry.grab_focus();
+        for c in "[[Wee".chars() {
+            let mut pos = entry.position();
+            entry.insert_text(&c.to_string(), &mut pos);
+            entry.set_position(pos);
+        }
+        settle();
+        let (links, values) = (
+            open("wikilink-complete") - open("chip-suggest"),
+            open("chip-suggest"),
+        );
+        r.check(
+            &format!("[[ in {key} opens the link list: {opens}"),
+            (links == 1) == opens && (!opens || values == 0),
+            || format!("link lists open {links}, value lists open {values}"),
+        );
+        ed.view().grab_focus();
+        settle();
+    }
+    block.widget().set_visible(false);
 }
 
 /// §6.1 G11, PERF-01: a heading's space below is above the next line, so

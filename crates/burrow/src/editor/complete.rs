@@ -312,7 +312,7 @@ pub fn rank_headings(headings: &[String], query: &str) -> Vec<Suggestion> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Entry {
+pub(crate) enum Entry {
     /// The index isn't ready (VLT-07).
     Waiting,
     Item(Suggestion),
@@ -321,7 +321,7 @@ enum Entry {
 
 impl Entry {
     /// What a screen reader says for the row.
-    fn spoken(&self) -> String {
+    pub(crate) fn spoken(&self) -> String {
         match self {
             Entry::Waiting => gettext("Indexing the vault…"),
             Entry::Item(s) if s.detail.is_empty() => s.label.clone(),
@@ -338,11 +338,10 @@ fn create_label(title: &str) -> String {
 /// The popover and what it shows. Built with the view; wired to the editor
 /// by `Inner::install_completion`.
 pub(super) struct Completion {
+    ui: LinkPopover,
+    /// The popover and its list, from `ui`.
     popover: gtk::Popover,
     list: gtk::ListBox,
-    /// `Enter Link` in the footer: it reads `Enter Insert` for headings.
-    enter_hint: gtk::Label,
-    alias_hint: gtk::Box,
     source: RefCell<Option<Source>>,
     /// A session is on: `[[` was typed and the cursor hasn't left it.
     active: Cell<bool>,
@@ -378,8 +377,20 @@ struct Shown {
     key: Option<(Stage, String)>,
 }
 
-impl Completion {
-    pub(super) fn new(view: &gtk::TextView) -> Self {
+/// The popover itself: the result list and the footer of key hints (B3).
+/// The editor's autocomplete and the property values' (`properties/
+/// link_entry.rs`) show the same one.
+pub(crate) struct LinkPopover {
+    pub popover: gtk::Popover,
+    pub list: gtk::ListBox,
+    /// `Enter Link` in the footer: it reads `Enter Insert` for headings.
+    enter_hint: gtk::Label,
+    alias_hint: gtk::Box,
+}
+
+impl LinkPopover {
+    /// Unparented: the caller parents it to the widget it points into.
+    pub(crate) fn new() -> Self {
         view! {
             popover = gtk::Popover {
                 // The editor keeps the focus and the keys; the popover only
@@ -461,7 +472,6 @@ impl Completion {
                 },
             }
         }
-        popover.set_parent(view);
         // The separator above "Create note" is the list's header for that
         // row.
         list.set_header_func(|row, _| {
@@ -474,6 +484,83 @@ impl Completion {
             list,
             enter_hint,
             alias_hint,
+        }
+    }
+
+    /// The footer for the part of the link being completed.
+    pub(crate) fn set_stage(&self, stage: Stage) {
+        self.enter_hint.set_label(&match stage {
+            Stage::Heading => gettext("Insert"),
+            _ => gettext("Link"),
+        });
+        self.alias_hint.set_visible(stage == Stage::Target);
+    }
+
+    /// Show `entries` as rows. Returns the first row that can be chosen,
+    /// for the caller to `select` once it holds the entries.
+    pub(crate) fn fill(&self, entries: &[Entry]) -> usize {
+        self.list.remove_all();
+        for e in entries {
+            self.list.append(&row_for(e));
+        }
+        entries
+            .iter()
+            .position(|e| !matches!(e, Entry::Waiting))
+            .unwrap_or(0)
+    }
+
+    /// Select row `at`, if it can be chosen.
+    pub(crate) fn select(&self, at: usize) {
+        if let Some(row) = self.list.row_at_index(at as i32)
+            && row.is_selectable()
+        {
+            self.list.select_row(Some(&row));
+        }
+    }
+}
+
+/// The rows for what is typed in a link's target or heading, from the
+/// vault. The editor answers `[[#` (the note's own headings) itself.
+pub(crate) fn vault_entries(src: &Source, ctx: &Context) -> Vec<Entry> {
+    match ctx.stage {
+        Stage::Target => match (src.notes)(&ctx.query) {
+            None => vec![Entry::Waiting],
+            Some(n) => n
+                .items
+                .into_iter()
+                .map(Entry::Item)
+                .chain(n.create.map(Entry::Create))
+                .collect(),
+        },
+        Stage::Heading => (src.headings)(ctx.target.trim())
+            .map(|h| rank_headings(&h, &ctx.query))
+            .unwrap_or_default()
+            .into_iter()
+            .map(Entry::Item)
+            .collect(),
+        Stage::Alias => Vec::new(),
+    }
+}
+
+/// What choosing `entry` writes between the brackets, and the alias for an
+/// alias result. `None`: nothing to write (the waiting row, or a note that
+/// couldn't be made).
+pub(crate) fn chosen_text(src: &Source, entry: Entry) -> Option<(String, Option<String>)> {
+    match entry {
+        Entry::Waiting => None,
+        Entry::Item(s) => Some((s.insert, s.alias)),
+        Entry::Create(title) => (src.create)(&title).map(|text| (text, None)),
+    }
+}
+
+impl Completion {
+    pub(super) fn new(view: &gtk::TextView) -> Self {
+        let ui = LinkPopover::new();
+        ui.popover.set_parent(view);
+        Self {
+            popover: ui.popover.clone(),
+            list: ui.list.clone(),
+            ui,
             source: RefCell::new(None),
             active: Cell::new(false),
             shown: RefCell::default(),
@@ -912,11 +999,7 @@ impl Inner {
         } else if c.shown.borrow().entries.is_empty() {
             return;
         }
-        c.enter_hint.set_label(&match ctx.stage {
-            Stage::Heading => gettext("Insert"),
-            _ => gettext("Link"),
-        });
-        c.alias_hint.set_visible(ctx.stage == Stage::Target);
+        c.ui.set_stage(ctx.stage);
         self.point_popover(at);
     }
 
@@ -926,61 +1009,31 @@ impl Inner {
         let Some(src) = src.as_ref() else {
             return Vec::new();
         };
-        match ctx.stage {
-            Stage::Target => match (src.notes)(&ctx.query) {
-                None => vec![Entry::Waiting],
-                Some(n) => n
-                    .items
-                    .into_iter()
-                    .map(Entry::Item)
-                    .chain(n.create.map(Entry::Create))
-                    .collect(),
-            },
-            Stage::Heading => {
-                let headings = if ctx.target.trim().is_empty() {
-                    // `[[#`: this note's own headings, as typed now.
-                    self.reparse_if_stale();
-                    let st = self.state.borrow();
-                    Some(
-                        burrow_core::index::headings(&self.text(), &st.model)
-                            .into_iter()
-                            .map(|h| h.text)
-                            .collect(),
-                    )
-                } else {
-                    (src.headings)(ctx.target.trim())
-                };
-                headings
-                    .map(|h| rank_headings(&h, &ctx.query))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(Entry::Item)
-                    .collect()
-            }
-            Stage::Alias => Vec::new(),
+        if ctx.stage == Stage::Heading && ctx.target.trim().is_empty() {
+            // `[[#`: this note's own headings, as typed now.
+            self.reparse_if_stale();
+            let st = self.state.borrow();
+            let own: Vec<String> = burrow_core::index::headings(&self.text(), &st.model)
+                .into_iter()
+                .map(|h| h.text)
+                .collect();
+            return rank_headings(&own, &ctx.query)
+                .into_iter()
+                .map(Entry::Item)
+                .collect();
         }
+        vault_entries(src, ctx)
     }
 
     fn show_entries(&self, entries: Vec<Entry>, key: (Stage, String)) {
         let c = &self.complete;
-        c.list.remove_all();
-        for e in &entries {
-            c.list.append(&row_for(e));
-        }
-        let first = entries
-            .iter()
-            .position(|e| !matches!(e, Entry::Waiting))
-            .unwrap_or(0);
+        let first = c.ui.fill(&entries);
         *c.shown.borrow_mut() = Shown {
             entries,
             selected: first,
             key: Some(key),
         };
-        if let Some(row) = c.list.row_at_index(first as i32)
-            && row.is_selectable()
-        {
-            c.list.select_row(Some(&row));
-        }
+        c.ui.select(first);
     }
 
     /// Point the popover at the cursor (§6.1 G1: the cursor's own location,
@@ -1029,22 +1082,17 @@ impl Inner {
             };
             (entry, ctx)
         };
-        let (insert, alias) = match entry {
-            Entry::Waiting => return,
-            Entry::Item(s) => (s.insert, s.alias),
-            Entry::Create(title) => {
-                let made = {
-                    let src = self.complete.source.borrow();
-                    src.as_ref().and_then(|s| (s.create)(&title))
-                };
-                match made {
-                    Some(text) => (text, None),
-                    None => {
-                        self.complete.close();
-                        return;
-                    }
-                }
-            }
+        if entry == Entry::Waiting {
+            return;
+        }
+        let chosen = {
+            let src = self.complete.source.borrow();
+            src.as_ref().and_then(|s| chosen_text(s, entry))
+        };
+        let Some((insert, alias)) = chosen else {
+            // A note that couldn't be made.
+            self.complete.close();
+            return;
         };
         self.apply_splice(&splice_choice(&ctx, &insert, alias.as_deref()));
         self.complete.close();

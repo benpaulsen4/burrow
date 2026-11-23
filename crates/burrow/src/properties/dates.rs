@@ -212,9 +212,10 @@ pub fn timed(day: Day, hour: u32, minute: u32) -> String {
     format!("{}T{hour:02}:{minute:02}", day.iso())
 }
 
-/// What the time entry accepts (PROP-02): `HH:MM` or `H:MM` on a 24-hour
-/// clock, and `h:mm` followed by am or pm, in either case, with or without a
-/// space and dots. `am` and `pm` are the locale's own words as well.
+/// What the time entry accepts (PROP-02), on either clock: `HH:MM` or
+/// `H:MM` on a 24-hour clock, and `h:mm` or `h` followed by am or pm (or
+/// just a or p), in either case, with or without a space and dots. `am`
+/// and `pm` are the locale's own words as well.
 pub fn parse_time(text: &str, am: &str, pm: &str) -> Option<(u32, u32)> {
     let text = text.trim().to_lowercase();
     let suffix = |words: &[&str]| -> Option<String> {
@@ -227,14 +228,19 @@ pub fn parse_time(text: &str, am: &str, pm: &str) -> Option<(u32, u32)> {
                     .map(|t| t.trim_end().to_string())
             })
     };
-    let (clock, afternoon) = match suffix(&[pm, "pm", "p.m.", "p.m"]) {
+    let (clock, afternoon) = match suffix(&[pm, "pm", "p.m.", "p.m", "p"]) {
         Some(t) => (t, Some(true)),
-        None => match suffix(&[am, "am", "a.m.", "a.m"]) {
+        None => match suffix(&[am, "am", "a.m.", "a.m", "a"]) {
             Some(t) => (t, Some(false)),
             None => (text.clone(), None),
         },
     };
-    let (h, m) = clock.split_once(':')?;
+    // An hour alone is on the hour, with am or pm only.
+    let (h, m) = match clock.split_once(':') {
+        Some(parts) => parts,
+        None if afternoon.is_some() => (clock.as_str(), "00"),
+        None => return None,
+    };
     if !(1..=2).contains(&h.len()) {
         return None;
     }
@@ -492,6 +498,39 @@ mod tests {
             assert_eq!(parse_time(text, "AM", "PM"), Some(want), "{text}");
         }
         for bad in ["13:00 pm", "0:30 am", "9:30 xm", "pm"] {
+            assert_eq!(parse_time(bad, "AM", "PM"), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_time_entry_reads_short_12_hour_forms() {
+        // Ben's checklist (2026-11-23): either mode reads all of these.
+        for (text, want) in [
+            ("4:45 pm", (16, 45)),
+            ("4:45pm", (16, 45)),
+            ("4:45 p", (16, 45)),
+            ("4:45p", (16, 45)),
+            ("4:45 P", (16, 45)),
+            ("4 pm", (16, 0)),
+            ("4pm", (16, 0)),
+            ("4 a", (4, 0)),
+            ("12:30 am", (0, 30)),
+            ("12:30 a", (0, 30)),
+            ("12 am", (0, 0)),
+            ("12 pm", (12, 0)),
+            ("12:01 p", (12, 1)),
+            ("11:59 pm", (23, 59)),
+            ("16:45", (16, 45)),
+        ] {
+            assert_eq!(parse_time(text, "AM", "PM"), Some(want), "{text}");
+            assert_eq!(
+                parse_time(text, "", ""),
+                Some(want),
+                "{text} (no locale words)"
+            );
+        }
+        // An hour alone needs am or pm; 0 and 13 aren't 12-hour hours.
+        for bad in ["4", "16", "0 am", "13 pm", "4:45 q", "p", "4 :45 pm"] {
             assert_eq!(parse_time(bad, "AM", "PM"), None, "{bad}");
         }
         // The locale's own words.

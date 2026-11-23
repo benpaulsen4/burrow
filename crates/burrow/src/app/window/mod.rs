@@ -519,8 +519,6 @@ impl Component for NoteWindow {
                             set_content = &gtk::Stack {
                                 set_hhomogeneous: false,
                                 set_vhomogeneous: false,
-                                #[watch]
-                                set_visible_child_name: model.page.name(),
 
                                 add_named[Some(Page::Note.name())] = &model.pane_bin.clone() {},
 
@@ -593,6 +591,11 @@ impl Component for NoteWindow {
                                         },
                                     },
                                 },
+
+                                // After the pages: naming one before it is
+                                // added warns (`Child name not found`).
+                                #[watch]
+                                set_visible_child_name: model.page.name(),
                             },
                         },
                     },
