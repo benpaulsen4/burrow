@@ -261,6 +261,97 @@ fn set_margin_keeping_view(
     });
 }
 
+/// How fast a touchpad flick over the header slows down: GtkScrolledWindow's
+/// friction, so it coasts as the text does.
+const FLICK_FRICTION: f64 = 4.0;
+
+/// ED-24: the header is the overlay's child, beside the scrolled window, not
+/// in it, so a wheel or touchpad scroll over it (the title, the properties
+/// block) never reached the scrolled window, and nothing moved. Nothing in
+/// the header scrolls itself (no spin button, no scrolled list), so it
+/// scrolls the note's adjustment the way GtkScrolledWindow would: a wheel
+/// click by `page_size^(2/3)`, touchpad deltas in pixels, and a flick
+/// coasting to a stop. It runs in the bubble phase, after any widget under
+/// the pointer, and leaves alone scrolls from a popover (its own surface).
+fn scroll_over_header(header: &HeaderBox, adj: &gtk::Adjustment) {
+    use gtk::EventControllerScrollFlags as F;
+    let scroll = gtk::EventControllerScroll::new(F::VERTICAL | F::KINETIC);
+    let flick: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::default();
+    let stop = {
+        let flick = flick.clone();
+        move || {
+            if let Some(id) = flick.borrow_mut().take() {
+                id.remove();
+            }
+        }
+    };
+    let s = stop.clone();
+    scroll.connect_scroll_begin(move |_| s());
+    // Weak: the adjustment belongs to the scroller, which outlives nothing
+    // here (M3 spike findings §6).
+    let (a, h) = (adj.downgrade(), header.downgrade());
+    let s = stop.clone();
+    scroll.connect_scroll(move |c, _, dy| {
+        let (Some(a), Some(h)) = (a.upgrade(), h.upgrade()) else {
+            return glib::Propagation::Proceed;
+        };
+        let own = h.native().map(|n| n.surface());
+        if c.current_event().map(|e| e.surface()) != own {
+            return glib::Propagation::Proceed;
+        }
+        s();
+        let step = if c.unit() == gtk::gdk::ScrollUnit::Wheel {
+            a.page_size().powf(2.0 / 3.0)
+        } else {
+            1.0
+        };
+        scroll_to(&a, a.value() + dy * step);
+        glib::Propagation::Stop
+    });
+    let (a, h) = (adj.downgrade(), header.downgrade());
+    scroll.connect_decelerate(move |c, _, vy| {
+        let (Some(adj), Some(h)) = (a.upgrade(), h.upgrade()) else {
+            return;
+        };
+        stop();
+        let v = if c.unit() == gtk::gdk::ScrollUnit::Wheel {
+            vy * adj.page_size().powf(2.0 / 3.0)
+        } else {
+            vy
+        };
+        let (from, start) = (adj.value(), Cell::new(None::<i64>));
+        let (a, done) = (adj.downgrade(), flick.clone());
+        let id = h.add_tick_callback(move |_, clock| {
+            let Some(a) = a.upgrade() else {
+                done.borrow_mut().take();
+                return glib::ControlFlow::Break;
+            };
+            let now = clock.frame_time();
+            let t = (now - *start.get().get_or_insert(now)) as f64 / 1e6;
+            let decay = (-FLICK_FRICTION * t).exp();
+            let to = from + v / FLICK_FRICTION * (1.0 - decay);
+            let moved = scroll_to(&a, to);
+            if moved && (v * decay).abs() > 1.0 {
+                glib::ControlFlow::Continue
+            } else {
+                // Ended: there is nothing left for `stop` to remove.
+                done.borrow_mut().take();
+                glib::ControlFlow::Break
+            }
+        });
+        *flick.borrow_mut() = Some(id);
+    });
+    header.add_controller(scroll);
+}
+
+/// Scroll to `value`, within the adjustment's range. Returns false at an end.
+fn scroll_to(adj: &gtk::Adjustment, value: f64) -> bool {
+    let max = (adj.upper() - adj.page_size()).max(adj.lower());
+    let v = value.clamp(adj.lower(), max);
+    adj.set_value(v);
+    v == value
+}
+
 /// Scroll to `value`, and resync the view even if the adjustment has it
 /// already (§6.1 G20).
 fn put_value(adj: &gtk::Adjustment, value: f64) {
@@ -403,6 +494,7 @@ impl NoteHeader {
         let reserved = Rc::new(Cell::new(-1));
         let overhang: Overhang = Rc::default();
         let adj = scroller.vadjustment();
+        scroll_over_header(&header, &adj);
         let (v, a, r, oh) = (
             view.clone(),
             adj.clone(),
