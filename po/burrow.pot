@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 22:21+1000\n"
+"POT-Creation-Date: 2026-11-23 23:03+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -152,7 +152,7 @@ msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:337
 #: crates/burrow/src/app/folder_popover.rs:32
-#: crates/burrow/src/properties/mod.rs:131
+#: crates/burrow/src/properties/mod.rs:132
 #: crates/burrow/src/properties/rename.rs:20
 msgid "This name is already taken"
 msgstr ""
@@ -392,6 +392,14 @@ msgstr ""
 msgid "Remote images aren't loaded"
 msgstr ""
 
+#: crates/burrow/src/editor/overlays.rs:1110
+msgid "This front matter isn't valid YAML, so it is shown as text."
+msgstr ""
+
+#: crates/burrow/src/editor/overlays.rs:1111
+msgid "Warning"
+msgstr ""
+
 #: crates/burrow/src/editor/complete.rs:326
 #: crates/burrow/src/editor/complete.rs:613
 msgid "Indexing the vault…"
@@ -576,49 +584,41 @@ msgstr ""
 msgid "This location has no trash"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:130
+#: crates/burrow/src/properties/mod.rs:131
 msgid "This property has changed, so the edit wasn't made"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:133
+#: crates/burrow/src/properties/mod.rs:134
 #: crates/burrow/src/properties/rename.rs:18
 msgid "This name can't be used for a property"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:135
+#: crates/burrow/src/properties/mod.rs:136
 #: crates/burrow/src/properties/editors.rs:445
 msgid "This value can't be written"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:137
+#: crates/burrow/src/properties/mod.rs:138
 msgid ""
 "Burrow can't add a property here. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:140
+#: crates/burrow/src/properties/mod.rs:141
 msgid ""
 "Burrow can't rename this property. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:143
+#: crates/burrow/src/properties/mod.rs:144
 #: crates/burrow/src/properties/row.rs:132
 msgid "Burrow can't edit this value. Use Show Markdown Syntax to change it."
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:146
+#: crates/burrow/src/properties/mod.rs:147
 msgid "Burrow couldn't make this edit safely, so the note wasn't changed"
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:435
 msgid "Add property"
-msgstr ""
-
-#: crates/burrow/src/properties/mod.rs:482
-msgid "This front matter isn't valid YAML, so it is shown as text."
-msgstr ""
-
-#: crates/burrow/src/properties/mod.rs:485
-msgid "Warning"
 msgstr ""
 
 #: crates/burrow/src/properties/row.rs:26

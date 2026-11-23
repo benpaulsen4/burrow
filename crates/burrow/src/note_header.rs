@@ -217,6 +217,154 @@ fn reserved_height(overhang: &Overhang, height: i32) -> i32 {
     HEADER_TOP + (height - over).max(0) + HEADER_GAP
 }
 
+/// Give `view` the top margin `want` (it has `was`). A scrolled view keeps
+/// its text where it is. With `keep_header` and the header in view (the
+/// view scrolled less than the margin, or at the top), the scroll position
+/// stays instead, so the title doesn't move.
+///
+/// §6.1 G20: a top margin change makes GtkTextView measure every line
+/// again, and while it does it keeps the line it last saw at the top in
+/// place. With text at the top that is what is wanted. With the header
+/// there it isn't: a hidden line has no height, so with hidden front matter
+/// the line GTK keeps is the first body line, even at the very top, and
+/// when the front matter shows (Show Markdown Syntax hides the block, so
+/// the margin shrinks as it shows) the view moves down by its height. A note
+/// longer than the window scrolls; on a shorter one the adjustment can't
+/// follow, so the text draws out of step with the scroll position, under
+/// the header. So the position is put back once GTK has measured the lines,
+/// and the view resynced from the adjustment.
+fn set_margin_keeping_view(
+    view: &gtk::TextView,
+    adj: &gtk::Adjustment,
+    was: i32,
+    want: i32,
+    keep_header: bool,
+) {
+    let value = adj.value();
+    view.set_top_margin(want);
+    if !(keep_header && value < f64::from(was)) {
+        if value > 0.0 {
+            put_value(adj, value + f64::from(want - was));
+        }
+        return;
+    }
+    // Scrolled into the block, the view shows the text's start at most.
+    let target = value.min(f64::from(want));
+    put_value(adj, target);
+    // §6.1 G9: GTK measures the lines from idles that outrank this one.
+    let adj = adj.downgrade();
+    glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
+        if let Some(adj) = adj.upgrade() {
+            put_value(&adj, target);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// How fast a touchpad flick over the header slows down: GtkScrolledWindow's
+/// friction, so it coasts as the text does.
+const FLICK_FRICTION: f64 = 4.0;
+
+/// ED-24: the header is the overlay's child, beside the scrolled window, not
+/// in it, so a wheel or touchpad scroll over it (the title, the properties
+/// block) never reached the scrolled window, and nothing moved. Nothing in
+/// the header scrolls itself (no spin button, no scrolled list), so it
+/// scrolls the note's adjustment the way GtkScrolledWindow would: a wheel
+/// click by `page_size^(2/3)`, touchpad deltas in pixels, and a flick
+/// coasting to a stop. It runs in the bubble phase, after any widget under
+/// the pointer, and leaves alone scrolls from a popover (its own surface).
+fn scroll_over_header(header: &HeaderBox, adj: &gtk::Adjustment) {
+    use gtk::EventControllerScrollFlags as F;
+    let scroll = gtk::EventControllerScroll::new(F::VERTICAL | F::KINETIC);
+    let flick: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::default();
+    let stop = {
+        let flick = flick.clone();
+        move || {
+            if let Some(id) = flick.borrow_mut().take() {
+                id.remove();
+            }
+        }
+    };
+    let s = stop.clone();
+    scroll.connect_scroll_begin(move |_| s());
+    // Weak: the adjustment belongs to the scroller, which outlives nothing
+    // here (M3 spike findings §6).
+    let (a, h) = (adj.downgrade(), header.downgrade());
+    let s = stop.clone();
+    scroll.connect_scroll(move |c, _, dy| {
+        let (Some(a), Some(h)) = (a.upgrade(), h.upgrade()) else {
+            return glib::Propagation::Proceed;
+        };
+        let own = h.native().map(|n| n.surface());
+        if c.current_event().map(|e| e.surface()) != own {
+            return glib::Propagation::Proceed;
+        }
+        s();
+        let step = if c.unit() == gtk::gdk::ScrollUnit::Wheel {
+            a.page_size().powf(2.0 / 3.0)
+        } else {
+            1.0
+        };
+        scroll_to(&a, a.value() + dy * step);
+        glib::Propagation::Stop
+    });
+    let (a, h) = (adj.downgrade(), header.downgrade());
+    scroll.connect_decelerate(move |c, _, vy| {
+        let (Some(adj), Some(h)) = (a.upgrade(), h.upgrade()) else {
+            return;
+        };
+        stop();
+        let v = if c.unit() == gtk::gdk::ScrollUnit::Wheel {
+            vy * adj.page_size().powf(2.0 / 3.0)
+        } else {
+            vy
+        };
+        let (from, start) = (adj.value(), Cell::new(None::<i64>));
+        let (a, done) = (adj.downgrade(), flick.clone());
+        let id = h.add_tick_callback(move |_, clock| {
+            let Some(a) = a.upgrade() else {
+                done.borrow_mut().take();
+                return glib::ControlFlow::Break;
+            };
+            let now = clock.frame_time();
+            let t = (now - *start.get().get_or_insert(now)) as f64 / 1e6;
+            let decay = (-FLICK_FRICTION * t).exp();
+            let to = from + v / FLICK_FRICTION * (1.0 - decay);
+            let moved = scroll_to(&a, to);
+            if moved && (v * decay).abs() > 1.0 {
+                glib::ControlFlow::Continue
+            } else {
+                // Ended: there is nothing left for `stop` to remove.
+                done.borrow_mut().take();
+                glib::ControlFlow::Break
+            }
+        });
+        *flick.borrow_mut() = Some(id);
+    });
+    header.add_controller(scroll);
+}
+
+/// Scroll to `value`, within the adjustment's range. Returns false at an end.
+fn scroll_to(adj: &gtk::Adjustment, value: f64) -> bool {
+    let max = (adj.upper() - adj.page_size()).max(adj.lower());
+    let v = value.clamp(adj.lower(), max);
+    adj.set_value(v);
+    v == value
+}
+
+/// Scroll to `value`, and resync the view even if the adjustment has it
+/// already (§6.1 G20).
+fn put_value(adj: &gtk::Adjustment, value: f64) {
+    // The view sets the real upper bound at its next allocation.
+    adj.set_upper(adj.upper().max(value + adj.page_size()));
+    if (adj.value() - value).abs() < 0.5 {
+        // An unchanged value notifies nobody, and the view stays out of step.
+        adj.emit_by_name::<()>("value-changed", &[]);
+    } else {
+        adj.set_value(value);
+    }
+}
+
 impl NoteHeader {
     /// Wrap `scroller`, whose direct child must be `view`.
     pub fn new(scroller: &gtk::ScrolledWindow, view: &impl IsA<gtk::TextView>) -> Self {
@@ -346,6 +494,7 @@ impl NoteHeader {
         let reserved = Rc::new(Cell::new(-1));
         let overhang: Overhang = Rc::default();
         let adj = scroller.vadjustment();
+        scroll_over_header(&header, &adj);
         let (v, a, r, oh) = (
             view.clone(),
             adj.clone(),
@@ -439,6 +588,18 @@ impl NoteHeader {
     /// never paints text under the header (ED-24). A scrolled view keeps its
     /// text where it is. Before the view has a width, the allocation does this.
     pub fn sync_top_margin(&self) {
+        self.sync_margin(false);
+    }
+
+    /// `sync_top_margin` after Show Markdown Syntax was switched (ED-06),
+    /// which shows or hides the front matter's lines as the block hides or
+    /// shows: what is at the top of the view stays there, the header (at
+    /// the top of the note, the top) or the text's first line (§6.1 G20).
+    pub fn sync_top_margin_after_raw_switch(&self) {
+        self.sync_margin(true);
+    }
+
+    fn sync_margin(&self, keep_header: bool) {
         let v = &self.view;
         let Some(width) = header_width(v.width(), v.left_margin(), v.right_margin()) else {
             return;
@@ -450,13 +611,7 @@ impl NoteHeader {
         if was == want {
             return;
         }
-        v.set_top_margin(want);
-        let (adj, delta) = (&self.adjustment, f64::from(want - was));
-        if adj.value() > 0.0 {
-            // The view sets the real upper bound at its next allocation.
-            adj.set_upper(adj.upper() + delta.max(0.0));
-            adj.set_value(adj.value() + delta);
-        }
+        set_margin_keeping_view(v, &self.adjustment, was, want, keep_header);
     }
 
     /// Where the height the text isn't made room for comes from (one source).

@@ -22,7 +22,6 @@ textview.burrow-editor > text > selection {
 /* The properties block (PROP-01), measured on board A1: 36 px rows, the icon
    and key dimmed, the value column at 148 px. */
 .property-list { margin: 7px 0 6px 0; }
-.property-invalid { margin: 10px 0; }
 .property-row { min-height: 36px; font-size: 14px; }
 /* The foreground is translucent in light mode and opaque in dark mode, so
    the key sets its alpha outright to read the same in both (A1, A2). */
@@ -61,7 +60,8 @@ entry.property-entry.error:focus-within { outline-color: alpha(@error_color, 0.5
 /* Add property (PROP-01, A1, B1): a flat button under the rows, its text on
    the column's edge, so its padding lies outside it. With no rows it is a
    faint row over the text's first lines (the block says how far it
-   overhangs), so it has a background of its own. */
+   overhangs), so it has a background of its own. Its margins centre its
+   text between the title's text and the divider under it: 9 px each. */
 menubutton.property-add-button > button {
   min-height: 20px;
   padding: 5px 8px;
@@ -78,7 +78,7 @@ menubutton.property-add-button > button:checked {
 .properties-block.faint menubutton.property-add-button > button {
   min-height: 20px;
   padding: 0 8px;
-  margin: 0 0 0 -8px;
+  margin: -6px 0 7px -8px;
   font-size: 13px;
   color: rgb(from @view_fg_color r g b / 0.45);
 }

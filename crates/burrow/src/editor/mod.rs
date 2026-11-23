@@ -160,6 +160,9 @@ struct Inner {
     complete: complete::Completion,
     /// PROP-01: called when the front matter's text changes.
     on_front_matter: RefCell<Option<FrontMatterHandler>>,
+    /// PROP-06: the warning at the end of the opening line of front matter
+    /// that isn't valid (Ben, 2026-11-23).
+    front_warning: gtk::Image,
 }
 
 impl Inner {
@@ -217,6 +220,8 @@ impl LiveEditor {
         tags.set_monospace(&tags::monospace_family());
         let view = LiveView::new(&buffer);
         let complete = complete::Completion::new(view.upcast_ref());
+        let front_warning = overlays::front_matter_warning();
+        view.add_overlay(&front_warning, 0, 0);
         let inner = Rc::new(Inner {
             view,
             buffer,
@@ -244,6 +249,7 @@ impl LiveEditor {
             press_at: Cell::new(None),
             complete,
             on_front_matter: RefCell::new(None),
+            front_warning,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
@@ -800,6 +806,12 @@ impl LiveEditor {
 
     pub fn raw(&self) -> bool {
         self.inner.state.borrow().raw
+    }
+
+    /// PROP-06: whether the warning after the opening line of front matter
+    /// that isn't valid shows (fidelity checks).
+    pub fn front_warning_shown(&self) -> bool {
+        self.inner.front_warning.is_visible()
     }
 
     /// How long the most recent re-parse and restyle took (PERF-01 split).
