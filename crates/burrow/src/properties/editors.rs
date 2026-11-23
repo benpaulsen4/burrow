@@ -8,6 +8,7 @@
 use super::chips::ChipField;
 use super::date::DateField;
 use super::display::{RowModel, RowState, Shown};
+use super::link_entry::{EntryLinks, KeyOutcome};
 use super::links::LinkText;
 use super::{Host, PropEdit};
 use crate::i18n::{gettext, gettext_f};
@@ -166,9 +167,16 @@ struct FieldState {
     /// The key as the row shows it, for messages.
     label: String,
     host: Host,
+    /// ED-16: `[[` in a Text value completes a link. Set once the field is
+    /// built.
+    links: RefCell<Option<EntryLinks>>,
 }
 
 impl FieldState {
+    fn links(&self) -> Option<EntryLinks> {
+        self.links.borrow().clone()
+    }
+
     fn dirty(&self) -> bool {
         self.touched.get() && *self.entry.text() != **self.base.borrow()
     }
@@ -316,7 +324,29 @@ impl TextField {
             key: model.key.clone(),
             label: model.label.clone(),
             host,
+            links: RefCell::default(),
         }));
+        // Only a Text value completes links: not a number, nor a value that
+        // doesn't fit its type.
+        let weak = Rc::downgrade(&field.0);
+        let links = EntryLinks::new(
+            &field.0.entry,
+            &field.0.root,
+            field.0.host.clone(),
+            move || weak.upgrade().is_some_and(|st| st.mode.get() == Mode::Text),
+            || {},
+        );
+        field
+            .0
+            .entry
+            .update_relation(&[gtk::accessible::Relation::Controls(&[links
+                .list()
+                .upcast_ref()])]);
+        field
+            .0
+            .entry
+            .update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+        *field.0.links.borrow_mut() = Some(links);
         field.connect();
         field.0.show_label();
         field
@@ -333,6 +363,9 @@ impl TextField {
             let Some(st) = weak.upgrade() else { return };
             if !st.programmatic.get() {
                 st.touched.set(true);
+                if let Some(links) = st.links() {
+                    links.edited();
+                }
             }
             st.show_label();
             if value_for(st.mode.get(), &e.text()).is_some() {
@@ -364,6 +397,12 @@ impl TextField {
             let Some(st) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            // The link list's keys first (ED-16). Enter on a result writes
+            // it; the value commits on the next Enter, as typed text does.
+            let links = st.links().map(|l| l.key(key, mods));
+            if matches!(links, Some(KeyOutcome::Took | KeyOutcome::Chose)) {
+                return glib::Propagation::Stop;
+            }
             // Caps Lock and Num Lock don't count as modifiers.
             let plain = !mods.intersects(gtk::accelerator_get_default_mod_mask());
             if key != gdk::Key::Escape || !plain || !st.dirty() {

@@ -253,18 +253,13 @@ type NoteFolder = Rc<RefCell<Option<Box<dyn Fn() -> PathBuf>>>>;
 /// ED-16: the autocomplete asks the vault's index for notes, headings and
 /// whether a target resolves, and can make a note. Until the index is built
 /// the list is a spinner row (VLT-07). The vault is held weakly (see
-/// `install_resolvers`).
-fn install_completion(
-    editor: &LiveEditor,
-    vault: &Vault,
-    from: &Rc<RefCell<PathBuf>>,
-    folder: &NoteFolder,
-) {
+/// `install_resolvers`). The editor and the property values each get one.
+fn completion_source(vault: &Vault, from: &Rc<RefCell<PathBuf>>, folder: &NoteFolder) -> Source {
     let (w1, n1) = (vault.downgrade(), from.clone());
     let (w2, n2) = (vault.downgrade(), from.clone());
     let (w3, n3) = (vault.downgrade(), from.clone());
     let (w4, n4, folder) = (vault.downgrade(), from.clone(), folder.clone());
-    editor.set_completion(Source {
+    Source {
         notes: Box::new(move |query| {
             let vault = w1.upgrade()?;
             let (from, name) = (n1.borrow().clone(), vault.name());
@@ -316,7 +311,7 @@ fn install_completion(
             }
             Some(target.trim().to_string())
         }),
-    });
+    }
 }
 
 /// §20: the properties block asks the vault's index which wikilinks in
@@ -328,6 +323,7 @@ fn install_property_lookup(
     vault: &Vault,
     from: &Rc<RefCell<PathBuf>>,
     follow: &FollowSlot,
+    folder: &NoteFolder,
 ) {
     let (w1, n1) = (vault.downgrade(), from.clone());
     let w2 = vault.downgrade();
@@ -369,6 +365,7 @@ fn install_property_lookup(
                 .set_property_type(key, ty)
                 .map_err(|e| types_error_text(&e))
         }),
+        links: completion_source(vault, from, folder),
     });
 }
 
@@ -463,7 +460,7 @@ impl Pane {
             read_only => {
                 let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
                 install_resolvers(&editor, vault, &link_from);
-                install_completion(&editor, vault, &link_from, &note_folder);
+                editor.set_completion(completion_source(vault, &link_from, &note_folder));
                 let view: gtk::TextView = editor.view().clone().upcast();
                 if read_only.is_some() {
                     view.set_editable(false);
@@ -504,7 +501,7 @@ impl Pane {
                 margin.sync_top_margin();
             });
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
-            install_property_lookup(&properties, vault, &link_from, &follow);
+            install_property_lookup(&properties, vault, &link_from, &follow, &note_folder);
             properties.set_title_widget(header.title());
             // Weak: the header holds these handlers, and the block lives in it.
             let block = properties.downgrade();

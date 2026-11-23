@@ -7,6 +7,7 @@ mod date;
 mod dates;
 pub mod display;
 mod editors;
+mod link_entry;
 mod links;
 mod rename;
 mod row;
@@ -14,6 +15,7 @@ mod suggest;
 mod types_menu;
 
 use crate::app::context_menu::{menu_anchor, popup_menu};
+use crate::editor::complete::Source;
 use crate::editor::links::Follow;
 use crate::i18n::gettext;
 use burrow_core::frontmatter::edit::{self, EditError, NewValue, Splice};
@@ -177,6 +179,9 @@ pub struct Lookup {
     /// PROP-03, PROP-04: store a key's type across the vault. An error is
     /// the reason it couldn't be: nothing changed.
     pub set_type: SetType,
+    /// ED-16: what `[[` in a Text value or a List's entry completes from,
+    /// as in the editor.
+    pub links: Source,
 }
 
 type EditHandler = Rc<dyn Fn(PropEdit)>;
