@@ -200,6 +200,17 @@ pub fn twelve_hour_clock(thirteen_hundred: &str) -> bool {
     !thirteen_hundred.contains("13")
 }
 
+/// Whether times show on a 12-hour clock (PROP-02, Ben's ruling
+/// 2026-11-23): GNOME's Time Format setting (`clock-format`, `12h` or
+/// `24h`) when there is one, else the locale's clock.
+pub fn clock_is_twelve_hour(setting: Option<&str>, locale_twelve: bool) -> bool {
+    match setting {
+        Some("12h") => true,
+        Some("24h") => false,
+        _ => locale_twelve,
+    }
+}
+
 /// PROP-02's short time, as a `g_date_time_format` format.
 pub fn short_time_format(twelve_hour: bool) -> &'static str {
     if twelve_hour { "%-l:%M %p" } else { "%H:%M" }
@@ -375,6 +386,17 @@ mod tests {
         assert!(twelve_hour_clock("01:00:00 PM"));
         assert_eq!(short_time_format(false), "%H:%M");
         assert_eq!(short_time_format(true), "%-l:%M %p");
+    }
+
+    #[test]
+    fn gnomes_time_format_wins_over_the_locale() {
+        assert!(clock_is_twelve_hour(Some("12h"), false));
+        assert!(!clock_is_twelve_hour(Some("24h"), true));
+        // No setting (no GNOME schema), or one Burrow doesn't know: the
+        // locale's clock.
+        assert!(clock_is_twelve_hour(None, true));
+        assert!(!clock_is_twelve_hour(None, false));
+        assert!(clock_is_twelve_hour(Some("odd"), true));
     }
 
     #[test]

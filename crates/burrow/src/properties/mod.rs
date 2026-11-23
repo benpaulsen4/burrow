@@ -14,7 +14,7 @@ mod row;
 mod suggest;
 mod types_menu;
 
-use crate::app::context_menu::{menu_anchor, popup_menu};
+use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor, popup_menu};
 use crate::editor::complete::Source;
 use crate::editor::links::Follow;
 use crate::i18n::gettext;
@@ -414,10 +414,6 @@ impl Host {
 /// column.
 const RENAME_ANCHOR_X: i32 = 148;
 
-/// The width of the rectangle the Add property popover points at, which
-/// puts its arrow near its start (B1).
-const ADD_ANCHOR_WIDTH: i32 = 64;
-
 /// How far along the row a menu opened from the keyboard points.
 const MENU_KEY_X: i32 = 48;
 
@@ -743,14 +739,9 @@ impl PropertiesBlock {
                 block.update_visibility();
             }
         });
-        // As the context menus: the arrow near the popover's start, which
-        // lines up with the button's (B1).
-        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
-            0,
-            0,
-            ADD_ANCHOR_WIDTH,
-            button.height(),
-        )));
+        // As the context menus: the arrow as far in from the popover's start
+        // as theirs, and the start lined up with the button's (B1).
+        popover.set_pointing_to(Some(&menu_anchor(MENU_ARROW_INSET, 0, button.height())));
         popover
     }
 

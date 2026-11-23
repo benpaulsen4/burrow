@@ -11,9 +11,10 @@ use super::dates::{self, Day};
 use super::display::{self, RowModel};
 use super::editors::Commit;
 use super::{Host, PropEdit};
+use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::edit::NewValue;
-use relm4::gtk::{self, gdk, glib, prelude::*};
+use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -35,19 +36,50 @@ fn day_text(day: Day, format: &str) -> String {
 }
 
 /// Whether this locale writes times on a 12-hour clock.
-pub(super) fn locale_twelve_hour() -> bool {
+fn locale_twelve_hour() -> bool {
     glib::DateTime::from_utc(2026, 1, 1, 13, 0, 0.0)
         .and_then(|t| t.format("%X"))
         .is_ok_and(|t| display::twelve_hour_clock(&t))
 }
 
-/// PROP-02's short time, on the locale's clock.
+/// GNOME's interface settings, where Settings → Date & Time → Time Format
+/// lives, or `None` where the schema isn't installed (looked up first:
+/// `gio::Settings::new` on a missing schema aborts).
+fn gnome_interface() -> Option<gio::Settings> {
+    thread_local! {
+        static SETTINGS: Option<gio::Settings> = {
+            const SCHEMA: &str = "org.gnome.desktop.interface";
+            gio::SettingsSchemaSource::default()
+                .and_then(|s| s.lookup(SCHEMA, true))
+                .filter(|s| s.has_key(CLOCK_FORMAT))
+                .map(|_| gio::Settings::new(SCHEMA))
+        };
+    }
+    SETTINGS.with(Clone::clone)
+}
+
+const CLOCK_FORMAT: &str = "clock-format";
+
+/// Whether times show on a 12-hour clock: GNOME's Time Format, else the
+/// locale's (PROP-02, Ben's ruling 2026-11-23).
+fn twelve_hour() -> bool {
+    let setting = gnome_interface().map(|s| s.string(CLOCK_FORMAT));
+    display::clock_is_twelve_hour(setting.as_deref(), locale_twelve_hour())
+}
+
+/// PROP-02's short time, on the user's clock: "16:45" or "4:45 PM".
 fn short_time(hour: u32, minute: u32) -> Option<String> {
     let t = glib::DateTime::from_utc(2026, 1, 1, hour as i32, minute as i32, 0.0).ok()?;
-    let text = t
-        .format(display::short_time_format(locale_twelve_hour()))
-        .ok()?;
-    Some(text.trim().to_string())
+    let twelve = twelve_hour();
+    let text = t.format(display::short_time_format(twelve)).ok()?;
+    let text = text.trim();
+    // A locale without am and pm words of its own, on a 12-hour clock.
+    if twelve && t.format("%p").is_ok_and(|p| p.trim().is_empty()) {
+        let (am, pm) = am_pm();
+        let word = if hour < 12 { am } else { pm };
+        return Some(format!("{text} {word}"));
+    }
+    Some(text.to_string())
 }
 
 /// PROP-02: the locale's medium date and short time.
@@ -75,15 +107,20 @@ fn time_text(value: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The locale's words for morning and afternoon, which the time entry reads.
+/// The locale's words for morning and afternoon, which the time entry reads
+/// and a 12-hour time shows. A locale without its own has these.
 fn am_pm() -> (String, String) {
-    let word = |hour| {
+    let word = |hour, fallback: fn() -> String| {
         glib::DateTime::from_utc(2026, 1, 1, hour, 0, 0.0)
             .and_then(|t| t.format("%p"))
-            .map(String::from)
-            .unwrap_or_default()
+            .map(|p| p.trim().to_string())
+            .ok()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(fallback)
     };
-    (word(1), word(13))
+    // Translators: a 12-hour clock's morning and afternoon, for a language
+    // whose locale has no words of its own: "4:45 AM", "4:45 PM".
+    (word(1, || gettext("AM")), word(13, || gettext("PM")))
 }
 
 /// Today on the user's clock.
@@ -175,8 +212,6 @@ fn day_description(selected: bool, today: bool) -> String {
 
 /// Where the picker's start edge sits, from the value column (B2).
 const POPOVER_X: i32 = -14;
-/// How far in from that edge its arrow points (B2).
-const POPOVER_ARROW: i32 = 19;
 /// The value's pill inside its 36 px row: `style.css`'s margin and height.
 const PILL_MARGIN: i32 = 3;
 const PILL_HEIGHT: i32 = 30;
@@ -313,9 +348,32 @@ struct DateState {
     name: String,
     host: Host,
     picker: RefCell<Option<Rc<Picker>>>,
+    /// Follows GNOME's Time Format while the row is there.
+    clock_handler: RefCell<Option<glib::SignalHandlerId>>,
+}
+
+impl Drop for DateState {
+    fn drop(&mut self) {
+        if let (Some(settings), Some(h)) = (gnome_interface(), self.clock_handler.take()) {
+            settings.disconnect(h);
+        }
+    }
 }
 
 impl DateState {
+    /// GNOME's Time Format changed: the times show on the new clock.
+    fn clock_changed(&self) {
+        if !self.with_time {
+            return;
+        }
+        self.show_value();
+        if let Some(p) = self.picker()
+            && !p.time_touched.get()
+        {
+            p.set_time_text(&time_text(&self.value.borrow()));
+        }
+    }
+
     fn picker(&self) -> Option<Rc<Picker>> {
         self.picker.borrow().clone()
     }
@@ -373,12 +431,18 @@ impl DateState {
         });
     }
 
-    /// PROP-02: picking a day commits at once and closes. A time typed and
-    /// not yet committed goes with it.
+    /// PROP-02: picking a day commits at once, one edit. A Date picker
+    /// closes (`close`); a Date & Time one stays open with focus in the
+    /// time, so the time can be set next (Ben's checklist, 2026-11-23). A
+    /// time typed and not yet committed goes with the day.
     /// A time that isn't one keeps the popover open, the entry marked, and
     /// writes nothing. A typed time equal to the value's own is no change,
     /// so seconds survive.
-    fn pick(&self, day: Day) {
+    fn pick(&self, day: Day, close: bool) {
+        // The press that started this has been handled.
+        if let Some(p) = self.picker() {
+            p.acting.set(false);
+        }
         let typed = match self.picker().and_then(|p| p.typed_time()) {
             Some(None) if self.with_time => {
                 if let Some(p) = self.picker() {
@@ -393,7 +457,20 @@ impl DateState {
             Some((h, m)) => dates::timed(day, h, m),
             None => dates::picked(&self.value.borrow(), day, self.with_time),
         };
-        self.send(NewValue::Text(value));
+        let value = NewValue::Text(value);
+        if close {
+            self.send(value);
+            return;
+        }
+        let Some(p) = self.picker() else { return };
+        p.time_touched.set(false);
+        self.host.edit(PropEdit::Set {
+            index: self.index,
+            key: self.key.clone(),
+            value,
+        });
+        // The value's own time shows now; the next keys replace it.
+        p.time.grab_focus();
     }
 
     /// Whether the value already has this hour and minute.
@@ -407,7 +484,14 @@ impl DateState {
     fn commit_time(&self, close: bool) -> bool {
         let Some(p) = self.picker() else { return true };
         match p.typed_time() {
-            None => true,
+            // Nothing typed: Enter still closes.
+            None => {
+                if close {
+                    p.done.set(true);
+                    self.button.popdown();
+                }
+                true
+            }
             Some(None) => {
                 p.set_time_invalid(true);
                 false
@@ -486,8 +570,18 @@ impl DateField {
             name: model.label.clone(),
             host,
             picker: RefCell::default(),
+            clock_handler: RefCell::default(),
         }));
         field.0.show_value();
+        if with_time && let Some(settings) = gnome_interface() {
+            let weak = Rc::downgrade(&field.0);
+            let h = settings.connect_changed(Some(CLOCK_FORMAT), move |_, _| {
+                if let Some(st) = weak.upgrade() {
+                    st.clock_changed();
+                }
+            });
+            *field.0.clock_handler.borrow_mut() = Some(h);
+        }
         let weak = Rc::downgrade(&field.0);
         field.0.button.set_create_popup_func(move |_| {
             let Some(st) = weak.upgrade() else { return };
@@ -689,12 +783,12 @@ fn build_picker(st: &Rc<DateState>) -> Rc<Picker> {
     }
     st.button.set_popover(Some(&popover));
     // B2: the picker's start edge sits just before the value's pill, with
-    // its arrow under the pill's first characters.
+    // its arrow under the pill's first characters, as far in from the
+    // rounded corner as the menus' (Ben's checklist, 2026-11-23).
     popover.set_halign(gtk::Align::Start);
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(
-        POPOVER_X,
+    popover.set_pointing_to(Some(&menu_anchor(
+        POPOVER_X + MENU_ARROW_INSET,
         PILL_MARGIN,
-        2 * POPOVER_ARROW,
         PILL_HEIGHT,
     )));
     picker
@@ -711,7 +805,7 @@ fn connect_picker(st: &Rc<DateState>, p: &Rc<Picker>, buttons: [&gtk::Button; 4]
             };
             let day = p.shown.borrow().get(i).copied();
             if let Some(day) = day {
-                st.pick(day);
+                st.pick(day, !st.with_time);
             }
         });
     }
@@ -732,8 +826,10 @@ fn connect_picker(st: &Rc<DateState>, p: &Rc<Picker>, buttons: [&gtk::Button; 4]
     });
     let weak = Rc::downgrade(st);
     today_button.connect_clicked(move |_| {
+        // Today sets the day and closes, in a Date & Time picker too: it
+        // is the quick way out (a typed time goes with it).
         if let Some(st) = weak.upgrade() {
-            st.pick(today());
+            st.pick(today(), true);
         }
     });
     // The arrow keys move the day, PageUp and PageDown the month.
