@@ -706,6 +706,7 @@ comment at each workaround that points at this section.
 | G17 | A fresh `GtkTextView`'s first layout is slow when its buffer already holds long text (about 200 ms for 1 MB) | Attach the editor empty and load the note after the first `after-paint` (PERF-03). Once loaded, GTK measures the lines from idles that outrank `G_PRIORITY_DEFAULT_IDLE` (seconds on a huge note), so anything the first content frame depends on, such as the top margin reserving the note header's room (ED-24), is queued at `HIGH_IDLE` or the text paints under the header until they finish |
 | G18 | A `GtkPopoverMenu` closes before the clicked item's action has run, and one unparented in its `closed` signal no longer finds the window's `win.*` actions: the click does nothing. Disposing the row it is parented to while it is still parented crashes ("Finalizing GtkTreeExpander, but it still has children") | Unparent the menu from an idle after `closed`; the row that owns it keeps it in `Anchored` until then, so a row that goes in between (Move to Trash) dismisses it (NAV-02) |
 | G19 | A `GtkPopoverMenu` opened with nothing else changing in the window keeps the height of its first layout, which is short of its natural height (the D5 menu got 166 px of 179 px, so its last item was cut off). A menu opened on a row escapes this only because selecting the row causes another layout | After `popup()`, from an idle, `queue_resize()` and `present()` the popover while it is still open |
+| G20 | A top-margin change makes GtkTextView re-measure every line and keep in place the line it last recorded as first on screen. With zero-height hidden lines above (front matter), that is a body line even at the top, so the view moves by their height when they show; on a short note the adjustment can't follow and the text draws out of step with GTK's idea of where it is | After a margin change with the header in view, put the scroll value back after GTK's validation idles, and emit `value-changed` if it is unchanged |
 
 ### 6.2 Performance (MUST)
 
@@ -1944,6 +1945,45 @@ with rabbit ears, in `design/icon/`).
   the properties block or a NOTE-05 link rewrite hides front matter as
   usual and updates the block at once, even if the user was typing in raw
   front matter. Cost: in that rare case the raw text closes under the user.
+
+**Decided from Ben's milestone 5 checklist (2026-11-23):**
+
+- **Invalid front matter has no block** (PROP-06, Ben). Its YAML shows as
+  text straight under the title's divider, with the warning icon after the
+  opening `---` (PROP-06's tooltip). The icon follows validity live, even
+  while the cursor is in the YAML. This replaces the empty block with only a
+  warning between two dividers.
+- **Show Markdown Syntax keeps the top of the note in view** (ED-06, Ben).
+  With the header in view, Ctrl+M keeps the scroll position, clamped to the
+  start of the text; with text at the top, the first visible line stays
+  (§6.1 G20).
+- **The scroll wheel scrolls the note over the header and properties block**
+  (PROP-01, Ben), with GtkScrolledWindow's wheel step and touchpad coasting.
+- **The faint Add property row has even space above and below** (PROP-01,
+  Ben).
+- **Typing `[[` in a Text value or a List's entry opens ED-16's link popup**
+  (Ben). Not in Tags, Aliases, Number, Date, a mismatched value or Add
+  property's name. Tab completes in place as in the editor. In a Text value,
+  Enter on a result writes the link and the next Enter commits the value; in
+  a List, Enter on a result adds the item. `[[` auto-pairs, `]` steps over
+  the closer and Backspace removes an empty `[[]]`, as in the editor. `[[#`
+  lists no headings in a value, since the block isn't in the note's text.
+- **A Date & Time picker stays open after a day click** (PROP-02, Ben), with
+  focus in the time entry. Enter there, Today, Clear, Esc or a click outside
+  closes it. Today keeps the typed time. A Date picker still closes on a day
+  click.
+- **Times follow GNOME's Time Format setting** (PROP-02, Ben):
+  `org.gnome.desktop.interface clock-format`, else the locale. In 12-hour
+  mode times show as `4:45 PM`, using the locale's am/pm words, or
+  translatable "AM"/"PM" when it has none. Either mode accepts `16:45`,
+  `4:45 pm`, `4:45p` and `4 pm`; an hour alone needs am or pm. There is no
+  AM/PM toggle. The file always stores 24-hour time. The setting is followed
+  live.
+- **Property names that differ only in case are taken** (PROP-04, Ben). Add
+  property and Rename refuse a name equal to another key of the note ignoring
+  case, and Add property's suggestions leave such names out. Changing only the
+  case of a key by renaming it is allowed. Notes that already hold both keep
+  them.
 
 ## 21. Revision history
 
