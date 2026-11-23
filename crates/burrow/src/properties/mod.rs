@@ -1,5 +1,6 @@
 //! The properties block in the note header (PROP-01, ED-24, boards A1, A2):
-//! a note's front matter as rows, or a warning when it isn't valid (PROP-06).
+//! a note's front matter as rows. Front matter that isn't valid (PROP-06)
+//! has no block: the editor shows it as text, with a warning icon.
 
 mod add;
 mod chips;
@@ -192,7 +193,6 @@ struct Inner {
     list: gtk::Box,
     /// PROP-01, PROP-04: Add property, under the rows.
     add: gtk::MenuButton,
-    invalid: gtk::Image,
     rows: RefCell<Vec<PropertyRow>>,
     /// The title or the header is hovered or has focus: a note with no
     /// properties shows its faint Add property row (PROP-01).
@@ -469,28 +469,13 @@ impl PropertiesBlock {
                         },
                     },
                 },
-                #[name = "invalid"]
-                gtk::Image {
-                    set_icon_name: Some("dialog-warning-symbolic"),
-                    set_halign: gtk::Align::Start,
-                    set_visible: false,
-                    add_css_class: "warning",
-                    add_css_class: "property-invalid",
-                },
             }
         }
-        let message = gettext("This front matter isn't valid YAML, so it is shown as text.");
-        invalid.set_tooltip_text(Some(&message));
-        invalid.update_property(&[
-            gtk::accessible::Property::Label(&gettext("Warning")),
-            gtk::accessible::Property::Description(&message),
-        ]);
         let block = Self(Rc::new(Inner {
             root,
             rule,
             list,
             add,
-            invalid,
             rows: RefCell::default(),
             header_active: Cell::new(false),
             add_open: Cell::new(false),
@@ -821,8 +806,12 @@ impl PropertiesBlock {
     }
 
     /// Whether the block is only the Add property row: no rows to show.
+    /// Front matter that isn't valid has no rows and can't be added to, so
+    /// it has no block at all: it shows as text under the title's divider,
+    /// with the editor's warning icon on its opening line (PROP-06, Ben,
+    /// 2026-11-23).
     fn faint(&self) -> bool {
-        self.0.rows.borrow().is_empty() && !self.0.invalid.get_visible()
+        self.0.rows.borrow().is_empty()
     }
 
     /// PROP-04, PROP-06: a note with valid or no front matter, that Burrow
@@ -881,13 +870,11 @@ impl PropertiesBlock {
     }
 
     fn update(&self, types: &dyn Fn(&str) -> Option<PropType>) {
-        let (models, invalid) = match &*self.0.parsed.borrow() {
-            Parsed::Block(block) => (display::rows(block, types), false),
-            Parsed::Invalid { .. } => (Vec::new(), true),
-            Parsed::None => (Vec::new(), false),
+        let models = match &*self.0.parsed.borrow() {
+            Parsed::Block(block) => display::rows(block, types),
+            Parsed::Invalid { .. } | Parsed::None => Vec::new(),
         };
         self.update_rows(models);
-        self.0.invalid.set_visible(invalid);
         self.update_visibility();
     }
 
@@ -946,11 +933,9 @@ impl PropertiesBlock {
         } else {
             self.0.root.remove_css_class("faint");
         }
-        self.0
-            .rule
-            .set_visible(!faint || self.0.invalid.get_visible());
+        self.0.rule.set_visible(!faint);
         self.0.list.set_visible(!faint);
-        let content = !faint || self.0.invalid.get_visible() || add;
+        let content = !faint || add;
         self.0.root.set_visible(content && !self.0.raw.get());
     }
 }

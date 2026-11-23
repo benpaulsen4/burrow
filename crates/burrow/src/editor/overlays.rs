@@ -791,6 +791,31 @@ impl Inner {
             }
         }
         pools.hide_unplaced();
+        drop(pools);
+        self.place_front_warning(&st);
+    }
+
+    /// PROP-06: the warning sits after the opening `---` of front matter
+    /// that isn't valid, in normal and raw mode alike. It is an overlay, so
+    /// the text (and the file) has nothing added to it.
+    fn place_front_warning(&self, st: &super::State) {
+        let icon = &self.front_warning;
+        let invalid = matches!(
+            st.front_parsed.as_deref(),
+            Some(burrow_core::frontmatter::Parsed::Invalid { .. })
+        );
+        if !(invalid && st.front_range.is_some()) {
+            icon.set_visible(false);
+            return;
+        }
+        let rect = self
+            .view
+            .pos_rect(&self.view.iter_at(Pos::new(0, i32::MAX)));
+        let (_, h, _, _) = icon.measure(gtk::Orientation::Vertical, -1);
+        let x = rect.x() + FRONT_WARNING_GAP;
+        let y = rect.y() + (rect.height() - h) / 2;
+        self.view.move_overlay(icon, x, y);
+        icon.set_visible(true);
     }
 
     /// Move an overlay to (x, y) unless it's there already, and show it.
@@ -1076,6 +1101,30 @@ impl Inner {
 
 /// Rebuild a grid's labels: a header row, then the body rows (ED-12). Cell
 /// Markdown shows as raw text (rendered cells are v2).
+/// Space between the opening `---` and the PROP-06 warning, in px.
+const FRONT_WARNING_GAP: i32 = 8;
+
+/// The PROP-06 warning shown after the opening line of front matter that
+/// isn't valid: why it shows as text, as a tooltip and to a screen reader.
+pub(super) fn front_matter_warning() -> gtk::Image {
+    let message = gettext("This front matter isn't valid YAML, so it is shown as text.");
+    let label = gettext("Warning");
+    relm4::view! {
+        icon = gtk::Image {
+            set_icon_name: Some("dialog-warning-symbolic"),
+            set_visible: false,
+            add_css_class: "warning",
+            add_css_class: "front-matter-warning",
+            set_tooltip_text: Some(&message),
+            update_property: &[
+                gtk::accessible::Property::Label(&label),
+                gtk::accessible::Property::Description(&message),
+            ],
+        }
+    }
+    icon
+}
+
 fn fill_grid(grid: &gtk::Grid, rows: &[Vec<String>]) {
     while let Some(c) = grid.first_child() {
         grid.remove(&c);

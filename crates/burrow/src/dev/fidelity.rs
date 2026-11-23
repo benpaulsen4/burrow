@@ -1198,6 +1198,28 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
             && (0..3).all(|l| ed.hidden_or_styled_chars(l) == 0),
         || "a line of the block carries a hiding tag".into(),
     );
+    // Ben, 2026-11-23: no block, a warning after the opening `---`, in
+    // both modes, and nothing added to the text.
+    settle();
+    let shown = ed.front_warning_shown();
+    ed.set_raw(true);
+    settle();
+    let raw = ed.front_warning_shown();
+    ed.set_raw(false);
+    settle();
+    r.check(
+        "invalid front matter has a warning after its opening line",
+        shown && raw && ed.text() == "---\nkey: [open\n---\nBody\n",
+        || format!("shown {shown}, in raw mode {raw}, text {:?}", ed.text()),
+    );
+    ed.load("---\n- a\n- b\n---\nBody\n");
+    settle();
+    r.check(
+        "front matter that isn't a map has the warning too",
+        ed.front_warning_shown() && ed.with_model(|m| m.front_matter).is_none(),
+        || "no warning, or the block is hidden".into(),
+    );
+    ed.load("---\nkey: [open\n---\nBody\n");
     let inside = Pos::new(1, 6);
     ed.place_cursor(inside);
     r.check(
@@ -1265,7 +1287,8 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
         "front matter that became valid is hidden once the cursor leaves",
         ed.with_model(|m| m.front_matter).is_some()
             && ed.hidden_or_styled_chars(1) > 0
-            && ed.cursor_pos() == Pos::new(3, 2),
+            && ed.cursor_pos() == Pos::new(3, 2)
+            && !ed.front_warning_shown(),
         || format!("cursor {:?}", ed.cursor_pos()),
     );
 

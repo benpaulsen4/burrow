@@ -22,7 +22,6 @@ textview.burrow-editor > text > selection {
 /* The properties block (PROP-01), measured on board A1: 36 px rows, the icon
    and key dimmed, the value column at 148 px. */
 .property-list { margin: 7px 0 6px 0; }
-.property-invalid { margin: 10px 0; }
 .property-row { min-height: 36px; font-size: 14px; }
 /* The foreground is translucent in light mode and opaque in dark mode, so
    the key sets its alpha outright to read the same in both (A1, A2). */
