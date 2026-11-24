@@ -497,6 +497,24 @@ impl Index {
         counts.into_values().collect()
     }
 
+    /// NAV-06: the notes carrying `tag` or a tag nested under it (`a` finds
+    /// `a` and `a/b`, not `ab`), compared as `tags()` compares names
+    /// (case-insensitive, NFC). Path order. A leading `#` in `tag` is ignored.
+    pub fn notes_with_tag(&self, tag: &str) -> Vec<PathBuf> {
+        let wanted = fold(tag.trim_start_matches('#').trim_end_matches('/'));
+        self.notes
+            .iter()
+            .filter(|(_, stored)| {
+                stored
+                    .info
+                    .tags
+                    .iter()
+                    .any(|t| crate::tags::tag_is_under(t, &wanted))
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
     /// PROP-04: every property key used in the vault, sorted with
     /// `natural_cmp`. Keys are exact (case-sensitive).
     pub fn property_names(&self) -> Vec<PropertyName> {
@@ -597,7 +615,7 @@ fn title_of(path: &Path) -> String {
 }
 
 /// NFC, then lowercase (the catalog's folding).
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     s.nfc().flat_map(char::to_lowercase).collect()
 }
 
@@ -708,8 +726,8 @@ fn heading(src: &Src, level: u8, r: Range) -> Option<Heading> {
     })
 }
 
-const SNIPPET_MAX: usize = 300;
-const SNIPPET_CONTEXT: usize = 100;
+pub(crate) const SNIPPET_MAX: usize = 300;
+pub(crate) const SNIPPET_CONTEXT: usize = 100;
 
 /// The linking line, trimmed, and the link inside it. A long line is cut to a
 /// window around the link.
