@@ -207,6 +207,9 @@ pub enum WinMsg {
     /// LINK-03: the index took changes to these paths (debounced 150 ms):
     /// the backlinks may differ.
     IndexChanged(std::sync::Arc<[PathBuf]>),
+    /// NAV-05, NAV-06: the answer to this window's `Vault::search` or
+    /// `Vault::tagged` (only the newest it asked of each kind arrives).
+    Found(crate::app::search_service::Found),
 }
 
 pub struct NoteWindow {
@@ -910,6 +913,8 @@ impl Component for NoteWindow {
                     .send(backlinks::Msg::Changed(paths))
                     .ok();
             }
+            // Tasks 5 and 6 show it (the search page, the tag filter).
+            WinMsg::Found(_) => {}
             WinMsg::ShowBacklinks => {
                 self.backlinks.sender().send(backlinks::Msg::Popup).ok();
             }

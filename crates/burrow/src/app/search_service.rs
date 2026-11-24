@@ -1,0 +1,574 @@
+//! The search service (NAV-05, NAV-06, PERF-05): the vault's text, kept in
+//! memory on one worker thread, and the questions windows ask of it.
+//!
+//! How it works (spec §20, "Decided while planning milestone 6"):
+//! - **Its own read.** When the vault opens (and on a rescan) the worker
+//!   fills a `search::Corpus` from the disk, off the main thread. Search
+//!   never writes (FILE-01).
+//! - **Kept current.** Every `IndexOp` the index gets is sent here too, down
+//!   the same queue as the questions, so a question asked after a change is
+//!   answered from text that has it. A note hidden for the trash is removed
+//!   like any other (NOTE-07), and a restore adds it back.
+//! - **Generations.** Each question carries the asking window's generation.
+//!   The worker takes everything queued at once and answers only the newest
+//!   question of each kind per window, after applying every change in the
+//!   batch; the main thread drops any answer that isn't the newest asked.
+//! - **Before the fill ends** a question gets `Found::Indexing` at once (the
+//!   vault sends it) and its answer once the fill is done.
+//!
+//! No GTK in here: `Vault` wires it to the main loop.
+
+use super::vault::WinId;
+use super::vault_index::IndexOp;
+use burrow_core::search::{Corpus, Query, Results};
+use burrow_core::tags::{self, TagLine};
+use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// What a window asked for, answered on the main thread.
+#[allow(dead_code)] // Tasks 5 and 6 read the answers
+#[derive(Clone, Debug)]
+pub enum Found {
+    /// `Vault::search` results for generation `generation`.
+    Search {
+        generation: u64,
+        query: String,
+        results: Arc<Results>,
+    },
+    /// `Vault::tagged` results: the notes using `tag`, in path order, each
+    /// with its title (the index's) and its lines (`tags::tag_lines`; empty
+    /// when none could be placed), for generation `generation`.
+    Tagged {
+        generation: u64,
+        tag: String,
+        notes: Arc<[(PathBuf, String, Vec<TagLine>)]>,
+    },
+    /// The vault's text (or, for a tag, the index) isn't ready yet; the
+    /// answer for `generation` follows once it is.
+    Indexing { generation: u64 },
+}
+
+/// The two kinds of question. A newer question makes older ones of the same
+/// kind from that window stale; a search never makes a tag filter stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Search,
+    Tagged,
+}
+
+/// What the main thread sends the worker, in order.
+pub enum Job {
+    /// Read the vault's notes into a new corpus (vault-relative paths).
+    Fill {
+        fill: u64,
+        root: PathBuf,
+        notes: Vec<PathBuf>,
+    },
+    /// A change the index got.
+    Op(IndexOp),
+    Search {
+        win: WinId,
+        generation: u64,
+        query: String,
+    },
+    /// `notes` are the index's notes using the tag, with titles; `None` when
+    /// there is no index (its worker failed): every note is looked at.
+    Tagged {
+        win: WinId,
+        generation: u64,
+        tag: String,
+        notes: Option<Vec<(PathBuf, String)>>,
+    },
+}
+
+impl Job {
+    /// Who asked and what, for a question.
+    fn asker(&self) -> Option<(WinId, Kind)> {
+        match self {
+            Job::Search { win, .. } => Some((*win, Kind::Search)),
+            Job::Tagged { win, .. } => Some((*win, Kind::Tagged)),
+            Job::Fill { .. } | Job::Op(_) => None,
+        }
+    }
+}
+
+/// What the worker sends back.
+#[derive(Debug)]
+pub enum Reply {
+    /// Fill `fill` is done: how many notes and bytes it holds, how long it
+    /// took. `ok` is false if it panicked (the corpus is then empty).
+    Filled {
+        fill: u64,
+        notes: usize,
+        bytes: usize,
+        took: Duration,
+        ok: bool,
+    },
+    Found(WinId, Kind, Found),
+}
+
+/// The worker's state: the corpus. `run` is the whole of its work, so the
+/// tests drive it without a thread.
+#[derive(Default)]
+pub struct Worker {
+    corpus: Corpus,
+}
+
+impl Worker {
+    /// One batch: every fill and change in order, then the newest question
+    /// of each kind per window.
+    pub fn run(&mut self, batch: Vec<Job>) -> Vec<Reply> {
+        let mut replies = Vec::new();
+        let mut asks: Vec<Job> = Vec::new();
+        for job in batch {
+            match job {
+                Job::Fill { fill, root, notes } => replies.push(self.fill(fill, &root, &notes)),
+                Job::Op(op) => {
+                    let applied = catch_unwind(AssertUnwindSafe(|| self.apply(&op)));
+                    if applied.is_err() {
+                        eprintln!("burrow: search: a change panicked and was skipped");
+                    }
+                }
+                ask => {
+                    let who = ask.asker();
+                    asks.retain(|a| a.asker() != who);
+                    asks.push(ask);
+                }
+            }
+        }
+        replies.extend(asks.into_iter().filter_map(|a| self.answer(a)));
+        replies
+    }
+
+    fn fill(&mut self, fill: u64, root: &Path, notes: &[PathBuf]) -> Reply {
+        // Developer check, as the index's: hold the read back so a test can
+        // search (and change the vault) while it waits.
+        if let Some(ms) = std::env::var("BURROW_TRACE_INDEX_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        let t = Instant::now();
+        let built = catch_unwind(|| Corpus::build(root, notes));
+        let ok = built.is_ok();
+        if !ok {
+            eprintln!("burrow: search: reading the vault panicked; search finds nothing");
+        }
+        self.corpus = built.unwrap_or_default();
+        Reply::Filled {
+            fill,
+            notes: self.corpus.texts().count(),
+            bytes: self.corpus.heap_size(),
+            took: t.elapsed(),
+            ok,
+        }
+    }
+
+    fn apply(&mut self, op: &IndexOp) {
+        let c = &mut self.corpus;
+        match op {
+            IndexOp::Update(p, text) => c.update(p, text),
+            IndexOp::AddFile(p) => c.add_file(p),
+            IndexOp::Remove(p) => c.remove(p),
+            IndexOp::Rename(from, to) => c.rename(from, to),
+        }
+    }
+
+    /// The answer to a question. A panic answers with nothing found rather
+    /// than leave the window waiting.
+    fn answer(&self, ask: Job) -> Option<Reply> {
+        let (win, kind) = ask.asker()?;
+        let found = match ask {
+            Job::Search {
+                generation, query, ..
+            } => {
+                let results = catch_unwind(AssertUnwindSafe(|| {
+                    self.corpus.search(&Query::parse(&query))
+                }))
+                .unwrap_or_else(|_| {
+                    eprintln!("burrow: search: a query panicked");
+                    Results::default()
+                });
+                Found::Search {
+                    generation,
+                    query,
+                    results: Arc::new(results),
+                }
+            }
+            Job::Tagged {
+                generation,
+                tag,
+                notes,
+                ..
+            } => {
+                let found = catch_unwind(AssertUnwindSafe(|| self.tag_lines(&tag, notes)))
+                    .unwrap_or_else(|_| {
+                        eprintln!("burrow: search: a tag lookup panicked");
+                        Vec::new()
+                    });
+                Found::Tagged {
+                    generation,
+                    tag,
+                    notes: found.into(),
+                }
+            }
+            Job::Fill { .. } | Job::Op(_) => return None,
+        };
+        Some(Reply::Found(win, kind, found))
+    }
+
+    /// NAV-06: each note's uses of `tag`. With the index's list every note
+    /// on it is kept, even one whose uses can't be placed; without, the
+    /// notes with a use are found by reading every note.
+    fn tag_lines(
+        &self,
+        tag: &str,
+        notes: Option<Vec<(PathBuf, String)>>,
+    ) -> Vec<(PathBuf, String, Vec<TagLine>)> {
+        match notes {
+            Some(notes) => notes
+                .into_iter()
+                .map(|(path, title)| {
+                    let lines = self
+                        .corpus
+                        .text(&path)
+                        .map(|t| tags::tag_lines(t, tag))
+                        .unwrap_or_default();
+                    (path, title, lines)
+                })
+                .collect(),
+            None => self
+                .corpus
+                .texts()
+                .filter_map(|(path, text)| {
+                    let lines = tags::tag_lines(text, tag);
+                    let title = path.file_stem()?.to_string_lossy().into_owned();
+                    (!lines.is_empty()).then(|| (path.to_path_buf(), title, lines))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The worker's loop: take what is queued, all of it, and run it. Ends when
+/// the main thread drops its end (the vault closed or switched).
+fn work(jobs: mpsc::Receiver<Job>, out: relm4::Sender<Reply>) {
+    let mut worker = Worker::default();
+    while let Ok(first) = jobs.recv() {
+        let mut batch = vec![first];
+        batch.extend(jobs.try_iter());
+        for reply in worker.run(batch) {
+            if out.send(reply).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// The main thread's half: the queue to the worker and what was asked.
+pub struct SearchService {
+    jobs: mpsc::Sender<Job>,
+    /// The fill that counts, and whether it is done.
+    fill: u64,
+    filled: bool,
+    /// When the fill in flight began, for the trace.
+    started: Instant,
+    /// Where renames during the fill put things: the fill may have read
+    /// those notes under their old names, so they are read again.
+    renamed: Vec<PathBuf>,
+    /// The newest generation each window asked of each kind.
+    latest: HashMap<(WinId, Kind), u64>,
+    /// Tag questions waiting for the index (a window's newest).
+    waiting_tags: BTreeMap<WinId, (u64, String)>,
+}
+
+impl SearchService {
+    /// Start the worker thread; its replies go to `out`. `None` if the
+    /// thread can't start (search then finds nothing, and says so).
+    pub fn start(out: relm4::Sender<Reply>) -> Option<SearchService> {
+        let (tx, rx) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("burrow-search".into())
+            .spawn(move || work(rx, out))
+        {
+            Ok(_) => Some(SearchService::with(tx)),
+            Err(e) => {
+                eprintln!("burrow: can't start the search worker: {e}");
+                None
+            }
+        }
+    }
+
+    /// Tests: a service whose jobs wait in the returned queue, for a
+    /// `Worker` the test runs.
+    #[cfg(test)]
+    pub fn detached() -> (SearchService, mpsc::Receiver<Job>) {
+        let (tx, rx) = mpsc::channel();
+        (SearchService::with(tx), rx)
+    }
+
+    fn with(jobs: mpsc::Sender<Job>) -> SearchService {
+        SearchService {
+            jobs,
+            fill: 0,
+            filled: false,
+            started: Instant::now(),
+            renamed: Vec::new(),
+            latest: HashMap::new(),
+            waiting_tags: BTreeMap::new(),
+        }
+    }
+
+    /// Read the vault afresh (at open, or a rescan: events were lost).
+    pub fn fill(&mut self, root: PathBuf, notes: Vec<PathBuf>) {
+        self.fill += 1;
+        self.filled = false;
+        self.started = Instant::now();
+        self.renamed.clear();
+        let fill = self.fill;
+        self.jobs.send(Job::Fill { fill, root, notes }).ok();
+    }
+
+    /// A change the index got, in the order it got them.
+    pub fn op(&mut self, op: &IndexOp) {
+        if let (false, IndexOp::Rename(_, to)) = (self.filled, op) {
+            self.renamed.push(to.clone());
+        }
+        self.jobs.send(Job::Op(op.clone())).ok();
+    }
+
+    /// Queue a question; it becomes the newest of its kind for its window.
+    /// True if the vault's text is filled (else the window is told it's
+    /// still indexing).
+    pub fn ask(&mut self, job: Job) -> bool {
+        if let Some((win, kind)) = job.asker() {
+            let generation = match &job {
+                Job::Search { generation, .. } | Job::Tagged { generation, .. } => *generation,
+                _ => 0,
+            };
+            self.latest.insert((win, kind), generation);
+            if kind == Kind::Tagged {
+                self.waiting_tags.remove(&win);
+            }
+        }
+        self.jobs.send(job).ok();
+        self.filled
+    }
+
+    /// A tag question that waits for the index: newest of its kind, too.
+    pub fn wait_for_index(&mut self, win: WinId, generation: u64, tag: &str) {
+        self.latest.insert((win, Kind::Tagged), generation);
+        self.waiting_tags.insert(win, (generation, tag.to_string()));
+    }
+
+    /// The tag questions that waited for the index, to ask now.
+    pub fn take_waiting(&mut self) -> Vec<(WinId, u64, String)> {
+        std::mem::take(&mut self.waiting_tags)
+            .into_iter()
+            .map(|(w, (g, t))| (w, g, t))
+            .collect()
+    }
+
+    /// Fill `fill` is done. If it is the current one: the paths renames
+    /// moved meanwhile (to read again), and how long since it began.
+    pub fn filled(&mut self, fill: u64) -> Option<(Vec<PathBuf>, Duration)> {
+        if fill != self.fill {
+            return None;
+        }
+        self.filled = true;
+        Some((std::mem::take(&mut self.renamed), self.started.elapsed()))
+    }
+
+    /// The answer is the newest asked of its kind by that window, which is
+    /// still open.
+    pub fn is_current(&self, win: WinId, kind: Kind, generation: u64) -> bool {
+        self.latest.get(&(win, kind)) == Some(&generation)
+    }
+
+    /// The window has gone: nothing more is sent to it.
+    pub fn forget(&mut self, win: WinId) {
+        self.latest.retain(|(w, _), _| *w != win);
+        self.waiting_tags.remove(&win);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    fn search(win: u32, generation: u64, q: &str) -> Job {
+        Job::Search {
+            win: WinId(win),
+            generation,
+            query: q.into(),
+        }
+    }
+
+    fn update(path: &str, text: &str) -> Job {
+        Job::Op(IndexOp::Update(p(path), text.into()))
+    }
+
+    /// `(window, generation, paths found)` for each search answer.
+    fn answers(replies: &[Reply]) -> Vec<(u32, u64, Vec<String>)> {
+        replies
+            .iter()
+            .filter_map(|r| match r {
+                Reply::Found(
+                    w,
+                    _,
+                    Found::Search {
+                        generation,
+                        results,
+                        ..
+                    },
+                ) => Some((
+                    w.0,
+                    *generation,
+                    results
+                        .notes
+                        .iter()
+                        .map(|n| n.path.to_string_lossy().into_owned())
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_the_newest_question_per_window_and_kind_runs_after_every_change() {
+        let mut w = Worker::default();
+        let replies = w.run(vec![
+            update("a.md", "apple"),
+            search(1, 1, "apple"),
+            search(2, 7, "apple"),
+            update("b.md", "apple pie"),
+            search(1, 2, "pie"),
+            Job::Tagged {
+                win: WinId(1),
+                generation: 3,
+                tag: "x".into(),
+                notes: Some(Vec::new()),
+            },
+        ]);
+        // Window 1's first search is stale; window 2's runs after b.md came.
+        assert_eq!(
+            answers(&replies),
+            [
+                (2, 7, vec!["a.md".into(), "b.md".into()]),
+                (1, 2, vec!["b.md".into()])
+            ]
+        );
+        assert!(replies.iter().any(|r| matches!(
+            r,
+            Reply::Found(_, Kind::Tagged, Found::Tagged { generation: 3, .. })
+        )));
+    }
+
+    #[test]
+    fn a_fill_reads_the_disk_and_changes_apply_on_top() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), "apple").unwrap();
+        std::fs::write(dir.path().join("pic.png"), "apple").unwrap();
+        let mut w = Worker::default();
+        let replies = w.run(vec![
+            Job::Fill {
+                fill: 4,
+                root: dir.path().into(),
+                notes: vec![p("a.md"), p("pic.png")],
+            },
+            Job::Op(IndexOp::Rename(p("a.md"), p("b.md"))),
+            search(1, 1, "apple"),
+        ]);
+        assert!(matches!(
+            replies[0],
+            Reply::Filled {
+                fill: 4,
+                notes: 1,
+                ok: true,
+                ..
+            }
+        ));
+        assert_eq!(answers(&replies), [(1, 1, vec!["b.md".into()])]);
+    }
+
+    #[test]
+    fn tag_lines_come_from_the_corpus_text() {
+        let mut w = Worker::default();
+        let replies = w.run(vec![
+            update("a.md", "one\nsee #proj/x here"),
+            update("b.md", "#other"),
+            Job::Tagged {
+                win: WinId(1),
+                generation: 1,
+                tag: "proj".into(),
+                notes: Some(vec![(p("a.md"), "A".into()), (p("gone.md"), "Gone".into())]),
+            },
+            Job::Tagged {
+                win: WinId(2),
+                generation: 1,
+                tag: "#proj".into(),
+                notes: None,
+            },
+        ]);
+        let tagged: Vec<_> = replies
+            .iter()
+            .filter_map(|r| match r {
+                Reply::Found(w, _, Found::Tagged { notes, .. }) => Some((w.0, notes.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tagged.len(), 2);
+        let (_, from_index) = &tagged[0];
+        assert_eq!(from_index.len(), 2, "every note the index named is kept");
+        assert_eq!(from_index[0].1, "A");
+        assert_eq!(from_index[0].2.len(), 1);
+        assert_eq!(from_index[0].2[0].line, 1);
+        assert!(from_index[1].2.is_empty());
+        let (_, scanned) = &tagged[1];
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(
+            (scanned[0].0.as_path(), scanned[0].1.as_str()),
+            (Path::new("a.md"), "a")
+        );
+    }
+
+    #[test]
+    fn the_service_tracks_the_newest_question_and_the_current_fill() {
+        let (mut s, rx) = SearchService::detached();
+        s.fill(p("/v"), vec![p("a.md")]);
+        s.op(&IndexOp::Rename(p("d"), p("e")));
+        assert!(!s.ask(search(1, 1, "x")));
+        assert!(!s.ask(search(1, 2, "x")));
+        assert!(s.is_current(WinId(1), Kind::Search, 2));
+        assert!(!s.is_current(WinId(1), Kind::Search, 1));
+        assert!(!s.is_current(WinId(1), Kind::Tagged, 2));
+        assert_eq!(rx.try_iter().count(), 4);
+        // A rescan's fill makes the first one stale.
+        s.fill(p("/v"), vec![]);
+        assert!(s.filled(1).is_none());
+        let (renamed, _) = s.filled(2).unwrap();
+        assert!(renamed.is_empty(), "the rescan reads everything afresh");
+        assert!(s.ask(search(1, 3, "x")));
+        s.op(&IndexOp::Rename(p("f"), p("g")));
+        assert!(
+            s.filled(2).unwrap().0.is_empty(),
+            "only renames during a fill"
+        );
+        s.wait_for_index(WinId(2), 5, "t");
+        assert!(s.is_current(WinId(2), Kind::Tagged, 5));
+        assert_eq!(s.take_waiting(), [(WinId(2), 5, "t".to_string())]);
+        assert!(s.take_waiting().is_empty());
+        s.forget(WinId(1));
+        assert!(!s.is_current(WinId(1), Kind::Search, 3));
+    }
+}

@@ -490,3 +490,23 @@ fn read_only_values_are_searched_by_their_leaves() {
         vec![(3, vec![2..8], Some("note".into()))]
     );
 }
+
+#[test]
+fn a_notes_text_is_read_back_as_given() {
+    let mut c = corpus(&[("b.md", "bee\r\ntext"), ("a.md", "ay")]);
+    c.add_file(Path::new("new.md"));
+    c.add_file(Path::new("pic.png"));
+    assert_eq!(c.text(Path::new("b.md")), Some("bee\r\ntext"));
+    assert_eq!(c.text(Path::new("new.md")), Some(""), "title only");
+    assert_eq!(c.text(Path::new("pic.png")), None);
+    assert_eq!(c.text(Path::new("gone.md")), None);
+    let all: Vec<(&Path, &str)> = c.texts().collect();
+    assert_eq!(
+        all,
+        [
+            (Path::new("a.md"), "ay"),
+            (Path::new("b.md"), "bee\r\ntext"),
+            (Path::new("new.md"), "")
+        ]
+    );
+}

@@ -360,6 +360,19 @@ impl Corpus {
         results
     }
 
+    /// A note's text as given (empty while only its title is known), for
+    /// the tag filter's lines (NAV-06). `None` if it isn't a note here.
+    pub fn text(&self, path: &Path) -> Option<&str> {
+        self.notes.get(path).map(|n| n.text.as_str())
+    }
+
+    /// Every note and its text, in path order.
+    pub fn texts(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.notes
+            .iter()
+            .map(|(p, n)| (p.as_path(), n.text.as_str()))
+    }
+
     /// Roughly how many bytes the corpus holds on the heap: each note's text
     /// and folded copy, titles and front matter values (PERF-05).
     pub fn heap_size(&self) -> usize {
