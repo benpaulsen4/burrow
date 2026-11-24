@@ -18119,7 +18119,7 @@ Sidebar rows (default window, vault sv9): Bom 341, Broken properties 379, Crlf 4
   - the pot.
 - [x] **Step 3: Final review.** A whole-branch review on the most capable model available, followed by one fix dispatch, one scoped re-review, and adjudication.
 - [x] **Step 4: As built.** Ticks, rulings, deferrals and known limits.
-- [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
+- [x] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist** (TEST-05 and the roadmap's exit list: edit properties on notes made in Obsidian, and check the YAML diff is minimal):
 
@@ -18220,3 +18220,7 @@ Ben's report, fixed on two parallel branches (A: the header and editor; B: prope
   - **Popover arrows:** they can't be drawn under Xvfb, so they were checked by geometry only.
   - **Touchpad coasting over the header:** it can't be tested without a touchpad.
 - **Verification (1ca99dc):** fmt and clippy are clean. 923 tests pass. Fidelity r1 is 161 PASS, 0 FAIL. The pot has 169 entries.
+
+### Ben's checklist, second round (2026-11-24)
+
+Ben re-tested round one. The only problem left was the faint Add property row: it floated over the text, so its space below was short. Ben ruled that the row takes room and the text jumps down while it shows (§20), and that fix is in 9c0d199. He approved it, and the checklist is closed.
