@@ -18,6 +18,7 @@ unicode-normalization = "0.1"
 unicode-segmentation = "1"
 saphyr = "=0.3.4"
 saphyr-parser = "=0.3.4"
+memchr = "2"
 
 [dev-dependencies]
 proptest = "1"

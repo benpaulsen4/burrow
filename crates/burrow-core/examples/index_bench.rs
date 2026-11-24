@@ -1,18 +1,24 @@
-//! PERF-05 (indexing): `cargo run --release -p burrow-core --example index_bench [-- DIR]`.
+//! PERF-05 (indexing and search): `cargo run --release -p burrow-core --example index_bench [-- DIR]`.
 //!
 //! Writes the 5,000-note fixture vault into DIR (default `target/perf05-vault`,
 //! kept between runs), then times `vault::scan` plus `Index::build` five times
 //! and prints the median and p95 against the 3 s target. Also prints the first,
 //! cold run, the single-threaded build, one 3 KB `update`, and the query times.
+//! Then builds the search corpus, prints its build time and size, and times
+//! five kinds of search against the 150 ms target, and `matches_in` on the
+//! largest note against 16 ms.
 
 use burrow_core::fixture::write_fixture_vault;
 use burrow_core::index::Index;
+use burrow_core::search::{Corpus, Query, matches_in};
 use burrow_core::vault::{self, EntryKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const TARGET: Duration = Duration::from_secs(3);
+const SEARCH_TARGET: Duration = Duration::from_millis(150);
 const RUNS: usize = 5;
+const SEARCH_RUNS: usize = 21;
 
 fn files(dir: &Path) -> Vec<PathBuf> {
     vault::scan(dir)
@@ -138,4 +144,70 @@ fn main() {
     time(&format!("property_values ({key})"), &mut || {
         ix.property_values(&key).len()
     });
+
+    drop(ix);
+
+    // PERF-05 (search): one call on this thread, as the worker makes it.
+    let t = Instant::now();
+    let corpus = Corpus::build(&dir, &list);
+    println!(
+        "search corpus build: {:.0} ms, {:.1} MB held ({:.2}x the notes' bytes)",
+        ms(t.elapsed()),
+        corpus.heap_size() as f64 / 1e6,
+        corpus.heap_size() as f64 / bytes as f64,
+    );
+    // `server` is one of the fixture's filler words (`fixture::WORDS`), so
+    // nearly every note matches; `podman` is only a tag.
+    for (label, input) in [
+        ("rare word", "podman"),
+        ("common word", "server"),
+        ("two words", "garden budget"),
+        ("quoted phrase", "\"backup snapshot\""),
+        ("no hit", "zyzzyva"),
+    ] {
+        let query = Query::parse(input);
+        let mut runs = Vec::new();
+        let mut found = (0, 0);
+        for _ in 0..SEARCH_RUNS {
+            let t = Instant::now();
+            let r = corpus.search(&query);
+            runs.push(t.elapsed());
+            found = (r.total, r.notes.len());
+        }
+        let (median, p95) = stats(runs);
+        let verdict = if median < SEARCH_TARGET && p95 < SEARCH_TARGET.mul_f64(1.5) {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        println!(
+            "PERF-05 search, {label} ({input}): median {:.1} ms, p95 {:.1} ms, {} results in {} notes (target {} ms median, p95 within 1.5x): {verdict}",
+            ms(median),
+            ms(p95),
+            found.0,
+            found.1,
+            ms(SEARCH_TARGET),
+        );
+    }
+
+    let largest = list
+        .iter()
+        .max_by_key(|p| std::fs::metadata(dir.join(p)).map_or(0, |m| m.len()))
+        .unwrap();
+    let text = std::fs::read_to_string(dir.join(largest)).unwrap();
+    let query = Query::parse("server");
+    let mut each = Vec::new();
+    let mut n = 0;
+    for _ in 0..SEARCH_RUNS {
+        let t = Instant::now();
+        n = matches_in(&text, &query).len();
+        each.push(t.elapsed());
+    }
+    let (median, worst) = stats(each);
+    println!(
+        "matches_in on a {} byte note: median {:.2} ms, p95 {:.2} ms, {n} matches (budget 16 ms)",
+        text.len(),
+        ms(median),
+        ms(worst),
+    );
 }
