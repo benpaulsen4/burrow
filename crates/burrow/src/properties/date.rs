@@ -55,7 +55,8 @@ fn gnome_interface() -> Option<gio::Settings> {
                 .map(|_| gio::Settings::new(SCHEMA))
         };
     }
-    SETTINGS.with(Clone::clone)
+    // `try_with`: not during thread-local teardown at exit.
+    SETTINGS.try_with(Clone::clone).ok().flatten()
 }
 
 const CLOCK_FORMAT: &str = "clock-format";
@@ -349,12 +350,13 @@ struct DateState {
     host: Host,
     picker: RefCell<Option<Rc<Picker>>>,
     /// Follows GNOME's Time Format while the row is there.
-    clock_handler: RefCell<Option<glib::SignalHandlerId>>,
+    /// The settings it is connected to, kept so `Drop` needn't look them up.
+    clock_handler: RefCell<Option<(gio::Settings, glib::SignalHandlerId)>>,
 }
 
 impl Drop for DateState {
     fn drop(&mut self) {
-        if let (Some(settings), Some(h)) = (gnome_interface(), self.clock_handler.take()) {
+        if let Some((settings, h)) = self.clock_handler.take() {
             settings.disconnect(h);
         }
     }
@@ -580,7 +582,10 @@ impl DateField {
                     st.clock_changed();
                 }
             });
-            *field.0.clock_handler.borrow_mut() = Some(h);
+            // GSettings only promises `changed` for a key read while a
+            // handler is connected.
+            settings.string(CLOCK_FORMAT);
+            *field.0.clock_handler.borrow_mut() = Some((settings, h));
         }
         let weak = Rc::downgrade(&field.0);
         field.0.button.set_create_popup_func(move |_| {

@@ -115,6 +115,8 @@ struct State {
     dismissed: Cell<Option<usize>>,
     /// An input method is composing: its keys are its own.
     preedit: Cell<bool>,
+    /// `apply` is editing the text: `update` waits until it is done.
+    applying: Cell<bool>,
     /// Whether the entry completes links now (a Text field in Number mode
     /// doesn't).
     enabled: Box<dyn Fn() -> bool>,
@@ -165,6 +167,9 @@ impl State {
 
     /// Re-read the link the cursor is in and show, move or hide the list.
     fn update(&self) {
+        if self.applying.get() {
+            return;
+        }
         let Some(ctx) = self.link() else {
             self.dismissed.set(None);
             self.hide();
@@ -226,7 +231,12 @@ impl State {
         }
     }
 
+    /// Make `edit`, then show the list for where it leaves the cursor. The
+    /// delete and the insert each fire `changed` (and the cursor moves):
+    /// the list isn't asked about the text in between, which would query
+    /// the vault and pop the popover up and down mid-edit.
     fn apply(&self, edit: &TextEdit) {
+        self.applying.set(true);
         if edit.from < edit.to {
             self.entry.delete_text(edit.from as i32, edit.to as i32);
         }
@@ -235,6 +245,8 @@ impl State {
             self.entry.insert_text(&edit.text, &mut pos);
         }
         self.entry.set_position(edit.cursor as i32);
+        self.applying.set(false);
+        self.update();
     }
 
     fn apply_splice(&self, s: &Splice) {
@@ -442,6 +454,7 @@ impl EntryLinks {
             key: RefCell::default(),
             dismissed: Cell::new(None),
             preedit: Cell::new(false),
+            applying: Cell::new(false),
             enabled: Box::new(enabled),
             on_click: Box::new(on_click),
         }));
