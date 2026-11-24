@@ -1119,7 +1119,12 @@ impl NoteWindow {
                 self.toast(gettext_f("Couldn't find “{name}”", &[("name", &url)]));
             }
             Plan::Note { path, heading } => self.follow_note(path, heading, f.new_window, sender),
-            Plan::Create { folder, title } => self.follow_create(folder, title, f, sender),
+            Plan::Create { folder, title } => {
+                let (serial, new_window) = (self.serial, f.new_window);
+                self.follow_create(folder, title, new_window, sender, move || {
+                    WinMsg::Follow(serial, f)
+                });
+            }
             Plan::Outside(target) => {
                 self.toast(gettext_f(
                     "“{name}” is outside this vault",
@@ -1207,13 +1212,15 @@ impl NoteWindow {
 
     /// An unresolved wikilink makes its note, fixed, and opens it (ED-10,
     /// NOTE-03): at the vault path the link names, folders and all, or for a
-    /// bare name where new notes go (NOTE-02).
+    /// bare name where new notes go (NOTE-02). `redo` is sent to try again
+    /// once an Unsaved Changes question is settled.
     fn follow_create(
         &mut self,
         folder: Option<PathBuf>,
         title: String,
-        f: Followed,
+        new_window: bool,
         sender: &ComponentSender<Self>,
+        redo: impl FnOnce() -> WinMsg,
     ) {
         if !follow::can_name_a_note(&title)
             || folder
@@ -1228,11 +1235,10 @@ impl NoteWindow {
             self.toast(gettext("Still updating links. Try again in a moment."));
             return;
         }
-        if !f.new_window {
+        if !new_window {
             // FILE-04: the note being left is saved first, and if it can't
             // be, the question comes before anything is made.
-            let (serial, again) = (self.serial, f.clone());
-            if !self.leave_ok(sender, move || WinMsg::Follow(serial, again)) {
+            if !self.leave_ok(sender, redo) {
                 return;
             }
         }
@@ -1253,7 +1259,7 @@ impl NoteWindow {
                 return;
             }
         };
-        if f.new_window {
+        if new_window {
             self.vault.new_window(Some(rel));
         } else {
             self.open_at(rel, None, sender);
@@ -1275,14 +1281,21 @@ impl NoteWindow {
                     let Some(vault) = weak.upgrade() else {
                         return quick_switcher::Results::default();
                     };
-                    let (recent, name) = (vault.recent(), vault.name());
-                    let here = here.as_deref();
+                    // Recents are stat'ed for an empty query only; the note
+                    // list is read only while the index builds.
+                    let recent = if query.trim().is_empty() {
+                        vault.recent()
+                    } else {
+                        Vec::new()
+                    };
+                    let (name, here) = (vault.name(), here.as_deref());
                     vault
                         .with_index(|ix| {
-                            quick_switcher::results(Some(ix), &recent, here, query, &name)
+                            quick_switcher::results(Some(ix), &recent, &[], here, query, &name)
                         })
                         .unwrap_or_else(|| {
-                            quick_switcher::results(None, &recent, here, query, &name)
+                            let notes = vault.notes();
+                            quick_switcher::results(None, &recent, &notes, here, query, &name)
                         })
                 }),
                 on_choice: Box::new(move |c| {
@@ -1307,18 +1320,33 @@ impl NoteWindow {
             Choice::Create { name, new_window } => {
                 let from = self.shown_rel().unwrap_or_default();
                 let link = suggest::wiki_link(&name);
-                // VLT-07: before the index is built nothing resolves, so the
-                // name is made; a file that is there already just opens
-                // (`follow_create`).
+                // VLT-07: before the index is built, a note whose file name
+                // (or vault path) is the typed name opens, wherever it is,
+                // so no second note of that name is made; aliases need the
+                // index. Otherwise the name is made.
                 let plan = self
                     .vault
                     .with_index(|ix| follow::plan(ix, &from, &link))
-                    .unwrap_or_else(|| follow::plan(&Index::default(), &from, &link));
+                    .unwrap_or_else(|| {
+                        let notes = self.vault.notes();
+                        match quick_switcher::named_note(&notes, &name) {
+                            Some(path) if self.vault.visible(path) => Plan::Note {
+                                path: path.to_path_buf(),
+                                heading: None,
+                            },
+                            _ => follow::plan(&Index::default(), &from, &link),
+                        }
+                    });
                 match plan {
                     Plan::Note { path, .. } => self.follow_note(path, None, new_window, sender),
                     Plan::Create { folder, title } => {
-                        let f = Followed { link, new_window };
-                        self.follow_create(folder, title, f, sender);
+                        // After an Unsaved Changes question, the same choice
+                        // again (not a followed link, which would need the
+                        // index).
+                        let again = Choice::Create { name, new_window };
+                        self.follow_create(folder, title, new_window, sender, move || {
+                            WinMsg::QuickChoice(again)
+                        });
                     }
                     _ => self.toast(gettext("Couldn't create a note")),
                 }

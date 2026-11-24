@@ -49,11 +49,14 @@ pub struct Results {
 }
 
 /// The rows for `query`. `ix` is `None` while the index builds; `recent` is
-/// `Vault::recent()`; `here` is the note open in this window; `vault` is the
-/// vault's name, the folder of a note at its root.
+/// `Vault::recent()` (only read for an empty query); `notes` is
+/// `Vault::notes()` (only read while the index builds); `here` is the note
+/// open in this window; `vault` is the vault's name, the folder of a note
+/// at its root.
 pub fn results(
     ix: Option<&Index>,
     recent: &[PathBuf],
+    notes: &[PathBuf],
     here: Option<&Path>,
     query: &str,
     vault: &str,
@@ -67,10 +70,7 @@ pub fn results(
             .take(MAX_RESULTS)
             .map(|p| Hit {
                 path: p.clone(),
-                label: p
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                label: stem_of(p),
                 positions: Vec::new(),
                 detail: folder_of(p, vault),
             })
@@ -96,14 +96,66 @@ pub fn results(
             waiting: false,
             create: creatable(ix, from, query),
         },
-        // VLT-07: nothing can be matched yet, but a note can still be made
-        // (one that turns out to exist just opens).
-        None => Results {
-            hits: Vec::new(),
-            waiting: true,
-            create: creatable(&Index::default(), from, query),
+        // VLT-07: nothing can be fuzzy-matched yet. A note the typed name
+        // names exactly (by file name) is offered instead of Create, so
+        // Create never makes a second note of a name that exists; any other
+        // name can still be made.
+        None => match create_target(query).and_then(|n| named_note(notes, n)) {
+            Some(path) => {
+                let label = stem_of(path);
+                Results {
+                    hits: vec![Hit {
+                        positions: (0..label.chars().count()).collect(),
+                        label,
+                        detail: folder_of(path, vault),
+                        path: path.to_path_buf(),
+                    }],
+                    waiting: true,
+                    create: None,
+                }
+            }
+            None => Results {
+                hits: Vec::new(),
+                waiting: true,
+                create: creatable(&Index::default(), from, query),
+            },
         },
     }
+}
+
+/// The note `name` names without the index (VLT-07): a bare name by file
+/// name, a path (`a/b`, `/a/b`, either with `.md`) by vault path, ignoring
+/// case. Aliases need the index, so they aren't matched here. Several
+/// matches: the shallowest, then the first by path.
+pub fn named_note<'a>(notes: &'a [PathBuf], name: &str) -> Option<&'a Path> {
+    let name = name.trim().trim_start_matches('/');
+    let name = name
+        .strip_suffix(".md")
+        .or_else(|| name.strip_suffix(".MD"))
+        .unwrap_or(name)
+        .to_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let bare = !name.contains('/');
+    notes
+        .iter()
+        .filter(|p| {
+            let key = if bare {
+                stem_of(p)
+            } else {
+                p.with_extension("").to_string_lossy().into_owned()
+            };
+            key.to_lowercase() == name
+        })
+        .min_by_key(|p| (p.components().count(), p.as_path()))
+        .map(PathBuf::as_path)
+}
+
+fn stem_of(p: &Path) -> String {
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// What Ctrl+Enter makes (or opens, if a note has that name): the typed
@@ -120,7 +172,8 @@ pub enum Choice {
     /// window.
     Open { path: PathBuf, new_window: bool },
     /// Create a note with this name where new notes go (NOTE-02), or open
-    /// the note that has it already.
+    /// the note that has it already (while the index builds, by
+    /// `named_note`).
     Create { name: String, new_window: bool },
 }
 
@@ -150,6 +203,9 @@ pub struct QuickSwitcher {
     list: gtk::ListBox,
     scroller: gtk::ScrolledWindow,
     lines: RefCell<Vec<Line>>,
+    /// The text the rows were made for: Enter acts on rows for what is
+    /// typed now, not on ones a later key hasn't replaced yet.
+    built_for: RefCell<String>,
     /// The next button press opens in a new window (Ctrl, or the middle
     /// button).
     new_window_click: Cell<bool>,
@@ -173,6 +229,10 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> 
                 gtk::SearchEntry {
                     set_hexpand: true,
                     set_placeholder_text: Some(&gettext("Go to a note")),
+                    // The rows follow every key: ranking is in memory and
+                    // quick (PERF-05), and Enter must act on what is typed
+                    // (the default 150 ms delay would leave stale rows).
+                    set_search_delay: 0,
                     update_property: &[gtk::accessible::Property::Label(&gettext("Note name"))],
                 },
 
@@ -263,6 +323,7 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> 
         list: list.clone(),
         scroller: scroller.clone(),
         lines: RefCell::default(),
+        built_for: RefCell::default(),
         new_window_click: Cell::new(false),
     });
 
@@ -334,7 +395,9 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> 
 impl QuickSwitcher {
     /// Make the rows again for what is typed (and after the index changed).
     pub fn refresh(&self) {
-        let r = (self.init.lookup)(&self.search.text());
+        let text = self.search.text().to_string();
+        let r = (self.init.lookup)(&text);
+        *self.built_for.borrow_mut() = text;
         // A note stays chosen while it is listed; otherwise the first
         // result is (so the index arriving moves the choice off Create).
         let kept = self.selected().filter(|l| matches!(l, Line::Note(_)));
@@ -377,6 +440,16 @@ impl QuickSwitcher {
     fn select(&self, at: Option<usize>) {
         let row = at.and_then(|i| self.list.row_at_index(i as i32));
         self.list.select_row(row.as_ref());
+        // Focus stays in the entry, so a screen reader follows the choice
+        // through the entry's active descendant (the combobox pattern).
+        match &row {
+            Some(r) => self
+                .search
+                .update_relation(&[gtk::accessible::Relation::ActiveDescendant(r.upcast_ref())]),
+            None => self
+                .search
+                .reset_relation(gtk::AccessibleRelation::ActiveDescendant),
+        }
         // Keep it in sight in a list that scrolls, without taking the
         // entry's focus. Laid out rows only: a fresh list starts at the top.
         if let Some(r) = row
@@ -416,6 +489,11 @@ impl QuickSwitcher {
     fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+        // Belt and braces with the zero search delay: never act on rows
+        // made for other text.
+        if *self.built_for.borrow() != self.search.text().as_str() {
+            self.refresh();
+        }
         match key {
             gdk::Key::Up | gdk::Key::KP_Up => self.step(false),
             gdk::Key::Down | gdk::Key::KP_Down => self.step(true),
@@ -518,6 +596,7 @@ mod tests {
         let r = results(
             Some(&ix()),
             &recent,
+            &[],
             Some(Path::new("Sub/a.md")),
             "  ",
             "Notes",
@@ -529,7 +608,7 @@ mod tests {
         assert_eq!(r.create, None);
         assert!(!r.waiting);
         // Recents need no index.
-        let r = results(None, &recent, None, "", "Notes");
+        let r = results(None, &recent, &[], None, "", "Notes");
         assert_eq!(paths(&r), ["b.md", "Sub/a.md", "c.md"]);
         assert_eq!(r.hits[1].detail, "Sub");
         assert!(!r.waiting);
@@ -539,14 +618,14 @@ mod tests {
     fn recents_stop_at_the_list_size() {
         let recent: Vec<PathBuf> = (0..20).map(|i| PathBuf::from(format!("{i}.md"))).collect();
         assert_eq!(
-            results(None, &recent, None, "", "Notes").hits.len(),
+            results(None, &recent, &[], None, "", "Notes").hits.len(),
             MAX_RESULTS
         );
     }
 
     #[test]
     fn a_query_matches_titles_with_their_folder_and_offers_create() {
-        let r = results(Some(&ix()), &[], None, "hom", "Notes");
+        let r = results(Some(&ix()), &[], &[], None, "hom", "Notes");
         assert_eq!(r.hits.len(), 4);
         assert!(r.hits.iter().all(|h| h.label.starts_with("Hom")));
         let setup = r
@@ -567,7 +646,7 @@ mod tests {
 
     #[test]
     fn an_alias_shows_as_itself_under_its_note() {
-        let r = results(Some(&ix()), &[], None, "GP", "Notes");
+        let r = results(Some(&ix()), &[], &[], None, "GP", "Notes");
         let h = &r.hits[0];
         assert_eq!(h.label, "GP");
         assert_eq!(h.detail, "Garden plan · Projects");
@@ -588,7 +667,7 @@ mod tests {
         for i in 0..30 {
             ix.update(Path::new(&format!("Note {i}.md")), "x\n");
         }
-        let r = results(Some(&ix), &[], None, "note", "Notes");
+        let r = results(Some(&ix), &[], &[], None, "note", "Notes");
         assert_eq!(r.hits.len(), MAX_RESULTS);
     }
 
@@ -597,30 +676,80 @@ mod tests {
         let ix = ix();
         // An existing title or alias: no Create row (Ctrl+Enter opens it).
         assert_eq!(
-            results(Some(&ix), &[], None, "homelab budget", "Notes").create,
+            results(Some(&ix), &[], &[], None, "homelab budget", "Notes").create,
             None
         );
         assert_eq!(
-            results(Some(&ix), &[], None, "veg patch", "Notes").create,
+            results(Some(&ix), &[], &[], None, "veg patch", "Notes").create,
             None
         );
         // A path makes its folders; a link's own characters can't.
         assert_eq!(
-            results(Some(&ix), &[], None, "Work/Plan", "Notes")
+            results(Some(&ix), &[], &[], None, "Work/Plan", "Notes")
                 .create
                 .as_deref(),
             Some("Work/Plan")
         );
-        assert_eq!(results(Some(&ix), &[], None, "a#b", "Notes").create, None);
-        assert_eq!(results(Some(&ix), &[], None, "../x", "Notes").create, None);
+        assert_eq!(
+            results(Some(&ix), &[], &[], None, "a#b", "Notes").create,
+            None
+        );
+        assert_eq!(
+            results(Some(&ix), &[], &[], None, "../x", "Notes").create,
+            None
+        );
     }
 
     #[test]
     fn while_the_index_builds_there_is_a_spinner_and_create() {
-        let r = results(None, &[PathBuf::from("a.md")], None, "hom", "Notes");
+        let r = results(None, &[PathBuf::from("a.md")], &[], None, "hom", "Notes");
         assert!(r.waiting);
         assert!(r.hits.is_empty());
         assert_eq!(r.create.as_deref(), Some("hom"));
+    }
+
+    #[test]
+    fn while_the_index_builds_a_name_that_exists_offers_its_note() {
+        let notes: Vec<PathBuf> = [
+            "Homelab/Home server setup.md",
+            "Home.md",
+            "Deep/Down/Home.md",
+        ]
+        .map(PathBuf::from)
+        .into();
+        // Any case, anywhere: the note shows instead of Create.
+        let r = results(None, &[], &notes, None, "home SERVER setup", "Notes");
+        assert!(r.waiting);
+        assert_eq!(r.create, None);
+        assert_eq!(paths(&r), ["Homelab/Home server setup.md"]);
+        assert_eq!(r.hits[0].label, "Home server setup");
+        assert_eq!(r.hits[0].detail, "Homelab");
+        // A name that matches nothing is still made.
+        let r = results(None, &[], &notes, None, "Home server", "Notes");
+        assert!(r.hits.is_empty());
+        assert_eq!(r.create.as_deref(), Some("Home server"));
+    }
+
+    #[test]
+    fn named_note_matches_names_and_paths_ignoring_case() {
+        let notes: Vec<PathBuf> = ["Deep/Down/Home.md", "Home.md", "Work/Plan.md"]
+            .map(PathBuf::from)
+            .into();
+        // The shallowest of several.
+        assert_eq!(named_note(&notes, " home "), Some(Path::new("Home.md")));
+        assert_eq!(named_note(&notes, "home.md"), Some(Path::new("Home.md")));
+        assert_eq!(
+            named_note(&notes, "work/plan"),
+            Some(Path::new("Work/Plan.md"))
+        );
+        assert_eq!(
+            named_note(&notes, "/Deep/Down/Home"),
+            Some(Path::new("Deep/Down/Home.md"))
+        );
+        // A path names its own folder only.
+        assert_eq!(named_note(&notes, "Other/Plan"), None);
+        assert_eq!(named_note(&notes, "Pla"), None);
+        assert_eq!(named_note(&notes, ""), None);
     }
 
     #[test]

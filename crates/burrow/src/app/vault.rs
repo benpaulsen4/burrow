@@ -487,12 +487,15 @@ impl Vault {
     /// The recently viewed notes, newest first, that can still be opened:
     /// on disk and not waiting to be trashed (NAV-04's empty query).
     pub fn recent(&self) -> Vec<PathBuf> {
-        let list = self.0.borrow().state.recent.clone();
-        list.into_iter()
-            .filter(|p| {
-                let b = self.0.borrow();
-                !b.is_hidden(p) && b.root.join(p).is_file()
-            })
+        // One borrow for the list, then the disk without it.
+        let (root, listed): (PathBuf, Vec<PathBuf>) = {
+            let b = self.0.borrow();
+            let shown = b.state.recent.iter().filter(|p| !b.is_hidden(p));
+            (b.root.clone(), shown.cloned().collect())
+        };
+        listed
+            .into_iter()
+            .filter(|p| root.join(p).is_file())
             .collect()
     }
 
