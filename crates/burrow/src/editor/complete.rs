@@ -633,7 +633,7 @@ fn drop_mark(slot: &RefCell<Option<gtk::TextMark>>) {
 
 /// A result row: the label with its matched characters in the accent colour
 /// and bold, and the dim second line.
-fn row_for(entry: &Entry) -> gtk::ListBoxRow {
+pub(crate) fn row_for(entry: &Entry) -> gtk::ListBoxRow {
     let row = match entry {
         Entry::Item(s) => {
             view! {

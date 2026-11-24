@@ -484,6 +484,21 @@ impl Vault {
             .map(Path::to_path_buf)
     }
 
+    /// The recently viewed notes, newest first, that can still be opened:
+    /// on disk and not waiting to be trashed (NAV-04's empty query).
+    pub fn recent(&self) -> Vec<PathBuf> {
+        // One borrow for the list, then the disk without it.
+        let (root, listed): (PathBuf, Vec<PathBuf>) = {
+            let b = self.0.borrow();
+            let shown = b.state.recent.iter().filter(|p| !b.is_hidden(p));
+            (b.root.clone(), shown.cloned().collect())
+        };
+        listed
+            .into_iter()
+            .filter(|p| root.join(p).is_file())
+            .collect()
+    }
+
     /// VLT-04: the windows of the last session, from `state.json`; or one
     /// window on the most recent note. A vault never viewed has no recent
     /// list, so its first note stands in.
@@ -2244,6 +2259,26 @@ mod tests {
         assert_eq!(v.recent_unopened(), None);
         v.release(WinId(1));
         assert_eq!(v.recent_unopened(), Some(PathBuf::from("c.md")));
+    }
+
+    #[test]
+    fn recent_lists_the_viewed_notes_that_still_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in ["a.md", "b.md", "c.md"] {
+            std::fs::write(dir.path().join(n), n).unwrap();
+        }
+        let v = vault_in(dir.path());
+        assert!(v.recent().is_empty());
+        for n in ["a.md", "gone.md", "b.md", "c.md", "a.md"] {
+            v.note_viewed(Path::new(n));
+        }
+        // Newest first; a note open in a window still counts (the switcher
+        // leaves out only its own window's note).
+        v.claim(WinId(1), Path::new("c.md")).unwrap();
+        assert_eq!(
+            v.recent(),
+            [PathBuf::from("a.md"), "c.md".into(), "b.md".into()]
+        );
     }
 
     #[test]

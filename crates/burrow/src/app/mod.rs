@@ -9,6 +9,7 @@ pub mod folder_popover;
 pub mod follow;
 pub mod move_dialog;
 pub mod probe;
+pub mod quick_switcher;
 pub mod sidebar;
 pub mod suggest;
 pub mod switcher;
