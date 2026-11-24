@@ -101,6 +101,7 @@ version = "0.1.0"
 dependencies = [
  "comrak",
  "libc",
+ "memchr",
  "notify",
  "notify-debouncer-full",
  "proptest",
