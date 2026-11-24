@@ -199,6 +199,18 @@ pub struct NoteHeader {
     overhang: Overhang,
     /// Told when the pointer or focus enters or leaves the header.
     on_active: ActiveHandler,
+    /// What kind of front matter the note had when the pane was last told
+    /// (`sync_top_margin_for`); `None` until the first time, at the load.
+    front_kind: Rc<Cell<Option<FrontKind>>>,
+}
+
+/// The kinds of front matter that change the header's shape: a block, or
+/// none (no front matter, or front matter that isn't valid: PROP-06).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrontKind {
+    Block,
+    Text,
+    None,
 }
 
 /// Where "the header is active" goes.
@@ -580,6 +592,7 @@ impl NoteHeader {
             reserved,
             overhang,
             on_active,
+            front_kind: Rc::default(),
         }
     }
 
@@ -597,6 +610,23 @@ impl NoteHeader {
     /// the top of the note, the top) or the text's first line (§6.1 G20).
     pub fn sync_top_margin_after_raw_switch(&self) {
         self.sync_margin(true);
+    }
+
+    /// `sync_top_margin` after the editor said what the front matter is now
+    /// (PROP-01, PROP-06). When its kind changed since the load (a block
+    /// that turned invalid, by an undo say, or the reverse), the front
+    /// matter's lines showed or hid as the block went or came: that is the
+    /// Show Markdown Syntax case, and the top of the view stays (§6.1 G20).
+    /// The first time (the load) and edits to a block's rows sync plainly.
+    pub fn sync_top_margin_for(&self, parsed: &burrow_core::frontmatter::Parsed) {
+        use burrow_core::frontmatter::Parsed;
+        let kind = match parsed {
+            Parsed::Block(_) => FrontKind::Block,
+            Parsed::Invalid { .. } => FrontKind::Text,
+            Parsed::None => FrontKind::None,
+        };
+        let was = self.front_kind.replace(Some(kind));
+        self.sync_margin(was.is_some_and(|w| w != kind));
     }
 
     fn sync_margin(&self, keep_header: bool) {

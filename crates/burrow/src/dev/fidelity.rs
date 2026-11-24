@@ -84,6 +84,7 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     invalid_front_matter(ed, &mut r);
     raw_switch_keeps_the_top(ed, header, &mut r);
+    kind_change_keeps_the_top(ed, header, &mut r);
     ed.load(original);
     deferred_reveal(ed, &mut r);
     ed.load(original);
@@ -1536,6 +1537,75 @@ fn raw_switch_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: &mut Report
             )
         },
     );
+    if let Some(parent) = block.parent().and_downcast::<gtk::Box>() {
+        parent.remove(&block);
+    }
+    header.sync_top_margin();
+}
+
+/// G20 outside Ctrl+M (ED-24, PROP-06): front matter that turns invalid
+/// (an undo after fixing it by typing) loses its block, so the header's
+/// margin shrinks as the front matter's lines show. At the top of the note
+/// the top stays in view, on a short note and a long one. The handler is
+/// the pane's, with a stand-in row as tall as a block that shows while the
+/// front matter is valid.
+fn kind_change_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
+    let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    block.set_size_request(-1, 300);
+    block.set_visible(false);
+    header.append_row(&block);
+    let (b, h) = (block.clone(), header.clone());
+    ed.connect_front_matter(move |parsed| {
+        b.set_visible(matches!(parsed, Parsed::Block(_)));
+        h.sync_top_margin_for(parsed);
+    });
+    let long_front: String = (0..40).map(|i| format!("key{i}: {i}\n")).collect();
+    let long_body: String = (0..120).map(|i| format!("Line {i}\n\n")).collect();
+    let notes = [
+        (
+            "a short note",
+            "---\nkey: [a\n---\n# Title\n\nBody\n".to_string(),
+        ),
+        (
+            "a long note",
+            format!("---\nkey: [a\n{long_front}---\n# Title\n\n{long_body}"),
+        ),
+    ];
+    for (what, text) in notes {
+        ed.load(&text);
+        settle();
+        ed.place_cursor(Pos::new(1, 8));
+        type_text(ed, "]");
+        settle();
+        // Leave the block, then go back to the top of the note.
+        ed.place_cursor(Pos::new(ed.buffer().line_count() - 2, 0));
+        settle();
+        if let Some(adj) = ed.view().vadjustment() {
+            adj.set_value(0.0);
+        }
+        settle();
+        let valid = ed.with_model(|m| m.front_matter).is_some();
+        let before = view_top(ed);
+        ed.buffer().undo();
+        settle();
+        let after = view_top(ed);
+        r.check(
+            &format!("front matter turning invalid at the top keeps the top in view: {what}"),
+            valid
+                && ed.front_warning_shown()
+                && before.1 == 0.0
+                && before.2 == 0.0
+                && after.0 == 0
+                && after.1 == 0.0
+                && after.2 == 0.0,
+            || {
+                format!(
+                    "valid first {valid}, (first line, value, drawn from): before {before:?}, after {after:?}"
+                )
+            },
+        );
+    }
+    ed.connect_front_matter(|_| {});
     if let Some(parent) = block.parent().and_downcast::<gtk::Box>() {
         parent.remove(&block);
     }
