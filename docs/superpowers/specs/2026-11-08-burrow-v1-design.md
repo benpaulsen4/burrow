@@ -1987,6 +1987,44 @@ with rabbit ears, in `design/icon/`).
   case of a key by renaming it is allowed. Notes that already hold both keep
   them.
 
+**Decided while planning milestone 6 (2026-11-24):**
+
+- **A match in front matter highlights its property row** (Ben). When the
+  properties block shows, a search result whose match is in a front-matter
+  value opens the note scrolled to the block, with that value's row
+  highlighted, and find in note (ED-21) counts such matches and steps onto
+  the row instead of revealing the YAML. With Show Markdown Syntax on, the
+  front matter is text and matches are highlighted in it as anywhere else.
+- **The quick switcher matches aliases** (Ben), as the link popup does
+  (ED-16): the row shows the alias, with "Title · folder" under it, and
+  opens the note.
+- **A search word matches anywhere in a word** (Ben): case-insensitive and
+  accent-folded substring matching, so "rest" finds "restic" and "forest",
+  and "cafe" finds "café". A quoted phrase matches the same way, as one run.
+- **Front-matter keys aren't searched,** only values (NAV-05). Titles are
+  file names (NOTE-03).
+- **Search keeps the vault's text in memory on a worker thread** (VLT-07,
+  PERF-05). It is filled by its own read of the vault at open and kept
+  current from the same changes the index gets. Queries carry a generation;
+  stale results are dropped.
+- **Every matching note is listed, with up to five matching lines each.**
+  "N results in M notes" counts every match. A note with more matching
+  lines ends with a "{n} more in this note" row that opens the note at its
+  sixth matching line. A line with several matches is one snippet with each
+  highlighted. Notes whose title matches come first, then the rest in path
+  order.
+- **The switcher's empty query lists recently opened notes** (VaultState's
+  recent list, newest first), leaving out the note open in this window.
+- **Tags are listed flat** (LINK-04's counts): `a/b` is its own row and also
+  counts under `a`. Filtering by `a` lists notes with `a` or `a/…`.
+- **A click on a tag chip in the properties block opens the tag filter,** as
+  an inactive tag in the body does (ED-10). A click beside the chip's text
+  still selects the chip, and Enter on a focused tag chip opens the filter.
+- **Ctrl+F with text selected starts with that text** (one line only), as in
+  GNOME Text Editor.
+- **Find in note is unavailable in a note opened read-only as plain text**
+  (over 10 MB): the action is insensitive there.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
