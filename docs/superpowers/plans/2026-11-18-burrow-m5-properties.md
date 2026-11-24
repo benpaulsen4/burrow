@@ -18196,3 +18196,27 @@ Every ruling is in spec §20 under "Decided while planning milestone 5", with it
 - **PERF-05:** median 202 ms (target 3 s); `property_names` 0.5 ms, `property_values` 0.3 ms.
 - **Leak probe:** 20 switches, 0 alive, including the properties block.
 - **pot:** 167 entries.
+
+### Ben's checklist, first round (2026-11-23)
+
+Ben's report, fixed on two parallel branches (A: the header and editor; B: property widgets), then reviewed once (approve with fixes). The review's I1 and M1–M4 are fixed. The rulings are in spec §20, under "Decided from Ben's milestone 5 checklist", and the GTK cause is §6.1 G20.
+
+- **Fixed:**
+  - even space around the faint Add property row
+  - Ctrl+M keeps the top of the note in view (G20), also when undo turns valid front matter invalid
+  - the wheel and touchpad scroll the note over the header
+  - raw mode drawn out of step after fixing YAML by typing
+  - invalid front matter has no block, with a warning on its opening `---`
+  - a stack overflow when a separator was typed inside `[[…]]` in a chip entry, and Enter now commits from the entry's own key handler
+  - `[[` opens the link popup in Text values and List entries (a shared `LinkPopover` in `editor/complete.rs`)
+  - date popover arrows use `menu_anchor`
+  - a Date & Time picker stays open after a day click
+  - times follow GNOME's `clock-format` (12-hour display and am/pm typing)
+  - property names that differ only in case are taken
+  - the GtkStack `none-open` warning
+- **Open, for Ben's re-test:**
+  - **Fence specks after Ctrl+M:** the main cause, out-of-step drawing, is fixed. A 3 × 1 px stale row still reproduced once under cairo in the container.
+  - **A link typed into See:** Ben's original symptom of Enter doing nothing didn't reproduce under X11.
+  - **Popover arrows:** they can't be drawn under Xvfb, so they were checked by geometry only.
+  - **Touchpad coasting over the header:** it can't be tested without a touchpad.
+- **Verification (1ca99dc):** fmt and clippy are clean. 923 tests pass. Fidelity r1 is 161 PASS, 0 FAIL. The pot has 169 entries.
