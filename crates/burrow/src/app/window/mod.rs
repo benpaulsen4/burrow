@@ -14,7 +14,9 @@ use super::dialogs;
 use super::folder_popover;
 use super::follow::{self, Plan};
 use super::move_dialog;
+use super::quick_switcher::{self, Choice, QuickSwitcher};
 use super::sidebar::{Sidebar, SidebarEvent, can_drop};
+use super::suggest;
 use super::switcher::{Switcher, SwitcherInit};
 use super::vault::{
     FolderError, MoveError, MoveOutcome, RenameFailure, TrashError, UndoError, Vault, WinId,
@@ -78,6 +80,12 @@ pub enum WinMsg {
     OpenInNewWindow(PathBuf),
     /// NOTE-02: New Note (Ctrl+N, the buttons).
     NewNote,
+    /// NAV-04: Ctrl+O, the quick switcher.
+    QuickSwitcher,
+    /// The quick switcher's choice.
+    QuickChoice(Choice),
+    /// The quick switcher closed.
+    QuickClosed,
     /// The vault renamed or moved a note or a folder (`Vault::path_renamed`):
     /// this window's note and history follow.
     PathRenamed {
@@ -248,6 +256,9 @@ pub struct NoteWindow {
     progress_toast: Option<adw::Toast>,
     /// LINK-03: the header's backlinks button and its popover.
     backlinks: Controller<backlinks::Backlinks>,
+    /// NAV-04: the quick switcher while it is open (its handlers hold it
+    /// weakly), to refresh when the index changes.
+    quick: Option<Rc<QuickSwitcher>>,
 }
 
 /// Focus to give once the widgets have caught up with the model.
@@ -639,6 +650,9 @@ impl Component for NoteWindow {
         action("back", || WinMsg::Back);
         action("forward", || WinMsg::Forward);
         action("new-note", || WinMsg::NewNote);
+        // Ctrl+O (NAV-04, §14): an application accelerator; GtkTextView
+        // has no Ctrl+O binding (§6.1 G16).
+        action("quick-switcher", || WinMsg::QuickSwitcher);
         action("retry-save", || WinMsg::RetrySave);
         // On while a note shows.
         let rename = action("rename-note", || WinMsg::RenameNote);
@@ -765,6 +779,7 @@ impl Component for NoteWindow {
             char_toast: None,
             progress_toast: None,
             backlinks,
+            quick: None,
         };
         let mut widgets = view_output!();
         match init.note {
@@ -875,6 +890,10 @@ impl Component for NoteWindow {
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.links_changed();
                 }
+                // NAV-04: the switcher's rows match against the index.
+                if let Some(q) = &self.quick {
+                    q.refresh();
+                }
                 // The spinner goes, and the count appears (VLT-07).
                 if ready {
                     self.backlinks.sender().send(backlinks::Msg::Refresh).ok();
@@ -924,6 +943,16 @@ impl Component for NoteWindow {
                 self.history.remove(&gone);
             }
             WinMsg::NewNote => self.new_note(&sender, None),
+            WinMsg::QuickSwitcher => self.quick_switcher(root, &sender),
+            WinMsg::QuickChoice(choice) => self.quick_choice(choice, &sender),
+            WinMsg::QuickClosed => {
+                self.quick = None;
+                // Focus goes back to the note (a choice that opened one
+                // focuses it too).
+                if self.page == Page::Note {
+                    self.focus = PendingFocus::Body;
+                }
+            }
             WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev, &sender),
             WinMsg::TitleMoved {
                 from,
@@ -1228,6 +1257,72 @@ impl NoteWindow {
             self.vault.new_window(Some(rel));
         } else {
             self.open_at(rel, None, sender);
+        }
+    }
+
+    /// NAV-04: the quick switcher, over this window. Not over another
+    /// dialog (Unsaved Changes, Move To…), and not twice.
+    fn quick_switcher(&mut self, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
+        if self.quick.is_some() || root.visible_dialog().is_some() {
+            return;
+        }
+        let (weak, here) = (self.vault.downgrade(), self.shown_rel());
+        let (s1, s2) = (sender.input_sender().clone(), sender.input_sender().clone());
+        self.quick = Some(quick_switcher::present(
+            root,
+            quick_switcher::Init {
+                lookup: Box::new(move |query| {
+                    let Some(vault) = weak.upgrade() else {
+                        return quick_switcher::Results::default();
+                    };
+                    let (recent, name) = (vault.recent(), vault.name());
+                    let here = here.as_deref();
+                    vault
+                        .with_index(|ix| {
+                            quick_switcher::results(Some(ix), &recent, here, query, &name)
+                        })
+                        .unwrap_or_else(|| {
+                            quick_switcher::results(None, &recent, here, query, &name)
+                        })
+                }),
+                on_choice: Box::new(move |c| {
+                    s1.send(WinMsg::QuickChoice(c)).ok();
+                }),
+                on_closed: Box::new(move || {
+                    s2.send(WinMsg::QuickClosed).ok();
+                }),
+            },
+        ));
+    }
+
+    /// NAV-04: open the chosen note as a followed link does (WIN-01: the
+    /// window that has it comes forward), or make the typed one as an
+    /// unresolved link does (NOTE-02's folder, fixed title); a name that
+    /// turns out to exist opens.
+    fn quick_choice(&mut self, choice: Choice, sender: &ComponentSender<Self>) {
+        match choice {
+            Choice::Open { path, new_window } => {
+                self.follow_note(path, None, new_window, sender);
+            }
+            Choice::Create { name, new_window } => {
+                let from = self.shown_rel().unwrap_or_default();
+                let link = suggest::wiki_link(&name);
+                // VLT-07: before the index is built nothing resolves, so the
+                // name is made; a file that is there already just opens
+                // (`follow_create`).
+                let plan = self
+                    .vault
+                    .with_index(|ix| follow::plan(ix, &from, &link))
+                    .unwrap_or_else(|| follow::plan(&Index::default(), &from, &link));
+                match plan {
+                    Plan::Note { path, .. } => self.follow_note(path, None, new_window, sender),
+                    Plan::Create { folder, title } => {
+                        let f = Followed { link, new_window };
+                        self.follow_create(folder, title, f, sender);
+                    }
+                    _ => self.toast(gettext("Couldn't create a note")),
+                }
+            }
         }
     }
 

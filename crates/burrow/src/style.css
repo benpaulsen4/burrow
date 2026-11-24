@@ -361,3 +361,29 @@ popover.wikilink-complete box.complete-hints label.dim-label {
 popover.backlinks > contents > box > label {
   padding: 6px 10px 4px 10px;
 }
+
+/* The quick switcher (NAV-04, board C1): the entry inset in the card, rows
+   as the link popup's (B3) with 8 px by 10 px of room and an 8 px radius,
+   the Create row under a rule, then the key hints under a full-width rule. */
+dialog.quick-switcher entry.search {
+  margin: 10px 10px 6px 10px;
+  min-height: 40px;
+}
+dialog.quick-switcher list.navigation-sidebar {
+  padding: 0 8px 6px 8px;
+}
+dialog.quick-switcher list.navigation-sidebar > row {
+  margin: 0;
+  min-height: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+dialog.quick-switcher list.navigation-sidebar > separator {
+  margin: 6px 4px;
+}
+dialog.quick-switcher box.complete-hints {
+  margin: 10px 18px 12px 18px;
+}
+dialog.quick-switcher box.complete-hints label.dim-label {
+  font-size: 13px;
+}
