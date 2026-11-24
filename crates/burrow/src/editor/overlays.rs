@@ -811,10 +811,13 @@ impl Inner {
         let rect = self
             .view
             .pos_rect(&self.view.iter_at(Pos::new(0, i32::MAX)));
-        let (_, h, _, _) = icon.measure(gtk::Orientation::Vertical, -1);
         let x = rect.x() + FRONT_WARNING_GAP;
-        let y = rect.y() + (rect.height() - h) / 2;
-        self.view.move_overlay(icon, x, y);
+        let y = rect.y() + (rect.height() - FRONT_WARNING_SIZE) / 2;
+        // Moving an overlay queues an allocation: only when it moved
+        // (PERF-02), as `place` does.
+        if self.front_warning_at.replace(Some((x, y))) != Some((x, y)) {
+            self.view.move_overlay(icon, x, y);
+        }
         icon.set_visible(true);
     }
 
@@ -1099,10 +1102,11 @@ impl Inner {
     }
 }
 
-/// Rebuild a grid's labels: a header row, then the body rows (ED-12). Cell
-/// Markdown shows as raw text (rendered cells are v2).
 /// Space between the opening `---` and the PROP-06 warning, in px.
 const FRONT_WARNING_GAP: i32 = 8;
+/// The PROP-06 warning's size, in px: fixed, so it is placed without being
+/// measured (a hidden widget measures 0).
+const FRONT_WARNING_SIZE: i32 = 16;
 
 /// The PROP-06 warning shown after the opening line of front matter that
 /// isn't valid: why it shows as text, as a tooltip and to a screen reader.
@@ -1112,6 +1116,7 @@ pub(super) fn front_matter_warning() -> gtk::Image {
     relm4::view! {
         icon = gtk::Image {
             set_icon_name: Some("dialog-warning-symbolic"),
+            set_pixel_size: FRONT_WARNING_SIZE,
             set_visible: false,
             add_css_class: "warning",
             add_css_class: "front-matter-warning",
@@ -1125,6 +1130,8 @@ pub(super) fn front_matter_warning() -> gtk::Image {
     icon
 }
 
+/// Rebuild a grid's labels: a header row, then the body rows (ED-12). Cell
+/// Markdown shows as raw text (rendered cells are v2).
 fn fill_grid(grid: &gtk::Grid, rows: &[Vec<String>]) {
     while let Some(c) = grid.first_child() {
         grid.remove(&c);

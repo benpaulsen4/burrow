@@ -163,6 +163,8 @@ struct Inner {
     /// PROP-06: the warning at the end of the opening line of front matter
     /// that isn't valid (Ben, 2026-11-23).
     front_warning: gtk::Image,
+    /// Where the warning was last moved to.
+    front_warning_at: Cell<Option<(i32, i32)>>,
 }
 
 impl Inner {
@@ -250,6 +252,7 @@ impl LiveEditor {
             complete,
             on_front_matter: RefCell::new(None),
             front_warning,
+            front_warning_at: Cell::new(None),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();

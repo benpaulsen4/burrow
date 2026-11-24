@@ -498,7 +498,7 @@ impl Pane {
             let w = weak.clone();
             editor.connect_front_matter(move |parsed| {
                 block.show(parsed, &|key| stored_type(&w, key));
-                margin.sync_top_margin();
+                margin.sync_top_margin_for(parsed);
             });
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
             install_property_lookup(&properties, vault, &link_from, &follow, &note_folder);
