@@ -2024,6 +2024,16 @@ with rabbit ears, in `design/icon/`).
   GNOME Text Editor.
 - **Find in note is unavailable in a note opened read-only as plain text**
   (over 10 MB): the action is insensitive there.
+- **The quick switcher shows one row per note** (NAV-04): its best match,
+  the title or one alias. Its entry's placeholder is "Go to a note". Shift+Enter
+  or a middle click opens in a new window, and Shift+Enter on the Create row
+  (or Ctrl+Shift+Enter) creates the note in a new window. It is an
+  `AdwDialog`, so GNOME centres it and dims the window, rather than hanging
+  it near the top as C1 does (a platform convention).
+- **While the index builds, Create in the switcher opens an existing note of
+  that name** (any folder, ignoring case) instead of making a second one.
+- **A read-only front-matter value is searched by its text only** (nested
+  values, block text, list items), never its inner keys or comments.
 
 ## 21. Revision history
 
