@@ -503,9 +503,7 @@ impl Pane {
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
             install_property_lookup(&properties, vault, &link_from, &follow, &note_folder);
             properties.set_title_widget(header.title());
-            // Weak: the header holds these handlers, and the block lives in it.
-            let block = properties.downgrade();
-            header.set_overhang(move || block.upgrade().map_or(0, |b| b.overhang()));
+            // Weak: the header holds this handler, and the block lives in it.
             let block = properties.downgrade();
             header.connect_active(move |on| {
                 if let Some(b) = block.upgrade() {

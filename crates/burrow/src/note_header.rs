@@ -196,7 +196,6 @@ pub struct NoteHeader {
     /// The top margin the view has, or is about to get.
     reserved: Rc<Cell<i32>>,
     /// How much of the header's height the text isn't made room for.
-    overhang: Overhang,
     /// Told when the pointer or focus enters or leaves the header.
     on_active: ActiveHandler,
     /// What kind of front matter the note had when the pane was last told
@@ -216,17 +215,9 @@ enum FrontKind {
 /// Where "the header is active" goes.
 type ActiveHandler = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 
-/// Height at the header's bottom that the text's top margin leaves out: the
-/// properties block's faint Add property row (PROP-01), which floats over the
-/// text's first lines while it shows.
-type Overhang = Rc<RefCell<Option<Rc<dyn Fn() -> i32>>>>;
-
-/// How tall the part of the header the text has room for is.
-fn reserved_height(overhang: &Overhang, height: i32) -> i32 {
-    // Cloned out: the source measures widgets.
-    let source = overhang.borrow().clone();
-    let over = source.map_or(0, |f| f());
-    HEADER_TOP + (height - over).max(0) + HEADER_GAP
+/// How much room the text leaves above it for a header `height` tall.
+fn reserved_height(height: i32) -> i32 {
+    HEADER_TOP + height + HEADER_GAP
 }
 
 /// Give `view` the top margin `want` (it has `was`). A scrolled view keeps
@@ -504,15 +495,9 @@ impl NoteHeader {
         overlay.add_overlay(&header);
 
         let reserved = Rc::new(Cell::new(-1));
-        let overhang: Overhang = Rc::default();
         let adj = scroller.vadjustment();
         scroll_over_header(&header, &adj);
-        let (v, a, r, oh) = (
-            view.clone(),
-            adj.clone(),
-            reserved.clone(),
-            overhang.clone(),
-        );
+        let (v, a, r) = (view.clone(), adj.clone(), reserved.clone());
         overlay.connect_get_child_position(move |_, child| {
             let x = v.left_margin();
             let avail = header_width(v.width(), x, v.right_margin());
@@ -520,7 +505,7 @@ impl NoteHeader {
             // Before the view has a width the header can't be measured at
             // one: measure it unconstrained, and don't reserve room yet.
             let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, avail.unwrap_or(-1));
-            let want = reserved_height(&oh, height);
+            let want = reserved_height(height);
             if avail.is_some() && r.get() != want {
                 r.set(want);
                 // Changing the margin re-lays out the view; never do that from
@@ -590,7 +575,6 @@ impl NoteHeader {
             view,
             adjustment: adj,
             reserved,
-            overhang,
             on_active,
             front_kind: Rc::default(),
         }
@@ -635,18 +619,13 @@ impl NoteHeader {
             return;
         };
         let (_, height, _, _) = self.header.measure(gtk::Orientation::Vertical, width);
-        let want = reserved_height(&self.overhang, height);
+        let want = reserved_height(height);
         let was = v.top_margin();
         self.reserved.set(want);
         if was == want {
             return;
         }
         set_margin_keeping_view(v, &self.adjustment, was, want, keep_header);
-    }
-
-    /// Where the height the text isn't made room for comes from (one source).
-    pub fn set_overhang(&self, f: impl Fn() -> i32 + 'static) {
-        *self.overhang.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Where "the header is hovered or has focus" goes (one handler).

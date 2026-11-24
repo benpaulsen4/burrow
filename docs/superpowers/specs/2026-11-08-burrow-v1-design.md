@@ -1915,11 +1915,12 @@ with rabbit ears, in `design/icon/`).
   changes nothing, so its seconds stay. A valid time typed into an empty
   Date & Time row, then left, writes today's date with that time. Year 0000
   isn't a date (`fits` and the picker agree).
-- **The faint Add property row floats over the body** (PROP-01). A note with
-  no properties has no gap under its title (A3), so the row takes no room: it
-  shows over the text's first lines while the pointer or focus is in the
-  header, and goes a moment after both have left, and the text never moves
-  for it. A valid block with no keys shows it the same way. Tab from the
+- **The faint Add property row takes room while it shows** (PROP-01; Ben,
+  2026-11-24, replacing "floats over the body"). A note with no properties
+  has no gap under its title (A3). The row shows between the title and its
+  divider while the pointer or focus is in the header, and goes a moment
+  after both have left. The text jumps down for it, with no animation, so
+  the row has even space above and below. A valid block with no keys shows it the same way. Tab from the
   title reaches it. A note Burrow won't change, and front matter that isn't
   valid (PROP-06), have no Add property.
 - **Add property keeps a type the user chose** (PROP-04). The list starts on
@@ -1960,7 +1961,8 @@ with rabbit ears, in `design/icon/`).
 - **The scroll wheel scrolls the note over the header and properties block**
   (PROP-01, Ben), with GtkScrolledWindow's wheel step and touchpad coasting.
 - **The faint Add property row has even space above and below** (PROP-01,
-  Ben).
+  Ben). That needs room, so the text moves down while the row shows (see
+  "takes room while it shows" above).
 - **Typing `[[` in a Text value or a List's entry opens ED-16's link popup**
   (Ben). Not in Tags, Aliases, Number, Date, a mismatched value or Add
   property's name. Tab completes in place as in the editor. In a Text value,

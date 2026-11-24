@@ -790,17 +790,6 @@ impl PropertiesBlock {
         }
     }
 
-    /// How much of the block lies below what the note's text is made room
-    /// for: the faint Add property row, which floats over the text's first
-    /// lines while it shows, so that showing it never moves them.
-    pub fn overhang(&self) -> i32 {
-        if self.0.root.is_visible() && self.faint() {
-            self.0.root.measure(gtk::Orientation::Vertical, -1).1
-        } else {
-            0
-        }
-    }
-
     /// Whether the block is only the Add property row: no rows to show.
     /// Front matter that isn't valid has no rows and can't be added to, so
     /// it has no block at all: it shows as text under the title's divider,

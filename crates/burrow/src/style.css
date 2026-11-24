@@ -59,9 +59,8 @@ entry.property-entry:focus-within {
 entry.property-entry.error:focus-within { outline-color: alpha(@error_color, 0.5); }
 /* Add property (PROP-01, A1, B1): a flat button under the rows, its text on
    the column's edge, so its padding lies outside it. With no rows it is a
-   faint row over the text's first lines (the block says how far it
-   overhangs), so it has a background of its own. Its margins centre its
-   text between the title's text and the divider under it: 9 px each. */
+   faint row that takes room while it shows (the text moves down for it),
+   its text centred between the title's text and the divider under it. */
 menubutton.property-add-button > button {
   min-height: 20px;
   padding: 5px 8px;
@@ -74,7 +73,6 @@ menubutton.property-add-button > button {
 menubutton.property-add-button > button:checked {
   background-color: alpha(currentColor, 0.1);
 }
-.properties-block.faint { background-color: @view_bg_color; }
 .properties-block.faint menubutton.property-add-button > button {
   min-height: 20px;
   padding: 0 8px;
