@@ -203,6 +203,8 @@ enum Kind<'a> {
     },
     Map {
         tagged: bool,
+        /// The entries' values, in order (keys aren't kept).
+        values: Vec<Node<'a>>,
     },
 }
 
@@ -309,18 +311,26 @@ impl<'a> Walk<'a> {
             }
             Event::MappingStart(anchor, tag) => {
                 let mut last = start;
+                let mut values = Vec::new();
+                let mut is_key = true;
                 let end = loop {
                     if let Some((Event::MappingEnd, close)) = self.events.peek() {
                         let close = *close;
                         self.events.next();
                         break self.collection_end(close, last);
                     }
-                    last = last.max(self.node()?.span.end);
+                    let node = self.node()?;
+                    last = last.max(node.span.end);
+                    if !is_key {
+                        values.push(node);
+                    }
+                    is_key = !is_key;
                 };
                 Node {
                     span: start..end,
                     kind: Kind::Map {
                         tagged: anchor != 0 || tag.is_some(),
+                        values,
                     },
                 }
             }
@@ -530,6 +540,8 @@ impl<'a> Walk<'a> {
             }
             _ => Vec::new(),
         };
+        let mut scalar_spans = Vec::new();
+        self.leaves(&value, &mut scalar_spans);
         let last = value_span.end.max(colon_end);
         Some(Entry {
             scalar_key,
@@ -540,10 +552,43 @@ impl<'a> Walk<'a> {
                 entry_span: self.line_start(key.span.start)..self.next_line(last),
                 value: value_out,
                 item_spans,
+                scalar_spans,
                 read_only,
                 raw: self.text[value_span].to_string(),
             },
         })
+    }
+
+    /// The text of every scalar in `node`: itself, a sequence's items, a
+    /// map's values (never its keys), recursively. Anchors and tags are left
+    /// out, a block scalar starts on the line after its header, and empty
+    /// scalars and aliases have none.
+    fn leaves(&self, node: &Node<'a>, out: &mut Vec<Range<usize>>) {
+        match &node.kind {
+            Kind::Scalar { .. } if node.is_empty_scalar() => {}
+            Kind::Scalar { style, .. } => {
+                let mut start = self.after_properties(node.span.start).min(node.span.end);
+                if matches!(style, ScalarStyle::Literal | ScalarStyle::Folded)
+                    && matches!(self.bytes().get(start), Some(b'|' | b'>'))
+                {
+                    start = self.next_line(start).min(node.span.end);
+                }
+                if start < node.span.end {
+                    out.push(start..node.span.end);
+                }
+            }
+            Kind::Alias => {}
+            Kind::Seq { items, .. } => {
+                for item in items {
+                    self.leaves(item, out);
+                }
+            }
+            Kind::Map { values, .. } => {
+                for v in values {
+                    self.leaves(v, out);
+                }
+            }
+        }
     }
 
     /// A value Burrow can edit, or why it can't.
@@ -557,10 +602,10 @@ impl<'a> Walk<'a> {
                 })
             }
             Kind::Alias => Err(ReadOnly::AnchorOrAlias),
-            Kind::Map { tagged: true } | Kind::Seq { tagged: true, .. } => {
+            Kind::Map { tagged: true, .. } | Kind::Seq { tagged: true, .. } => {
                 Err(ReadOnly::AnchorOrAlias)
             }
-            Kind::Map { tagged: false } => Err(ReadOnly::Nested),
+            Kind::Map { tagged: false, .. } => Err(ReadOnly::Nested),
             Kind::Seq { items, .. } => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {

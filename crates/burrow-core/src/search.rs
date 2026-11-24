@@ -12,14 +12,17 @@
 //!   original one line at a time. Every line break (`\n`, `\r\n`, `\r`,
 //!   U+2029, as the editor breaks lines) becomes `\n` in the folded copy, so
 //!   its lines are the editor's lines.
-//! - **Front matter** (a valid block) is searched only in its values: every
-//!   other character of the block (keys, fences, comments, list dashes) folds
-//!   to a NUL, which no query contains. A value is its list items when it is
-//!   an editable list, else its whole value span, so a read-only value (a
-//!   nested map, say) is searched as written.
+//! - **Front matter** (a valid block) is searched only in its values' leaf
+//!   scalars (`frontmatter::Prop::scalar_spans`): every other character of
+//!   the block (keys, a nested map's keys, fences, comments, list dashes, a
+//!   block scalar's header) folds to a NUL, which no query contains. A
+//!   read-only value is searched the same way (milestone 6 review ruling).
 //! - **Matches:** the terms' hits on a line are merged where they overlap, so
 //!   `rest forest` on "forest" is one match. `matches` and `total` count the
-//!   merged hits.
+//!   merged hits in the folded text. Shown ranges are widened to whole
+//!   characters, which can join two of them inside one character (two jamo
+//!   of one Hangul syllable, say), so in that rare case the count is higher
+//!   than the highlights.
 //! - **Phrases:** an unmatched quote runs to the end of the input; a
 //!   phrase's ends are trimmed. Repeated terms count once.
 //! - **Snippets** are cut as `index::Backlink` cuts its snippet: a trimmed
@@ -170,14 +173,10 @@ impl Front {
             ..Front::default()
         };
         for (k, prop) in block.props.into_iter().enumerate() {
-            if prop.item_spans.is_empty() {
-                f.pieces.push((prop.value_span, k));
-            } else {
-                f.pieces.extend(prop.item_spans.into_iter().map(|s| (s, k)));
-            }
+            f.pieces
+                .extend(prop.scalar_spans.into_iter().map(|s| (s, k)));
             f.keys.push(prop.key);
         }
-        f.pieces.retain(|(r, _)| !r.is_empty());
         Some(f)
     }
 

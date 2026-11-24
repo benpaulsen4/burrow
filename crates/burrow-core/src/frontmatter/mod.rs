@@ -137,6 +137,12 @@ pub struct Prop {
     /// For an editable `Value::List`, the bytes of each item's scalar (with
     /// its quotes), in order. Empty otherwise.
     pub item_spans: Vec<Range<usize>>,
+    /// The bytes of every scalar in the value, as written (with quotes),
+    /// whether or not it can be edited: the value itself, a list's items, a
+    /// nested map's values but not its keys, recursively. Comments, anchors,
+    /// tags and a block scalar's header line are left out. What search
+    /// looks in (NAV-05).
+    pub scalar_spans: Vec<Range<usize>>,
     /// `Some` when the value can't be edited; `value` is then `Value::Empty`
     /// and `raw` still shows it.
     pub read_only: Option<ReadOnly>,

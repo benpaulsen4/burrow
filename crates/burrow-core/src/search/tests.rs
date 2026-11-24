@@ -453,3 +453,40 @@ mod props {
         }
     }
 }
+
+#[test]
+fn read_only_values_are_searched_by_their_leaves() {
+    // A comment inside a block list makes it read-only.
+    let c = corpus(&[(
+        "n.md",
+        "---\ntags:\n  - a\n  # secret note\n  - beta\n---\n",
+    )]);
+    assert!(search(&c, "secret").notes.is_empty());
+    assert_eq!(
+        lines_of(&search(&c, "beta")),
+        vec![(4, vec![4..8], Some("tags".into()))]
+    );
+    // A nested map: its values, not its keys or comments.
+    let c = corpus(&[(
+        "n.md",
+        "---\nmeta:\n  inner: val\n  # hidden\n  list:\n    - deep\n---\n",
+    )]);
+    for absent in ["inner", "hidden", "list"] {
+        assert!(search(&c, absent).notes.is_empty(), "{absent}");
+    }
+    assert_eq!(
+        lines_of(&search(&c, "val")),
+        vec![(2, vec![9..12], Some("meta".into()))]
+    );
+    assert_eq!(
+        lines_of(&search(&c, "deep")),
+        vec![(5, vec![6..10], Some("meta".into()))]
+    );
+    // A block scalar: its lines, not its header's comment.
+    let c = corpus(&[("n.md", "---\nnote: | # header\n  first\n  second\n---\n")]);
+    assert!(search(&c, "header").notes.is_empty());
+    assert_eq!(
+        lines_of(&search(&c, "second")),
+        vec![(3, vec![2..8], Some("note".into()))]
+    );
+}
