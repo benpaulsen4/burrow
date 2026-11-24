@@ -195,7 +195,6 @@ pub struct NoteHeader {
     adjustment: gtk::Adjustment,
     /// The top margin the view has, or is about to get.
     reserved: Rc<Cell<i32>>,
-    /// How much of the header's height the text isn't made room for.
     /// Told when the pointer or focus enters or leaves the header.
     on_active: ActiveHandler,
     /// What kind of front matter the note had when the pane was last told
@@ -203,8 +202,8 @@ pub struct NoteHeader {
     front_kind: Rc<Cell<Option<FrontKind>>>,
 }
 
-/// The kinds of front matter that change the header's shape: a block, or
-/// none (no front matter, or front matter that isn't valid: PROP-06).
+/// The kinds of front matter that change the header's shape: a block,
+/// front matter shown as text (not valid, PROP-06), or none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrontKind {
     Block,
@@ -218,6 +217,27 @@ type ActiveHandler = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 /// How much room the text leaves above it for a header `height` tall.
 fn reserved_height(height: i32) -> i32 {
     HEADER_TOP + height + HEADER_GAP
+}
+
+/// Give `view` the top margin `header` needs now (see `set_margin_keeping_view`).
+fn sync_margin(
+    view: &gtk::TextView,
+    adj: &gtk::Adjustment,
+    header: &impl IsA<gtk::Widget>,
+    reserved: &Cell<i32>,
+    keep_header: bool,
+) {
+    let Some(width) = header_width(view.width(), view.left_margin(), view.right_margin()) else {
+        return;
+    };
+    let (_, height, _, _) = header.measure(gtk::Orientation::Vertical, width);
+    let want = reserved_height(height);
+    let was = view.top_margin();
+    reserved.set(want);
+    if was == want {
+        return;
+    }
+    set_margin_keeping_view(view, adj, was, want, keep_header);
 }
 
 /// Give `view` the top margin `want` (it has `was`). A scrolled view keeps
@@ -537,10 +557,19 @@ impl NoteHeader {
         // while the pointer or the focus is anywhere in the header. It
         // shows at once and goes after a moment: showing it changes the
         // header's size, which makes GTK re-check what the pointer is over,
-        // and the row would flicker.
+        // and the row would flicker. The row takes room (Ben, §20), so the
+        // margin follows at once: the frame that shows the row never paints
+        // it over the text, and the top of the view stays (§6.1 G20).
         let on_active: ActiveHandler = Rc::default();
         let (cb, was) = (on_active.clone(), Cell::new(false));
         let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+        // Weak: the header lives in the overlay that holds the view.
+        let (wv, wa, r) = (view.downgrade(), adj.downgrade(), reserved.clone());
+        let resync: Rc<dyn Fn(&HeaderBox)> = Rc::new(move |h| {
+            if let (Some(v), Some(a)) = (wv.upgrade(), wa.upgrade()) {
+                sync_margin(&v, &a, h, &r, true);
+            }
+        });
         header.connect_state_flags_changed(move |h, _| {
             let flags = h.state_flags();
             let now = flags.intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUS_WITHIN);
@@ -554,15 +583,18 @@ impl NoteHeader {
                 let f = cb.borrow().clone();
                 if let Some(f) = f {
                     f(true);
+                    resync(h);
                 }
                 return;
             }
-            let (cb, slot) = (cb.clone(), pending.clone());
+            let (cb, slot, resync) = (cb.clone(), pending.clone(), resync.clone());
+            let h = h.downgrade();
             let id = glib::timeout_add_local_once(ACTIVE_LINGER, move || {
                 slot.take();
                 let f = cb.borrow().clone();
-                if let Some(f) = f {
+                if let (Some(f), Some(h)) = (f, h.upgrade()) {
                     f(false);
+                    resync(&h);
                 }
             });
             *pending.borrow_mut() = Some(id);
@@ -614,18 +646,13 @@ impl NoteHeader {
     }
 
     fn sync_margin(&self, keep_header: bool) {
-        let v = &self.view;
-        let Some(width) = header_width(v.width(), v.left_margin(), v.right_margin()) else {
-            return;
-        };
-        let (_, height, _, _) = self.header.measure(gtk::Orientation::Vertical, width);
-        let want = reserved_height(height);
-        let was = v.top_margin();
-        self.reserved.set(want);
-        if was == want {
-            return;
-        }
-        set_margin_keeping_view(v, &self.adjustment, was, want, keep_header);
+        sync_margin(
+            &self.view,
+            &self.adjustment,
+            &self.header,
+            &self.reserved,
+            keep_header,
+        );
     }
 
     /// Where "the header is hovered or has focus" goes (one handler).

@@ -1920,9 +1920,9 @@ with rabbit ears, in `design/icon/`).
   has no gap under its title (A3). The row shows between the title and its
   divider while the pointer or focus is in the header, and goes a moment
   after both have left. The text jumps down for it, with no animation, so
-  the row has even space above and below. A valid block with no keys shows it the same way. Tab from the
-  title reaches it. A note Burrow won't change, and front matter that isn't
-  valid (PROP-06), have no Add property.
+  the row has even space above and below. A valid block with no keys shows
+  it the same way. Tab from the title reaches it. A note Burrow won't
+  change, and front matter that isn't valid (PROP-06), have no Add property.
 - **Add property keeps a type the user chose** (PROP-04). The list starts on
   the name's type (stored, else the notes') and follows the name until the
   user picks one. `tags` and `aliases` show List and can't be changed. A type

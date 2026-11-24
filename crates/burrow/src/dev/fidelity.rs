@@ -85,6 +85,7 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     invalid_front_matter(ed, &mut r);
     raw_switch_keeps_the_top(ed, header, &mut r);
     kind_change_keeps_the_top(ed, header, &mut r);
+    active_row_takes_room(ed, header, &mut r);
     ed.load(original);
     deferred_reveal(ed, &mut r);
     ed.load(original);
@@ -1465,6 +1466,40 @@ fn view_top(ed: &LiveEditor) -> (i32, f64, f64) {
 /// gets shorter and the text's top margin shrinks; switching back grows it
 /// again. Checked on a short note after fixing invalid YAML by typing, and
 /// on one longer than the window.
+/// PROP-01 (Ben, §20): the faint Add property row takes room. The text's
+/// margin follows the header becoming active at once, before a frame can
+/// paint the row over the text, and goes back once the header is left.
+fn active_row_takes_room(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    row.set_size_request(-1, 40);
+    row.set_visible(false);
+    header.append_row(&row);
+    let shown = row.clone();
+    header.connect_active(move |on| shown.set_visible(on));
+    ed.load("# Title\n\nBody\n");
+    header.sync_top_margin();
+    settle();
+    let Some(widget) = header.title().parent() else {
+        r.check("the faint row takes room: the header", false, || {
+            "no header".into()
+        });
+        return;
+    };
+    let rest = ed.view().top_margin();
+    widget.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+    let active = ed.view().top_margin();
+    widget.unset_state_flags(gtk::StateFlags::PRELIGHT);
+    settle();
+    let left = ed.view().top_margin();
+    r.check(
+        "the faint row takes room at once, and gives it back",
+        active == rest + 40 && left == rest && view_top(ed).1 == 0.0,
+        || format!("margin at rest {rest}, active {active}, left {left}"),
+    );
+    header.connect_active(|_| {});
+    row.set_visible(false);
+}
+
 fn raw_switch_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
     block.set_size_request(-1, 300);

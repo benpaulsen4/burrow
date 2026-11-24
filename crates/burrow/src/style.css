@@ -60,7 +60,8 @@ entry.property-entry.error:focus-within { outline-color: alpha(@error_color, 0.5
 /* Add property (PROP-01, A1, B1): a flat button under the rows, its text on
    the column's edge, so its padding lies outside it. With no rows it is a
    faint row that takes room while it shows (the text moves down for it),
-   its text centred between the title's text and the divider under it. */
+   its text centred between the title's text and the divider under it
+   (about 9 px each, from the title's descenders). */
 menubutton.property-add-button > button {
   min-height: 20px;
   padding: 5px 8px;
