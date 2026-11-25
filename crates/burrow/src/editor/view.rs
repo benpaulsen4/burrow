@@ -86,6 +86,8 @@ mod imp {
         /// Single-line unresolved wikilinks, which get a dashed underline
         /// (ED-07).
         pub unresolved: RefCell<Vec<Range>>,
+        /// Search matches (NAV-05), each on one line, drawn under the text.
+        pub matches: RefCell<Vec<Range>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
@@ -187,6 +189,36 @@ impl LiveView {
             *self.imp().unresolved.borrow_mut() = ranges;
             self.queue_draw();
         }
+    }
+
+    /// NAV-05: the search's matches in this note, drawn as C2's yellow
+    /// under the text. Each range is on one line (a multi-line one is
+    /// skipped). Drawn here, not with a tag or GtkSourceView's search
+    /// highlighting: the editor has no style scheme, and a tag's background
+    /// can't round its corners or reach past hidden text (§6.1 G1, G2).
+    pub fn set_matches(&self, ranges: Vec<Range>) {
+        if *self.imp().matches.borrow() != ranges {
+            *self.imp().matches.borrow_mut() = ranges;
+            self.queue_draw();
+        }
+    }
+
+    /// The matches drawn now.
+    pub fn matches(&self) -> Vec<Range> {
+        self.imp().matches.borrow().clone()
+    }
+
+    /// The drawn width of each match, in px, summed over its display-line
+    /// pieces (the fidelity checks: a match beside hidden syntax still has
+    /// its box).
+    pub fn match_widths(&self) -> Vec<i32> {
+        (self.imp().matches.borrow().iter())
+            .map(|r| {
+                (self.pill_segments(*r).iter())
+                    .map(|(a, x2, ..)| x2 - a.x())
+                    .sum()
+            })
+            .collect()
     }
 
     pub fn set_palette(&self, palette: Palette) {
@@ -504,6 +536,25 @@ impl LiveView {
                 }
             }
         }
+        // After the pills, so a match inside one shows on top of its tint.
+        for range in self.imp().matches.borrow().iter() {
+            if range.start.line != range.end.line
+                || range.start.line < first
+                || range.start.line > last
+            {
+                continue;
+            }
+            for (a, x2, starts, ends) in self.pill_segments(*range) {
+                let x1 = a.x() as f32 - if starts { MATCH_PAD } else { 0.0 };
+                let x2 = x2 as f32 + if ends { MATCH_PAD } else { 0.0 };
+                // Hidden text has no width: nothing to draw.
+                if x2 - x1 <= 2.0 * MATCH_PAD && starts && ends {
+                    continue;
+                }
+                let rect = graphene::Rect::new(x1, a.y() as f32, x2 - x1, a.height() as f32);
+                rounded(snapshot, rect, MATCH_RADIUS, &pal.hit_bg);
+            }
+        }
         for (at, kind) in self.imp().icons.borrow().iter() {
             if at.line < first || at.line > last {
                 continue;
@@ -526,6 +577,10 @@ const DASH: f32 = 3.0;
 const DASH_GAP: f32 = 2.0;
 /// How far above a line's bottom the dashes sit, in px.
 const UNDERLINE_RISE: f32 = 2.0;
+
+/// A search match's box: C2's `.hit` has 1 px of padding and 3 px corners.
+const MATCH_PAD: f32 = 1.0;
+const MATCH_RADIUS: f32 = 3.0;
 
 /// Gap between two pills, or between a pill and the text beside it, in px.
 /// R1 shows about 4 px between its tag pills.

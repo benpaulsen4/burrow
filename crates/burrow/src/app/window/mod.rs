@@ -15,6 +15,8 @@ use super::folder_popover;
 use super::follow::{self, Plan};
 use super::move_dialog;
 use super::quick_switcher::{self, Choice, QuickSwitcher};
+use super::search_service::Found;
+use super::search_view::{self, SearchMsg, SearchOut, SearchView};
 use super::sidebar::{Sidebar, SidebarEvent, can_drop};
 use super::suggest;
 use super::switcher::{Switcher, SwitcherInit};
@@ -30,6 +32,7 @@ use crate::note_header::TitleEvent;
 use burrow_core::history::{History, Step};
 use burrow_core::index::Index;
 use burrow_core::markdown::Pos;
+use burrow_core::search::Query;
 use burrow_core::title;
 use burrow_core::trash::count_files;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
@@ -209,7 +212,25 @@ pub enum WinMsg {
     IndexChanged(std::sync::Arc<[PathBuf]>),
     /// NAV-05, NAV-06: the answer to this window's `Vault::search` or
     /// `Vault::tagged` (only the newest it asked of each kind arrives).
-    Found(crate::app::search_service::Found),
+    Found(Found),
+    /// NAV-05: Ctrl+Shift+F (`win.search`): the search page, its entry
+    /// focused.
+    Search,
+    /// NAV-05: the header's search toggle was pressed (on or off).
+    SearchToggled(bool),
+    /// What the search page asks for.
+    SearchEvent(SearchOut),
+    /// Open the search with this text (the leak probe).
+    SearchFor(String),
+    /// NAV-05: a search result was chosen: open the note there.
+    OpenResult(search_view::Open),
+    /// NAV-05: another window chose a result in the note this window shows
+    /// (or opened it here, in a new window): go there and show `query`'s
+    /// matches until the note is edited.
+    Reveal {
+        to: Goto,
+        query: Option<String>,
+    },
 }
 
 pub struct NoteWindow {
@@ -262,6 +283,18 @@ pub struct NoteWindow {
     /// NAV-04: the quick switcher while it is open (its handlers hold it
     /// weakly), to refresh when the index changes.
     quick: Option<Rc<QuickSwitcher>>,
+    /// NAV-05: the sidebar's search page.
+    search: Controller<SearchView>,
+    /// The search page shows in place of the tree.
+    searching: bool,
+    /// The last question generation this window used, for searches and tag
+    /// lookups alike (`next_generation`), so `Found::Indexing` names one
+    /// question.
+    generation: u64,
+    /// The generation of the newest search asked, and its query (empty: no
+    /// search). Answers for any other generation are dropped.
+    search_gen: u64,
+    search_query: String,
 }
 
 /// Focus to give once the widgets have caught up with the model.
@@ -473,9 +506,31 @@ impl Component for NoteWindow {
                                     set_action_name: Some("win.new-note"),
                                     set_focus_on_click: false,
                                 },
+                                // NAV-05: between the vault switcher and New
+                                // Note (C1 to C4), on while the search shows.
+                                pack_end = &gtk::ToggleButton {
+                                    set_icon_name: "system-search-symbolic",
+                                    set_tooltip_text: Some(&gettext("Search")),
+                                    update_property: &[gtk::accessible::Property::Label(&gettext("Search"))],
+                                    set_focus_on_click: false,
+                                    #[watch]
+                                    #[block_signal(search_toggled)]
+                                    set_active: model.searching,
+                                    connect_toggled[sender] => move |b| {
+                                        sender.input_sender().send(WinMsg::SearchToggled(b.is_active())).ok();
+                                    } @search_toggled,
+                                },
                                 set_title_widget: Some(model.switcher.widget()),
                             },
-                            set_content: Some(model.sidebar.widget()),
+                            // The tree, or the search page in its place
+                            // (NAV-05); the tree keeps its state meanwhile.
+                            #[wrap(Some)]
+                            set_content = &gtk::Stack {
+                                add_named[Some("tree")] = &model.sidebar.widget().clone() {},
+                                add_named[Some("search")] = &model.search.widget().clone() {},
+                                #[watch]
+                                set_visible_child_name: if model.searching { "search" } else { "tree" },
+                            },
                         },
                     },
 
@@ -656,6 +711,9 @@ impl Component for NoteWindow {
         // Ctrl+O (NAV-04, §14): an application accelerator; GtkTextView
         // has no Ctrl+O binding (§6.1 G16).
         action("quick-switcher", || WinMsg::QuickSwitcher);
+        // Ctrl+Shift+F (NAV-05, §14): an application accelerator; no widget
+        // in the window binds the key (§6.1 G16).
+        action("search", || WinMsg::Search);
         action("retry-save", || WinMsg::RetrySave);
         // On while a note shows.
         let rename = action("rename-note", || WinMsg::RenameNote);
@@ -755,6 +813,9 @@ impl Component for NoteWindow {
         let backlinks = backlinks::Backlinks::builder()
             .launch(init.vault.clone())
             .forward(sender.input_sender(), WinMsg::OpenBacklink);
+        let search = SearchView::builder()
+            .launch(())
+            .forward(sender.input_sender(), WinMsg::SearchEvent);
         let toasts = adw::ToastOverlay::new();
         let mut model = NoteWindow {
             id: init.id,
@@ -783,6 +844,11 @@ impl Component for NoteWindow {
             progress_toast: None,
             backlinks,
             quick: None,
+            search,
+            searching: false,
+            generation: 0,
+            search_gen: 0,
+            search_query: String::new(),
         };
         let mut widgets = view_output!();
         match init.note {
@@ -890,6 +956,11 @@ impl Component for NoteWindow {
             // VLT-07, LINK-05: links resolve against something else now.
             WinMsg::IndexReady | WinMsg::CatalogChanged(_) => {
                 let ready = matches!(msg, WinMsg::IndexReady);
+                // NAV-05: the search runs again on the finished index (a
+                // rescan's refill names no paths, Task 3's review).
+                if ready {
+                    self.rerun_search();
+                }
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.links_changed();
                 }
@@ -912,9 +983,30 @@ impl Component for NoteWindow {
                     .sender()
                     .send(backlinks::Msg::Changed(paths))
                     .ok();
+                // NAV-05: what the notes say changed: ask again.
+                self.rerun_search();
             }
-            // Tasks 5 and 6 show it (the search page, the tag filter).
-            WinMsg::Found(_) => {}
+            WinMsg::Found(found) => self.found(found),
+            WinMsg::Search => self.open_search(root),
+            WinMsg::SearchToggled(true) => self.open_search(root),
+            WinMsg::SearchToggled(false) => self.close_search(),
+            WinMsg::SearchEvent(SearchOut::Query(q)) => self.ask_search(q),
+            WinMsg::SearchEvent(SearchOut::Open(o)) | WinMsg::OpenResult(o) => {
+                self.open_result(o, &sender);
+            }
+            WinMsg::SearchEvent(SearchOut::Close) => self.close_search(),
+            WinMsg::SearchFor(text) => {
+                self.open_search(root);
+                self.search.sender().send(SearchMsg::SetText(text)).ok();
+            }
+            WinMsg::Reveal { to, query } => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    if let Some(q) = query {
+                        p.set_search(Some(&Query::parse(&q)));
+                    }
+                    p.go_to(to);
+                }
+            }
             WinMsg::ShowBacklinks => {
                 self.backlinks.sender().send(backlinks::Msg::Popup).ok();
             }
@@ -1066,6 +1158,13 @@ impl NoteWindow {
                 new_window: false,
             }),
             Some(Goto::Heading(h)) => WinMsg::OpenAt(again, Some(h)),
+            Some(to @ (Goto::Top | Goto::Front(_) | Goto::After(_))) => {
+                WinMsg::OpenResult(search_view::Open {
+                    path: again,
+                    to,
+                    new_window: false,
+                })
+            }
             None => WinMsg::OpenAt(again, None),
         }) {
             // The sidebar already moved its selection to the row clicked.
@@ -1080,6 +1179,135 @@ impl NoteWindow {
             return true;
         }
         false
+    }
+
+    /// A new question generation, for a search or a tag lookup (Task 6
+    /// shares it): `Found::Indexing { generation }` names one question.
+    fn next_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    /// NAV-05: Ctrl+Shift+F or the toggle: the search page in place of the
+    /// tree (the sidebar shows if it was hidden), its entry focused. Again
+    /// while it is open: the entry takes focus, its text selected.
+    fn open_search(&mut self, root: &adw::ApplicationWindow) {
+        if !self.sidebar_shown {
+            self.set_sidebar_shown(true, root);
+        }
+        self.searching = true;
+        self.search.sender().send(SearchMsg::Focus).ok();
+    }
+
+    /// NAV-05 Closing: the toggle again, or Esc: the search clears, the
+    /// tree is back, the matches go from the note, and the note takes focus.
+    fn close_search(&mut self) {
+        if !self.searching {
+            return;
+        }
+        self.searching = false;
+        self.search.sender().send(SearchMsg::Clear).ok();
+        // A late answer is for a search that is gone.
+        self.search_gen = self.next_generation();
+        self.search_query.clear();
+        if let Some(p) = self.shown.borrow().as_ref() {
+            p.set_search(None);
+        }
+        if self.page == Page::Note {
+            self.focus = PendingFocus::Body;
+        }
+    }
+
+    /// The search page asks for `q` (empty: no search): a new generation,
+    /// and the note's matches follow the query at once (they are found in
+    /// the pane's own text, `Pane::set_search`).
+    fn ask_search(&mut self, q: String) {
+        self.search_gen = self.next_generation();
+        self.search_query = q;
+        let query = Query::parse(&self.search_query);
+        if let Some(p) = self.shown.borrow().as_ref() {
+            p.set_search((!query.is_empty()).then_some(&query));
+        }
+        if !query.is_empty() {
+            self.vault
+                .search(self.id, self.search_gen, &self.search_query);
+        }
+    }
+
+    /// NAV-05 live updates: the open search asks again (the page keeps its
+    /// selection). The note's matches stay as they are: an edit cleared
+    /// them, and only a new query or an opened result brings them back.
+    fn rerun_search(&mut self) {
+        if self.searching && !self.search_query.is_empty() {
+            self.search_gen = self.next_generation();
+            self.vault
+                .search(self.id, self.search_gen, &self.search_query);
+        }
+    }
+
+    /// An answer from the search service: the newest search's goes to the
+    /// page; anything else is stale (or Task 6's).
+    fn found(&mut self, found: Found) {
+        match found {
+            Found::Search {
+                generation,
+                query,
+                results,
+            } if self.searching && generation == self.search_gen => {
+                self.search
+                    .sender()
+                    .send(SearchMsg::Found { query, results })
+                    .ok();
+            }
+            Found::Indexing { generation } if self.searching && generation == self.search_gen => {
+                self.search
+                    .sender()
+                    .send(SearchMsg::Indexing(self.search_query.clone()))
+                    .ok();
+            }
+            Found::Search { .. } | Found::Indexing { .. } | Found::Tagged { .. } => {}
+        }
+    }
+
+    /// NAV-05: a result was chosen. The note opens here (saving the one
+    /// shown first), or the window that has it comes forward (WIN-01), or a
+    /// new window opens it; it scrolls to the match, and every match of the
+    /// query in it is highlighted. Keyboard focus stays on the search page,
+    /// so the next result is a key away.
+    fn open_result(&mut self, o: search_view::Open, sender: &ComponentSender<Self>) {
+        let search_view::Open {
+            path,
+            to,
+            new_window,
+        } = o;
+        let query = (!self.search_query.is_empty()).then(|| self.search_query.clone());
+        let reveal = |vault: &Vault, id: WinId| {
+            vault.send(
+                id,
+                WinMsg::Reveal {
+                    to: to.clone(),
+                    query: query.clone(),
+                },
+            );
+        };
+        if new_window {
+            let id = self.vault.new_window(Some(path));
+            reveal(&self.vault, id);
+        } else if self.shown_rel().as_ref() == Some(&path) {
+            // Shown here: the matches again (an edit may have cleared them).
+            if let Some(p) = self.shown.borrow().as_ref() {
+                if let Some(q) = &query {
+                    p.set_search(Some(&Query::parse(q)));
+                }
+                p.go_to(to);
+            }
+        } else if let Some(owner) = self.vault.owner_of(&path) {
+            self.vault.present(owner);
+            reveal(&self.vault, owner);
+        } else if self.open_at(path, Some(to), sender) {
+            // `show` gave the note its matches; focus stays in the list.
+            self.focus = PendingFocus::None;
+        }
     }
 
     fn toast(&self, title: String) {
@@ -2478,6 +2706,11 @@ impl NoteWindow {
         pane.connect_follow(move |f| {
             s4.send(WinMsg::Follow(serial, f)).ok();
         });
+        // NAV-05: while the search is open, the note shown shows its
+        // matches, whichever way it was opened.
+        if self.searching && !self.search_query.is_empty() {
+            pane.set_search(Some(&Query::parse(&self.search_query)));
+        }
         // NOTE-02: a note made from the link autocomplete goes where a new
         // note does. The vault is held weakly: it owns this window.
         let (weak, sidebar) = (self.vault.downgrade(), self.sidebar.clone());

@@ -209,6 +209,8 @@ struct Inner {
     parsed: RefCell<Parsed>,
     /// Show Markdown Syntax is on (ED-06).
     raw: Cell<bool>,
+    /// NAV-05: the keys whose values hold a search match (§20).
+    matches: RefCell<Vec<String>>,
     /// False on a note Burrow won't change: values have no editors.
     editable: Cell<bool>,
     on_edit: RefCell<Option<EditHandler>>,
@@ -482,6 +484,7 @@ impl PropertiesBlock {
             add_open: Cell::new(false),
             parsed: RefCell::new(Parsed::None),
             raw: Cell::new(false),
+            matches: RefCell::default(),
             editable: Cell::new(true),
             on_edit: RefCell::default(),
             on_notice: RefCell::default(),
@@ -506,6 +509,7 @@ impl PropertiesBlock {
             let h = sm.connect_notify_local(Some(prop), move |_, _| {
                 if let Some(b) = weak.upgrade() {
                     b.links_changed();
+                    b.show_matches();
                 }
             });
             block.0.style_handlers.borrow_mut().push(h);
@@ -848,6 +852,30 @@ impl PropertiesBlock {
         self.update(types);
     }
 
+    /// NAV-05: highlight the values of these keys' rows (a search match is
+    /// in them, §20); empty clears. Rows made later follow it.
+    pub fn set_matches(&self, keys: &[String]) {
+        *self.0.matches.borrow_mut() = keys.to_vec();
+        self.show_matches();
+    }
+
+    /// The keys highlighted now (the fidelity checks).
+    pub(crate) fn matched_rows(&self) -> Vec<String> {
+        let keys = self.0.matches.borrow();
+        (self.0.rows.borrow().iter())
+            .map(|r| r.model().key.clone())
+            .filter(|k| keys.contains(k))
+            .collect()
+    }
+
+    fn show_matches(&self) {
+        let keys = self.0.matches.borrow();
+        let dark = adw::StyleManager::default().is_dark();
+        for row in self.0.rows.borrow().iter() {
+            row.set_matched(keys.contains(&row.model().key), dark);
+        }
+    }
+
     /// ED-06: Show Markdown Syntax hides the block.
     pub fn set_hidden_for_raw(&self, raw: bool) {
         self.0.raw.set(raw);
@@ -898,6 +926,7 @@ impl PropertiesBlock {
             list.remove(row.widget());
         }
         *self.0.rows.borrow_mut() = rows;
+        self.show_matches();
         if let Some(index) = refocus {
             self.0.focus_near(index);
         }

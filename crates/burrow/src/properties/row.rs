@@ -461,6 +461,20 @@ impl PropertyRow {
         }
     }
 
+    /// NAV-05: a search match is in this row's value (§20, milestone 6):
+    /// the value gets C2's yellow (`.search-match` in `style.css`), the
+    /// dark style's when `dark` (the style manager's, which a CSS media
+    /// query doesn't see).
+    pub fn set_matched(&self, on: bool, dark: bool) {
+        for (class, want) in [("search-match", on), ("dark", on && dark)] {
+            if want {
+                self.slot.add_css_class(class);
+            } else {
+                self.slot.remove_css_class(class);
+            }
+        }
+    }
+
     /// Whether keyboard focus is in this row.
     pub fn has_focus(&self) -> bool {
         self.root

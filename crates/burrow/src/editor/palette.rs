@@ -62,6 +62,9 @@ pub struct Palette {
     /// An unresolved wikilink: the accent text dimmed (ED-07, board R1's
     /// `.wl.unres` is the accent at 62% opacity), and its dashed underline.
     pub unresolved: RGBA,
+    /// A search match (NAV-05, board C2's `.hit`, the generator's `--hit`):
+    /// GNOME's yellow under the text, in the results and in the note.
+    pub hit_bg: RGBA,
     callouts: [CalloutColors; 4],
 }
 
@@ -96,6 +99,8 @@ impl Palette {
                 tag_bg,
                 mark_bg,
                 unresolved,
+                // GNOME's yellow 3 (`@yellow_3`) at 45%.
+                hit_bg: rgba(0xf6d32d, 0.45),
                 callouts: [
                     CalloutColors {
                         bg: rgba(0x3584e4, 0.17),
@@ -131,6 +136,8 @@ impl Palette {
                 tag_bg,
                 mark_bg,
                 unresolved,
+                // GNOME's yellow 2 (`@yellow_2`) at 75%.
+                hit_bg: rgba(0xf8e45c, 0.75),
                 callouts: [
                     CalloutColors {
                         bg: rgb(0xe6effb),
@@ -199,6 +206,8 @@ mod tests {
         assert_eq!(p.callout(CalloutKind::Warning).fg, rgb(0x7a4d00));
         // Sampled from the highlighted word on board R1.
         assert_eq!(p.highlight_bg, rgb(0xfbef9d));
+        // C2's search match (`--hit`).
+        assert_eq!(p.hit_bg, rgba(0xf8e45c, 0.75));
     }
 
     #[test]
@@ -209,6 +218,7 @@ mod tests {
         assert_eq!(p.callout(CalloutKind::Tip).fg, rgb(0x8ff0a4));
         // Sampled from the highlighted word on board R2.
         assert_eq!(p.highlight_bg, rgb(0x625723));
+        assert_eq!(p.hit_bg, rgba(0xf6d32d, 0.45));
     }
 
     #[test]

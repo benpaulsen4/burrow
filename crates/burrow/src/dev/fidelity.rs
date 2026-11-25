@@ -2,12 +2,13 @@
 //! Each check prints `PASS name` or `FAIL name: why`; the process exits 1
 //! if any failed. Run it under Xvfb: `tools/xvfb/run.sh --fidelity FILE`.
 
-use crate::app::window::pane::apply_property_edit;
+use crate::app::window::pane::{SearchHits, apply_property_edit};
 use crate::editor::LiveEditor;
 use crate::note_header::NoteHeader;
 use crate::properties::PropertiesBlock;
-use burrow_core::frontmatter::{Parsed, PropType};
+use burrow_core::frontmatter::{self, Parsed, PropType};
 use burrow_core::markdown::{ElementKind, Pos, Style};
+use burrow_core::search::Query;
 use relm4::gtk::{self, prelude::*};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -133,7 +134,78 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     properties_block(ed, header, &mut r);
     ed.load(original);
+    search_matches(ed, header, original, &mut r);
+    ed.load(original);
     r
+}
+
+/// NAV-05, §20: the search's match layer, as a pane uses it
+/// (`SearchHits`): set from `matches_in`, drawn with a box on a line with
+/// hidden syntax and no G11 break, a front-matter match as its property
+/// row's highlight (drawn in the text only with Show Markdown Syntax), and
+/// cleared by an edit.
+fn search_matches(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Report) {
+    let name = "search matches";
+    let Some(line) = original.lines().position(|l| l.contains("**bold**")) else {
+        r.skip(name, "no **bold** line to search");
+        return;
+    };
+    if !original.contains("status: In progress") {
+        r.skip(name, "no status: In progress property to search");
+        return;
+    }
+    let line = line as i32;
+    let block = PropertiesBlock::new();
+    header.append_row(block.widget());
+    ed.load(original);
+    ed.set_raw(false);
+    block.show(&frontmatter::parse(original), &|_| None);
+    let mut hits = SearchHits::new(Query::parse("bold progress"));
+    hits.apply(ed, &block);
+    settle();
+    let lines: Vec<i32> = ed.matches().iter().map(|m| m.start.line).collect();
+    r.check(
+        "search matches are drawn in the text, front matter's as its row",
+        lines.contains(&line)
+            && !lines.contains(&1)
+            && block.matched_rows() == ["status".to_string()],
+        || format!("lines {lines:?}, rows {:?}", block.matched_rows()),
+    );
+    let widths = ed.view().match_widths();
+    r.check(
+        "a match beside hidden syntax has its box",
+        ed.hidden_or_styled_chars(line) > 0 && !widths.is_empty() && widths.iter().all(|w| *w > 0),
+        || format!("widths {widths:?}"),
+    );
+    g11_guard(ed, "with search matches", r);
+    ed.set_raw(true);
+    hits.show(ed, &block);
+    let raw_lines: Vec<i32> = ed.matches().iter().map(|m| m.start.line).collect();
+    ed.set_raw(false);
+    hits.show(ed, &block);
+    r.check(
+        "with Show Markdown Syntax a front-matter match is drawn in the text",
+        raw_lines.contains(&1) && raw_lines.contains(&line),
+        || format!("lines {raw_lines:?}"),
+    );
+    let b = ed.buffer().clone();
+    b.begin_user_action();
+    b.insert(&mut ed.view().iter_at(Pos::new(line, 0)), "x");
+    b.end_user_action();
+    hits.forget(&block);
+    settle();
+    r.check(
+        "an edit clears the search matches",
+        ed.matches().is_empty() && block.matched_rows().is_empty(),
+        || {
+            format!(
+                "{} matches, rows {:?}",
+                ed.matches().len(),
+                block.matched_rows()
+            )
+        },
+    );
+    block.widget().set_visible(false);
 }
 
 /// The text field inside a property row.

@@ -387,6 +387,9 @@ impl LiveEditor {
         let w = Rc::downgrade(&inner);
         inner.buffer.connect_changed(move |_| {
             if let Some(i) = w.upgrade() {
+                // NAV-05: search matches were found in the text as it was;
+                // any change (an edit, a load, a reload) clears them.
+                i.view.set_matches(Vec::new());
                 Inner::schedule(&i);
             }
         });
@@ -594,6 +597,18 @@ impl LiveEditor {
             *self.inner.base_dir.borrow_mut() = dir;
             self.inner.links_changed();
         }
+    }
+
+    /// NAV-05: highlight these search matches (byte ranges, each on one
+    /// line) until the text changes, which clears them. Set them after a
+    /// load: loading changes the text.
+    pub fn set_matches(&self, ranges: Vec<Range>) {
+        self.inner.view.set_matches(ranges);
+    }
+
+    /// The search matches drawn now (the fidelity checks).
+    pub fn matches(&self) -> Vec<Range> {
+        self.inner.view.matches()
     }
 
     /// Replace the text (not undoable), style it, and put the cursor at the

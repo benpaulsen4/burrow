@@ -387,3 +387,43 @@ dialog.quick-switcher box.complete-hints {
 dialog.quick-switcher box.complete-hints label.dim-label {
   font-size: 13px;
 }
+
+/* The sidebar's search page (NAV-05, boards C2 and C4): the entry under the
+   header with the sidebar's 10 px inset, the caption under it, then the
+   results. Rows open through their own gesture (not activatable), so they
+   take the tree's hover and press tints. */
+.search-page entry.search-entry { margin: 2px 10px 6px 10px; }
+.search-page label.search-caption { margin: 4px 19px 6px 19px; }
+.search-page .search-indexing { margin: 12px 19px; }
+.navigation-sidebar.search-results > row { min-height: 0; padding: 0 8px; }
+.search-row.note { padding: 8px 0 3px 0; }
+.search-row.line { padding: 7px 0; }
+.search-row.more { padding: 5px 0 7px 0; }
+.navigation-sidebar.search-results > row:hover {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+.navigation-sidebar.search-results > row:active {
+  background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+.navigation-sidebar.search-results > row:selected:hover {
+  background-color: color-mix(in srgb, currentColor 13%, transparent);
+}
+.search-row label.search-snippet { font-size: 14px; }
+.search-row label.search-more { font-size: 13px; }
+.search-row label.search-folder { font-size: 13px; }
+/* C4's status page sits near the top of the sidebar, not centred, with a
+   48 px icon. */
+.search-page statuspage.compact > scrolledwindow > viewport > box { margin-top: 84px; }
+.search-page statuspage.compact .icon { -gtk-icon-size: 48px; margin-bottom: 0; }
+
+/* NAV-05, §20: a property row whose value holds a search match: the value
+   on C2's yellow (the generator's `--hit`: GNOME's yellow 2 at 75%, yellow 3
+   at 45% in dark). The tint reaches 6 px left of the text; the margin gives
+   that back, so nothing moves. */
+.property-value.search-match {
+  background-color: alpha(@yellow_2, 0.75);
+  border-radius: 6px;
+  margin-left: -6px;
+  padding-left: 6px;
+}
+.property-value.search-match.dark { background-color: alpha(@yellow_3, 0.45); }
