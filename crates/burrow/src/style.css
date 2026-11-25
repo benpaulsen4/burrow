@@ -426,4 +426,6 @@ dialog.quick-switcher box.complete-hints label.dim-label {
   margin-left: -6px;
   padding-left: 6px;
 }
-.property-value.search-match.dark { background-color: alpha(@yellow_3, 0.45); }
+/* Dark: a class from the style manager, not `@media (prefers-color-scheme)`,
+   which the app's provider doesn't follow (spec §6.1 G21). */
+.property-value.search-match.search-match-dark { background-color: alpha(@yellow_3, 0.45); }

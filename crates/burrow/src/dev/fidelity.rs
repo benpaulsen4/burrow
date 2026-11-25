@@ -160,8 +160,13 @@ fn search_matches(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut 
     ed.load(original);
     ed.set_raw(false);
     block.show(&frontmatter::parse(original), &|_| None);
-    let mut hits = SearchHits::new(Query::parse("bold progress"));
-    hits.apply(ed, &block);
+    // Wired as the pane wires it: an edit clears the rows through the
+    // pane's own handler.
+    let hits = Rc::new(std::cell::RefCell::new(SearchHits::new(Query::parse(
+        "bold progress",
+    ))));
+    SearchHits::clear_on_change(&hits, ed.buffer(), &block, &Rc::new(Cell::new(true)));
+    hits.borrow_mut().apply(ed, &block);
     settle();
     let lines: Vec<i32> = ed.matches().iter().map(|m| m.start.line).collect();
     r.check(
@@ -179,10 +184,10 @@ fn search_matches(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut 
     );
     g11_guard(ed, "with search matches", r);
     ed.set_raw(true);
-    hits.show(ed, &block);
+    hits.borrow().show(ed, &block);
     let raw_lines: Vec<i32> = ed.matches().iter().map(|m| m.start.line).collect();
     ed.set_raw(false);
-    hits.show(ed, &block);
+    hits.borrow().show(ed, &block);
     r.check(
         "with Show Markdown Syntax a front-matter match is drawn in the text",
         raw_lines.contains(&1) && raw_lines.contains(&line),
@@ -192,7 +197,6 @@ fn search_matches(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut 
     b.begin_user_action();
     b.insert(&mut ed.view().iter_at(Pos::new(line, 0)), "x");
     b.end_user_action();
-    hits.forget(&block);
     settle();
     r.check(
         "an edit clears the search matches",

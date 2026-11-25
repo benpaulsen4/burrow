@@ -209,6 +209,27 @@ impl SearchHits {
         block.set_matches(&keys);
     }
 
+    /// NAV-05: an edit clears the search's matches: the editor clears its
+    /// own, and this handler the block's rows, once `loaded` (the load's
+    /// own text isn't an edit). Weak: the buffer holds the handler, and the
+    /// block lives in the header.
+    pub(crate) fn clear_on_change(
+        hits: &Rc<RefCell<SearchHits>>,
+        buffer: &sourceview5::Buffer,
+        block: &PropertiesBlock,
+        loaded: &Rc<Cell<bool>>,
+    ) {
+        let (hits, block, l) = (hits.clone(), block.downgrade(), loaded.clone());
+        buffer.connect_changed(move |_| {
+            if l.get()
+                && let Some(block) = block.upgrade()
+                && let Ok(mut hits) = hits.try_borrow_mut()
+            {
+                hits.forget(&block);
+            }
+        });
+    }
+
     /// The text changed: the matches no longer fit it. The editor clears
     /// its own.
     pub(crate) fn forget(&mut self, block: &PropertiesBlock) {
@@ -637,18 +658,7 @@ impl Pane {
                 }
             });
             properties.set_editable(opened.read_only.is_none());
-            // NAV-05: an edit clears the search's matches (the editor clears
-            // its own; the block's rows are cleared here). Weak: the buffer
-            // holds this handler, and the block lives in the header.
-            let (hits, block, l) = (search.clone(), properties.downgrade(), loaded.clone());
-            editor.buffer().connect_changed(move |_| {
-                if l.get()
-                    && let Some(block) = block.upgrade()
-                    && let Ok(mut hits) = hits.try_borrow_mut()
-                {
-                    hits.forget(&block);
-                }
-            });
+            SearchHits::clear_on_change(&search, editor.buffer(), &properties, &loaded);
             let toast = on_toast.clone();
             properties.connect_notice(move |text| toast(text));
             // Weak: the editor's handler above holds the block.

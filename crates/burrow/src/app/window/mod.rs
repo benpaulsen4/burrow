@@ -226,11 +226,26 @@ pub enum WinMsg {
     OpenResult(search_view::Open),
     /// NAV-05: another window chose a result in the note this window shows
     /// (or opened it here, in a new window): go there and show `query`'s
-    /// matches until the note is edited.
+    /// matches until the note is edited or replaced, or `from`'s search
+    /// (that window, at that search generation) closes or changes.
     Reveal {
         to: Goto,
         query: Option<String>,
+        from: (WinId, u64),
     },
+    /// NAV-05: window `from`'s search closed or changed: matches it put
+    /// here at a generation before `before` go.
+    ForgetReveal {
+        from: WinId,
+        before: u64,
+    },
+}
+
+/// NAV-05: whether matches another window put here (`by`: that window and
+/// its search generation then) go when window `from` says its searches
+/// before generation `before` are over.
+fn reveal_forgotten(by: Option<(WinId, u64)>, from: WinId, before: u64) -> bool {
+    by.is_some_and(|(win, generation)| win == from && generation < before)
 }
 
 pub struct NoteWindow {
@@ -295,6 +310,13 @@ pub struct NoteWindow {
     /// search). Answers for any other generation are dropped.
     search_gen: u64,
     search_query: String,
+    /// NAV-05: the windows this window's search put matches in (a result
+    /// opened there): told to forget them when the search closes or its
+    /// query changes.
+    revealed: std::collections::BTreeSet<WinId>,
+    /// The window (and its search generation) whose search put the shown
+    /// note's matches here, if another's did.
+    revealed_by: Option<(WinId, u64)>,
 }
 
 /// Focus to give once the widgets have caught up with the model.
@@ -849,6 +871,8 @@ impl Component for NoteWindow {
             generation: 0,
             search_gen: 0,
             search_query: String::new(),
+            revealed: Default::default(),
+            revealed_by: None,
         };
         let mut widgets = view_output!();
         match init.note {
@@ -999,12 +1023,24 @@ impl Component for NoteWindow {
                 self.open_search(root);
                 self.search.sender().send(SearchMsg::SetText(text)).ok();
             }
-            WinMsg::Reveal { to, query } => {
+            WinMsg::Reveal { to, query, from } => {
                 if let Some(p) = self.shown.borrow().as_ref() {
                     if let Some(q) = query {
                         p.set_search(Some(&Query::parse(&q)));
+                        self.revealed_by = Some(from);
                     }
                     p.go_to(to);
+                }
+            }
+            WinMsg::ForgetReveal { from, before } => {
+                if reveal_forgotten(self.revealed_by, from, before) {
+                    self.revealed_by = None;
+                    // This window's own search, if it has one, shows again.
+                    let own = Query::parse(&self.search_query);
+                    let own = (self.searching && !own.is_empty()).then_some(&own);
+                    if let Some(p) = self.shown.borrow().as_ref() {
+                        p.set_search(own);
+                    }
                 }
             }
             WinMsg::ShowBacklinks => {
@@ -1109,6 +1145,8 @@ impl Component for NoteWindow {
                     return;
                 }
                 self.closed = true;
+                // NAV-05: this window's search closes with it.
+                self.forget_reveals();
                 // NOTE-03: an empty note doesn't outlive its window.
                 let blank = self.blank_current();
                 *self.shown.borrow_mut() = None;
@@ -1210,6 +1248,7 @@ impl NoteWindow {
         // A late answer is for a search that is gone.
         self.search_gen = self.next_generation();
         self.search_query.clear();
+        self.forget_reveals();
         if let Some(p) = self.shown.borrow().as_ref() {
             p.set_search(None);
         }
@@ -1223,6 +1262,8 @@ impl NoteWindow {
     /// the pane's own text, `Pane::set_search`).
     fn ask_search(&mut self, q: String) {
         self.search_gen = self.next_generation();
+        // Another query: the matches the old one put in other windows go.
+        self.forget_reveals();
         self.search_query = q;
         let query = Query::parse(&self.search_query);
         if let Some(p) = self.shown.borrow().as_ref() {
@@ -1231,6 +1272,20 @@ impl NoteWindow {
         if !query.is_empty() {
             self.vault
                 .search(self.id, self.search_gen, &self.search_query);
+        }
+    }
+
+    /// NAV-05 "until the search closes": every window this search put
+    /// matches in forgets those from before the current generation.
+    fn forget_reveals(&mut self) {
+        for id in std::mem::take(&mut self.revealed) {
+            self.vault.send(
+                id,
+                WinMsg::ForgetReveal {
+                    from: self.id,
+                    before: self.search_gen,
+                },
+            );
         }
     }
 
@@ -1281,18 +1336,21 @@ impl NoteWindow {
             new_window,
         } = o;
         let query = (!self.search_query.is_empty()).then(|| self.search_query.clone());
+        let from = (self.id, self.search_gen);
         let reveal = |vault: &Vault, id: WinId| {
             vault.send(
                 id,
                 WinMsg::Reveal {
                     to: to.clone(),
                     query: query.clone(),
+                    from,
                 },
             );
         };
         if new_window {
             let id = self.vault.new_window(Some(path));
             reveal(&self.vault, id);
+            self.revealed.extend(query.is_some().then_some(id));
         } else if self.shown_rel().as_ref() == Some(&path) {
             // Shown here: the matches again (an edit may have cleared them).
             if let Some(p) = self.shown.borrow().as_ref() {
@@ -1304,6 +1362,7 @@ impl NoteWindow {
         } else if let Some(owner) = self.vault.owner_of(&path) {
             self.vault.present(owner);
             reveal(&self.vault, owner);
+            self.revealed.extend(query.is_some().then_some(owner));
         } else if self.open_at(path, Some(to), sender) {
             // `show` gave the note its matches; focus stays in the list.
             self.focus = PendingFocus::None;
@@ -2706,6 +2765,8 @@ impl NoteWindow {
         pane.connect_follow(move |f| {
             s4.send(WinMsg::Follow(serial, f)).ok();
         });
+        // NAV-05: matches another window put in the old note went with it.
+        self.revealed_by = None;
         // NAV-05: while the search is open, the note shown shows its
         // matches, whichever way it was opened.
         if self.searching && !self.search_query.is_empty() {
@@ -2835,6 +2896,18 @@ mod tests {
             "Home server setup"
         );
         assert_eq!(stem(Path::new("v1.2 plan.MD")), "v1.2 plan");
+    }
+
+    #[test]
+    fn revealed_matches_go_with_the_search_that_put_them() {
+        let (a, b) = (WinId(1), WinId(2));
+        // Put by window 1's search at generation 3; window 1 moved on to 4.
+        assert!(reveal_forgotten(Some((a, 3)), a, 4));
+        // A later search of window 1 put them: they stay.
+        assert!(!reveal_forgotten(Some((a, 4)), a, 4));
+        // Another window's search, or none: they stay.
+        assert!(!reveal_forgotten(Some((b, 3)), a, 4));
+        assert!(!reveal_forgotten(None, a, 4));
     }
 
     #[test]

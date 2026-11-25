@@ -159,7 +159,9 @@ fn block_marker(s: &str) -> usize {
 /// heading's `#`s, list bullets and task boxes at the start; `**`, `__`,
 /// `~~`, `==` and backtick pairs; a wikilink's brackets and target when it
 /// has an alias; a link's URL), its matches (`ranges`, bytes) moved with
-/// it. A marker inside a match is kept, so no match loses its text.
+/// it. A marker inside a match is kept, so no match loses its text. Single
+/// `*` and `_` emphasis stays: telling it from `2 * 3` or `snake_case`
+/// needs the parser, and a stray mark is harmless here.
 pub fn plain(text: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
     let b = text.as_bytes();
     let mut drop = vec![false; b.len()];
@@ -188,8 +190,10 @@ pub fn plain(text: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>)
                 continue;
             }
         }
+        // `[text](url)`: the first `]` after the `[` must open the URL.
         if rest[0] == b'['
-            && let Some(mid) = find(at + 1, "](")
+            && let Some(mid) = find(at + 1, "]")
+            && b.get(mid + 1) == Some(&b'(')
             && let Some(close) = find(mid + 2, ")")
         {
             drop[at] = true;
@@ -397,6 +401,8 @@ fn more_text(n: usize) -> String {
 pub struct ResultRow(Row);
 
 pub struct RowWidgets {
+    /// The list item: screen readers name the row from its label.
+    item: glib::WeakRef<gtk::ListItem>,
     note: gtk::Box,
     title: gtk::Label,
     folder: gtk::Label,
@@ -490,6 +496,7 @@ impl RelmListItem for ResultRow {
         });
         root.add_controller(click);
         let widgets = RowWidgets {
+            item: item.downgrade(),
             note,
             title,
             folder,
@@ -538,10 +545,18 @@ impl RelmListItem for ResultRow {
                 w.line.set_label(&shown);
                 w.line
                     .set_attributes(Some(&snippet_attrs(shown.len(), &chips, hit, true)));
+                if let Some(item) = w.item.upgrade() {
+                    item.set_accessible_label(&text);
+                }
             }
             Item::More { n, .. } => w.more.set_label(&more_text(*n)),
         }
-        root.update_property(&[gtk::accessible::Property::Label(&spoken(row))]);
+        // A line row's label is set above, from the text it shows.
+        if !matches!(row.item, Item::Line { .. })
+            && let Some(item) = w.item.upgrade()
+        {
+            item.set_accessible_label(&spoken(row));
+        }
     }
 }
 
@@ -652,6 +667,9 @@ impl SearchView {
             return;
         }
         self.asked = q.clone();
+        // An Enter made for the text before this one is dropped: it chose
+        // a row of an answer that will never show.
+        self.pending = None;
         if q.is_empty() {
             self.show_rows(Vec::new(), None);
             self.page = Page::Empty;
@@ -664,6 +682,11 @@ impl SearchView {
     fn selected(&self) -> Option<u32> {
         let s = self.list.selection_model.selected();
         (s != gtk::INVALID_LIST_POSITION).then_some(s)
+    }
+
+    /// Whether keyboard focus is in the list.
+    fn list_focused(&self) -> bool {
+        (self.list.view.state_flags()).contains(gtk::StateFlags::FOCUS_WITHIN)
     }
 
     /// Put `rows` in the list and select `select`.
@@ -679,18 +702,17 @@ impl SearchView {
     /// The selected row in view: a fresh list from its top (the first
     /// note's title shows above its selected line), a kept selection where
     /// it is.
-    fn reveal(&self, fresh: bool) {
+    /// `focus`: the list had keyboard focus, which goes back to the
+    /// selected row (the rebuild destroyed the focused row widget).
+    fn reveal(&self, fresh: bool, focus: bool) {
+        let flags = if focus {
+            gtk::ListScrollFlags::FOCUS
+        } else {
+            gtk::ListScrollFlags::NONE
+        };
         match self.selected() {
-            Some(i) if !fresh => {
-                self.list
-                    .view
-                    .scroll_to(i, gtk::ListScrollFlags::NONE, None);
-            }
-            _ if !self.rows.is_empty() => {
-                self.list
-                    .view
-                    .scroll_to(0, gtk::ListScrollFlags::NONE, None);
-            }
+            Some(i) if !fresh => self.list.view.scroll_to(i, flags, None),
+            _ if !self.rows.is_empty() => self.list.view.scroll_to(0, flags, None),
             _ => {}
         }
     }
@@ -704,6 +726,15 @@ impl SearchView {
         let t0 = std::time::Instant::now();
         let rows = rows(results);
         let again = query == self.shown && self.page == Page::Results;
+        // A re-run with the same rows (an unrelated note was saved): the
+        // list, its selection, focus and scroll stay as they are.
+        if again && rows == self.rows {
+            self.caption = caption(results.total, results.notes.len());
+            if let Some(new_window) = self.pending.take() {
+                self.open_selected(new_window, sender);
+            }
+            return;
+        }
         let select = if again {
             let was = self
                 .selected()
@@ -723,8 +754,9 @@ impl SearchView {
         self.shown = query;
         let count = rows.len();
         let built = t0.elapsed();
+        let focus = self.list_focused();
         self.show_rows(rows, select);
-        self.reveal(!again);
+        self.reveal(!again, focus);
         if crate::app::vault::trace_index() {
             eprintln!(
                 "burrow: search: {count} rows shown in {:.1} ms ({:.1} ms making them)",
@@ -1014,9 +1046,13 @@ impl Component for SearchView {
                 self.ask(&sender);
             }
             SearchMsg::Restyle => {
+                // The rows bind again with the new colours; the selection,
+                // and focus if the list had it, come back into view.
                 let select = self.selected().map(|i| i as usize);
+                let focus = self.list_focused();
                 let rows = std::mem::take(&mut self.rows);
                 self.show_rows(rows, select);
+                self.reveal(false, focus);
             }
         }
     }
@@ -1180,6 +1216,11 @@ mod tests {
         assert_eq!(p("a **b** c", vec![2..5]).1, ["**b"]);
         assert_eq!(p("x == y and 2 * 3", vec![]).0, "x == y and 2 * 3");
         assert_eq!(p("snake_case_name", vec![]).0, "snake_case_name");
+        // A bracket that isn't a link's stays.
+        assert_eq!(
+            p("see [x] and [docs](u) now", vec![]).0,
+            "see [x] and docs now"
+        );
         // Multibyte text around markers.
         assert_eq!(
             p("é **ünï** ü", vec![5..10]),

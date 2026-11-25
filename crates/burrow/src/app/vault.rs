@@ -651,8 +651,6 @@ impl Vault {
         }
     }
 
-    /// The window has been destroyed: forget it. Its controller is dropped
-    /// from an idle, because this runs inside that component's own `update`.
     /// The leak probe: how many search matches window `win`'s note holds
     /// (NAV-05).
     pub fn shown_search_hits(&self, win: WinId) -> usize {
@@ -661,6 +659,8 @@ impl Vault {
             .unwrap_or(0)
     }
 
+    /// The window has been destroyed: forget it. Its controller is dropped
+    /// from an idle, because this runs inside that component's own `update`.
     pub fn window_closed(&self, win: WinId) {
         let (entry, sidebar, last) = {
             let mut b = self.0.borrow_mut();
