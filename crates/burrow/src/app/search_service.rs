@@ -19,7 +19,7 @@
 //! No GTK in here: `Vault` wires it to the main loop.
 
 use super::vault::WinId;
-use super::vault_index::IndexOp;
+use super::vault_index::{self as vix, IndexOp};
 use burrow_core::search::{Corpus, Query, Results};
 use burrow_core::tags::{self, TagLine};
 use std::collections::{BTreeMap, HashMap};
@@ -70,6 +70,10 @@ pub enum Job {
     },
     /// A change the index got.
     Op(IndexOp),
+    /// Read again, from the disk, every note the corpus holds at or under
+    /// these paths: where renames during a fill put notes the fill may
+    /// have missed under their old names.
+    Reread(Vec<PathBuf>),
     Search {
         win: WinId,
         generation: u64,
@@ -91,7 +95,7 @@ impl Job {
         match self {
             Job::Search { win, .. } => Some((*win, Kind::Search)),
             Job::Tagged { win, .. } => Some((*win, Kind::Tagged)),
-            Job::Fill { .. } | Job::Op(_) => None,
+            Job::Fill { .. } | Job::Op(_) | Job::Reread(_) => None,
         }
     }
 }
@@ -116,6 +120,8 @@ pub enum Reply {
 #[derive(Default)]
 pub struct Worker {
     corpus: Corpus,
+    /// The vault the last fill read, for `Reread`.
+    root: PathBuf,
 }
 
 impl Worker {
@@ -126,7 +132,16 @@ impl Worker {
         let mut asks: Vec<Job> = Vec::new();
         for job in batch {
             match job {
-                Job::Fill { fill, root, notes } => replies.push(self.fill(fill, &root, &notes)),
+                Job::Fill { fill, root, notes } => {
+                    replies.push(self.fill(fill, &root, &notes));
+                    self.root = root;
+                }
+                Job::Reread(paths) => {
+                    let read = catch_unwind(AssertUnwindSafe(|| self.reread(&paths)));
+                    if read.is_err() {
+                        eprintln!("burrow: search: a re-read panicked and was skipped");
+                    }
+                }
                 Job::Op(op) => {
                     let applied = catch_unwind(AssertUnwindSafe(|| self.apply(&op)));
                     if applied.is_err() {
@@ -166,6 +181,22 @@ impl Worker {
             bytes: self.corpus.heap_size(),
             took: t.elapsed(),
             ok,
+        }
+    }
+
+    /// `Job::Reread`. A note that can't be read now (gone, moved on, not
+    /// text) keeps what the corpus has; a later change brings it.
+    fn reread(&mut self, paths: &[PathBuf]) {
+        let notes: Vec<PathBuf> = self
+            .corpus
+            .texts()
+            .filter(|(p, _)| paths.iter().any(|d| p.starts_with(d)))
+            .map(|(p, _)| p.to_path_buf())
+            .collect();
+        for p in notes {
+            if let Some(text) = vix::read_text(&self.root, &p) {
+                self.corpus.update(&p, &text);
+            }
         }
     }
 
@@ -217,14 +248,18 @@ impl Worker {
                     notes: found.into(),
                 }
             }
-            Job::Fill { .. } | Job::Op(_) => return None,
+            Job::Fill { .. } | Job::Op(_) | Job::Reread(_) => return None,
         };
         Some(Reply::Found(win, kind, found))
     }
 
     /// NAV-06: each note's uses of `tag`. With the index's list every note
-    /// on it is kept, even one whose uses can't be placed; without, the
-    /// notes with a use are found by reading every note.
+    /// on it that the corpus holds is kept, even one whose uses can't be
+    /// placed; a path the corpus doesn't hold is gone (removed, trashed or
+    /// renamed by a change in the same batch) and is dropped. After a failed
+    /// fill the corpus is empty, so the answer is empty, as search's is.
+    /// Without the index's list, the notes with a use are found by reading
+    /// every note.
     fn tag_lines(
         &self,
         tag: &str,
@@ -233,13 +268,9 @@ impl Worker {
         match notes {
             Some(notes) => notes
                 .into_iter()
-                .map(|(path, title)| {
-                    let lines = self
-                        .corpus
-                        .text(&path)
-                        .map(|t| tags::tag_lines(t, tag))
-                        .unwrap_or_default();
-                    (path, title, lines)
+                .filter_map(|(path, title)| {
+                    let lines = tags::tag_lines(self.corpus.text(&path)?, tag);
+                    Some((path, title, lines))
                 })
                 .collect(),
             None => self
@@ -374,14 +405,21 @@ impl SearchService {
             .collect()
     }
 
-    /// Fill `fill` is done. If it is the current one: the paths renames
-    /// moved meanwhile (to read again), and how long since it began.
-    pub fn filled(&mut self, fill: u64) -> Option<(Vec<PathBuf>, Duration)> {
+    /// Fill `fill` is done. If it is the current one: the worker reads
+    /// again where renames put notes meanwhile (every rename sent until now,
+    /// so a rename queued just after the fill ended is covered too; Burrow's
+    /// own saves are read as well, since the fill may have missed them), and
+    /// the time since it began.
+    pub fn filled(&mut self, fill: u64) -> Option<Duration> {
         if fill != self.fill {
             return None;
         }
         self.filled = true;
-        Some((std::mem::take(&mut self.renamed), self.started.elapsed()))
+        let renamed = std::mem::take(&mut self.renamed);
+        if !renamed.is_empty() {
+            self.jobs.send(Job::Reread(renamed)).ok();
+        }
+        Some(self.started.elapsed())
     }
 
     /// The answer is the newest asked of its kind by that window, which is
@@ -507,12 +545,19 @@ mod tests {
         let replies = w.run(vec![
             update("a.md", "one\nsee #proj/x here"),
             update("b.md", "#other"),
+            update("gone.md", "#proj"),
             Job::Tagged {
                 win: WinId(1),
                 generation: 1,
                 tag: "proj".into(),
-                notes: Some(vec![(p("a.md"), "A".into()), (p("gone.md"), "Gone".into())]),
+                notes: Some(vec![
+                    (p("a.md"), "A".into()),
+                    (p("b.md"), "B".into()),
+                    (p("gone.md"), "Gone".into()),
+                ]),
             },
+            // Trashed after the index listed it, in the same batch.
+            Job::Op(IndexOp::Remove(p("gone.md"))),
             Job::Tagged {
                 win: WinId(2),
                 generation: 1,
@@ -529,10 +574,16 @@ mod tests {
             .collect();
         assert_eq!(tagged.len(), 2);
         let (_, from_index) = &tagged[0];
-        assert_eq!(from_index.len(), 2, "every note the index named is kept");
+        assert_eq!(
+            from_index.len(),
+            2,
+            "a note the corpus doesn't hold is gone"
+        );
         assert_eq!(from_index[0].1, "A");
         assert_eq!(from_index[0].2.len(), 1);
         assert_eq!(from_index[0].2[0].line, 1);
+        // A note that is there keeps its row, even with no use placed.
+        assert_eq!(from_index[1].0, p("b.md"));
         assert!(from_index[1].2.is_empty());
         let (_, scanned) = &tagged[1];
         assert_eq!(scanned.len(), 1);
@@ -543,8 +594,48 @@ mod tests {
     }
 
     #[test]
+    fn a_reread_reads_the_notes_under_each_path_from_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), "apple").unwrap();
+        let mut w = Worker::default();
+        // The fill's list names a note that moved before it was read.
+        w.run(vec![
+            Job::Fill {
+                fill: 1,
+                root: dir.path().into(),
+                notes: vec![p("a.md"), p("old.md")],
+            },
+            Job::Op(IndexOp::Rename(p("old.md"), p("G/new.md"))),
+        ]);
+        std::fs::create_dir(dir.path().join("G")).unwrap();
+        std::fs::write(dir.path().join("G/new.md"), "pear").unwrap();
+        std::fs::write(dir.path().join("a.md"), "changed on disk").unwrap();
+        let replies = w.run(vec![
+            Job::Reread(vec![p("G"), p("gone")]),
+            search(1, 1, "pear"),
+            search(2, 1, "apple"),
+        ]);
+        // Only what is under the paths is read: a.md keeps the fill's text.
+        assert_eq!(
+            answers(&replies),
+            [(1, 1, vec!["G/new.md".into()]), (2, 1, vec!["a.md".into()])]
+        );
+    }
+
+    #[test]
     fn the_service_tracks_the_newest_question_and_the_current_fill() {
         let (mut s, rx) = SearchService::detached();
+        let jobs = |rx: &mpsc::Receiver<Job>| -> Vec<String> {
+            rx.try_iter()
+                .map(|j| match j {
+                    Job::Fill { fill, .. } => format!("fill {fill}"),
+                    Job::Op(_) => "op".into(),
+                    Job::Reread(p) => format!("reread {p:?}"),
+                    Job::Search { generation, .. } => format!("search {generation}"),
+                    Job::Tagged { generation, .. } => format!("tagged {generation}"),
+                })
+                .collect()
+        };
         s.fill(p("/v"), vec![p("a.md")]);
         s.op(&IndexOp::Rename(p("d"), p("e")));
         assert!(!s.ask(search(1, 1, "x")));
@@ -552,18 +643,18 @@ mod tests {
         assert!(s.is_current(WinId(1), Kind::Search, 2));
         assert!(!s.is_current(WinId(1), Kind::Search, 1));
         assert!(!s.is_current(WinId(1), Kind::Tagged, 2));
-        assert_eq!(rx.try_iter().count(), 4);
-        // A rescan's fill makes the first one stale.
+        assert_eq!(jobs(&rx), ["fill 1", "op", "search 1", "search 2"]);
+        // A rescan's fill makes the first one stale, and reads everything
+        // afresh: the first fill's renames are forgotten.
         s.fill(p("/v"), vec![]);
         assert!(s.filled(1).is_none());
-        let (renamed, _) = s.filled(2).unwrap();
-        assert!(renamed.is_empty(), "the rescan reads everything afresh");
-        assert!(s.ask(search(1, 3, "x")));
         s.op(&IndexOp::Rename(p("f"), p("g")));
-        assert!(
-            s.filled(2).unwrap().0.is_empty(),
-            "only renames during a fill"
-        );
+        assert!(s.filled(2).is_some());
+        assert_eq!(jobs(&rx), ["fill 2", "op", r#"reread ["g"]"#]);
+        assert!(s.ask(search(1, 3, "x")));
+        s.op(&IndexOp::Rename(p("h"), p("i")));
+        assert!(s.filled(2).is_some());
+        assert_eq!(jobs(&rx), ["search 3", "op"], "only renames during a fill");
         s.wait_for_index(WinId(2), 5, "t");
         assert!(s.is_current(WinId(2), Kind::Tagged, 5));
         assert_eq!(s.take_waiting(), [(WinId(2), 5, "t".to_string())]);

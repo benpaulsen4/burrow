@@ -796,16 +796,36 @@ impl Vault {
     /// answers stale: they are never sent. A window should use one counter
     /// for `generation` across `search` and `tagged`, so `Indexing { generation }` names
     /// the question it is about.
+    /// If the worker couldn't start, an empty answer goes at once; a closed
+    /// vault sends nothing.
     #[allow(dead_code)] // Task 5 calls it
     pub fn search(&self, win: WinId, generation: u64, query: &str) {
         let filled = {
             let mut b = self.0.borrow_mut();
-            let Some(s) = b.search.as_mut() else { return };
-            s.ask(Job::Search {
-                win,
-                generation,
-                query: query.to_string(),
+            // A closed vault (`close_all`) answers nothing.
+            if b.quitting {
+                return;
+            }
+            b.search.as_mut().map(|s| {
+                s.ask(Job::Search {
+                    win,
+                    generation,
+                    query: query.to_string(),
+                })
             })
+        };
+        let Some(filled) = filled else {
+            // No worker (it couldn't start): nothing is found, said at once
+            // so the window doesn't wait.
+            let results = Default::default();
+            let query = query.to_string();
+            let found = Found::Search {
+                generation,
+                query,
+                results,
+            };
+            self.send(win, WinMsg::Found(found));
+            return;
         };
         if !filled {
             self.send(win, WinMsg::Found(Found::Indexing { generation }));
@@ -822,10 +842,24 @@ impl Vault {
     pub fn tagged(&self, win: WinId, generation: u64, tag: &str) {
         let waits = {
             let mut b = self.0.borrow_mut();
+            if b.quitting {
+                return;
+            }
             let building = b.index.status() == Status::Building;
-            let Some(s) = b.search.as_mut() else { return };
-            if building {
-                s.wait_for_index(win, generation, tag);
+            match b.search.as_mut() {
+                Some(s) if building => s.wait_for_index(win, generation, tag),
+                Some(_) => {}
+                None => {
+                    drop(b);
+                    // No worker (see `search`): no notes, at once.
+                    let found = Found::Tagged {
+                        generation,
+                        tag: tag.to_string(),
+                        notes: Vec::new().into(),
+                    };
+                    self.send(win, WinMsg::Found(found));
+                    return;
+                }
             }
             building
         };
@@ -890,7 +924,9 @@ impl Vault {
                 took,
                 ok,
             } => {
-                let Some((renamed, since)) = self
+                // A current fill also has the worker read again where
+                // renames put notes meanwhile (`SearchService::filled`).
+                let Some(since) = self
                     .0
                     .borrow_mut()
                     .search
@@ -908,10 +944,6 @@ impl Vault {
                         if ok { "" } else { "; it panicked" },
                     );
                 }
-                // The read may have missed notes a rename moved meanwhile:
-                // read them again (the index takes the same text).
-                self.queue_reads_under(&renamed);
-                self.flush_index_reads(&[]);
             }
             Reply::Found(win, kind, found) => {
                 let generation = match &found {
@@ -3579,6 +3611,43 @@ mod tests {
     }
 
     #[test]
+    fn a_rescan_rereads_a_renamed_note_burrow_saved_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let mut s = start_search(&v);
+        s.pump(&v);
+        // Burrow saved it earlier in the session: an own write.
+        write(dir.path(), "a.md", "kiwi apple");
+        v.note_written(Path::new("a.md"), content_hash(b"kiwi apple"));
+        v.note_saved(Path::new("a.md"), "kiwi apple");
+        s.pump(&v);
+        // A rescan's fill, and a rename before the worker reads the note.
+        v.begin_fill();
+        v.rename_note(Path::new("a.md"), "b").unwrap();
+        s.pump(&v);
+        v.search(WinId(1), 1, "kiwi");
+        s.pump(&v);
+        found_one(&v, 1, "search 1: b.md");
+    }
+
+    #[test]
+    fn without_a_worker_a_question_is_answered_with_nothing_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple #proj");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        // No `start_search`: the service never started.
+        v.search(WinId(1), 1, "apple");
+        v.tagged(WinId(1), 2, "proj");
+        assert_eq!(
+            found(&v),
+            [(1, "search 1: ".to_string()), (1, "tagged 2: ".to_string())]
+        );
+    }
+
+    #[test]
     fn a_note_waiting_for_the_trash_is_never_found_and_comes_back_on_undo() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "a.md", "apple");
@@ -3666,6 +3735,7 @@ mod tests {
             v.search_reply(r);
         }
         v.search(WinId(1), 3, "plum");
+        v.tagged(WinId(1), 4, "plum");
         assert!(found(&v).is_empty());
     }
 }
