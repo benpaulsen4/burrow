@@ -2034,6 +2034,24 @@ with rabbit ears, in `design/icon/`).
   that name** (any folder, ignoring case) instead of making a second one.
 - **A read-only front-matter value is searched by its text only** (nested
   values, block text, list items), never its inner keys or comments.
+- **Opening a search result keeps focus in the results** (NAV-05). The
+  note's cursor goes to the match's start, which reveals its element's
+  syntax; Esc in the search then puts focus in the note.
+- **While the search is open, any note shown in that window highlights the
+  query's matches.** After an edit they come back only when the query
+  changes or a result is chosen, so an autosave's re-run never re-highlights
+  an edited note.
+- **Highlights in another window last until the search that made them
+  closes or changes its query,** or that note is edited or replaced.
+- **Ctrl+Shift+F with the search open focuses the entry and selects its
+  text;** the toggle closes it.
+- **Search snippets are plain text** with Markdown markers dropped, cut to
+  about 120 characters around the first match. A line in a code block shows
+  in the normal font (C2 shows it monospace): results don't say which lines
+  are code.
+- **The search entry's placeholder is "Search notes".**
+- **A front-matter match tints its whole value cell** in the properties
+  block.
 
 ## 21. Revision history
 
