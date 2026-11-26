@@ -6,7 +6,7 @@
 
 **Architecture:**
 - **burrow-core gains the pure parts, test-first:**
-  - `search`: a `Corpus` of every note's text (with a folded copy), `Query` (words and quoted phrases, case- and accent-folded substring matching), `Results` grouped by note with snippets, and `matches_in` for one note's highlights.
+  - `search`: a `Corpus` holding every note's text once (a folded copy only for notes that need more than ASCII lowercasing), `Query` (words and quoted phrases, or one literal phrase for find; case- and accent-folded substring matching that runs across hidden formatting marks), `Results` grouped by note with snippets, and `matches_in` / `match_groups` for one note's highlights.
   - `tags::tag_lines` and `Index::notes_with_tag` for the tag filter.
   - The PERF-05 search timings join `examples/index_bench.rs`.
 - **burrow:**
@@ -14,7 +14,7 @@
   - The sidebar becomes a stack: the tree with the Tags section, the search page (C2, C4), and the tag filter (C3).
   - The editor gains a match layer (a G1/G2-safe deco) shared by sidebar search highlights and find in note; the properties block can highlight a row.
   - The quick switcher is an `adw::Dialog` reusing the link popup's ranking (aliases included) and its row look.
-  - Find in note is a `GtkSearchBar` over a `GtkSourceSearchContext` (after the G2 audit), drawn with Burrow's match layer.
+  - Find in note is a `GtkSearchBar` over the same matcher as vault search (Ben, replacing `GtkSourceSearchContext`), drawn with Burrow's match layer. The G2 audit of the search context is still recorded, and GtkSourceView's colour drop target is removed (a live G2 path).
 
 **Tech Stack:** Rust 2024, Relm4 0.11 (`libadwaita`, `gnome_49`), gtk4-rs 0.11, libadwaita-rs 0.9, sourceview5 0.11 (`v5_22`), comrak 0.59, saphyr =0.3.4, gettext-rs 0.8. GNOME 51 runtime (GTK 4.24, libadwaita 1.10, GtkSourceView 5.22).
 
@@ -61,6 +61,9 @@ Each task was drafted by building it for real, test-first, on `m6-draft`, then w
 pub struct Query { /* private */ }
 impl Query {
     pub fn parse(input: &str) -> Query;
+    /// Find in note's text as one phrase, exactly as typed (quotes, and
+    /// spaces at its ends, included); only empty text is empty (§20).
+    pub fn phrase(text: &str) -> Query;
     pub fn is_empty(&self) -> bool;
 }
 
@@ -101,6 +104,19 @@ impl Corpus {
     pub fn heap_size(&self) -> usize;
 }
 
+/// One match in a note (ED-21 counts and steps by these).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchGroup {
+    pub line: i32,
+    /// The match's visible pieces, ascending, bytes in the line: several when
+    /// it crosses formatting marks.
+    pub ranges: Vec<Range<usize>>,
+    pub property: Option<String>,
+}
+
+/// Every match of any term, one entry per match.
+pub fn match_groups(text: &str, query: &Query) -> Vec<MatchGroup>;
+/// `match_groups` flattened: one entry per visible piece.
 pub fn matches_in(text: &str, query: &Query) -> Vec<(i32, Range<usize>, Option<String>)>;
 
 // Added in frontmatter::Prop:
@@ -110,9 +126,13 @@ pub fn matches_in(text: &str, query: &Query) -> Vec<(i32, Range<usize>, Option<S
 /// left out.
 pub scalar_spans: Vec<Range<usize>>,
 ```
-`Query` is `Send` and `Clone`, so the app can send it to the worker. `matches_in` lists every hit of any term, even when the text lacks one of them (it highlights what is there).
+`Query` is `Send` and `Clone`, so the app can send it to the worker. `match_groups` and `matches_in` list every hit of any term, even when the text lacks one of them (they highlight what is there). The file also holds what Tasks 3 and 7 added on top: `Corpus::text` and `Corpus::texts` (Task 3), and `Query::phrase` (Task 7, as ruled in the review of the rulings: no trimming). Task 7's `front_value_keys` was removed once find took its rows from `MatchGroup::property`.
 
-**Verification:** unit-tested: 25 example tests and one property test (400 cases) in `search/tests.rs`, and `scalar_spans_are_the_values_leaves` in `frontmatter/tests.rs`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`; and the PERF-05 bench, `cargo run --release -p burrow-core --example index_bench`, whose search lines all print PASS (on Ben's 12-thread desktop: medians 3 to 38 ms against 150 ms; `matches_in` on the 1 MB note 3.2 ms).
+**What highlighting receives (Tasks 5 and 7):** matching skips the formatting marks the editor hides (§20, "Search and find match across formatting marks"), so every range is visible text only. One match that crosses a mark (`"some bold"` on `Some **bold**`) is several ranges: `LineHit.ranges` and `matches_in` list the pieces flat, ascending and apart, and `MatchGroup.ranges` keeps one match's pieces together. `matches` and `total` count matches, not pieces.
+
+**Storage (§20, "Search keeps one copy of the vault's text"):** each note's text is held once. A note whose folding is only ASCII lowercasing is lowercased into a scratch buffer during each search (reused from note to note) and matched with `memmem`. Only its front matter lines and lines with marks are folded, line by line. Other notes also keep a folded copy of their visible text. No new dependency: on the fixture, a case-insensitive aho-corasick automaton was 3 to 6 times slower than this.
+
+**Verification:** unit-tested. `search/tests.rs` has 38 example tests and two property tests: one checks ranges against `search` over 400 cases, the other checks both storage paths against a line-by-line reference over 1,000 cases. `frontmatter/tests.rs` adds `scalar_spans_are_the_values_leaves`. Also run: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check`. The PERF-05 bench, `cargo run --release -p burrow-core --example index_bench`, prints PASS on every search line. On Ben's 12-thread desktop, search medians are 8 to 48 ms against 150 ms, `matches_in` on the 1 MB note takes 5.8 ms, `match_groups` on one 580 KB line holding 40,000 marks takes 11.3 ms (16 ms budget; 8.3 ms of it is the Markdown parse), and the corpus holds 70.1 MB, 1.01× the notes' bytes. `search/tests.rs` also checks that one long line stays linear.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -516,6 +536,30 @@ fn matches_in_lists_every_match_of_any_term() {
     assert!(matches_in("alpha", &Query::parse("")).is_empty());
 }
 
+#[test]
+fn a_phrase_query_is_the_text_as_typed() {
+    // ED-21 (§20): find in note takes its whole text as one phrase, quotes
+    // included.
+    let text = "say \"hi there\" and hi, then there\n";
+    let found = |q: &Query| {
+        match_groups(text, q)
+            .into_iter()
+            .map(|g| g.ranges)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(&Query::phrase("hi there")), vec![vec![5..13]]);
+    assert_eq!(found(&Query::phrase("\"hi there\"")), vec![vec![4..14]]);
+    // Exactly as typed (§20): spaces at the ends count.
+    assert_eq!(found(&Query::phrase(" HI")), vec![vec![18..21]]);
+    assert_eq!(found(&Query::phrase("hi ")), vec![vec![5..8]]);
+    assert!(found(&Query::phrase("  HI ")).is_empty());
+    // Only empty text is an empty query; spaces are searched for.
+    assert!(Query::phrase("").is_empty());
+    assert!(!Query::phrase("   ").is_empty());
+    assert!(found(&Query::phrase("   ")).is_empty());
+    assert_eq!(found(&Query::phrase(" ")).len(), 6);
+}
+
 mod props {
     use super::*;
     use proptest::prelude::*;
@@ -611,6 +655,393 @@ fn read_only_values_are_searched_by_their_leaves() {
         vec![(3, vec![2..8], Some("note".into()))]
     );
 }
+
+#[test]
+fn a_notes_text_is_read_back_as_given() {
+    let mut c = corpus(&[("b.md", "bee\r\ntext"), ("a.md", "ay")]);
+    c.add_file(Path::new("new.md"));
+    c.add_file(Path::new("pic.png"));
+    assert_eq!(c.text(Path::new("b.md")), Some("bee\r\ntext"));
+    assert_eq!(c.text(Path::new("new.md")), Some(""), "title only");
+    assert_eq!(c.text(Path::new("pic.png")), None);
+    assert_eq!(c.text(Path::new("gone.md")), None);
+    let all: Vec<(&Path, &str)> = c.texts().collect();
+    assert_eq!(
+        all,
+        [
+            (Path::new("a.md"), "ay"),
+            (Path::new("b.md"), "bee\r\ntext"),
+            (Path::new("new.md"), "")
+        ]
+    );
+}
+
+/// The one note's matches as `match_groups` gives them: `(line, pieces)`.
+fn groups(text: &str, query: &str) -> Vec<(i32, Vec<Range<usize>>)> {
+    match_groups(text, &Query::parse(query))
+        .into_iter()
+        .map(|g| (g.line, g.ranges))
+        .collect()
+}
+
+#[test]
+fn formatting_marks_are_skipped() {
+    // §20: "Some bold" finds `Some **bold**`, and the match covers only
+    // what shows.
+    let text = "Some **bold** text";
+    let c = corpus(&[("n.md", text)]);
+    let r = search(&c, "\"some bold\"");
+    assert_eq!(lines_of(&r), vec![(0, vec![0..5, 7..11], None)]);
+    assert_eq!(r.notes[0].matches, 1);
+    assert_eq!(groups(text, "\"some bold\""), vec![(0, vec![0..5, 7..11])]);
+    assert_eq!(
+        matches_in(text, &Query::parse("\"some bold\"")),
+        vec![(0, 0..5, None), (0, 7..11, None)]
+    );
+    // Typing the marks doesn't match them.
+    assert!(search(&c, "**bold**").notes.is_empty());
+    assert!(search(&c, "*").notes.is_empty());
+    assert!(groups(text, "**").is_empty());
+}
+
+#[test]
+fn every_kind_of_mark_is_skipped() {
+    let text = "*em* ~~strike~~ ==mark== `code`";
+    assert_eq!(
+        groups(text, "em strike mark code"),
+        vec![
+            (0, vec![1..3]),
+            (0, vec![7..13]),
+            (0, vec![18..22]),
+            (0, vec![26..30])
+        ]
+    );
+    assert_eq!(
+        groups(text, "\"em strike\""),
+        vec![(0, vec![1..3, 4..5, 7..13])]
+    );
+    for marks in ["~", "=", "`", "~~strike"] {
+        assert!(groups(text, marks).is_empty(), "{marks}");
+    }
+}
+
+#[test]
+fn heading_marks_are_skipped_and_lines_never_shift() {
+    let text = "# Title here\n## Sub ##\nSetext\n===\nnext";
+    assert_eq!(groups(text, "\"title here\""), vec![(0, vec![2..12])]);
+    assert_eq!(groups(text, "sub"), vec![(1, vec![3..6])]);
+    assert!(groups(text, "#").is_empty());
+    // A setext underline is a mark; the line after it keeps its number.
+    assert!(groups(text, "===").is_empty());
+    assert_eq!(groups(text, "next"), vec![(4, vec![0..4])]);
+    assert_eq!(groups(text, "setext"), vec![(2, vec![0..6])]);
+}
+
+#[test]
+fn nested_and_unclosed_marks() {
+    assert_eq!(groups("***both***", "both"), vec![(0, vec![3..7])]);
+    let text = "**bold _it_ x**";
+    assert_eq!(
+        groups(text, "\"bold it x\""),
+        vec![(0, vec![2..7, 8..10, 11..13])]
+    );
+    // An unclosed mark is text.
+    assert_eq!(groups("**bold", "bold"), vec![(0, vec![2..6])]);
+    assert_eq!(groups("**bold", "**bold"), vec![(0, vec![0..6])]);
+}
+
+#[test]
+fn code_spans_keep_their_text() {
+    let text = "see `a*b*c` here";
+    assert_eq!(groups(text, "a*b*c"), vec![(0, vec![5..10])]);
+    assert_eq!(groups(text, "*"), vec![(0, vec![6..7]), (0, vec![8..9])]);
+    assert_eq!(groups(text, "\"see a*b\""), vec![(0, vec![0..4, 5..8])]);
+    // Inside a fenced block nothing is a mark.
+    assert_eq!(groups("```\n**x**\n```\n", "**x**"), vec![(1, vec![0..5])]);
+}
+
+#[test]
+fn links_stay_as_written() {
+    let text = "[text](http://ex.com/x) [[Target|alias]]";
+    for q in [
+        "text",
+        "ex.com",
+        "target",
+        "alias",
+        "\"[[target|alias]]\"",
+        "](http",
+    ] {
+        assert_eq!(groups(text, q).len(), 1, "{q}");
+    }
+}
+
+#[test]
+fn front_matter_ignores_marks() {
+    let text = "---\ntitle: \"**x**\"\n---\n**y**\n";
+    let c = corpus(&[("n.md", text)]);
+    assert_eq!(
+        lines_of(&search(&c, "**x**")),
+        vec![(1, vec![8..13], Some("title".into()))]
+    );
+    assert!(search(&c, "**y**").notes.is_empty());
+    assert_eq!(lines_of(&search(&c, "y")), vec![(3, vec![2..3], None)]);
+}
+
+#[test]
+fn match_groups_are_one_per_match() {
+    let text = "a **bold** and **bo**ld\nbold";
+    let g = match_groups(text, &Query::parse("bold"));
+    assert_eq!(
+        g,
+        vec![
+            MatchGroup {
+                line: 0,
+                ranges: vec![4..8],
+                property: None
+            },
+            MatchGroup {
+                line: 0,
+                ranges: vec![17..19, 21..23],
+                property: None
+            },
+            MatchGroup {
+                line: 1,
+                ranges: vec![0..4],
+                property: None
+            },
+        ]
+    );
+    let c = corpus(&[("n.md", text)]);
+    let r = search(&c, "bold");
+    assert_eq!(r.notes[0].matches, 3);
+    assert_eq!(r.notes[0].lines[0].ranges, vec![4..8, 17..19, 21..23]);
+    assert!(match_groups(text, &Query::parse("")).is_empty());
+}
+
+#[test]
+fn only_notes_that_fold_beyond_ascii_case_keep_a_folded_copy() {
+    let c = corpus(&[
+        ("plain.md", "Plain TEXT with **marks** and ß → 日本"),
+        ("accent.md", "Café"),
+        ("crlf.md", "a\r\nb **c**\r\n"),
+        ("cr.md", "a\rb"),
+    ]);
+    let folded = |p: &str| c.notes[Path::new(p)].body.folded.is_some();
+    assert!(!folded("plain.md"));
+    assert!(folded("accent.md"));
+    // CRLF is plain ASCII; a lone CR (old Mac) still needs the copy.
+    assert!(!folded("crlf.md"));
+    assert!(folded("cr.md"));
+    // A plain note holds its text and a few marks, nothing near a copy.
+    let text = format!(
+        "# Heading\n{}",
+        "Plain words, **one** mark.\nNo marks on this line at all.\n".repeat(20)
+    );
+    let c = corpus(&[("long.md", &text)]);
+    let body = &c.notes[Path::new("long.md")].body;
+    assert!(body.folded.is_none());
+    assert!(
+        body.heap_size() < text.len() * 3 / 2,
+        "{}",
+        body.heap_size()
+    );
+}
+
+/// The reference: each line folded into its visible text (marks dropped,
+/// front matter outside values masked), every term found in it with
+/// `str::match_indices`, hits merged, mapped back to whole characters and
+/// cut into visible pieces. Returns the match count before widening and the
+/// groups.
+fn oracle(text: &str, query: &Query) -> (usize, Vec<MatchGroup>) {
+    let front = Front::of(text);
+    let src = crate::markdown::Src::new(text);
+    // The marks straight from the parser's elements (not `marks_of`): a
+    // byte is marked when a `Heading` or `Inline` element's marker covers
+    // its line and column. The parser is the shared ground truth (§20: search
+    // skips what the editor hides); the example tests pin each kind.
+    let model = crate::markdown::parse(text);
+    let markers: Vec<crate::markdown::Range> = (model.elements.iter())
+        .filter(|e| {
+            matches!(
+                e.kind,
+                crate::markdown::ElementKind::Heading | crate::markdown::ElementKind::Inline
+            )
+        })
+        .flat_map(|e| e.markers.iter().copied())
+        .collect();
+    let starts: Vec<usize> = (0..src.line_count())
+        .map(|l| src.offset(crate::markdown::Pos::new(l, 0)))
+        .collect();
+    let marked = |at: usize| {
+        let l = starts.partition_point(|&s| s <= at) - 1;
+        let p = crate::markdown::Pos::new(l as i32, (at - starts[l]) as i32);
+        markers.iter().any(|m| m.start <= p && p < m.end)
+    };
+    let (mut count, mut out) = (0, Vec::new());
+    for l in 0..src.line_count() {
+        let line = src.line(l);
+        let base = src.offset(crate::markdown::Pos::new(l, 0));
+        // (folded start, raw start, raw end) of each visible character.
+        let mut map: Vec<(usize, usize, usize)> = Vec::new();
+        let mut proj = String::new();
+        for (i, c) in line.char_indices() {
+            if marked(base + i) {
+                continue;
+            }
+            let before = proj.len();
+            if front.as_ref().is_some_and(|f| f.masked(base + i)) {
+                proj.push(MASK);
+            } else {
+                fold_char(c, &mut proj);
+            }
+            if proj.len() > before {
+                map.push((before, i, i + c.len_utf8()));
+            } else if let Some(last) = map.last_mut() {
+                // A combining mark joins the character before it, even
+                // across a hidden closing marker.
+                last.2 = i + c.len_utf8();
+            }
+        }
+        let mut hits: Vec<Range<usize>> = Vec::new();
+        for t in &query.terms {
+            hits.extend(proj.match_indices(t.as_str()).map(|(a, s)| a..a + s.len()));
+        }
+        hits.sort_by_key(|r| (r.start, r.end));
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for h in hits {
+            match merged.last_mut() {
+                Some(m) if h.start < m.end => m.end = m.end.max(h.end),
+                _ => merged.push(h),
+            }
+        }
+        count += merged.len();
+        let at = |f: usize| map.iter().rev().find(|m| m.0 <= f).unwrap();
+        let mut raw: Vec<Range<usize>> = Vec::new();
+        for h in merged {
+            let r = at(h.start).1..at(h.end - 1).2;
+            match raw.last_mut() {
+                Some(m) if r.start < m.end => m.end = m.end.max(r.end),
+                _ => raw.push(r),
+            }
+        }
+        for r in raw {
+            let mut pieces: Vec<Range<usize>> = Vec::new();
+            for i in r.clone() {
+                if marked(base + i) {
+                    continue;
+                }
+                match pieces.last_mut() {
+                    Some(p) if p.end == i => p.end = i + 1,
+                    _ => pieces.push(i..i + 1),
+                }
+            }
+            let property = front
+                .as_ref()
+                .and_then(|f| f.property(base + pieces[0].start));
+            out.push(MatchGroup {
+                line: l,
+                ranges: pieces,
+                property,
+            });
+        }
+    }
+    (count, out)
+}
+
+mod oracle_props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Plain-ASCII text (the fast path) and text that folds (the folded
+    /// copy), both with every kind of mark, links, code and front matter.
+    fn text() -> impl Strategy<Value = String> {
+        const ASCII: [&str; 25] = [
+            "a", "b", "B", "ab ", " ", "\n", "**", "*", "_", "~~", "==", "`", "# ", "\n## ",
+            "\n===\n", "[[", "]]", "|", "[", "](u)", "---\n", "k: ", "\"", "```\n", "\r\n",
+        ];
+        let plain = prop::collection::vec(prop::sample::select(ASCII.to_vec()), 0..40);
+        let mut mixed = ASCII.to_vec();
+        // ß and → fold to themselves and CRLF is plain (the text is still
+        // matched in place); é, 한, a lone CR and a combining mark need the
+        // folded copy.
+        mixed.extend(["é", "ß", "→", "한", "\r", "\u{301}"]);
+        let mixed = prop::collection::vec(prop::sample::select(mixed), 0..40);
+        prop_oneof![plain, mixed].prop_map(|v| v.concat())
+    }
+
+    fn query() -> impl Strategy<Value = String> {
+        let pieces = prop::sample::select(vec![
+            "a", "b", "ab", " ", "\"", "*", "k", "é", "ß", "u", "|", "#",
+        ]);
+        prop::collection::vec(pieces, 1..6).prop_map(|v| v.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1000))]
+
+        #[test]
+        fn search_and_match_groups_agree_with_the_oracle(text in text(), q in query()) {
+            let query = Query::parse(&q);
+            let (count, want) = oracle(&text, &query);
+            prop_assert_eq!(&match_groups(&text, &query), &want);
+            // The forced folded copy agrees too.
+            prop_assert_eq!(&match_groups_folded(&text, &query), &want);
+            let flat: Vec<(i32, Range<usize>, Option<String>)> = want
+                .iter()
+                .flat_map(|g| g.ranges.iter().map(|r| (g.line, r.clone(), g.property.clone())))
+                .collect();
+            prop_assert_eq!(&matches_in(&text, &query), &flat);
+            // A title that never matches, so the body decides.
+            let c = corpus(&[("~.md", &text)]);
+            let r = c.search(&query);
+            // Search wants every term somewhere.
+            let every = !query.is_empty() && query.terms.iter().all(|t| {
+                let mut one = Query::default();
+                one.push(t);
+                !oracle(&text, &one).1.is_empty()
+            });
+            prop_assert_eq!(r.notes.is_empty(), !every);
+            match r.notes.first() {
+                None => {}
+                Some(n) => {
+                    prop_assert_eq!(n.matches, count);
+                    let mut lines: Vec<i32> = want.iter().map(|g| g.line).collect();
+                    lines.dedup();
+                    let shown: Vec<(i32, Vec<Range<usize>>)> = n.lines.iter().map(|l| (l.line, l.ranges.clone())).collect();
+                    let expect: Vec<(i32, Vec<Range<usize>>)> = lines
+                        .iter()
+                        .take(MAX_LINES)
+                        .map(|l| (*l, want.iter().filter(|g| g.line == *l).flat_map(|g| g.ranges.clone()).collect()))
+                        .collect();
+                    prop_assert_eq!(shown, expect);
+                    prop_assert_eq!(n.more_lines, lines.len().saturating_sub(MAX_LINES));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_combining_mark_after_a_closing_marker_stays_in_the_match() {
+    assert_eq!(groups("a **b**\u{301} c", "b"), vec![(0, vec![4..5, 7..9])]);
+}
+
+#[test]
+fn a_long_line_with_many_marks_stays_linear() {
+    // The review's case (I1): one 566 KB line with 20,000 bold runs. Before
+    // the fix this took about 470 ms in a release build; it must stay well
+    // inside find's 16 ms there (the bench reports it). The bound here is
+    // generous, for debug builds.
+    let text = "word **bold** more text here ".repeat(20_000);
+    let start = std::time::Instant::now();
+    let g = match_groups(&text, &Query::parse("bold"));
+    let r = corpus(&[("n.md", &text)]).search(&Query::parse("bold"));
+    let took = start.elapsed();
+    assert_eq!(g.len(), 20_000);
+    assert_eq!(g[1].ranges, vec![36..40]);
+    assert_eq!(r.total, 20_000);
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
 ````
 
 Append to `crates/burrow-core/src/frontmatter/tests.rs` (the front-matter parser's new leaf spans, which search looks in):
@@ -669,7 +1100,7 @@ mod tests;
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `cargo test -p burrow-core --lib search`
-Expected: the crate fails to compile: `cannot find type Corpus` (and `Query`, `Results`, `PathBuf`, `Range`), `cannot find function matches_in` and `cannot find value MAX_LINES`. (and `no field scalar_spans on type Prop`).
+Expected: the crate fails to compile: `cannot find type Corpus` (and `Query`, `Results`, `MatchGroup`, `PathBuf`, `Range`), `cannot find function matches_in` (and `match_groups`, `marks_of`, `match_groups_folded`), `cannot find value MAX_LINES`, and `no field scalar_spans on type Prop`.
 
 - [ ] **Step 3: Implement**
 
@@ -815,23 +1246,45 @@ Replace `crates/burrow-core/src/search.rs` with:
 ````rust
 //! Full-text search over the vault's notes (spec NAV-05, PERF-05, VLT-07).
 //!
-//! The [`Corpus`] keeps every note's text and a folded copy of it, lives on a
-//! worker thread, and is kept current from the same changes the index gets.
-//! A query's words and "quoted phrases" are each found as a substring of the
-//! folded text (§20, milestone 6).
+//! The [`Corpus`] keeps every note's text once (§20, "Search keeps one copy
+//! of the vault's text"), lives on a worker thread, and is kept current from
+//! the same changes the index gets. A query's words and "quoted phrases" are
+//! each found as a substring of the note's *visible, folded* text (§20,
+//! milestone 6).
 //!
 //! Choices the spec leaves open:
 //! - **Folding** is per character: canonical decomposition, combining marks
 //!   dropped, lowercase (as `vault::natural_cmp` folds). It never looks at a
-//!   character's neighbours, so the folded copy can be mapped back to the
-//!   original one line at a time. Every line break (`\n`, `\r\n`, `\r`,
-//!   U+2029, as the editor breaks lines) becomes `\n` in the folded copy, so
-//!   its lines are the editor's lines.
+//!   character's neighbours, so folded text maps back to the original one
+//!   line at a time.
+//! - **One copy:** a note whose folding is only ASCII lowercasing (no
+//!   accented or other changed letters; `\n` or `\r\n` its line breaks) is
+//!   matched in its own text, ASCII-case-insensitively: while searching, it
+//!   is lowercased into a scratch buffer the search reuses from note to note
+//!   (byte for byte, so offsets are the text's), and each term is found
+//!   there with `memchr`'s `memmem`; only its front matter lines and lines
+//!   holding formatting marks are folded, line by line. On the fixture this
+//!   is 3 to 6 times faster than a case-insensitive aho-corasick automaton
+//!   and needs no new dependency. Any other note also keeps a folded copy
+//!   of its visible text, its lines joined by `\n`. Both ways give the same
+//!   results (the tests check one against the other and against a
+//!   reference).
+//! - **Formatting marks** (§20, "Search and find match across formatting
+//!   marks"): the markers the editor hides for bold, italic, strikethrough,
+//!   highlight, inline code and headings (`markdown::parse`'s `Heading` and
+//!   `Inline` elements, including a setext underline) are left out of the
+//!   visible text, so "some bold" finds `Some **bold**` and typing `**`
+//!   finds nothing. A match's reported ranges are its visible pieces: one
+//!   match across a mark is several ranges, and never covers a mark (a
+//!   combining mark after a closing marker still joins the match). Links,
+//!   fenced code and table cells keep their text as written. Lines never
+//!   shift: a mark never takes a line break with it.
 //! - **Front matter** (a valid block) is searched only in its values' leaf
 //!   scalars (`frontmatter::Prop::scalar_spans`): every other character of
 //!   the block (keys, a nested map's keys, fences, comments, list dashes, a
 //!   block scalar's header) folds to a NUL, which no query contains. A
 //!   read-only value is searched the same way (milestone 6 review ruling).
+//!   Formatting marks don't apply there.
 //! - **Matches:** the terms' hits on a line are merged where they overlap, so
 //!   `rest forest` on "forest" is one match. `matches` and `total` count the
 //!   merged hits in the folded text. Shown ranges are widened to whole
@@ -839,20 +1292,24 @@ Replace `crates/burrow-core/src/search.rs` with:
 //!   of one Hangul syllable, say), so in that rare case the count is higher
 //!   than the highlights.
 //! - **Phrases:** an unmatched quote runs to the end of the input; a
-//!   phrase's ends are trimmed. Repeated terms count once.
+//!   phrase's ends are trimmed (find's `Query::phrase` keeps them, as
+//!   typed). Repeated terms count once.
 //! - **Snippets** are cut as `index::Backlink` cuts its snippet: a trimmed
 //!   line over 300 bytes becomes a window from 100 bytes before the first
 //!   match to 100 after it, with "…" at cut ends. A match cut by the window
-//!   is clipped to it.
-//! - [`matches_in`] lists every hit of any term, whether or not the note
-//!   holds them all: it highlights what is there.
+//!   is clipped to it. The snippet is the line as written; the app drops
+//!   its markers when it shows it.
+//! - [`match_groups`] and [`matches_in`] list every hit of any term, whether
+//!   or not the note holds them all: they highlight what is there.
 
 #[cfg(test)]
 mod tests;
 
 use crate::frontmatter::{self, Parsed};
+use crate::markdown::{self, ElementKind, Pos, Src};
 use crate::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
 use memchr::memmem::Finder;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -905,11 +1362,27 @@ impl Query {
         q
     }
 
+    /// ED-21 (§20): the whole of `text` as one phrase, exactly as typed:
+    /// quotes, and spaces at its ends, included, with no query syntax. Find
+    /// in note matches its text this way, as GNOME Text Editor does. It is
+    /// folded as any term is; only an empty `text` is an empty query.
+    pub fn phrase(text: &str) -> Query {
+        let mut q = Query::default();
+        q.push_term(text, false);
+        q
+    }
+
     pub fn is_empty(&self) -> bool {
         self.terms.is_empty()
     }
 
     fn push(&mut self, term: &str) {
+        self.push_term(term, true);
+    }
+
+    /// `trim`: drop spaces at the ends (a word or quoted phrase of a search
+    /// query), or keep them (find's text, as typed).
+    fn push_term(&mut self, term: &str, trim: bool) {
         let mut folded = String::with_capacity(term.len());
         for c in term.chars() {
             match c {
@@ -919,7 +1392,11 @@ impl Query {
                 c => fold_char(c, &mut folded),
             }
         }
-        let folded = folded.trim().to_string();
+        let folded = if trim {
+            folded.trim().to_string()
+        } else {
+            folded
+        };
         if folded.is_empty() || self.terms.contains(&folded) {
             return;
         }
@@ -967,6 +1444,18 @@ pub struct Results {
     pub notes: Vec<NoteResult>,
 }
 
+/// One match in a note, for find in note (ED-21) to count and step by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchGroup {
+    /// 0-based line in the note's text.
+    pub line: i32,
+    /// The visible pieces of the match, ascending, bytes in the line: one,
+    /// or several when the match crosses formatting marks.
+    pub ranges: Vec<Range<usize>>,
+    /// The property key when the match is in a front-matter value.
+    pub property: Option<String>,
+}
+
 /// A valid front matter block's values.
 #[derive(Debug, Default)]
 struct Front {
@@ -1010,16 +1499,203 @@ impl Front {
     }
 }
 
+/// A note's text as search keeps it: owned in the corpus, borrowed for one
+/// call of `match_groups` (find in note doesn't copy the text again).
+#[derive(Debug, Default)]
+struct Body<'a> {
+    /// The note's text, the one copy; empty when it isn't known.
+    text: Cow<'a, str>,
+    /// Bytes of `text` that matching skips (formatting marks), ascending,
+    /// apart, each inside one line.
+    marks: Vec<Range<u32>>,
+    /// The visible text folded, its lines joined by `\n`, when folding
+    /// changes more than ASCII case; `None` when the note is matched in
+    /// `text` itself.
+    folded: Option<String>,
+    front: Option<Front>,
+}
+
+impl<'a> Body<'a> {
+    /// `fold` keeps a folded copy whatever the text (the tests' second way).
+    fn new(text: Cow<'a, str>, fold: bool) -> Body<'a> {
+        let front = Front::of(&text);
+        let marks = marks_of(&text);
+        let mut body = Body {
+            folded: None,
+            marks,
+            front,
+            text,
+        };
+        if fold || !folds_as_ascii_case(&body.text) {
+            body.folded = Some(fold_text(&body.text, body.front.as_ref(), &body.marks));
+        }
+        body
+    }
+
+    /// The marks in `line` (bytes `base..base + len` of the text), from the
+    /// line's start.
+    fn marks_in(&self, base: usize, len: usize) -> Vec<Range<usize>> {
+        let from = self.marks.partition_point(|m| m.end as usize <= base);
+        self.marks[from..]
+            .iter()
+            .take_while(|m| (m.start as usize) < base + len)
+            .map(|m| m.start as usize - base..m.end as usize - base)
+            .collect()
+    }
+
+    /// Pushes term `k`'s hits: bytes of the folded copy, or of the text
+    /// itself (from a match's first visible byte to its last) without one,
+    /// where `lower` is the text lowercased and `special` lists the lines
+    /// to fold as it goes.
+    fn hits(
+        &self,
+        query: &Query,
+        k: usize,
+        lower: &str,
+        special: &[Range<u32>],
+        out: &mut Vec<Range<usize>>,
+    ) {
+        let finder = &query.finders[k];
+        let n = finder.needle().len();
+        if let Some(folded) = &self.folded {
+            out.extend(finder.find_iter(folded.as_bytes()).map(|at| at..at + n));
+            return;
+        }
+        let plain = |from: usize, to: usize, out: &mut Vec<Range<usize>>| {
+            let found = finder.find_iter(&lower.as_bytes()[from..to]);
+            out.extend(found.map(|h| from + h..from + h + n));
+        };
+        let (mut at, mut buf) = (0, String::new());
+        // Hits never cross a line, so plain stretches are matched as they
+        // are, and each special line on its own.
+        for s in special {
+            let (a, b) = (s.start as usize, s.end as usize);
+            plain(at, a, out);
+            buf.clear();
+            let marks = self.marks_in(a, b - a);
+            match self.front.as_ref() {
+                Some(front) if a < front.end => {
+                    fold_visible(&self.text[a..b], a, Some(front), &marks, &mut buf, None);
+                }
+                // Already folded in `lower`: copy what lies between marks.
+                _ => {
+                    let mut from = 0;
+                    for m in &marks {
+                        buf.push_str(&lower[a + from..a + m.start]);
+                        from = m.end;
+                    }
+                    buf.push_str(&lower[a + from..b]);
+                }
+            }
+            // Here folding is byte for byte, so a visible byte's place in
+            // the line is its place in `buf` plus the marks before it.
+            let mut unproject = Unproject::new(&marks);
+            out.extend(finder.find_iter(buf.as_bytes()).map(|h| {
+                let start = unproject.at(h);
+                a + start..a + unproject.at(h + n - 1) + 1
+            }));
+            at = b;
+        }
+        plain(at, lower.len(), out);
+    }
+
+    /// Every term's hits, merged: `None` when a term is missing from both
+    /// the body and the title (`in_title(k)`). `scratch` is reused from
+    /// note to note.
+    fn find(
+        &self,
+        query: &Query,
+        scratch: &mut String,
+        in_title: impl Fn(usize) -> bool,
+    ) -> Option<Vec<Range<usize>>> {
+        let mut hits = Vec::new();
+        scratch.clear();
+        let special = match self.folded {
+            Some(_) => Vec::new(),
+            None => {
+                scratch.push_str(&self.text);
+                scratch.make_ascii_lowercase();
+                special_lines(&self.text, self.front.as_ref(), &self.marks)
+            }
+        };
+        for k in 0..query.terms.len() {
+            let before = hits.len();
+            self.hits(query, k, scratch, &special, &mut hits);
+            if hits.len() == before && !in_title(k) {
+                return None;
+            }
+        }
+        // One term's hits are already sorted and apart.
+        Some(if query.terms.len() > 1 {
+            merge(hits)
+        } else {
+            hits
+        })
+    }
+
+    /// The first `limit` matching lines, each with its matches' visible
+    /// pieces, and how many lines match.
+    fn lines(&self, hits: &[Range<usize>], limit: usize) -> (Vec<Shown<'_>>, usize) {
+        let space = self.folded.as_deref().unwrap_or(&self.text);
+        let grouped = group_lines(space, hits, limit);
+        let mut lines = Lines::new(&self.text);
+        let shown = grouped
+            .groups
+            .into_iter()
+            .map(|g| {
+                let (text, base) = lines.nth_line(g.line);
+                let marks = self.marks_in(base, text.len());
+                let raw = if self.folded.is_some() {
+                    map_line(text, base, self.front.as_ref(), &marks, &g.ranges)
+                } else {
+                    g.ranges
+                };
+                Shown {
+                    line: g.line,
+                    text,
+                    base,
+                    matches: raw.into_iter().map(|r| pieces(r, &marks)).collect(),
+                }
+            })
+            .collect();
+        (shown, grouped.lines)
+    }
+
+    fn property(&self, base: usize, pieces: &[Range<usize>]) -> Option<String> {
+        let first = pieces.first()?;
+        self.front.as_ref()?.property(base + first.start)
+    }
+
+    fn heap_size(&self) -> usize {
+        let front = self.front.as_ref().map_or(0, |f| {
+            f.keys.iter().map(String::capacity).sum::<usize>()
+                + f.pieces.capacity() * std::mem::size_of::<(Range<usize>, usize)>()
+        });
+        let text = match &self.text {
+            Cow::Owned(t) => t.capacity(),
+            Cow::Borrowed(_) => 0,
+        };
+        text + self.folded.as_ref().map_or(0, String::capacity)
+            + self.marks.capacity() * std::mem::size_of::<Range<u32>>()
+            + front
+    }
+}
+
+/// A matching line: its text, where it starts, and each match's visible
+/// pieces (bytes in the line).
+struct Shown<'a> {
+    line: usize,
+    text: &'a str,
+    base: usize,
+    matches: Vec<Vec<Range<usize>>>,
+}
+
 /// One note as search keeps it.
 #[derive(Debug, Default)]
 struct Note {
     title: String,
     title_folded: String,
-    /// The note's text; empty when it isn't known.
-    text: String,
-    /// `text` folded, its lines joined by `\n`.
-    folded: String,
-    front: Option<Front>,
+    body: Body<'static>,
 }
 
 impl Note {
@@ -1034,25 +1710,14 @@ impl Note {
 
     fn new(path: &Path, text: String) -> Note {
         let mut note = Note::title_only(path);
-        if text.len() as u64 > LARGE_NOTE_BYTES {
-            return note;
+        if text.len() as u64 <= LARGE_NOTE_BYTES {
+            note.body = Body::new(Cow::Owned(text), false);
         }
-        note.front = Front::of(&text);
-        note.folded = fold_text(&text, note.front.as_ref());
-        note.text = text;
         note
     }
 
     fn heap_size(&self) -> usize {
-        let front = self.front.as_ref().map_or(0, |f| {
-            f.keys.iter().map(String::capacity).sum::<usize>()
-                + f.pieces.capacity() * std::mem::size_of::<(Range<usize>, usize)>()
-        });
-        self.title.capacity()
-            + self.title_folded.capacity()
-            + self.text.capacity()
-            + self.folded.capacity()
-            + front
+        self.title.capacity() + self.title_folded.capacity() + self.body.heap_size()
     }
 }
 
@@ -1159,8 +1824,9 @@ impl Corpus {
         }
         let mut titled = Vec::new();
         let mut rest = Vec::new();
+        let mut scratch = String::new();
         for (path, note) in &self.notes {
-            let Some(r) = note_result(path, note, query) else {
+            let Some(r) = note_result(path, note, query, &mut scratch) else {
                 continue;
             };
             results.total += r.matches;
@@ -1175,8 +1841,19 @@ impl Corpus {
         results
     }
 
-    /// Roughly how many bytes the corpus holds on the heap: each note's text
-    /// and folded copy, titles and front matter values (PERF-05).
+    /// A note's text as given (empty while only its title is known), for
+    /// the tag filter's lines (NAV-06). `None` if it isn't a note here.
+    pub fn text(&self, path: &Path) -> Option<&str> {
+        self.notes.get(path).map(|n| &*n.body.text)
+    }
+
+    /// Every note and its text, in path order.
+    pub fn texts(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.notes.iter().map(|(p, n)| (p.as_path(), &*n.body.text))
+    }
+
+    /// Roughly how many bytes the corpus holds on the heap: each note's text,
+    /// any folded copy, marks, titles and front matter values (PERF-05).
     pub fn heap_size(&self) -> usize {
         self.notes
             .iter()
@@ -1195,80 +1872,87 @@ impl Corpus {
     }
 }
 
-/// Every match of `query` in one note's text, for highlighting the open note
-/// (NAV-05 "every match stays highlighted"): (line, byte range in the line,
-/// property key if in a front-matter value). Runs on the main thread on one
-/// note, so it must be fast on a 1 MB note (well under 16 ms).
-pub fn matches_in(text: &str, query: &Query) -> Vec<(i32, Range<usize>, Option<String>)> {
+/// Every match of `query` in one note's text, one entry per match, for find
+/// in note (ED-21) and for highlighting the open note (NAV-05). Runs on the
+/// main thread on one note, so it must be fast on a 1 MB note (well under
+/// 16 ms).
+pub fn match_groups(text: &str, query: &Query) -> Vec<MatchGroup> {
+    groups_in(&Body::new(Cow::Borrowed(text), false), query)
+}
+
+/// [`match_groups`] from a folded copy, whatever the text.
+#[cfg(test)]
+fn match_groups_folded(text: &str, query: &Query) -> Vec<MatchGroup> {
+    groups_in(&Body::new(Cow::Borrowed(text), true), query)
+}
+
+fn groups_in(body: &Body, query: &Query) -> Vec<MatchGroup> {
     if query.is_empty() {
         return Vec::new();
     }
-    let front = Front::of(text);
-    let folded = fold_text(text, front.as_ref());
-    let mut hits: Vec<Range<usize>> = Vec::new();
-    for f in &query.finders {
-        let len = f.needle().len();
-        hits.extend(f.find_iter(folded.as_bytes()).map(|at| at..at + len));
-    }
-    let hits = merge(hits);
+    let hits = (body.find(query, &mut String::new(), |_| true)).unwrap_or_default();
     let mut out = Vec::new();
-    let mut lines = Lines::new(text);
-    for group in group_lines(&folded, &hits, usize::MAX).groups {
-        let (line_text, base) = lines.nth_line(group.line);
-        for r in map_ranges(line_text, base, front.as_ref(), &group.ranges) {
-            let property = front.as_ref().and_then(|f| f.property(base + r.start));
-            out.push((group.line as i32, r, property));
+    for line in body.lines(&hits, usize::MAX).0 {
+        for pieces in line.matches {
+            out.push(MatchGroup {
+                line: line.line as i32,
+                property: body.property(line.base, &pieces),
+                ranges: pieces,
+            });
         }
     }
     out
 }
 
+/// Every match of `query` in one note's text, for highlighting the open note
+/// (NAV-05 "every match stays highlighted"): (line, byte range in the line,
+/// property key if in a front-matter value), one entry per visible piece
+/// of each [`match_groups`] match.
+pub fn matches_in(text: &str, query: &Query) -> Vec<(i32, Range<usize>, Option<String>)> {
+    match_groups(text, query)
+        .into_iter()
+        .flat_map(|g| {
+            let (line, property) = (g.line, g.property);
+            g.ranges
+                .into_iter()
+                .map(move |r| (line, r, property.clone()))
+        })
+        .collect()
+}
+
 /// The note's result, if it holds every term.
-fn note_result(path: &Path, note: &Note, query: &Query) -> Option<NoteResult> {
-    let mut hits: Vec<Range<usize>> = Vec::new();
-    let mut title_hits: Vec<Range<usize>> = Vec::new();
-    for (term, f) in query.terms.iter().zip(&query.finders) {
-        let in_title = title_hits.len();
-        title_hits.extend(
-            note.title_folded
-                .match_indices(term.as_str())
-                .map(|(at, t)| at..at + t.len()),
-        );
-        let in_body = hits.len();
-        hits.extend(
-            f.find_iter(note.folded.as_bytes())
-                .map(|at| at..at + term.len()),
-        );
-        if title_hits.len() == in_title && hits.len() == in_body {
-            return None;
-        }
-    }
-    // One term's hits are already sorted and apart.
-    let hits = if query.terms.len() > 1 {
-        merge(hits)
-    } else {
-        hits
-    };
+fn note_result(
+    path: &Path,
+    note: &Note,
+    query: &Query,
+    scratch: &mut String,
+) -> Option<NoteResult> {
+    let title_hits: Vec<Vec<Range<usize>>> = query
+        .terms
+        .iter()
+        .map(|t| {
+            (note.title_folded.match_indices(t.as_str()))
+                .map(|(at, t)| at..at + t.len())
+                .collect()
+        })
+        .collect();
+    let body = &note.body;
+    let hits = body.find(query, scratch, |k| !title_hits[k].is_empty())?;
+    let title_hits = merge(title_hits.concat());
     let title_ranges = if title_hits.is_empty() {
         Vec::new()
     } else {
-        map_ranges(&note.title, 0, None, &merge(title_hits))
+        map_line(&note.title, 0, None, &[], &title_hits)
     };
-
-    let grouped = group_lines(&note.folded, &hits, MAX_LINES);
-    let mut lines = Lines::new(&note.text);
-    let shown: Vec<LineHit> = grouped
-        .groups
-        .iter()
-        .map(|g| {
-            let (line_text, base) = lines.nth_line(g.line);
-            let ranges = map_ranges(line_text, base, note.front.as_ref(), &g.ranges);
-            let property = ranges
-                .first()
-                .and_then(|r| note.front.as_ref()?.property(base + r.start));
-            let (snippet, snippet_ranges) = snippet(line_text, &ranges);
+    let (shown, lines) = body.lines(&hits, MAX_LINES);
+    let shown: Vec<LineHit> = shown
+        .into_iter()
+        .map(|l| {
+            let ranges: Vec<Range<usize>> = l.matches.concat();
+            let property = body.property(l.base, &ranges);
+            let (snippet, snippet_ranges) = snippet(l.text, &ranges);
             LineHit {
-                line: g.line as i32,
+                line: l.line as i32,
                 ranges,
                 snippet,
                 snippet_ranges,
@@ -1281,7 +1965,7 @@ fn note_result(path: &Path, note: &Note, query: &Query) -> Option<NoteResult> {
         title: note.title.clone(),
         matches: title_ranges.len() + hits.len(),
         title_ranges,
-        more_lines: grouped.lines - shown.len(),
+        more_lines: lines - shown.len(),
         lines: shown,
     })
 }
@@ -1347,47 +2031,91 @@ fn merge(mut hits: Vec<Range<usize>>) -> Vec<Range<usize>> {
     out
 }
 
+/// Visible bytes of a line matched in place, back to bytes of the line:
+/// each byte's place plus the length of the marks before it. Asked in
+/// ascending order, so the whole line costs one pass over its marks.
+struct Unproject<'m> {
+    marks: &'m [Range<usize>],
+    next: usize,
+    skipped: usize,
+}
+
+impl<'m> Unproject<'m> {
+    fn new(marks: &'m [Range<usize>]) -> Self {
+        Unproject {
+            marks,
+            next: 0,
+            skipped: 0,
+        }
+    }
+
+    fn at(&mut self, visible: usize) -> usize {
+        while let Some(m) = self.marks.get(self.next)
+            && m.start <= visible + self.skipped
+        {
+            self.skipped += m.len();
+            self.next += 1;
+        }
+        visible + self.skipped
+    }
+}
+
+/// A visible character as folding mapped it: where its fold starts in the
+/// folded line, and its bytes in the line, with any combining marks after
+/// it (which fold to nothing).
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    folded: usize,
+    start: usize,
+    end: usize,
+}
+
+/// A range of a folded line as bytes of the line: from the start of the
+/// character its first byte folds from to the end of the one its last byte
+/// does (marks inside it included; `pieces` cuts them out).
+fn map_range(map: &[Seg], r: Range<usize>) -> Range<usize> {
+    let at = |f: usize| map[map.partition_point(|s| s.folded <= f) - 1];
+    at(r.start).start..at(r.end - 1).end
+}
+
 /// Ranges in a folded line, as ranges in the original `line` (which starts
-/// at byte `base` of its note's text), each on character boundaries and
-/// widened to the whole characters it touches, with any combining marks
-/// that follow.
-fn map_ranges(
+/// at byte `base` of its note's text, and holds `marks`), each on character
+/// boundaries and widened to the whole characters it touches, with any
+/// combining marks that follow.
+fn map_line(
     line: &str,
     base: usize,
     front: Option<&Front>,
+    marks: &[Range<usize>],
     ranges: &[Range<usize>],
 ) -> Vec<Range<usize>> {
     // ASCII folds byte for byte (a masked character too).
-    if line.is_ascii() {
+    if line.is_ascii() && marks.is_empty() {
         return ranges.to_vec();
     }
-    // (folded start, original start) of each character that folds to
-    // something.
-    let mut map: Vec<(usize, usize)> = Vec::new();
-    let mut folded = String::new();
-    for (i, c) in line.char_indices() {
-        let before = folded.len();
-        if front.is_some_and(|f| f.masked(base + i)) {
-            folded.push(MASK);
-        } else {
-            fold_char(c, &mut folded);
-        }
-        if folded.len() > before {
-            map.push((before, i));
-        }
-    }
-    let mapped: Vec<Range<usize>> = ranges
-        .iter()
-        .map(|r| {
-            let i = map.partition_point(|&(f, _)| f <= r.start);
-            let start = map[..i].last().map_or(0, |&(_, o)| o);
-            let j = map.partition_point(|&(f, _)| f < r.end);
-            let end = map.get(j).map_or(line.len(), |&(_, o)| o);
-            start..end
-        })
-        .collect();
+    let mut map = Vec::new();
+    fold_visible(line, base, front, marks, &mut String::new(), Some(&mut map));
     // Widening can make two matches meet inside one character.
-    merge(mapped)
+    merge(ranges.iter().map(|r| map_range(&map, r.clone())).collect())
+}
+
+/// `r` without the `marks` inside it: its visible pieces. Only the marks
+/// that meet `r` are looked at (they are ascending and apart), so a line's
+/// matches cost what they cover, not matches × marks.
+fn pieces(r: Range<usize>, marks: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = r.start;
+    let from = marks.partition_point(|m| m.end <= r.start);
+    for m in marks[from..].iter().take_while(|m| m.start < r.end) {
+        if m.start > at {
+            out.push(at..m.start);
+        }
+        at = at.max(m.end);
+    }
+    if at < r.end {
+        out.push(at..r.end);
+    }
+    out
 }
 
 /// The line trimmed, cut to a window around the first match when long, and
@@ -1480,31 +2208,165 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// The note's text folded, each line break a `\n`.
-fn fold_text(text: &str, front: Option<&Front>) -> String {
+/// The note's visible text folded, each line break a `\n`.
+fn fold_text(text: &str, front: Option<&Front>, marks: &[Range<u32>]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut lines = Lines::new(text);
+    let mut m = 0;
     loop {
         let (end, next) = lines.end_of_line();
         let at = lines.at;
         let line = &text[at..end];
-        match front {
-            Some(f) if at < f.end => {
-                for (i, c) in line.char_indices() {
-                    if f.masked(at + i) {
-                        out.push(MASK);
-                    } else {
-                        fold_char(c, &mut out);
-                    }
-                }
-            }
-            _ => fold_line(line, &mut out),
+        let from = m;
+        while m < marks.len() && (marks[m].start as usize) < end {
+            m += 1;
+        }
+        if from < m || front.is_some_and(|f| at < f.end) {
+            let marks: Vec<Range<usize>> = (marks[from..m].iter())
+                .map(|r| r.start as usize - at..r.end as usize - at)
+                .collect();
+            fold_visible(line, at, front, &marks, &mut out, None);
+        } else {
+            fold_line(line, &mut out);
         }
         if next > text.len() {
             break;
         }
         out.push('\n');
         lines.advance();
+    }
+    out
+}
+
+/// One line's visible text folded onto `out`: `marks` (from the line's
+/// start) left out, front matter outside values masked. With `map`, records
+/// each visible character's fold (from where the line starts in `out`).
+fn fold_visible(
+    line: &str,
+    base: usize,
+    front: Option<&Front>,
+    marks: &[Range<usize>],
+    out: &mut String,
+    mut map: Option<&mut Vec<Seg>>,
+) {
+    let origin = out.len();
+    let mut m = 0;
+    for (i, c) in line.char_indices() {
+        while m < marks.len() && marks[m].end <= i {
+            m += 1;
+        }
+        if m < marks.len() && marks[m].start <= i {
+            continue;
+        }
+        let before = out.len();
+        if front.is_some_and(|f| f.masked(base + i)) {
+            out.push(MASK);
+        } else {
+            fold_char(c, out);
+        }
+        if let Some(map) = map.as_deref_mut() {
+            let end = i + c.len_utf8();
+            if out.len() > before {
+                map.push(Seg {
+                    folded: before - origin,
+                    start: i,
+                    end,
+                });
+            } else if let Some(last) = map.last_mut() {
+                // A combining mark joins the character before it, even
+                // across a hidden closing marker (`**b**\u{301}`); `pieces`
+                // cuts the marker back out.
+                last.end = end;
+            }
+        }
+    }
+}
+
+/// The formatting marks matching skips (§20): the markers of `Heading` and
+/// `Inline` elements as the editor hides them, cut at line ends, as bytes
+/// of `text`, ascending and apart.
+fn marks_of(text: &str) -> Vec<Range<u32>> {
+    let model = markdown::parse(text);
+    let src = Src::new(text);
+    let mut out: Vec<Range<u32>> = Vec::new();
+    let elements = (model.elements.iter())
+        .filter(|e| matches!(e.kind, ElementKind::Heading | ElementKind::Inline));
+    for marker in elements.flat_map(|e| &e.markers) {
+        for l in marker.start.line..=marker.end.line {
+            let from = if l == marker.start.line {
+                marker.start
+            } else {
+                Pos::new(l, 0)
+            };
+            let to = if l == marker.end.line {
+                marker.end
+            } else {
+                Pos::new(l, src.len(l))
+            };
+            let (a, b) = (src.offset(from), src.offset(to));
+            if a < b {
+                out.push(a as u32..b as u32);
+            }
+        }
+    }
+    out.sort_unstable_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<u32>> = Vec::with_capacity(out.len());
+    for r in out {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
+/// Whether folding `text` is only ASCII lowercasing, with `\n` or `\r\n` its
+/// only line break: then it can be matched in place. (Lines are counted by
+/// their `\n`, and no term holds a `\r`; a lone `\r` or U+2029 needs the
+/// folded copy, whose breaks are all `\n`.)
+fn folds_as_ascii_case(text: &str) -> bool {
+    let b = text.as_bytes();
+    let lone_cr = memchr::memchr_iter(b'\r', b).any(|i| b.get(i + 1) != Some(&b'\n'));
+    if lone_cr {
+        return false;
+    }
+    if text.is_ascii() {
+        return true;
+    }
+    let mut buf = String::new();
+    text.chars().all(|c| {
+        if c.is_ascii() {
+            return true;
+        }
+        buf.clear();
+        fold_char(c, &mut buf);
+        c != '\u{2029}' && buf.len() == c.len_utf8() && buf.starts_with(c)
+    })
+}
+
+/// The lines (`\n`-ended) matching folds as it goes: front matter lines and
+/// lines holding marks, as their text's bytes, ascending.
+fn special_lines(text: &str, front: Option<&Front>, marks: &[Range<u32>]) -> Vec<Range<u32>> {
+    let b = text.as_bytes();
+    let line_of = |at: usize| {
+        let start = memchr::memrchr(b'\n', &b[..at]).map_or(0, |i| i + 1);
+        let end = memchr::memchr(b'\n', &b[at..]).map_or(b.len(), |i| at + i);
+        start as u32..end as u32
+    };
+    let mut out: Vec<Range<u32>> = Vec::new();
+    let mut at = 0;
+    while front.is_some_and(|f| at < f.end) && at <= b.len() {
+        let line = line_of(at);
+        at = line.end as usize + 1;
+        out.push(line);
+    }
+    for m in marks {
+        // A mark on the line already listed: one scan per line, not per
+        // mark (a long line can hold thousands).
+        if out.last().is_some_and(|l| m.start <= l.end) {
+            continue;
+        }
+        out.push(line_of(m.start as usize));
     }
     out
 }
@@ -1576,21 +2438,21 @@ fn read_note(root: &Path, rel: &Path) -> Note {
 - [ ] **Step 4: Run them and see them pass**
 
 Run: `cargo test -p burrow-core --lib search`
-Expected: `test result: ok. 26 passed; 0 failed`. And `cargo test -p burrow-core --lib frontmatter::tests::scalar_spans` passes.
+Expected: `test result: ok. 40 passed; 0 failed`. And `cargo test -p burrow-core --lib frontmatter::tests::scalar_spans` passes.
 
 Run: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`
 Expected: all pass, clean.
 
 - [ ] **Step 5: Add search to the PERF-05 bench**
 
-Apply this change to `crates/burrow-core/examples/index_bench.rs` (it adds the module doc lines, the `search` import, `SEARCH_TARGET` and `SEARCH_RUNS`, and the search timings at the end of `main`):
+Apply this change to `crates/burrow-core/examples/index_bench.rs`. It adds the module doc lines, the `search` import, `SEARCH_TARGET` and `SEARCH_RUNS`, and, at the end of `main`, the corpus fill timing (five runs), six search timings and `matches_in`:
 
 ````diff
 diff --git a/crates/burrow-core/examples/index_bench.rs b/crates/burrow-core/examples/index_bench.rs
-index 18cc1ab..b249d3a 100644
+index 18cc1ab..fb5afea 100644
 --- a/crates/burrow-core/examples/index_bench.rs
 +++ b/crates/burrow-core/examples/index_bench.rs
-@@ -1,18 +1,24 @@
+@@ -1,18 +1,25 @@
 -//! PERF-05 (indexing): `cargo run --release -p burrow-core --example index_bench [-- DIR]`.
 +//! PERF-05 (indexing and search): `cargo run --release -p burrow-core --example index_bench [-- DIR]`.
  //!
@@ -1598,13 +2460,14 @@ index 18cc1ab..b249d3a 100644
  //! kept between runs), then times `vault::scan` plus `Index::build` five times
  //! and prints the median and p95 against the 3 s target. Also prints the first,
  //! cold run, the single-threaded build, one 3 KB `update`, and the query times.
-+//! Then builds the search corpus, prints its build time and size, and times
-+//! five kinds of search against the 150 ms target, and `matches_in` on the
-+//! largest note against 16 ms.
++//! Then fills the search corpus five times (median and p95, and its size),
++//! times six kinds of search against the 150 ms target, `matches_in` on the
++//! largest note against 16 ms, and `match_groups` and search on one 566 KB
++//! line holding 40,000 marks.
  
  use burrow_core::fixture::write_fixture_vault;
  use burrow_core::index::Index;
-+use burrow_core::search::{Corpus, Query, matches_in};
++use burrow_core::search::{Corpus, Query, match_groups, matches_in};
  use burrow_core::vault::{self, EntryKind};
  use std::path::{Path, PathBuf};
  use std::time::{Duration, Instant};
@@ -1616,7 +2479,7 @@ index 18cc1ab..b249d3a 100644
  
  fn files(dir: &Path) -> Vec<PathBuf> {
      vault::scan(dir)
-@@ -138,4 +144,70 @@ fn main() {
+@@ -138,4 +145,114 @@ fn main() {
      time(&format!("property_values ({key})"), &mut || {
          ix.property_values(&key).len()
      });
@@ -1624,11 +2487,20 @@ index 18cc1ab..b249d3a 100644
 +    drop(ix);
 +
 +    // PERF-05 (search): one call on this thread, as the worker makes it.
-+    let t = Instant::now();
++    // The fill reads and parses every note (formatting marks, §20), on as
++    // many threads as `Index::build`.
++    let mut fills = Vec::new();
++    for _ in 0..RUNS {
++        let t = Instant::now();
++        drop(Corpus::build(&dir, &list));
++        fills.push(t.elapsed());
++    }
++    let (fill, fill_p95) = stats(fills);
 +    let corpus = Corpus::build(&dir, &list);
 +    println!(
-+        "search corpus build: {:.0} ms, {:.1} MB held ({:.2}x the notes' bytes)",
-+        ms(t.elapsed()),
++        "search corpus fill: median {:.0} ms, p95 {:.0} ms, {:.1} MB held ({:.2}x the notes' bytes)",
++        ms(fill),
++        ms(fill_p95),
 +        corpus.heap_size() as f64 / 1e6,
 +        corpus.heap_size() as f64 / bytes as f64,
 +    );
@@ -1640,6 +2512,8 @@ index 18cc1ab..b249d3a 100644
 +        ("two words", "garden budget"),
 +        ("quoted phrase", "\"backup snapshot\""),
 +        ("no hit", "zyzzyva"),
++        // A heading's `## ` is a mark: this phrase is matched across it.
++        ("heading phrase", "\"section 3\""),
 +    ] {
 +        let query = Query::parse(input);
 +        let mut runs = Vec::new();
@@ -1686,20 +2560,56 @@ index 18cc1ab..b249d3a 100644
 +        ms(median),
 +        ms(worst),
 +    );
++
++    // One long unwrapped paragraph full of marks (the review's case): find
++    // runs `match_groups` on the main thread per keystroke, 16 ms budget.
++    let long = "word **bold** more text here ".repeat(20_000);
++    let query = Query::parse("bold");
++    let mut each = Vec::new();
++    for _ in 0..SEARCH_RUNS {
++        let t = Instant::now();
++        n = match_groups(&long, &query).len();
++        each.push(t.elapsed());
++    }
++    let (median, worst) = stats(each);
++    println!(
++        "match_groups on one {} KB line with {} marks: median {:.2} ms, p95 {:.2} ms, {n} matches (budget 16 ms)",
++        long.len() / 1000,
++        2 * n,
++        ms(median),
++        ms(worst),
++    );
++    let mut one = Corpus::default();
++    one.update(Path::new("long.md"), &long);
++    let mut each = Vec::new();
++    for _ in 0..SEARCH_RUNS {
++        let t = Instant::now();
++        n = one.search(&query).total;
++        each.push(t.elapsed());
++    }
++    let (median, worst) = stats(each);
++    println!(
++        "search of that one note: median {:.2} ms, p95 {:.2} ms, {n} results",
++        ms(median),
++        ms(worst),
++    );
  }
 ````
 
 Run: `cargo run --release -p burrow-core --example index_bench`
-Expected: the five `PERF-05 search, …` lines end in `PASS`, and `matches_in` is well under 16 ms. On Ben's desktop (12 threads):
+Expected: the six `PERF-05 search, …` lines end in `PASS`; `matches_in` on the largest note and `match_groups` on the long line are under 16 ms. On Ben's desktop (12 threads):
 
 ```
-search corpus build: 50 ms, 139.2 MB held (2.01x the notes' bytes)
-PERF-05 search, rare word (podman): median 9.4 ms, p95 10.6 ms, 396 results in 362 notes (target 150 ms median, p95 within 1.5x): PASS
-PERF-05 search, common word (server): median 25.5 ms, p95 26.3 ms, 198157 results in 4970 notes (target 150 ms median, p95 within 1.5x): PASS
-PERF-05 search, two words (garden budget): median 37.6 ms, p95 38.7 ms, 399528 results in 4954 notes (target 150 ms median, p95 within 1.5x): PASS
-PERF-05 search, quoted phrase ("backup snapshot"): median 15.7 ms, p95 17.1 ms, 3585 results in 1155 notes (target 150 ms median, p95 within 1.5x): PASS
-PERF-05 search, no hit (zyzzyva): median 3.0 ms, p95 3.2 ms, 0 results in 0 notes (target 150 ms median, p95 within 1.5x): PASS
-matches_in on a 1042569 byte note: median 3.21 ms, p95 3.39 ms, 3023 matches (budget 16 ms)
+search corpus fill: median 88 ms, p95 93 ms, 70.1 MB held (1.01x the notes' bytes)
+PERF-05 search, rare word (podman): median 14.5 ms, p95 16.4 ms, 396 results in 362 notes (target 150 ms median, p95 within 1.5x): PASS
+PERF-05 search, common word (server): median 34.1 ms, p95 34.9 ms, 198157 results in 4970 notes (target 150 ms median, p95 within 1.5x): PASS
+PERF-05 search, two words (garden budget): median 48.4 ms, p95 49.4 ms, 399528 results in 4954 notes (target 150 ms median, p95 within 1.5x): PASS
+PERF-05 search, quoted phrase ("backup snapshot"): median 21.4 ms, p95 23.8 ms, 3585 results in 1155 notes (target 150 ms median, p95 within 1.5x): PASS
+PERF-05 search, no hit (zyzzyva): median 7.8 ms, p95 8.4 ms, 0 results in 0 notes (target 150 ms median, p95 within 1.5x): PASS
+PERF-05 search, heading phrase ("section 3"): median 22.0 ms, p95 22.6 ms, 4297 results in 1907 notes (target 150 ms median, p95 within 1.5x): PASS
+matches_in on a 1042569 byte note: median 5.80 ms, p95 6.32 ms, 3023 matches (budget 16 ms)
+match_groups on one 580 KB line with 40000 marks: median 11.34 ms, p95 12.42 ms, 20000 matches (budget 16 ms)
+search of that one note: median 1.57 ms, p95 1.59 ms, 20000 results
 ```
 
 - [ ] **Step 6: Commit**
@@ -1707,25 +2617,34 @@ matches_in on a 1042569 byte note: median 3.21 ms, p95 3.39 ms, 3023 matches (bu
 ```bash
 git add Cargo.lock crates/burrow-core/Cargo.toml crates/burrow-core/src/lib.rs crates/burrow-core/src/frontmatter/mod.rs crates/burrow-core/src/frontmatter/parse.rs crates/burrow-core/src/frontmatter/tests.rs crates/burrow-core/src/search.rs crates/burrow-core/src/search/tests.rs crates/burrow-core/examples/index_bench.rs
 git commit -F - <<'MSG'
-feat(core): full-text search corpus and queries (NAV-05, PERF-05)
+feat(core): full-text search corpus and queries (NAV-05, ED-21, PERF-05)
 
-A Corpus holds every note's text and a folded copy (decomposed, marks
-dropped, lowercase; line breaks as the editor's lines), searched with
-memchr's memmem: words and quoted phrases match anywhere in a word, every
-term somewhere in the note (title, body or front-matter values). In front
-matter only a value's leaf scalars are searched (the parser's new
-Prop::scalar_spans): keys, a nested map's keys, fences and comments are
-masked. Results list title matches first, then path order, with up to five
-matching lines per note, snippets cut as backlinks cut theirs, ranges in the
-original text's bytes and the property a front-matter match is in.
-matches_in gives one note's matches for highlighting. The PERF-05 bench now
-times search (VLT-07, TEST-01).
+A Corpus holds every note's text once (§20). A note whose folding is only
+ASCII lowercasing is matched in place: it is lowercased into a reused
+scratch buffer and searched with memchr's memmem. Other notes also keep a
+folded copy of their visible text (decomposed, marks dropped, lowercase;
+line breaks as the editor's lines). Words and quoted phrases match
+anywhere in a word, and every term must be somewhere in the note (title,
+body or front-matter values).
+
+Formatting marks the editor hides (bold, italic, strikethrough, highlight,
+inline code, headings) are skipped when matching, and a match is reported
+as its visible pieces. In front matter only a value's leaf scalars are
+searched (the parser's new Prop::scalar_spans).
+
+Results list title matches first, then path order, with up to five
+matching lines per note, snippets cut as backlinks cut theirs, and the
+property a front-matter match is in. match_groups gives one entry per
+match for find in note, and matches_in flattens it for highlighting.
+Query::phrase takes find's text exactly as typed. Long lines with many
+marks stay linear. The PERF-05 bench now times the fill and search, and
+one long line with many marks (VLT-07, TEST-01).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 MSG
 ```
 
-(On `m6-t1` this landed as two commits: `f48f153`, then the review fix `9bff6ee`; the steps above give their combined result in one.)
+(This landed in four commits: `f48f153` and the review fix `9bff6ee` on `m6-t1`; Ben's memory and formatting-marks rulings as `93f7e9a` on `m6-mem`; and the review of the rulings as `24e467e` on `m6-draft`, which also carries the other tasks' additions to these files. The steps above give the final result as one commit.)
 
 
 ### Task 2: Tag lookups in burrow-core
@@ -11384,24 +12303,24 @@ git commit -m "feat(app): the Tags section, the tag filter and tag clicks (NAV-0
 
 ### Task 7: Find in note
 
-**Requirements:** ED-21 (Ctrl+F; a search bar above the editor in the GNOME Text Editor pattern, using `GtkSourceSearchContext` after the G2 audit; matches highlighted; Enter and Shift+Enter move between them; Esc closes; a match inside hidden syntax reveals its element), §6.1 G2, §14 (Ctrl+F), §15, and §20 "Decided while planning milestone 6" (front-matter matches step onto the property row while the block shows; Ctrl+F with a one-line selection starts with it; find is unavailable in a note opened read-only as plain text).
+**Requirements:** ED-21 (Ctrl+F; a search bar above the editor in the GNOME Text Editor pattern, matching as vault search does (Ben, 2026-11-26, replacing the original "using `GtkSourceSearchContext`"); the G2 audit; matches highlighted; Enter and Shift+Enter move between them; Esc closes; a match inside hidden syntax reveals its element), §6.1 G2, §14 (Ctrl+F), §15, and §20 "Decided while planning milestone 6", "Find in note matches as vault search does" and "Search and find match across formatting marks" (front-matter matches step onto the property row while the block shows; Ctrl+F with a one-line selection starts with it; find is unavailable in a note opened read-only as plain text).
 
 **Files:**
-- Create: `crates/burrow/src/editor/find.rs` (`Finder`: the search context, the matches, stepping, moving matches with edits), `crates/burrow/src/app/window/find_bar.rs` (`FindBar`: the bar, declared with `view!`; the count; the property rows)
-- Modify: `crates/burrow-core/src/search.rs` (`front_value_keys`) and `search/tests.rs`; `crates/burrow/src/editor/mod.rs` (`pub mod find`, `find_active`, `set_find_active`, `hidden_front_matter`); `editor/view.rs` (`set_current_match`, `current_match`, `scroll_into_view`, drawing the current match); `editor/palette.rs` (`hit_current_bg`); `properties/mod.rs` (`set_current_match`, `current_row`, `row_widget`); `properties/row.rs` (`set_matched(on, current, dark)`); `app/window/pane.rs` (the bar in the pane; `can_find`, `find`, `find_for`, `find_step`; `SearchHits::give_way`); `app/window/mod.rs` (`win.find`, `win.find-next`, `win.find-previous`, `WinMsg::{Find, FindFor, FindStep}`, sensitivity); `app/app.rs` (accelerators); `app/probe.rs` (`BURROW_LEAK_PROBE_FIND`); `dev/fidelity.rs` (the G2 audit and 12 find checks); `dev/bench.rs` (find timings); `style.css`; `docs/editor-notes.md` (the audit); `po/POTFILES`; `po/burrow.pot` (regenerated)
+- Create: `crates/burrow/src/editor/find.rs` (`Finder`: matching with `burrow_core::search::match_groups` and `Query::phrase`, the matches, stepping, moving matches with edits and matching again after a pause), `crates/burrow/src/app/window/find_bar.rs` (`FindBar`: the bar, declared with `view!`; the count; the property rows)
+- Modify: nothing in `burrow-core` (Task 1's final `search.rs` has `Query::phrase` and `match_groups`); `crates/burrow/src/editor/mod.rs` (`pub mod find`, `find_active`, `set_find_active`, `hidden_front_matter`); `editor/view.rs` (`set_current_match`, `current_match`, `scroll_into_view`, drawing the current match); `editor/palette.rs` (`hit_current_bg`); `properties/mod.rs` (`set_current_match`, `current_row`, `row_widget`); `properties/row.rs` (`set_matched(on, current, dark)`); `app/window/pane.rs` (the bar in the pane; `can_find`, `find`, `find_for`, `find_step`; `SearchHits::give_way`); `app/window/mod.rs` (`win.find`, `win.find-next`, `win.find-previous`, `WinMsg::{Find, FindFor, FindStep}`, sensitivity); `app/app.rs` (accelerators); `app/probe.rs` (`BURROW_LEAK_PROBE_FIND`); `dev/fidelity.rs` (the G2 audit and 12 find checks); `dev/bench.rs` (find timings); `style.css`; `docs/editor-notes.md` (the audit); `po/POTFILES`; `po/burrow.pot` (regenerated)
 
 **Interfaces:**
 - `burrow_core::search::front_value_keys(text: &str, offsets: &[usize]) -> Vec<Option<String>>`.
-- `editor::find`: `Spot { range: Range, row: Option<String> }`; `Count { current: Option<usize>, total: usize }`; `Finder::{new(&LiveEditor), connect_changed(Fn(bool)), is_active, start(anchor: Pos), stop, set_text(&str), text, spots, current, count, step(forward: bool), refresh}`; `pub(crate) Edit::{insert, shift}` and `pub(crate) next_index` (pure, unit-tested).
-- `LiveEditor::set_find_active(bool)`, `LiveEditor::hidden_front_matter() -> Option<Range>`; `LiveView::set_current_match(Option<Range>)`, `current_match()`, `scroll_into_view(Pos)`; `editor::view::rgba_drop_targets(&impl IsA<gtk::Widget>) -> Vec<gtk::DropTarget>` (`LiveView::new` removes GtkSourceView's colour drop target, §6.1 G2); `Palette::hit_current_bg`.
+- `burrow_core::search::Query::phrase(&str) -> Query` (the whole text as one phrase, quotes included); `editor::find` uses the core's `match_groups(&str, &Query) -> Vec<MatchGroup { line, ranges, property }>`; `Spot { range: Range, pieces: Vec<Range>, row: Option<String> }` (`range` spans the pieces and is what is selected); `pub(crate) spots(Vec<MatchGroup>, front: Option<Range>) -> Vec<Spot>`; `Count { current: Option<usize>, total: usize }`; `Finder::{new(&LiveEditor), connect_changed(Fn(bool)), is_active, start(anchor: Pos), stop, set_text(&str) (one phrase, as typed), text, spots, current, count, step(forward: bool), refresh}`; edits shift the matches and re-match `REFIND_DELAY` (150 ms) after they pause; `pub(crate) Edit::{insert, shift}` and `pub(crate) next_index` (pure, unit-tested).
+- `LiveEditor::set_find_active(bool)`, `LiveEditor::hidden_front_matter() -> Option<Range>`; `LiveView::set_current_match(Vec<Range>)` (the current match's pieces), `current_match() -> Vec<Range>`, `scroll_into_view(Pos)`; `editor::view::rgba_drop_targets(&impl IsA<gtk::Widget>) -> Vec<gtk::DropTarget>` (`LiveView::new` removes GtkSourceView's colour drop target, §6.1 G2); `Palette::hit_current_bg`.
 - `PropertiesBlock::set_current_match(Option<&str>)`, `row_widget(&str) -> Option<gtk::Widget>`, `pub(crate) current_row()`; `PropertyRow::set_matched(on, current, dark)` (was `(on, dark)`).
 - `app::window::find_bar::FindBar::{new(&LiveEditor, &PropertiesBlock), widget, is_open, finder, entry, count_text, open, close, step(bool), refresh}`.
 - `Pane::{can_find, find, find_for(&str), find_step(bool)}`; `SearchHits::give_way(&LiveEditor, &PropertiesBlock)`.
 - `WinMsg::{Find, FindFor(String), FindStep(bool)}`; window field `find: [gio::SimpleAction; 3]`; actions `win.find` (`<Control>f`, an app accelerator), `win.find-next` and `win.find-previous` (`<Control>g` and `<Control><Shift>g`, a bubble-phase `ShortcutController` on the window, so a focused search entry handles them first, §6.1 G16); off with no note shown and for a plain (> 10 MB) note; the three messages do nothing while a dialog (or the quick switcher) is open.
 
-**Verification:** container-verified (screenshots `task-7-shots/t7-*.png`, runs in Step 20); G2 audit safe (source read and `find_g2_audit` under Xvfb); fidelity r1 199 PASS, 0 FAIL; release bench all PASS, find on the 5,000-line note "the" (1,764 matches) found in 47 ms, re-collected in 4.5 ms; leak probe with find open PASS; `cargo test --workspace` 1014 passed.
+**Verification:** container-verified (screenshots `task-7-shots/t7-*.png`, runs in Step 20); G2 audit safe (source read and `find_g2_audit` under Xvfb); fidelity r1 203 PASS, 0 FAIL; release bench all PASS, find on the 5,000-line note "the" (1,764 matches) found in 3.8 ms and matched again in 3.5 ms; PERF-01 keystroke with find open median 7.9 ms, p95 9.4 ms (rerun after `24e467e`); leak probe with find open PASS; `cargo test --workspace` 1026 passed.
 
-The steps reproduce commits `53b9adb` and `6442aa4` (review round 1) together, on top of `4bdc2ab`: the two new files whole, then each modified file's diff, verbatim from the commit (apply each with `git apply`; 4 lines of context). `po/burrow.pot` is regenerated, not applied.
+The steps reproduce commits `53b9adb`, `6442aa4` (review round 1), `4c604d1` (Ben's matcher ruling), `2132833` (the core's match groups; the text as one phrase) and `24e467e` (review of the rulings: `find.rs`'s module doc) together: every step on top of `4bdc2ab`, except Step 2b, which needs the core branch merged at `1f30235`: the two new files whole, then each modified file's diff, verbatim from the commit (apply each with `git apply`; 4 lines of context). `po/burrow.pot` is regenerated, not applied.
 
 - [ ] **Step 1: The G2 audit (before any code)**
 
@@ -11421,119 +12340,51 @@ grep -n "No match style" gtksourcesearchcontext.c                               
 
 Expect: the context uses only buffer iterators. Of the other `get_iter_at_location` callers, the map, annotations, hover, gutters, space drawing and Vim emulation are never enabled; the background grid is drawn from `snapshot_layer`, which `LiveView` doesn't chain up to; but `gtk_source_view_rgba_drop` is live through the `GdkRGBA` drop target the view adds in its init, so `LiveView::new` removes it. In the context (`gtk_text_iter_forward_search`, tag toggles); the view's hooks (`search_start_cb`, `gtk_source_view_ensure_redrawn_rect_is_highlighted`) use `gtk_text_view_get_line_at_y`. `visible-only` defaults to true, so set it false; `highlight` is a construct property defaulting to true, so build the context with it false. The Xvfb half of the audit is the fidelity check `find_g2_audit` (Step 15). Record both in `docs/editor-notes.md` (Step 17).
 
-- [ ] **Step 2: The core helper, test first**
+- [ ] **Step 2: The core's part (nothing to apply here)**
 
-Add the test from the `crates/burrow-core/src/search/tests.rs` diff below and run `cargo test -p burrow-core front_value_keys` (it fails to compile: no `front_value_keys`). Then apply the `search.rs` diff and run it again: it passes.
-
-`crates/burrow-core/src/search/tests.rs`:
-
-```diff
-diff --git a/crates/burrow-core/src/search/tests.rs b/crates/burrow-core/src/search/tests.rs
-index c4ed667..e6d7149 100644
---- a/crates/burrow-core/src/search/tests.rs
-+++ b/crates/burrow-core/src/search/tests.rs
-@@ -394,8 +394,37 @@ fn matches_in_lists_every_match_of_any_term() {
-     );
-     assert!(matches_in("alpha", &Query::parse("")).is_empty());
- }
- 
-+#[test]
-+fn front_value_keys_names_the_value_an_offset_is_in() {
-+    // ED-21 (§20): find in note steps onto a value's row, and drops a match
-+    // in a key, a delimiter or a comment.
-+    let text = "---\ntitle: Café notes # c\ntags: [cafe, b]\n---\nbody tags\n";
-+    let at = |s: &str| text.find(s).unwrap();
-+    assert_eq!(
-+        front_value_keys(text, &[at("Café"), at("notes"), at("cafe"), at(" b]") + 1]),
-+        vec![
-+            Some("title".to_string()),
-+            Some("title".to_string()),
-+            Some("tags".to_string()),
-+            Some("tags".to_string()),
-+        ]
-+    );
-+    assert_eq!(
-+        front_value_keys(
-+            text,
-+            &[0, at("title"), at("# c") + 2, at("tags:"), at("body")]
-+        ),
-+        vec![None, None, None, None, None]
-+    );
-+    assert_eq!(
-+        front_value_keys("no front matter\n", &[0, 3]),
-+        vec![None, None]
-+    );
-+    assert!(front_value_keys(text, &[]).is_empty());
-+}
-+
- mod props {
-     use super::*;
-     use proptest::prelude::*;
- 
-```
-
-`crates/burrow-core/src/search.rs`:
-
-```diff
-diff --git a/crates/burrow-core/src/search.rs b/crates/burrow-core/src/search.rs
-index b0af28a..0ac5e93 100644
---- a/crates/burrow-core/src/search.rs
-+++ b/crates/burrow-core/src/search.rs
-@@ -420,8 +420,22 @@ pub fn matches_in(text: &str, query: &Query) -> Vec<(i32, Range<usize>, Option<S
-     }
-     out
- }
- 
-+/// ED-21 (§20): for each byte offset into `text`, the key of the
-+/// front-matter value it is in, or `None`: in a key, a delimiter, a
-+/// comment, or outside the front matter. Find in note steps onto that
-+/// key's property row while the properties block shows.
-+pub fn front_value_keys(text: &str, offsets: &[usize]) -> Vec<Option<String>> {
-+    if offsets.is_empty() {
-+        return Vec::new();
-+    }
-+    let front = Front::of(text);
-+    (offsets.iter())
-+        .map(|at| front.as_ref().and_then(|f| f.property(*at)))
-+        .collect()
-+}
-+
- /// The note's result, if it holds every term.
- fn note_result(path: &Path, note: &Note, query: &Query) -> Option<NoteResult> {
-     let mut hits: Vec<Range<usize>> = Vec::new();
-     let mut title_hits: Vec<Range<usize>> = Vec::new();
-```
+`find.rs` needs `Query::phrase`, `match_groups` and `MatchGroup` from `burrow_core::search`. All three are in Task 1's final `search.rs` (reproduced in full in Task 1's section, with their tests, including `a_phrase_query_is_the_text_as_typed`). `Query::phrase` takes find's text as one phrase, exactly as typed, quotes and spaces at its ends included; only empty text is an empty query (Ben, 2026-11-26, §20). The first, search-context version of find used a helper, `front_value_keys`; the final `Finder` takes a match's property row from `MatchGroup::property`, and the helper was removed in `24e467e`.
 
 - [ ] **Step 3: Create `crates/burrow/src/editor/find.rs`**
 
 ```rust
-//! ED-21: find in note. A `GtkSourceSearchContext` finds the matches: the
-//! G2 audit (docs/editor-notes.md) found that it only walks buffer
-//! iterators, never `gtk_text_view_get_iter_at_location` (§6.1 G2). Its own
-//! highlighting is off (`highlight` false): the editor has no style scheme,
-//! so the matches are drawn by Burrow's match layer (`LiveView::set_matches`,
-//! as the sidebar search's are, NAV-05).
+//! ED-21: find in note. It matches as the vault search does (NAV-05; §20,
+//! "Find in note matches as vault search does"): Burrow's own matcher,
+//! `burrow_core::search::match_groups`, case- and accent-folded and across
+//! formatting marks (§20). Its whole text is one phrase, exactly as typed,
+//! quotes and spaces at its ends included (`Query::phrase`), as in GNOME
+//! Text Editor (Ben, 2026-11-26). The matches are drawn by Burrow's match
+//! layer (`LiveView::set_matches`), as the sidebar search's are.
 //!
 //! The current match is selected in the buffer, which reveals the syntax of
 //! the element it is in (ED-03), and scrolled into view (§6.1 G10). With the
 //! properties block showing, a match in the hidden front matter is its
 //! property row's instead (§20): stepping onto it selects nothing, and the
-//! pane highlights and scrolls to the row. A match in a key, a delimiter or
-//! a comment of hidden front matter isn't counted.
+//! pane highlights and scrolls to the row. Front-matter keys aren't
+//! searched (NAV-05).
+//!
+//! An edit moves the drawn matches along at once; matching runs again
+//! after a pause in the edits (`REFIND_DELAY`), off the keystroke path
+//! (PERF-01).
 
 use super::{LiveEditor, WeakEditor, to_pos};
 use burrow_core::markdown::{Pos, Range};
-use burrow_core::search::front_value_keys;
+use burrow_core::search::{MatchGroup, Query, match_groups};
 use relm4::gtk::{glib, prelude::*};
-use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-/// One match: where it is in the text, and the property row it belongs to
-/// when it is in a value of hidden front matter.
+/// How long after the last edit the note is matched again.
+const REFIND_DELAY: Duration = Duration::from_millis(150);
+
+/// One match: where it is in the text (`range`, from its first piece's
+/// start to its last piece's end: what is selected), the pieces drawn, and
+/// the property row it belongs to when it is in a value of hidden front
+/// matter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spot {
     pub range: Range,
+    pub pieces: Vec<Range>,
     pub row: Option<String>,
 }
 
@@ -11542,8 +12393,8 @@ pub struct Spot {
 /// so a row match's row should scroll into view.
 type ChangeHandler = Rc<dyn Fn(bool)>;
 
-/// What an edit did to the text, for moving the matches along until the
-/// search context has found them again.
+/// What an edit did to the text, for moving the matches along until they
+/// are found again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     /// Text inserted at `at`: `lines` line breaks, and `tail` bytes after
@@ -11611,8 +12462,8 @@ impl Edit {
         }
     }
 
-    /// `r` after the edit, or `None` if the edit was inside it (the search
-    /// context finds what is there now).
+    /// `r` after the edit, or `None` if the edit was inside it (matching
+    /// again finds what is there now).
     pub(crate) fn shift(self, r: Range) -> Option<Range> {
         let (a, b) = match self {
             Edit::Insert { at, .. } => (at, at),
@@ -11669,19 +12520,21 @@ pub struct Count {
 
 struct Shared {
     editor: WeakEditor,
-    settings: sourceview5::SearchSettings,
-    /// The search, while the bar is open.
-    ctx: RefCell<Option<sourceview5::SearchContext>>,
+    /// Finding (the bar is open).
+    active: Cell<bool>,
+    /// The text being found, as typed.
+    text: RefCell<String>,
     /// The matches, in text order.
     spots: RefCell<Vec<Spot>>,
     current: Cell<Option<usize>>,
-    /// The text was typed: once its matches are in, go to the first at or
-    /// after `anchor`.
-    jump: Cell<bool>,
+    /// Where typing searches from: the first match at or after it becomes
+    /// current.
     anchor: Cell<Pos>,
     on_change: RefCell<Option<ChangeHandler>>,
     /// The buffer's insert and delete handlers that move the matches.
     handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// The pending match-again after an edit.
+    refind: RefCell<Option<glib::SourceId>>,
 }
 
 /// One note's find in note (ED-21). Cheap to clone.
@@ -11690,26 +12543,16 @@ pub struct Finder(Rc<Shared>);
 
 impl Finder {
     pub fn new(editor: &LiveEditor) -> Finder {
-        let settings = sourceview5::SearchSettings::new();
-        // Case-insensitive, literal text (no regex, no escapes), and the
-        // finder wraps around itself. Hidden text is searched too (its
-        // default is visible text only): a match there reveals its element
-        // (ED-21), and what is hidden depends on where the cursor is.
-        settings.set_case_sensitive(false);
-        settings.set_visible_only(false);
-        settings.set_regex_enabled(false);
-        settings.set_wrap_around(false);
-        settings.set_at_word_boundaries(false);
         Finder(Rc::new(Shared {
             editor: editor.downgrade(),
-            settings,
-            ctx: RefCell::default(),
+            active: Cell::new(false),
+            text: RefCell::default(),
             spots: RefCell::default(),
             current: Cell::new(None),
-            jump: Cell::new(false),
             anchor: Cell::new(Pos::default()),
             on_change: RefCell::default(),
             handlers: RefCell::default(),
+            refind: RefCell::default(),
         }))
     }
 
@@ -11719,7 +12562,7 @@ impl Finder {
     }
 
     pub fn is_active(&self) -> bool {
-        self.0.ctx.borrow().is_some()
+        self.0.active.get()
     }
 
     /// Start finding (the bar opened). Typing goes to the first match at
@@ -11732,29 +12575,13 @@ impl Finder {
         let Some(ed) = self.0.editor.upgrade() else {
             return;
         };
-        let buffer = ed.buffer().clone();
-        // `highlight` false at construction: with it on and no style scheme,
-        // GtkSourceView warns that it has no match style.
-        let ctx = sourceview5::SearchContext::builder()
-            .buffer(&buffer)
-            .settings(&self.0.settings)
-            .highlight(false)
-            .build();
-        let weak = Rc::downgrade(&self.0);
-        ctx.connect_occurrences_count_notify(move |c| {
-            // -1 while the context is still scanning; it notifies again.
-            if c.occurrences_count() >= 0
-                && let Some(s) = weak.upgrade()
-            {
-                Finder(s).refresh();
-            }
-        });
-        *self.0.ctx.borrow_mut() = Some(ctx);
+        self.0.active.set(true);
         ed.set_find_active(true);
-        // The matches move with an edit until the context, which re-scans
-        // the edited lines in an idle, has found them again: no flicker.
-        // Both run before the buffer's own handler, while the iterators
-        // still describe the text before the edit.
+        // The matches move with an edit until they are found again after a
+        // pause: no flicker, and no matching on the keystroke path. Both
+        // run before the buffer's own handler, while the iterators still
+        // describe the text before the edit.
+        let buffer = ed.buffer().clone();
         let weak = Rc::downgrade(&self.0);
         let ins = buffer.connect_insert_text(move |_, at, text| {
             shift_all(&weak, Edit::insert(to_pos(at), text));
@@ -11770,56 +12597,37 @@ impl Finder {
     /// Stop finding (the bar closed): no matches drawn, and an edit clears
     /// matches as before. The selection stays.
     pub fn stop(&self) {
-        let Some(ctx) = self.0.ctx.borrow_mut().take() else {
+        if !self.0.active.replace(false) {
             return;
-        };
-        // Dropping the last reference disposes the context, which takes its
-        // tag out of the buffer.
-        drop(ctx);
+        }
+        self.cancel_refind();
         self.0.spots.borrow_mut().clear();
         self.0.current.set(None);
-        self.0.jump.set(false);
         if let Some(ed) = self.0.editor.upgrade() {
             for h in self.0.handlers.take() {
                 ed.buffer().disconnect(h);
             }
             ed.set_find_active(false);
             ed.view().set_matches(Vec::new());
-            ed.view().set_current_match(None);
+            ed.view().set_current_match(Vec::new());
         }
         self.emit(false);
     }
 
-    /// Search for `text` (as typed: case-insensitive, literal), and go to
-    /// the first match at or after the anchor once they are found.
+    /// Find `text` (one phrase, as typed), and go to the first match at or
+    /// after the anchor.
     pub fn set_text(&self, text: &str) {
         if !self.is_active() {
             return;
         }
-        let text = (!text.is_empty()).then_some(text);
-        self.0.jump.set(text.is_some());
-        let same = self.0.settings.search_text().as_deref() == text;
-        if !same {
-            // The old matches go now; the new ones come when the context
-            // has scanned (`occurrences-count`).
-            self.0.spots.borrow_mut().clear();
-            self.0.current.set(None);
-            self.draw();
-            self.emit(false);
-            self.0.settings.set_search_text(text);
-        }
-        // The same text isn't scanned again, and no text has no matches:
-        // neither waits for the context.
-        if same || text.is_none() {
-            self.refresh();
-        }
+        *self.0.text.borrow_mut() = text.to_string();
+        self.0.current.set(None);
+        self.find(true);
     }
 
     /// The text being found ("" for none).
     pub fn text(&self) -> String {
-        (self.0.settings.search_text())
-            .map(|t| t.to_string())
-            .unwrap_or_default()
+        self.0.text.borrow().clone()
     }
 
     /// The matches, in text order.
@@ -11855,26 +12663,34 @@ impl Finder {
         self.go(&ed, i);
     }
 
-    /// Find the matches again: the context has scanned, Show Markdown
-    /// Syntax was switched, or the text was typed again.
+    /// Find the matches again, keeping the current one: an edit paused, or
+    /// Show Markdown Syntax was switched.
     pub fn refresh(&self) {
+        if self.is_active() {
+            self.cancel_refind();
+            self.find(false);
+        }
+    }
+
+    /// Match the note's text. `jump`: the text was typed, so the first
+    /// match at or after the anchor becomes current (and is selected);
+    /// otherwise the current match stays current if it is still there.
+    fn find(&self, jump: bool) {
         let Some(ed) = self.0.editor.upgrade() else {
             return;
         };
-        let Some(ctx) = self.0.ctx.borrow().clone() else {
-            return;
-        };
         let was = self.current().map(|s| s.range);
-        let ranges = if self.0.settings.search_text().is_some() {
-            occurrences(&ctx, ed.buffer())
-        } else {
+        let query = Query::phrase(&self.0.text.borrow());
+        let groups = if query.is_empty() {
             Vec::new()
+        } else {
+            match_groups(&ed.text(), &query)
         };
-        let spots = classify(&ed, ranges);
+        let spots = spots(groups, ed.hidden_front_matter());
         let current = was.and_then(|r| spots.iter().position(|s| s.range == r));
         *self.0.spots.borrow_mut() = spots;
         self.0.current.set(current);
-        if self.0.jump.replace(false) {
+        if jump && !query.is_empty() {
             let anchor = self.0.anchor.get();
             let ranges: Vec<Range> = self.0.spots.borrow().iter().map(|s| s.range).collect();
             let i = next_index(&ranges, None, false, (anchor, anchor), true);
@@ -11882,6 +12698,26 @@ impl Finder {
         } else {
             self.draw();
             self.emit(false);
+        }
+    }
+
+    /// Match again once the edits pause.
+    fn schedule_refind(&self) {
+        self.cancel_refind();
+        let weak = Rc::downgrade(&self.0);
+        let id = glib::timeout_add_local_once(REFIND_DELAY, move || {
+            if let Some(s) = weak.upgrade() {
+                // It has run: its id must not be removed again.
+                s.refind.take();
+                Finder(s).refresh();
+            }
+        });
+        *self.0.refind.borrow_mut() = Some(id);
+    }
+
+    fn cancel_refind(&self) {
+        if let Some(id) = self.0.refind.take() {
+            id.remove();
         }
     }
 
@@ -11908,7 +12744,7 @@ impl Finder {
         self.emit(true);
     }
 
-    /// Hand the text matches to the match layer.
+    /// Hand the text matches' pieces to the match layer.
     fn draw(&self) {
         let Some(ed) = self.0.editor.upgrade() else {
             return;
@@ -11916,12 +12752,13 @@ impl Finder {
         let spots = self.0.spots.borrow();
         let text: Vec<Range> = (spots.iter())
             .filter(|s| s.row.is_none())
-            .map(|s| s.range)
+            .flat_map(|s| s.pieces.iter().copied())
             .collect();
         let current = (self.0.current.get())
             .and_then(|i| spots.get(i))
             .filter(|s| s.row.is_none())
-            .map(|s| s.range);
+            .map(|s| s.pieces.clone())
+            .unwrap_or_default();
         ed.view().set_matches(text);
         ed.view().set_current_match(current);
     }
@@ -11936,6 +12773,9 @@ impl Finder {
 
 impl Drop for Shared {
     fn drop(&mut self) {
+        if let Some(id) = self.refind.take() {
+            id.remove();
+        }
         if let Some(ed) = self.editor.upgrade() {
             for h in self.handlers.take() {
                 ed.buffer().disconnect(h);
@@ -11944,7 +12784,8 @@ impl Drop for Shared {
     }
 }
 
-/// An edit is on its way into the buffer: move the matches with it.
+/// An edit is on its way into the buffer: move the matches with it, and
+/// match again once the edits pause.
 fn shift_all(weak: &Weak<Shared>, edit: Edit) {
     let Some(s) = weak.upgrade() else { return };
     let current = s.current.get();
@@ -11954,10 +12795,14 @@ fn shift_all(weak: &Weak<Shared>, edit: Edit) {
         (old.iter().enumerate())
             .filter_map(|(i, spot)| {
                 let range = edit.shift(spot.range)?;
+                let pieces = (spot.pieces.iter())
+                    .map(|p| edit.shift(*p))
+                    .collect::<Option<Vec<Range>>>()?;
                 Some((
                     i,
                     Spot {
                         range,
+                        pieces,
                         row: spot.row.clone(),
                     },
                 ))
@@ -11973,7 +12818,9 @@ fn shift_all(weak: &Weak<Shared>, edit: Edit) {
     };
     *s.spots.borrow_mut() = spots;
     s.current.set(kept);
-    Finder(s).draw();
+    let f = Finder(s);
+    f.draw();
+    f.schedule_refind();
 }
 
 /// The selection's start and end (both the cursor when there is none).
@@ -11984,53 +12831,28 @@ fn selection(ed: &LiveEditor) -> (Pos, Pos) {
     (c.min(s), c.max(s))
 }
 
-/// Every match the context has found, in text order. Called once it has
-/// scanned the whole buffer, so `forward` follows its tag and doesn't search.
-fn occurrences(ctx: &sourceview5::SearchContext, buffer: &sourceview5::Buffer) -> Vec<Range> {
-    let mut out = Vec::new();
-    let mut it = buffer.start_iter();
-    while let Some((start, end, wrapped)) = ctx.forward(&it) {
-        // The settings don't wrap; this is a guard.
-        if wrapped || end <= it && !out.is_empty() {
-            break;
-        }
-        out.push(Range::new(to_pos(&start), to_pos(&end)));
-        it = end;
-    }
-    out
-}
-
-/// §20: with the front matter hidden (the properties block shows it), a
-/// match in a value is that row's, and a match anywhere else in it (a key,
-/// a delimiter, a comment) isn't counted. Elsewhere a match is text.
-fn classify(ed: &LiveEditor, ranges: Vec<Range>) -> Vec<Spot> {
-    let front = ed.hidden_front_matter();
-    let in_front = |r: &Range| front.is_some_and(|f| r.start < f.end);
-    if !ranges.iter().any(in_front) {
-        return (ranges.into_iter())
-            .map(|range| Spot { range, row: None })
-            .collect();
-    }
-    let b = ed.buffer();
-    let offsets: Vec<usize> = (ranges.iter())
-        .filter(|r| in_front(r))
-        .map(|r| {
-            b.text(&b.start_iter(), &ed.view().iter_at(r.start), true)
-                .len()
-        })
-        .collect();
-    let mut keys = front_value_keys(&ed.text(), &offsets).into_iter();
-    (ranges.into_iter())
-        .filter_map(|range| {
-            if in_front(&range) {
-                let key = keys.next().flatten()?;
-                Some(Spot {
-                    range,
-                    row: Some(key),
+/// The core's matches as spots. §20: with the front matter hidden (`front`:
+/// the properties block shows it), a match in a value is that row's; one
+/// in the rest of it isn't counted (the core masks keys anyway).
+/// Elsewhere, and with the front matter showing as text, a match is text.
+pub(crate) fn spots(groups: Vec<MatchGroup>, front: Option<Range>) -> Vec<Spot> {
+    (groups.into_iter())
+        .filter_map(|g| {
+            let pieces: Vec<Range> = (g.ranges.iter())
+                .map(|r| {
+                    Range::new(
+                        Pos::new(g.line, r.start as i32),
+                        Pos::new(g.line, r.end as i32),
+                    )
                 })
+                .collect();
+            let range = Range::new(pieces.first()?.start, pieces.last()?.end);
+            let row = if front.is_some_and(|f| range.start < f.end) {
+                Some(g.property?)
             } else {
-                Some(Spot { range, row: None })
-            }
+                None
+            };
+            Some(Spot { range, pieces, row })
         })
         .collect()
 }
@@ -12104,6 +12926,46 @@ mod tests {
         };
         assert_eq!(e.shift(r(0, 4, 0, 6)), Some(r(0, 2, 0, 4)));
         assert_eq!(e.shift(r(1, 4, 1, 6)), Some(r(1, 4, 1, 6)));
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)] // one piece per match is the usual case
+    fn groups_become_spots_and_front_matter_rows() {
+        let g = |line, ranges: Vec<std::ops::Range<usize>>, property: Option<&str>| MatchGroup {
+            line,
+            ranges,
+            property: property.map(str::to_string),
+        };
+        let front = Some(r(0, 0, 3, 0));
+        let spots = spots(
+            vec![
+                g(1, vec![8..12], Some("status")),
+                g(2, vec![0..4], None),
+                g(5, vec![5..9, 11..15], None),
+            ],
+            front,
+        );
+        // The value's match is its row's; the rest of hidden front matter
+        // doesn't count; a match over formatting marks is one spot with
+        // its pieces, selected from the first to the last.
+        assert_eq!(
+            spots,
+            vec![
+                Spot {
+                    range: r(1, 8, 1, 12),
+                    pieces: vec![r(1, 8, 1, 12)],
+                    row: Some("status".into()),
+                },
+                Spot {
+                    range: r(5, 5, 5, 15),
+                    pieces: vec![r(5, 5, 5, 9), r(5, 11, 5, 15)],
+                    row: None,
+                },
+            ]
+        );
+        // Front matter shown as text: every match is text.
+        let shown = super::spots(vec![g(1, vec![8..12], Some("status"))], None);
+        assert_eq!(shown[0].row, None);
     }
 
     #[test]
@@ -12554,7 +13416,7 @@ The current match (drawn in `hit_current_bg`), and `scroll_into_view` (§6.1 G10
 
 ```diff
 diff --git a/crates/burrow/src/editor/view.rs b/crates/burrow/src/editor/view.rs
-index 2ca3313..243612a 100644
+index 2ca3313..7c3c710 100644
 --- a/crates/burrow/src/editor/view.rs
 +++ b/crates/burrow/src/editor/view.rs
 @@ -87,8 +87,11 @@ mod imp {
@@ -12564,7 +13426,7 @@ index 2ca3313..243612a 100644
          pub matches: RefCell<Vec<Range>>,
 +        /// Find in note's current match (ED-21), drawn stronger than the
 +        /// rest.
-+        pub current: RefCell<Option<Range>>,
++        pub current: RefCell<Vec<Range>>,
          pub palette: RefCell<Option<Palette>>,
          pub line_width: Cell<LineWidth>,
          pub margin: Cell<i32>,
@@ -12585,30 +13447,31 @@ index 2ca3313..243612a 100644
      }
  
      pub fn set_decos(&self, decos: Vec<Deco>, skips: std::collections::HashMap<i32, i32>) {
-@@ -207,8 +217,22 @@ impl LiveView {
+@@ -207,8 +217,23 @@ impl LiveView {
      pub fn matches(&self) -> Vec<Range> {
          self.imp().matches.borrow().clone()
      }
  
-+    /// ED-21: find in note's current match, drawn in a stronger tint than
-+    /// the other matches (THEME-01); `None` draws none.
-+    pub fn set_current_match(&self, range: Option<Range>) {
-+        if *self.imp().current.borrow() != range {
-+            *self.imp().current.borrow_mut() = range;
++    /// ED-21: find in note's current match (its pieces, several when it
++    /// spans formatting marks), drawn in a stronger tint than the other
++    /// matches (THEME-01); empty draws none.
++    pub fn set_current_match(&self, pieces: Vec<Range>) {
++        if *self.imp().current.borrow() != pieces {
++            *self.imp().current.borrow_mut() = pieces;
 +            self.queue_draw();
 +        }
 +    }
 +
-+    /// The current match drawn now.
-+    pub fn current_match(&self) -> Option<Range> {
-+        *self.imp().current.borrow()
++    /// The current match's pieces drawn now.
++    pub fn current_match(&self) -> Vec<Range> {
++        self.imp().current.borrow().clone()
 +    }
 +
      /// The drawn width of each match, in px, summed over its display-line
      /// pieces (the fidelity checks: a match beside hidden syntax still has
      /// its box).
      pub fn match_widths(&self) -> Vec<i32> {
-@@ -399,8 +423,23 @@ impl LiveView {
+@@ -399,8 +424,23 @@ impl LiveView {
          };
          self.scroll_to_mark(&mark, 0.0, true, 0.0, yalign);
      }
@@ -12632,23 +13495,23 @@ index 2ca3313..243612a 100644
          self.line_yrange(&self.iter_at(Pos::new(line, 0)))
      }
  
-@@ -536,8 +575,9 @@ impl LiveView {
+@@ -536,8 +576,9 @@ impl LiveView {
                  }
              }
          }
          // After the pills, so a match inside one shows on top of its tint.
-+        let current = *self.imp().current.borrow();
++        let current = self.imp().current.borrow();
          for range in self.imp().matches.borrow().iter() {
              if range.start.line != range.end.line
                  || range.start.line < first
                  || range.start.line > last
-@@ -551,9 +591,14 @@ impl LiveView {
+@@ -551,9 +592,14 @@ impl LiveView {
                  if x2 - x1 <= 2.0 * MATCH_PAD && starts && ends {
                      continue;
                  }
                  let rect = graphene::Rect::new(x1, a.y() as f32, x2 - x1, a.height() as f32);
 -                rounded(snapshot, rect, MATCH_RADIUS, &pal.hit_bg);
-+                let color = if current == Some(*range) {
++                let color = if current.contains(range) {
 +                    &pal.hit_current_bg
 +                } else {
 +                    &pal.hit_bg
@@ -12658,7 +13521,7 @@ index 2ca3313..243612a 100644
          }
          for (at, kind) in self.imp().icons.borrow().iter() {
              if at.line < first || at.line > last {
-@@ -571,8 +616,21 @@ impl LiveView {
+@@ -571,8 +617,21 @@ impl LiveView {
          }
      }
  }
@@ -13290,7 +14153,7 @@ index 8652ef4..86bdaaf 100644
 
 ```diff
 diff --git a/crates/burrow/src/dev/fidelity.rs b/crates/burrow/src/dev/fidelity.rs
-index e7d3bb4..1fc8dae 100644
+index e7d3bb4..90429d3 100644
 --- a/crates/burrow/src/dev/fidelity.rs
 +++ b/crates/burrow/src/dev/fidelity.rs
 @@ -1,16 +1,20 @@
@@ -13316,7 +14179,7 @@ index e7d3bb4..1fc8dae 100644
  use std::rc::Rc;
  
  pub struct Report {
-@@ -137,11 +141,381 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
+@@ -137,11 +141,452 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
      properties_block(ed, header, &mut r);
      ed.load(original);
      search_matches(ed, header, original, &mut r);
@@ -13508,6 +14371,7 @@ index e7d3bb4..1fc8dae 100644
 +    g11_guard(ed, "with find's matches", r);
 +
 +    // Step forward and back, wrapping; the hidden wikilink target reveals.
++    // The whole text is one phrase (§20, as GNOME Text Editor).
 +    typed("network notes");
 +    let spots = bar.finder().spots();
 +    // The second is the aliased link's target, hidden while the first is
@@ -13642,7 +14506,7 @@ index e7d3bb4..1fc8dae 100644
 +        "Esc closes the bar, clears the matches and selects the match in the note",
 +        !bar.is_open()
 +            && ed.matches().is_empty()
-+            && ed.view().current_match().is_none()
++            && ed.view().current_match().is_empty()
 +            && focused(ed.view())
 +            && cur.is_some()
 +            && sel == cur,
@@ -13689,6 +14553,76 @@ index e7d3bb4..1fc8dae 100644
 +            )
 +        },
 +    );
++
++    // §20: find matches as the vault search does: accent-folded.
++    let b = ed.buffer().clone();
++    b.insert(&mut ed.view().iter_at(Pos::new(bold, 0)), "Café au lait. ");
++    pump(300);
++    typed("cafe");
++    let cafe = bar.finder().current();
++    r.check(
++        "\"cafe\" finds \"café\", as the vault search does",
++        bar.count_text() == "1 of 1"
++            && cafe
++                .as_ref()
++                .is_some_and(|s| s.range == Range::new(Pos::new(bold, 0), Pos::new(bold, 5))),
++        || format!("count {:?}, current {cafe:?}", bar.count_text()),
++    );
++    // §20 "Search and find match across formatting marks": one match, in
++    // visible pieces; selecting it reveals the markers between them. The
++    // line now starts with "Café au lait. " (15 bytes).
++    let line_text = |l: i32| {
++        let b = ed.buffer();
++        let start = ed.view().iter_at(Pos::new(l, 0));
++        let mut end = start;
++        end.forward_to_line_end();
++        b.text(&start, &end, true).to_string()
++    };
++    let col = |l: i32, needle: &str| line_text(l).find(needle).map_or(-1, |c| c as i32);
++    typed("some BOLD");
++    let across = bar.finder().spots();
++    let stars = Pos::new(bold, col(bold, "**bold"));
++    r.check(
++        "\"some BOLD\" finds `Some **bold**` across its markers, and reveals them",
++        across.len() == 1
++            && across[0].pieces.len() == 2
++            && across[0].range.start == Pos::new(bold, col(bold, "Some"))
++            && across[0].range.end == Pos::new(bold, col(bold, "bold**") + 4)
++            && bar.count_text() == "1 of 1"
++            && !hidden_at(ed, stars),
++        || {
++            format!(
++                "spots {across:?}, count {:?}, ** hidden {}",
++                bar.count_text(),
++                hidden_at(ed, stars)
++            )
++        },
++    );
++    typed("highlighted and inline");
++    let across = bar.finder().spots();
++    let marks = Pos::new(bold, col(bold, "==highlighted"));
++    r.check(
++        "a match across ==highlight== and inline code is one match in pieces",
++        across.len() == 1
++            && across[0].pieces.len() >= 2
++            && across[0].range.start == Pos::new(bold, col(bold, "highlighted"))
++            && across[0].range.end == Pos::new(bold, col(bold, "inline code") + 6)
++            && bar.count_text() == "1 of 1"
++            && !hidden_at(ed, marks),
++        || {
++            format!(
++                "spots {across:?}, count {:?}, == hidden {}",
++                bar.count_text(),
++                hidden_at(ed, marks)
++            )
++        },
++    );
++    typed("**bold**");
++    r.check(
++        "typing the markers themselves doesn't match",
++        bar.count_text() == "No matches",
++        || format!("count {:?}", bar.count_text()),
++    );
 +    bar.close();
 +    toolbar.remove(bar.widget());
 +    block.widget().set_visible(false);
@@ -13706,7 +14640,7 @@ index e7d3bb4..1fc8dae 100644
 
 ```diff
 diff --git a/crates/burrow/src/dev/bench.rs b/crates/burrow/src/dev/bench.rs
-index e682203..eb756f5 100644
+index e682203..e0fe07a 100644
 --- a/crates/burrow/src/dev/bench.rs
 +++ b/crates/burrow/src/dev/bench.rs
 @@ -5,8 +5,9 @@
@@ -13719,31 +14653,34 @@ index e682203..eb756f5 100644
  use relm4::gtk::glib;
  use relm4::gtk::prelude::*;
  use std::cell::Cell;
-@@ -397,6 +398,40 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
+@@ -397,6 +398,63 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
      println!(
          "text unchanged after the cursor sweep: {}",
          ed.text() == original
      );
-+    find_in_note(ed);
-     ok
- }
++    ok &= find_in_note(ed, original);
++    ok
++}
 +
-+/// ED-21: find in note on this note stays responsive. No §6.2 target:
-+/// reported, not asserted. "Found" runs from setting the text until the
-+/// first match is selected (the context scans in idles meanwhile, so the
-+/// window stays live); "again" is one re-collection of every match, which
-+/// an edit with the bar open costs once the context has re-scanned.
-+fn find_in_note(ed: &LiveEditor) {
++/// ED-21: find in note on this note stays responsive. "Found" is typing a
++/// query: matching the whole note, then selecting and scrolling to the
++/// first match; "again" is matching again with nothing typed, what a pause
++/// after edits costs (off the keystroke path). Reported, not asserted: §6.2
++/// has no find target. Then PERF-01's keystroke with the bar open, which
++/// must stay within 16 ms: an edit only moves the drawn matches.
++fn find_in_note(ed: &LiveEditor, original: &str) -> bool {
 +    let finder = Finder::new(ed);
 +    finder.start(Pos::new(0, 0));
-+    for query in ["the", "jellyfin", "restic snapshots"] {
-+        let t = Instant::now();
-+        finder.set_text(query);
-+        let end = Instant::now() + std::time::Duration::from_secs(10);
-+        while finder.count().current.is_none() && Instant::now() < end {
-+            glib::MainContext::default().iteration(false);
-+        }
-+        let found = t.elapsed().as_secs_f64() * 1000.0;
++    for query in ["the", "jellyfin", "restic snapshots", "café"] {
++        let samples: Vec<u128> = (0..5)
++            .map(|_| {
++                finder.set_text("");
++                let t = Instant::now();
++                finder.set_text(query);
++                t.elapsed().as_micros()
++            })
++            .collect();
++        let (found, _) = stats(warm(samples));
 +        let samples: Vec<u128> = (0..5)
 +            .map(|_| {
 +                let t = Instant::now();
@@ -13753,13 +14690,33 @@ index e682203..eb756f5 100644
 +            .collect();
 +        let (again, _) = stats(warm(samples));
 +        println!(
-+            "info ED-21 find {query:?}: {} matches, found in {found:.1} ms; finding them again {again:.2} ms",
++            "info ED-21 find {query}: {} matches, found in {found:.2} ms; matching again {again:.2} ms",
 +            finder.count().total
 +        );
 +    }
++    finder.set_text("the");
++    settle(ed);
++    let lines = plain_lines(ed, original);
++    let step = (lines.len() / 40).max(1);
++    let picks: Vec<i32> = lines.iter().step_by(step).take(40).copied().collect();
++    let samples: Vec<u128> = picks
++        .iter()
++        .map(|l| {
++            // The previous keystroke's matching again has run.
++            pump(250);
++            keystroke(ed, *l).0
++        })
++        .collect();
++    let ok = verdict("PERF-01 keystroke with find open", warm(samples), 16.0);
++    pump(250);
++    println!(
++        "info ED-21 matches after the keystrokes: {} (found again after the pause)",
++        finder.count().total
++    );
 +    finder.stop();
 +    settle(ed);
-+}
+     ok
+ }
 ```
 
 - [ ] **Step 17: Modify `docs/editor-notes.md`**
@@ -13768,7 +14725,7 @@ The audit, the table row, and Ctrl+G / Ctrl+Shift+G in the binding audit's no-cl
 
 ```diff
 diff --git a/docs/editor-notes.md b/docs/editor-notes.md
-index c1489dd..95ccb69 100644
+index c1489dd..9a4cb4e 100644
 --- a/docs/editor-notes.md
 +++ b/docs/editor-notes.md
 @@ -19,8 +19,10 @@ GtkSourceView 5.22.0, is at the end of this file. Against Burrow's shortcuts:
@@ -13788,7 +14745,7 @@ index c1489dd..95ccb69 100644
  | Clicks in text, drag selection | Safe (the spike), and with ED-04's deferral | Spike, `drive.sh` |
  | Hover providers, gutters, space drawing | Not used | Never enabled |
 -| `GtkSourceSearchContext` | **To audit** before ED-21 | Milestone 6 |
-+| `GtkSourceSearchContext` | **Safe** (2026-11-26): it walks buffer iterators only; the view's search hooks use `gtk_text_view_get_line_at_y` | Source read and Xvfb run, below (milestone 6, ED-21) |
++| `GtkSourceSearchContext` | **Not used** since 2026-11-27 (find matches with Burrow's matcher, §20). **Safe** (2026-11-26): it walks buffer iterators only; the view's search hooks use `gtk_text_view_get_line_at_y` | Source read and Xvfb run, below (milestone 6, ED-21) |
  | libspelling menu and word-at-pointer | **To audit** before ED-22 | Milestone 7 |
  | Drop positions (drag and drop) | **To audit**; use Burrow's own hit-testing (ED-18) | Milestone 7 |
 +| GtkSourceView's colour drop (`gtk_source_view_rgba_drop`) | **Removed** (2026-11-26): it maps the drop point with `get_iter_at_location`. `LiveView::new` removes the view's `GdkRGBA` drop target | Source read (`gtksourceview.c:1578`, `4733`); fidelity check "the view has no colour drop target (G2)" (milestone 6) |
@@ -13796,12 +14753,19 @@ index c1489dd..95ccb69 100644
  Probe run, in the container (`tools/xvfb/drive.sh g2 "rclick 300,366; wait 1;
  shot g2-menu; key Escape; click 300,366; key shift+F10; wait 1; key Escape;
  key ctrl+period; wait 1; shot g2-emoji; key Escape; key ctrl+space; wait 1"
-@@ -64,8 +67,79 @@ Could not connect: No such file or directory`, the container's missing
+@@ -64,8 +67,86 @@ Could not connect: No such file or directory`, the container's missing
  portal backend. The screenshots show the context menu (Cut, Copy, Paste,
  Delete, Undo, Redo, Select All, Insert Emoji, Change Case) and the emoji
  chooser with the cursor inside `==highlighted==`.
  
 +## `GtkSourceSearchContext` audit (ED-21, 2026-11-26)
++
++**Update (2026-11-27): find in note no longer uses `GtkSourceSearchContext`.**
++Ben ruled that it matches as the vault search does (spec §20, ED-21), so it
++uses Burrow's own matcher (`burrow_core::search`) on the buffer's text and
++draws with the match layer. The audit below stays true and is kept for
++reference; the fidelity check `find_g2_audit` still exercises the context
++and checks that the view has no colour drop target.
 +
 +Find in note (ED-21) uses `GtkSourceSearchContext`. G2 says to audit it
 +for paths to `gtk_text_view_get_iter_at_location` and
@@ -13909,10 +14873,10 @@ tools/xvfb/run.sh --release --bench target/fixtures/long-5000.md
 ```
 
 Expect:
-- fmt and clippy clean; 1014 tests pass, among them `front_value_keys_names_the_value_an_offset_is_in` (core), `an_insert_counts_its_line_breaks_and_tail`, `matches_move_with_an_insert`, `matches_move_with_a_delete`, `next_and_previous_wrap_and_follow_the_cursor` (`editor::find`), `the_count_reads_n_of_m` (`find_bar`), and the palette asserts.
-- `po/burrow.pot: 200 entries` (the count strings carry `Translators:` comments). New msgids: "Find in note", "Previous Match ({shortcut})", "Next Match ({shortcut})", "No matches", "{current} of {total}", "{total} match" / "{total} matches".
-- Fidelity: 199 PASS, 0 FAIL. The 20 new lines: `the view has no colour drop target (G2), which a stock view has`, five `pointer sweep survives (…)` and `no line mixes hidden text and space below (with the search context's tag applied)` from the audit, then `G2 audit: the search context finds and steps over hidden text`, `Ctrl+F opens the bar with its entry focused`, `typing finds case-insensitively and selects the match in **bold**`, `no line mixes hidden text and space below (with find's matches)`, `Enter and Shift+Enter step through the matches, wrapping`, `a match in a hidden wikilink target reveals it`, `a front-matter match steps onto its property row`, `a front-matter key isn't a match while the block shows`, `with Show Markdown Syntax a front-matter match is text`, `an edit moves the matches at once, and is searched again`, `Esc closes the bar, clears the matches and selects the match in the note`, `closed, find no longer owns the matches`, `Ctrl+F starts with a one-line selection, selected`. The log's only `burrow` warning is `gdk_frame_timings_submitted() called on submitted frame`, among the completion checks, which run before the find checks; no critical.
-- Bench: every target PASS, and `info ED-21 find "the": 1764 matches, found in ~47 ms; finding them again ~4.5 ms` ("jellyfin" 323 in ~14 ms / 0.55 ms; "restic snapshots" 80 in ~7 ms / 0.2 ms).
+- fmt and clippy clean; 1026 tests pass, among them `front_value_keys_names_the_value_an_offset_is_in` and `a_phrase_query_is_the_text_as_typed` (core), `an_insert_counts_its_line_breaks_and_tail`, `matches_move_with_an_insert`, `matches_move_with_a_delete`, `groups_become_spots_and_front_matter_rows`, `next_and_previous_wrap_and_follow_the_cursor` (`editor::find`), `the_count_reads_n_of_m` (`find_bar`), and the palette asserts.
+- `po/burrow.pot: 200 entries`. New msgids: "Find in note", "Previous Match ({shortcut})", "Next Match ({shortcut})", "No matches", "{current} of {total}", "{total} match" / "{total} matches" (the count strings carry `Translators:` comments).
+- Fidelity: 203 PASS, 0 FAIL, no XFAIL. The find lines: the audit's five `pointer sweep survives (…)`, `no line mixes hidden text and space below (with the search context's tag applied)`, `the view has no colour drop target (G2), which a stock view has`, `G2 audit: the search context finds and steps over hidden text`; then `Ctrl+F opens the bar with its entry focused`, `typing finds case-insensitively and selects the match in **bold**`, `no line mixes hidden text and space below (with find's matches)`, `Enter and Shift+Enter step through the matches, wrapping`, `a match in a hidden wikilink target reveals it`, `a front-matter match steps onto its property row`, `a front-matter key isn't a match while the block shows`, `with Show Markdown Syntax a front-matter match is text`, `an edit moves the matches at once, and is searched again`, `Esc closes the bar, clears the matches and selects the match in the note`, `closed, find no longer owns the matches`, `Ctrl+F starts with a one-line selection, selected`, `"cafe" finds "café", as the vault search does`, `"some BOLD" finds `Some **bold**` across its markers, and reveals them`, `a match across ==highlight== and inline code is one match in pieces`, `typing the markers themselves doesn't match`. The log's only `burrow` warning is `gdk_frame_timings_submitted() called on submitted frame`, among the completion checks.
+- Bench: every target PASS, including `PERF-01 keystroke with find open: median ~7.5 ms, p95 ~8.9 ms (target 16 ms)`; and `info ED-21 find the: 1764 matches, found in ~3.8 ms; matching again ~3.6 ms` ("jellyfin" 323: ~3.6 / 3.4 ms; "restic snapshots" 80: ~3.5 / 3.5 ms; "café" 0: ~3.4 / 3.3 ms).
 
 - [ ] **Step 20: Container runs (keyboard only unless said)**
 
@@ -13926,6 +14890,8 @@ Make the vaults: `mkdir -p target/t7-r1 && cp target/fixtures/r1.md "target/t7-r
 - **`t7-f` (`t7-ro`):** `Big`, `ctrl+f` → `t7-f1-plain-no-find`: the too-large banner, no bar. `Latin`, `ctrl+f; type restic` → `t7-f2-readonly-live-find`: the UTF-8 banner and the bar, "1 of 2", both cases found.
 - **`t7-i`:** `type jellyfin; ctrl+shift+g` → `t7-i1-ctrl-shift-g-wrap`: "4 of 4", the table cell (the table shows its source while the match is selected). `ctrl+g; ctrl+g` → `t7-i2-ctrl-g`: "2 of 4".
 - **`t7-m`, `t7-n` (review round 1):** `act move-to Home.md; type r` → `t7-m1-moveto`, then `ctrl+g` → `t7-m2-moveto-ctrlg`: the folder list's selection moves from Journal to Projects (the entry's own `next-match`, not find). With Move To… still open, `ctrl+o; ctrl+f` → `t7-m3-switcher-ctrlf`: nothing opens behind it. On `t7-vault`'s Home: `ctrl+o; ctrl+f` → `t7-n1-switcher-ctrlf`: the switcher, no bar; `Escape` → `t7-n2-no-bar`. `ctrl+f; type the; ctrl+g` → `t7-n4-entry-ctrlg` "2 of 5"; (a click in the note) `ctrl+g` → `t7-n5-note-ctrlg` "4 of 5", the next after the cursor; `ctrl+shift+g` → `t7-n6-note-ctrlshiftg` "3 of 5".
+- **`t7-p` (Ben's matcher ruling):** `ctrl+f; type restic; Return` → `t7-p1-matcher-step`: "2 of 2", the code block's match current and its fences shown. `ctrl+a; type homelab; Return` → `t7-p2-matcher-row`: "1 of 2", the Tags cell orange and scrolled into view, the body's `#homelab` yellow. (Shots `t7-a` to `t7-n` above were taken with the first, search-context version; the bar, keys and drawing are the same.)
+- **`t7-q` (match groups, one phrase):** `ctrl+f; type struck, highlighted and inline` → `t7-q1-across-marks`: "1 of 1"; the match's pieces are orange and the `~~`, `==` and backtick markers between them are revealed by the selection. `Escape` → `t7-q2-esc`.
 - **Leak probe:** `BURROW_APP_ENV="BURROW_LEAK_PROBE=20 BURROW_LEAK_PROBE_FIND=the" tools/xvfb/app.sh t7-leak "wait 8" target/t7-vault` prints `LEAK PROBE: 20 switches, 20 old panes, alive: [("buffer", 0), ("view", 0), ("scroller", 0), ("header", 0), ("properties", 0), ("editor", 0), ("find bar", 0)], … -> PASS`.
 - `grep -iE "critical|Gtk-WARNING|match style|off the end" shots/t7-*.log` finds nothing from find, except possibly `Trying to snapshot GtkGizmo … without a current allocation` while stepping into a callout or code block (intermittent; see the report).
 
@@ -13938,7 +14904,7 @@ git add -A crates docs po
 git commit -m "feat(app): find in note (ED-21)"
 ```
 
-(The section reproduces both commits; round 1's message is `fix(app): find review round 1 (ED-21, §6.1 G2, G16)`. Each message ends with the harness's `Co-Authored-By` line.)
+(The section reproduces all four commits; round 1's message is `fix(app): find review round 1 (ED-21, §6.1 G2, G16)`, the matcher change's `feat(app): find in note matches as vault search does (ED-21, §20)`, and the last `feat(app): find in note on the core's match groups, one phrase as typed (ED-21, §20)`. Each message ends with the harness's `Co-Authored-By` line.)
 
 ### Task 8: Close out milestone 6
 
