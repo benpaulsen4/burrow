@@ -396,35 +396,6 @@ fn matches_in_lists_every_match_of_any_term() {
 }
 
 #[test]
-fn front_value_keys_names_the_value_an_offset_is_in() {
-    // ED-21 (§20): find in note steps onto a value's row, and drops a match
-    // in a key, a delimiter or a comment.
-    let text = "---\ntitle: Café notes # c\ntags: [cafe, b]\n---\nbody tags\n";
-    let at = |s: &str| text.find(s).unwrap();
-    assert_eq!(
-        front_value_keys(text, &[at("Café"), at("notes"), at("cafe"), at(" b]") + 1]),
-        vec![
-            Some("title".to_string()),
-            Some("title".to_string()),
-            Some("tags".to_string()),
-            Some("tags".to_string()),
-        ]
-    );
-    assert_eq!(
-        front_value_keys(
-            text,
-            &[0, at("title"), at("# c") + 2, at("tags:"), at("body")]
-        ),
-        vec![None, None, None, None, None]
-    );
-    assert_eq!(
-        front_value_keys("no front matter\n", &[0, 3]),
-        vec![None, None]
-    );
-    assert!(front_value_keys(text, &[]).is_empty());
-}
-
-#[test]
 fn a_phrase_query_is_the_text_as_typed() {
     // ED-21 (§20): find in note takes its whole text as one phrase, quotes
     // included.
@@ -437,8 +408,15 @@ fn a_phrase_query_is_the_text_as_typed() {
     };
     assert_eq!(found(&Query::phrase("hi there")), vec![vec![5..13]]);
     assert_eq!(found(&Query::phrase("\"hi there\"")), vec![vec![4..14]]);
-    assert_eq!(found(&Query::phrase("  HI ")).len(), 2);
-    assert!(Query::phrase("   ").is_empty());
+    // Exactly as typed (§20): spaces at the ends count.
+    assert_eq!(found(&Query::phrase(" HI")), vec![vec![18..21]]);
+    assert_eq!(found(&Query::phrase("hi ")), vec![vec![5..8]]);
+    assert!(found(&Query::phrase("  HI ")).is_empty());
+    // Only empty text is an empty query; spaces are searched for.
+    assert!(Query::phrase("").is_empty());
+    assert!(!Query::phrase("   ").is_empty());
+    assert!(found(&Query::phrase("   ")).is_empty());
+    assert_eq!(found(&Query::phrase(" ")).len(), 6);
 }
 
 mod props {
@@ -704,12 +682,15 @@ fn only_notes_that_fold_beyond_ascii_case_keep_a_folded_copy() {
     let c = corpus(&[
         ("plain.md", "Plain TEXT with **marks** and ß → 日本"),
         ("accent.md", "Café"),
-        ("crlf.md", "a\r\nb"),
+        ("crlf.md", "a\r\nb **c**\r\n"),
+        ("cr.md", "a\rb"),
     ]);
     let folded = |p: &str| c.notes[Path::new(p)].body.folded.is_some();
     assert!(!folded("plain.md"));
     assert!(folded("accent.md"));
-    assert!(folded("crlf.md"));
+    // CRLF is plain ASCII; a lone CR (old Mac) still needs the copy.
+    assert!(!folded("crlf.md"));
+    assert!(folded("cr.md"));
     // A plain note holds its text and a few marks, nothing near a copy.
     let text = format!(
         "# Heading\n{}",
@@ -732,13 +713,29 @@ fn only_notes_that_fold_beyond_ascii_case_keep_a_folded_copy() {
 /// groups.
 fn oracle(text: &str, query: &Query) -> (usize, Vec<MatchGroup>) {
     let front = Front::of(text);
-    let marks = marks_of(text);
-    let marked = |at: usize| {
-        marks
-            .iter()
-            .any(|m| (m.start as usize..m.end as usize).contains(&at))
-    };
     let src = crate::markdown::Src::new(text);
+    // The marks straight from the parser's elements (not `marks_of`): a
+    // byte is marked when a `Heading` or `Inline` element's marker covers
+    // its line and column. The parser is the shared ground truth (§20: search
+    // skips what the editor hides); the example tests pin each kind.
+    let model = crate::markdown::parse(text);
+    let markers: Vec<crate::markdown::Range> = (model.elements.iter())
+        .filter(|e| {
+            matches!(
+                e.kind,
+                crate::markdown::ElementKind::Heading | crate::markdown::ElementKind::Inline
+            )
+        })
+        .flat_map(|e| e.markers.iter().copied())
+        .collect();
+    let starts: Vec<usize> = (0..src.line_count())
+        .map(|l| src.offset(crate::markdown::Pos::new(l, 0)))
+        .collect();
+    let marked = |at: usize| {
+        let l = starts.partition_point(|&s| s <= at) - 1;
+        let p = crate::markdown::Pos::new(l as i32, (at - starts[l]) as i32);
+        markers.iter().any(|m| m.start <= p && p < m.end)
+    };
     let (mut count, mut out) = (0, Vec::new());
     for l in 0..src.line_count() {
         let line = src.line(l);
@@ -758,7 +755,9 @@ fn oracle(text: &str, query: &Query) -> (usize, Vec<MatchGroup>) {
             }
             if proj.len() > before {
                 map.push((before, i, i + c.len_utf8()));
-            } else if let Some(last) = map.last_mut().filter(|m| m.2 == i) {
+            } else if let Some(last) = map.last_mut() {
+                // A combining mark joins the character before it, even
+                // across a hidden closing marker.
                 last.2 = i + c.len_utf8();
             }
         }
@@ -815,15 +814,16 @@ mod oracle_props {
     /// Plain-ASCII text (the fast path) and text that folds (the folded
     /// copy), both with every kind of mark, links, code and front matter.
     fn text() -> impl Strategy<Value = String> {
-        const ASCII: [&str; 24] = [
+        const ASCII: [&str; 25] = [
             "a", "b", "B", "ab ", " ", "\n", "**", "*", "_", "~~", "==", "`", "# ", "\n## ",
-            "\n===\n", "[[", "]]", "|", "[", "](u)", "---\n", "k: ", "\"", "```\n",
+            "\n===\n", "[[", "]]", "|", "[", "](u)", "---\n", "k: ", "\"", "```\n", "\r\n",
         ];
         let plain = prop::collection::vec(prop::sample::select(ASCII.to_vec()), 0..40);
         let mut mixed = ASCII.to_vec();
-        // ß and → fold to themselves (the text is still matched in place);
-        // é, 한 and \r\n need the folded copy.
-        mixed.extend(["é", "ß", "→", "한", "\r\n"]);
+        // ß and → fold to themselves and CRLF is plain (the text is still
+        // matched in place); é, 한, a lone CR and a combining mark need the
+        // folded copy.
+        mixed.extend(["é", "ß", "→", "한", "\r", "\u{301}"]);
         let mixed = prop::collection::vec(prop::sample::select(mixed), 0..40);
         prop_oneof![plain, mixed].prop_map(|v| v.concat())
     }
@@ -878,4 +878,26 @@ mod oracle_props {
             }
         }
     }
+}
+
+#[test]
+fn a_combining_mark_after_a_closing_marker_stays_in_the_match() {
+    assert_eq!(groups("a **b**\u{301} c", "b"), vec![(0, vec![4..5, 7..9])]);
+}
+
+#[test]
+fn a_long_line_with_many_marks_stays_linear() {
+    // The review's case (I1): one 566 KB line with 20,000 bold runs. Before
+    // the fix this took about 470 ms in a release build; it must stay well
+    // inside find's 16 ms there (the bench reports it). The bound here is
+    // generous, for debug builds.
+    let text = "word **bold** more text here ".repeat(20_000);
+    let start = std::time::Instant::now();
+    let g = match_groups(&text, &Query::parse("bold"));
+    let r = corpus(&[("n.md", &text)]).search(&Query::parse("bold"));
+    let took = start.elapsed();
+    assert_eq!(g.len(), 20_000);
+    assert_eq!(g[1].ranges, vec![36..40]);
+    assert_eq!(r.total, 20_000);
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }

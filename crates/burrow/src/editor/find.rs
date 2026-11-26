@@ -1,9 +1,10 @@
 //! ED-21: find in note. It matches as the vault search does (NAV-05; §20,
 //! "Find in note matches as vault search does"): Burrow's own matcher,
 //! `burrow_core::search::match_groups`, case- and accent-folded and across
-//! formatting marks (§20). Its whole text is one phrase, as typed, quotes
-//! included (`Query::phrase`), as in GNOME Text Editor (Ben, 2026-11-27). The matches are drawn by Burrow's match layer
-//! (`LiveView::set_matches`), as the sidebar search's are.
+//! formatting marks (§20). Its whole text is one phrase, exactly as typed,
+//! quotes and spaces at its ends included (`Query::phrase`), as in GNOME
+//! Text Editor (Ben, 2026-11-26). The matches are drawn by Burrow's match
+//! layer (`LiveView::set_matches`), as the sidebar search's are.
 //!
 //! The current match is selected in the buffer, which reveals the syntax of
 //! the element it is in (ED-03), and scrolled into view (§6.1 G10). With the

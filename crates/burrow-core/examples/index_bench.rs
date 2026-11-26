@@ -5,12 +5,13 @@
 //! and prints the median and p95 against the 3 s target. Also prints the first,
 //! cold run, the single-threaded build, one 3 KB `update`, and the query times.
 //! Then fills the search corpus five times (median and p95, and its size),
-//! times six kinds of search against the 150 ms target, and `matches_in` on
-//! the largest note against 16 ms.
+//! times six kinds of search against the 150 ms target, `matches_in` on the
+//! largest note against 16 ms, and `match_groups` and search on one 566 KB
+//! line holding 40,000 marks.
 
 use burrow_core::fixture::write_fixture_vault;
 use burrow_core::index::Index;
-use burrow_core::search::{Corpus, Query, matches_in};
+use burrow_core::search::{Corpus, Query, match_groups, matches_in};
 use burrow_core::vault::{self, EntryKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -218,6 +219,39 @@ fn main() {
     println!(
         "matches_in on a {} byte note: median {:.2} ms, p95 {:.2} ms, {n} matches (budget 16 ms)",
         text.len(),
+        ms(median),
+        ms(worst),
+    );
+
+    // One long unwrapped paragraph full of marks (the review's case): find
+    // runs `match_groups` on the main thread per keystroke, 16 ms budget.
+    let long = "word **bold** more text here ".repeat(20_000);
+    let query = Query::parse("bold");
+    let mut each = Vec::new();
+    for _ in 0..SEARCH_RUNS {
+        let t = Instant::now();
+        n = match_groups(&long, &query).len();
+        each.push(t.elapsed());
+    }
+    let (median, worst) = stats(each);
+    println!(
+        "match_groups on one {} KB line with {} marks: median {:.2} ms, p95 {:.2} ms, {n} matches (budget 16 ms)",
+        long.len() / 1000,
+        2 * n,
+        ms(median),
+        ms(worst),
+    );
+    let mut one = Corpus::default();
+    one.update(Path::new("long.md"), &long);
+    let mut each = Vec::new();
+    for _ in 0..SEARCH_RUNS {
+        let t = Instant::now();
+        n = one.search(&query).total;
+        each.push(t.elapsed());
+    }
+    let (median, worst) = stats(each);
+    println!(
+        "search of that one note: median {:.2} ms, p95 {:.2} ms, {n} results",
         ms(median),
         ms(worst),
     );

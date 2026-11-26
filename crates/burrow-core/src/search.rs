@@ -12,7 +12,7 @@
 //!   character's neighbours, so folded text maps back to the original one
 //!   line at a time.
 //! - **One copy:** a note whose folding is only ASCII lowercasing (no
-//!   accented or other changed letters, and `\n` its only line break) is
+//!   accented or other changed letters; `\n` or `\r\n` its line breaks) is
 //!   matched in its own text, ASCII-case-insensitively: while searching, it
 //!   is lowercased into a scratch buffer the search reuses from note to note
 //!   (byte for byte, so offsets are the text's), and each term is found
@@ -29,7 +29,8 @@
 //!   `Inline` elements, including a setext underline) are left out of the
 //!   visible text, so "some bold" finds `Some **bold**` and typing `**`
 //!   finds nothing. A match's reported ranges are its visible pieces: one
-//!   match across a mark is several ranges, and never covers a mark. Links,
+//!   match across a mark is several ranges, and never covers a mark (a
+//!   combining mark after a closing marker still joins the match). Links,
 //!   fenced code and table cells keep their text as written. Lines never
 //!   shift: a mark never takes a line break with it.
 //! - **Front matter** (a valid block) is searched only in its values' leaf
@@ -45,7 +46,8 @@
 //!   of one Hangul syllable, say), so in that rare case the count is higher
 //!   than the highlights.
 //! - **Phrases:** an unmatched quote runs to the end of the input; a
-//!   phrase's ends are trimmed. Repeated terms count once.
+//!   phrase's ends are trimmed (find's `Query::phrase` keeps them, as
+//!   typed). Repeated terms count once.
 //! - **Snippets** are cut as `index::Backlink` cuts its snippet: a trimmed
 //!   line over 300 bytes becomes a window from 100 bytes before the first
 //!   match to 100 after it, with "…" at cut ends. A match cut by the window
@@ -61,6 +63,7 @@ use crate::frontmatter::{self, Parsed};
 use crate::markdown::{self, ElementKind, Pos, Src};
 use crate::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
 use memchr::memmem::Finder;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -113,12 +116,13 @@ impl Query {
         q
     }
 
-    /// ED-21 (§20): the whole of `text` as one phrase, as typed: quotes and
-    /// all, with no query syntax. Find in note matches its text this way,
-    /// as GNOME Text Editor does. Folded and trimmed as a quoted phrase is.
+    /// ED-21 (§20): the whole of `text` as one phrase, exactly as typed:
+    /// quotes, and spaces at its ends, included, with no query syntax. Find
+    /// in note matches its text this way, as GNOME Text Editor does. It is
+    /// folded as any term is; only an empty `text` is an empty query.
     pub fn phrase(text: &str) -> Query {
         let mut q = Query::default();
-        q.push(text);
+        q.push_term(text, false);
         q
     }
 
@@ -127,6 +131,12 @@ impl Query {
     }
 
     fn push(&mut self, term: &str) {
+        self.push_term(term, true);
+    }
+
+    /// `trim`: drop spaces at the ends (a word or quoted phrase of a search
+    /// query), or keep them (find's text, as typed).
+    fn push_term(&mut self, term: &str, trim: bool) {
         let mut folded = String::with_capacity(term.len());
         for c in term.chars() {
             match c {
@@ -136,7 +146,11 @@ impl Query {
                 c => fold_char(c, &mut folded),
             }
         }
-        let folded = folded.trim().to_string();
+        let folded = if trim {
+            folded.trim().to_string()
+        } else {
+            folded
+        };
         if folded.is_empty() || self.terms.contains(&folded) {
             return;
         }
@@ -239,11 +253,12 @@ impl Front {
     }
 }
 
-/// A note's text as search keeps it.
+/// A note's text as search keeps it: owned in the corpus, borrowed for one
+/// call of `match_groups` (find in note doesn't copy the text again).
 #[derive(Debug, Default)]
-struct Body {
+struct Body<'a> {
     /// The note's text, the one copy; empty when it isn't known.
-    text: String,
+    text: Cow<'a, str>,
     /// Bytes of `text` that matching skips (formatting marks), ascending,
     /// apart, each inside one line.
     marks: Vec<Range<u32>>,
@@ -254,9 +269,9 @@ struct Body {
     front: Option<Front>,
 }
 
-impl Body {
+impl<'a> Body<'a> {
     /// `fold` keeps a folded copy whatever the text (the tests' second way).
-    fn new(text: String, fold: bool) -> Body {
+    fn new(text: Cow<'a, str>, fold: bool) -> Body<'a> {
         let front = Front::of(&text);
         let marks = marks_of(&text);
         let mut body = Body {
@@ -290,7 +305,7 @@ impl Body {
         &self,
         query: &Query,
         k: usize,
-        lower: &[u8],
+        lower: &str,
         special: &[Range<u32>],
         out: &mut Vec<Range<usize>>,
     ) {
@@ -301,23 +316,37 @@ impl Body {
             return;
         }
         let plain = |from: usize, to: usize, out: &mut Vec<Range<usize>>| {
-            let found = finder.find_iter(&lower[from..to]);
+            let found = finder.find_iter(&lower.as_bytes()[from..to]);
             out.extend(found.map(|h| from + h..from + h + n));
         };
-        let (mut at, mut buf, mut map) = (0, String::new(), Vec::new());
+        let (mut at, mut buf) = (0, String::new());
         // Hits never cross a line, so plain stretches are matched as they
         // are, and each special line on its own.
         for s in special {
             let (a, b) = (s.start as usize, s.end as usize);
             plain(at, a, out);
             buf.clear();
-            map.clear();
             let marks = self.marks_in(a, b - a);
-            let front = self.front.as_ref();
-            fold_visible(&self.text[a..b], a, front, &marks, &mut buf, Some(&mut map));
+            match self.front.as_ref() {
+                Some(front) if a < front.end => {
+                    fold_visible(&self.text[a..b], a, Some(front), &marks, &mut buf, None);
+                }
+                // Already folded in `lower`: copy what lies between marks.
+                _ => {
+                    let mut from = 0;
+                    for m in &marks {
+                        buf.push_str(&lower[a + from..a + m.start]);
+                        from = m.end;
+                    }
+                    buf.push_str(&lower[a + from..b]);
+                }
+            }
+            // Here folding is byte for byte, so a visible byte's place in
+            // the line is its place in `buf` plus the marks before it.
+            let mut unproject = Unproject::new(&marks);
             out.extend(finder.find_iter(buf.as_bytes()).map(|h| {
-                let r = map_range(&map, h..h + n);
-                a + r.start..a + r.end
+                let start = unproject.at(h);
+                a + start..a + unproject.at(h + n - 1) + 1
             }));
             at = b;
         }
@@ -330,7 +359,7 @@ impl Body {
     fn find(
         &self,
         query: &Query,
-        scratch: &mut Vec<u8>,
+        scratch: &mut String,
         in_title: impl Fn(usize) -> bool,
     ) -> Option<Vec<Range<usize>>> {
         let mut hits = Vec::new();
@@ -338,7 +367,7 @@ impl Body {
         let special = match self.folded {
             Some(_) => Vec::new(),
             None => {
-                scratch.extend_from_slice(self.text.as_bytes());
+                scratch.push_str(&self.text);
                 scratch.make_ascii_lowercase();
                 special_lines(&self.text, self.front.as_ref(), &self.marks)
             }
@@ -396,8 +425,11 @@ impl Body {
             f.keys.iter().map(String::capacity).sum::<usize>()
                 + f.pieces.capacity() * std::mem::size_of::<(Range<usize>, usize)>()
         });
-        self.text.capacity()
-            + self.folded.as_ref().map_or(0, String::capacity)
+        let text = match &self.text {
+            Cow::Owned(t) => t.capacity(),
+            Cow::Borrowed(_) => 0,
+        };
+        text + self.folded.as_ref().map_or(0, String::capacity)
             + self.marks.capacity() * std::mem::size_of::<Range<u32>>()
             + front
     }
@@ -417,7 +449,7 @@ struct Shown<'a> {
 struct Note {
     title: String,
     title_folded: String,
-    body: Body,
+    body: Body<'static>,
 }
 
 impl Note {
@@ -433,7 +465,7 @@ impl Note {
     fn new(path: &Path, text: String) -> Note {
         let mut note = Note::title_only(path);
         if text.len() as u64 <= LARGE_NOTE_BYTES {
-            note.body = Body::new(text, false);
+            note.body = Body::new(Cow::Owned(text), false);
         }
         note
     }
@@ -546,7 +578,7 @@ impl Corpus {
         }
         let mut titled = Vec::new();
         let mut rest = Vec::new();
-        let mut scratch = Vec::new();
+        let mut scratch = String::new();
         for (path, note) in &self.notes {
             let Some(r) = note_result(path, note, query, &mut scratch) else {
                 continue;
@@ -566,14 +598,12 @@ impl Corpus {
     /// A note's text as given (empty while only its title is known), for
     /// the tag filter's lines (NAV-06). `None` if it isn't a note here.
     pub fn text(&self, path: &Path) -> Option<&str> {
-        self.notes.get(path).map(|n| n.body.text.as_str())
+        self.notes.get(path).map(|n| &*n.body.text)
     }
 
     /// Every note and its text, in path order.
     pub fn texts(&self) -> impl Iterator<Item = (&Path, &str)> {
-        self.notes
-            .iter()
-            .map(|(p, n)| (p.as_path(), n.body.text.as_str()))
+        self.notes.iter().map(|(p, n)| (p.as_path(), &*n.body.text))
     }
 
     /// Roughly how many bytes the corpus holds on the heap: each note's text,
@@ -601,20 +631,20 @@ impl Corpus {
 /// main thread on one note, so it must be fast on a 1 MB note (well under
 /// 16 ms).
 pub fn match_groups(text: &str, query: &Query) -> Vec<MatchGroup> {
-    groups_in(&Body::new(text.to_string(), false), query)
+    groups_in(&Body::new(Cow::Borrowed(text), false), query)
 }
 
 /// [`match_groups`] from a folded copy, whatever the text.
 #[cfg(test)]
 fn match_groups_folded(text: &str, query: &Query) -> Vec<MatchGroup> {
-    groups_in(&Body::new(text.to_string(), true), query)
+    groups_in(&Body::new(Cow::Borrowed(text), true), query)
 }
 
 fn groups_in(body: &Body, query: &Query) -> Vec<MatchGroup> {
     if query.is_empty() {
         return Vec::new();
     }
-    let hits = (body.find(query, &mut Vec::new(), |_| true)).unwrap_or_default();
+    let hits = (body.find(query, &mut String::new(), |_| true)).unwrap_or_default();
     let mut out = Vec::new();
     for line in body.lines(&hits, usize::MAX).0 {
         for pieces in line.matches {
@@ -644,26 +674,12 @@ pub fn matches_in(text: &str, query: &Query) -> Vec<(i32, Range<usize>, Option<S
         .collect()
 }
 
-/// ED-21 (§20): for each byte offset into `text`, the key of the
-/// front-matter value it is in, or `None`: in a key, a delimiter, a
-/// comment, or outside the front matter. Find in note steps onto that
-/// key's property row while the properties block shows.
-pub fn front_value_keys(text: &str, offsets: &[usize]) -> Vec<Option<String>> {
-    if offsets.is_empty() {
-        return Vec::new();
-    }
-    let front = Front::of(text);
-    (offsets.iter())
-        .map(|at| front.as_ref().and_then(|f| f.property(*at)))
-        .collect()
-}
-
 /// The note's result, if it holds every term.
 fn note_result(
     path: &Path,
     note: &Note,
     query: &Query,
-    scratch: &mut Vec<u8>,
+    scratch: &mut String,
 ) -> Option<NoteResult> {
     let title_hits: Vec<Vec<Range<usize>>> = query
         .terms
@@ -769,6 +785,35 @@ fn merge(mut hits: Vec<Range<usize>>) -> Vec<Range<usize>> {
     out
 }
 
+/// Visible bytes of a line matched in place, back to bytes of the line:
+/// each byte's place plus the length of the marks before it. Asked in
+/// ascending order, so the whole line costs one pass over its marks.
+struct Unproject<'m> {
+    marks: &'m [Range<usize>],
+    next: usize,
+    skipped: usize,
+}
+
+impl<'m> Unproject<'m> {
+    fn new(marks: &'m [Range<usize>]) -> Self {
+        Unproject {
+            marks,
+            next: 0,
+            skipped: 0,
+        }
+    }
+
+    fn at(&mut self, visible: usize) -> usize {
+        while let Some(m) = self.marks.get(self.next)
+            && m.start <= visible + self.skipped
+        {
+            self.skipped += m.len();
+            self.next += 1;
+        }
+        visible + self.skipped
+    }
+}
+
 /// A visible character as folding mapped it: where its fold starts in the
 /// folded line, and its bytes in the line, with any combining marks after
 /// it (which fold to nothing).
@@ -808,11 +853,14 @@ fn map_line(
     merge(ranges.iter().map(|r| map_range(&map, r.clone())).collect())
 }
 
-/// `r` without the `marks` inside it: its visible pieces.
+/// `r` without the `marks` inside it: its visible pieces. Only the marks
+/// that meet `r` are looked at (they are ascending and apart), so a line's
+/// matches cost what they cover, not matches × marks.
 fn pieces(r: Range<usize>, marks: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut at = r.start;
-    for m in marks.iter().filter(|m| m.end > r.start && m.start < r.end) {
+    let from = marks.partition_point(|m| m.end <= r.start);
+    for m in marks[from..].iter().take_while(|m| m.start < r.end) {
         if m.start > at {
             out.push(at..m.start);
         }
@@ -978,7 +1026,10 @@ fn fold_visible(
                     start: i,
                     end,
                 });
-            } else if let Some(last) = map.last_mut().filter(|s| s.end == i) {
+            } else if let Some(last) = map.last_mut() {
+                // A combining mark joins the character before it, even
+                // across a hidden closing marker (`**b**\u{301}`); `pieces`
+                // cuts the marker back out.
                 last.end = end;
             }
         }
@@ -1023,16 +1074,23 @@ fn marks_of(text: &str) -> Vec<Range<u32>> {
     merged
 }
 
-/// Whether folding `text` is only ASCII lowercasing, with `\n` its only line
-/// break: then it can be matched in place.
+/// Whether folding `text` is only ASCII lowercasing, with `\n` or `\r\n` its
+/// only line break: then it can be matched in place. (Lines are counted by
+/// their `\n`, and no term holds a `\r`; a lone `\r` or U+2029 needs the
+/// folded copy, whose breaks are all `\n`.)
 fn folds_as_ascii_case(text: &str) -> bool {
+    let b = text.as_bytes();
+    let lone_cr = memchr::memchr_iter(b'\r', b).any(|i| b.get(i + 1) != Some(&b'\n'));
+    if lone_cr {
+        return false;
+    }
     if text.is_ascii() {
-        return memchr::memchr(b'\r', text.as_bytes()).is_none();
+        return true;
     }
     let mut buf = String::new();
     text.chars().all(|c| {
         if c.is_ascii() {
-            return c != '\r';
+            return true;
         }
         buf.clear();
         fold_char(c, &mut buf);
@@ -1057,10 +1115,12 @@ fn special_lines(text: &str, front: Option<&Front>, marks: &[Range<u32>]) -> Vec
         out.push(line);
     }
     for m in marks {
-        let line = line_of(m.start as usize);
-        if out.last().is_none_or(|l| l.start < line.start) {
-            out.push(line);
+        // A mark on the line already listed: one scan per line, not per
+        // mark (a long line can hold thousands).
+        if out.last().is_some_and(|l| m.start <= l.end) {
+            continue;
         }
+        out.push(line_of(m.start as usize));
     }
     out
 }
