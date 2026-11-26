@@ -790,10 +790,13 @@ impl Component for NoteWindow {
         // On while a note shows.
         let rename = action("rename-note", || WinMsg::RenameNote);
         rename.set_enabled(false);
-        // Ctrl+F, Ctrl+G and Ctrl+Shift+G (ED-21, §14): application
-        // accelerators; GtkTextView binds none of them (docs/editor-notes.md,
-        // binding audit), and the find bar's entry, whose own Ctrl+G and
-        // Ctrl+Shift+G they pre-empt (§6.1 G16), does the same with them.
+        // Ctrl+F (ED-21, §14): an application accelerator; no widget in the
+        // window binds it (docs/editor-notes.md, binding audit). Ctrl+G and
+        // Ctrl+Shift+G are also every GtkSearchEntry's own next and previous
+        // match (Move To…'s folder list steps with them), so they are a
+        // bubble-phase window shortcut, as F2 is: a focused search entry
+        // handles them first, where an application accelerator would run
+        // before it (§6.1 G16).
         let find = [
             action("find", || WinMsg::Find),
             action("find-next", || WinMsg::FindStep(true)),
@@ -813,6 +816,18 @@ impl Component for NoteWindow {
             Some(gtk::NamedAction::new("win.rename-note")),
         ));
         root.add_controller(f2);
+        let steps = gtk::ShortcutController::new();
+        steps.set_propagation_phase(gtk::PropagationPhase::Bubble);
+        for (keys, action) in [
+            ("<Control>g", "win.find-next"),
+            ("<Control><Shift>g", "win.find-previous"),
+        ] {
+            steps.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(keys),
+                Some(gtk::NamedAction::new(action)),
+            ));
+        }
+        root.add_controller(steps);
         // The row actions the sidebar's context menus call (NAV-02: D1, D2,
         // D5; `context_menu`). Their names and parameter are fixed: a string,
         // the item's vault-relative path (empty for the vault root or, for
@@ -1026,6 +1041,10 @@ impl Component for NoteWindow {
             WinMsg::NewNoteIn(folder) => self.new_note(&sender, Some(folder)),
             WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root, &sender),
             WinMsg::RenameNote => self.focus_title(),
+            // ED-21: not behind a dialog (the quick switcher, Move To…,
+            // Unsaved Changes), as `quick_switcher`.
+            WinMsg::Find | WinMsg::FindFor(_) | WinMsg::FindStep(_)
+                if self.quick.is_some() || root.visible_dialog().is_some() => {}
             WinMsg::Find => {
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.find();

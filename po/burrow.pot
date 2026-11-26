@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 21:59+1000\n"
+"POT-Creation-Date: 2026-11-26 22:13+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -23,8 +23,8 @@ msgid "Close"
 msgstr ""
 
 #: crates/burrow/src/app/app.rs:239 crates/burrow/src/app/welcome.rs:115
-#: crates/burrow/src/app/window/mod.rs:917
-#: crates/burrow/src/app/window/mod.rs:3050
+#: crates/burrow/src/app/window/mod.rs:932
+#: crates/burrow/src/app/window/mod.rs:3069
 msgid "Burrow"
 msgstr ""
 
@@ -36,7 +36,7 @@ msgstr ""
 msgid "Create a Vault"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:58 crates/burrow/src/app/window/mod.rs:2330
+#: crates/burrow/src/app/welcome.rs:58 crates/burrow/src/app/window/mod.rs:2349
 msgid "Create"
 msgstr ""
 
@@ -163,7 +163,7 @@ msgid "This name can't be used"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:458
-#: crates/burrow/src/app/window/mod.rs:2334
+#: crates/burrow/src/app/window/mod.rs:2353
 msgid "Couldn't create the folder"
 msgstr ""
 
@@ -233,111 +233,111 @@ msgstr ""
 msgid "Choose a note in the sidebar, or create a new one."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1192
-#: crates/burrow/src/app/window/mod.rs:1222
-#: crates/burrow/src/app/window/mod.rs:1730
-#: crates/burrow/src/app/window/mod.rs:1748
-#: crates/burrow/src/app/window/mod.rs:1905
-#: crates/burrow/src/app/window/mod.rs:2128
+#: crates/burrow/src/app/window/mod.rs:1211
+#: crates/burrow/src/app/window/mod.rs:1241
+#: crates/burrow/src/app/window/mod.rs:1749
+#: crates/burrow/src/app/window/mod.rs:1767
+#: crates/burrow/src/app/window/mod.rs:1924
+#: crates/burrow/src/app/window/mod.rs:2147
 #: crates/burrow/src/app/vault/moving.rs:168
 msgid "Still updating links. Try again in a moment."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1597
+#: crates/burrow/src/app/window/mod.rs:1616
 msgid "Links can't be followed in this vault"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1598
+#: crates/burrow/src/app/window/mod.rs:1617
 msgid "Still indexing this vault. Try again in a moment."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1614
+#: crates/burrow/src/app/window/mod.rs:1633
 #, rust-format
 msgid "Couldn't find “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1625
+#: crates/burrow/src/app/window/mod.rs:1644
 #, rust-format
 msgid "“{name}” is outside this vault"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1648
-#: crates/burrow/src/app/window/mod.rs:2959
+#: crates/burrow/src/app/window/mod.rs:1667
+#: crates/burrow/src/app/window/mod.rs:2978
 #, rust-format
 msgid "Couldn't open “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1725
-#: crates/burrow/src/app/window/mod.rs:1753
-#: crates/burrow/src/app/window/mod.rs:1846
-#: crates/burrow/src/app/window/mod.rs:2152
+#: crates/burrow/src/app/window/mod.rs:1744
+#: crates/burrow/src/app/window/mod.rs:1772
+#: crates/burrow/src/app/window/mod.rs:1865
+#: crates/burrow/src/app/window/mod.rs:2171
 msgid "Couldn't create a note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2167
+#: crates/burrow/src/app/window/mod.rs:2186
 msgid "A note with this name already exists"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2278
+#: crates/burrow/src/app/window/mod.rs:2297
 #: crates/burrow/src/properties/rename.rs:66
 msgid "Rename"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2285
+#: crates/burrow/src/app/window/mod.rs:2304
 msgid "Couldn't rename the folder"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2473
+#: crates/burrow/src/app/window/mod.rs:2492
 msgid "Updating links…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2526
+#: crates/burrow/src/app/window/mod.rs:2545
 #: crates/burrow/src/app/vault/moving.rs:172
 #, rust-format
 msgid "Couldn't rename “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2576
-#: crates/burrow/src/app/window/mod.rs:2734
+#: crates/burrow/src/app/window/mod.rs:2595
+#: crates/burrow/src/app/window/mod.rs:2753
 msgid "Undo"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2654
+#: crates/burrow/src/app/window/mod.rs:2673
 #: crates/burrow/src/app/vault/trashing.rs:563
 #, rust-format
 msgid "Couldn't move “{name}” to the trash"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2692
+#: crates/burrow/src/app/window/mod.rs:2711
 #, rust-format
 msgid "“{name}” changed while you were deciding. Nothing was done."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2733
+#: crates/burrow/src/app/window/mod.rs:2752
 #, rust-format
 msgid "“{name}” moved to trash"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2758
+#: crates/burrow/src/app/window/mod.rs:2777
 #, rust-format
 msgid "“{name}” is already on its way to the trash"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2762
+#: crates/burrow/src/app/window/mod.rs:2781
 #, rust-format
 msgid "“{name}” is already in the trash. You can restore it from Files."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2832
+#: crates/burrow/src/app/window/mod.rs:2851
 msgid "Couldn't open Files"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2864
+#: crates/burrow/src/app/window/mod.rs:2883
 #, rust-format
 msgid "Couldn't save “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2866
+#: crates/burrow/src/app/window/mod.rs:2885
 msgid "Retry"
 msgstr ""
 
@@ -950,16 +950,20 @@ msgstr ""
 msgid "Next Match ({shortcut})"
 msgstr ""
 
-#: crates/burrow/src/app/window/find_bar.rs:266
+#: crates/burrow/src/app/window/find_bar.rs:276
 msgid "No matches"
 msgstr ""
 
-#: crates/burrow/src/app/window/find_bar.rs:268
+#. Translators: find in note's count: the current match and how
+#. many there are in the note, e.g. "2 of 7".
+#: crates/burrow/src/app/window/find_bar.rs:280
 #, rust-format
 msgid "{current} of {total}"
 msgstr ""
 
-#: crates/burrow/src/app/window/find_bar.rs:272
+#. Translators: find in note's count when no match is current
+#. (the note was edited), e.g. "7 matches".
+#: crates/burrow/src/app/window/find_bar.rs:286
 #, rust-format
 msgid "{total} match"
 msgid_plural "{total} matches"

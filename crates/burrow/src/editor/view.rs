@@ -170,6 +170,13 @@ impl LiveView {
         // R1 lines are one height, wrapped or not: the body line height alone sets it.
         view.set_pixels_inside_wrap(0);
         view.add_css_class("burrow-editor");
+        // §6.1 G2: GtkSourceView adds a drop target for colours
+        // (`gtk_source_view_rgba_drop`) that maps the drop point with
+        // `gtk_text_view_get_iter_at_location`, which aborts over hidden
+        // text. Burrow has no use for a dropped colour: remove it.
+        for c in rgba_drop_targets(&view) {
+            view.remove_controller(&c);
+        }
         view
     }
 
@@ -608,6 +615,19 @@ impl LiveView {
             snapshot.restore();
         }
     }
+}
+
+/// GtkSourceView's colour drop targets on `w` (§6.1 G2): none on a
+/// `LiveView` once `new` has run (the fidelity checks).
+pub fn rgba_drop_targets(w: &impl IsA<gtk::Widget>) -> Vec<gtk::DropTarget> {
+    let controllers = w.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i).and_downcast::<gtk::DropTarget>())
+        .filter(|d| {
+            d.formats()
+                .is_some_and(|f| f.contains_type(gdk::RGBA::static_type()))
+        })
+        .collect()
 }
 
 /// Dashed underline of an unresolved wikilink (R1: 1 px dashes).

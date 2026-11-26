@@ -275,9 +275,8 @@ pub fn run() -> gtk::glib::ExitCode {
             ("win.new-note", &["<Control>n"]),
             ("win.quick-switcher", &["<Control>o"]),
             ("win.search", &["<Control><Shift>f"]),
+            // Ctrl+G and Ctrl+Shift+G are a window shortcut (ED-21).
             ("win.find", &["<Control>f"]),
-            ("win.find-next", &["<Control>g"]),
-            ("win.find-previous", &["<Control><Shift>g"]),
             ("win.show-syntax", &["<Control>m"]),
             ("win.backlinks", &["<Control><Shift>b"]),
             ("win.toggle-sidebar", &["F9"]),

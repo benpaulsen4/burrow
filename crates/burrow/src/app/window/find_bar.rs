@@ -241,9 +241,13 @@ impl FindBar {
     /// into view.
     fn show_matches(&self, moved: bool) {
         let typed = !self.0.entry.text().is_empty();
+        let count = count_label(self.0.finder.count(), typed);
+        // ED-23: the count is the entry's description, so a screen reader
+        // reads "2 of 7" or "No matches" with it.
         self.0
-            .count
-            .set_label(&count_label(self.0.finder.count(), typed));
+            .entry
+            .update_property(&[gtk::accessible::Property::Description(&count)]);
+        self.0.count.set_label(&count);
         let Some(block) = self.0.block.upgrade() else {
             return;
         };
@@ -271,10 +275,14 @@ fn count_label(count: Count, typed: bool) -> String {
         _ if !typed => String::new(),
         (_, 0) => gettext("No matches"),
         (Some(n), _) => gettext_f(
+            // Translators: find in note's count: the current match and how
+            // many there are in the note, e.g. "2 of 7".
             "{current} of {total}",
             &[("current", &n.to_string()), ("total", &total)],
         ),
         (None, n) => ngettext_f(
+            // Translators: find in note's count when no match is current
+            // (the note was edited), e.g. "7 matches".
             "{total} match",
             "{total} matches",
             n as u32,

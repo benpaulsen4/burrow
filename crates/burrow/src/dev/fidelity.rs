@@ -5,6 +5,7 @@
 use crate::app::window::find_bar::FindBar;
 use crate::app::window::pane::{SearchHits, apply_property_edit};
 use crate::editor::LiveEditor;
+use crate::editor::view::rgba_drop_targets;
 use crate::note_header::NoteHeader;
 use crate::properties::PropertiesBlock;
 use burrow_core::frontmatter::{self, Parsed, PropType};
@@ -155,6 +156,15 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
 /// swept with its tag applied. The process surviving, with no criticals in
 /// its log, is the result.
 fn find_g2_audit(ed: &LiveEditor, r: &mut Report) {
+    // §6.1 G2: GtkSourceView's colour drop maps the drop point with
+    // `get_iter_at_location`; `LiveView::new` removes it.
+    let rgba = rgba_drop_targets(ed.view()).len();
+    let stock = rgba_drop_targets(&sourceview5::View::new()).len();
+    r.check(
+        "the view has no colour drop target (G2), which a stock view has",
+        rgba == 0 && stock > 0,
+        || format!("{rgba} colour drop targets, {stock} on a stock view"),
+    );
     let style = sourceview5::StyleSchemeManager::default()
         .scheme("Adwaita")
         .and_then(|s| s.style("search-match"));
