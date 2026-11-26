@@ -2073,6 +2073,26 @@ with rabbit ears, in `design/icon/`).
   homelab, 3 notes"; a tag chip's description is "Tag. Press Enter to show
   its notes, or Delete to remove it."
 - **Tag chips show their name as plain text,** not as a link.
+- **Find in note (ED-21) follows GNOME Text Editor:**
+  - The current match is orange, in the text and on a property row; the
+    others are yellow.
+  - Typing goes to the first match at or after where the cursor was when the
+    bar opened. The entry waits GTK's usual 150 ms.
+  - While the properties block shows, only front-matter values count, not
+    keys, fences or comments.
+  - Stepping onto a property row drops the text selection; Esc with a row
+    current puts focus in the note.
+  - The count reads "N of M", or "M matches" when an edit removed the
+    current match, and is blank before anything is typed.
+  - The bar keeps its text when closed, and Ctrl+F searches it again from
+    the cursor. With the bar open, Ctrl+F with a new one-line selection
+    takes that text; otherwise it refocuses the entry.
+  - Esc closes the bar from its entry only. The bar has a close button.
+  - While the bar is open, the sidebar search doesn't paint its highlights
+    in that note.
+  - Ctrl+F works anywhere in the window, the sidebar included (§14 lists
+    it under Editor), but not while a dialog is open. Ctrl+G and
+    Ctrl+Shift+G step the matches, after any focused search entry.
 
 ## 21. Revision history
 
