@@ -2094,8 +2094,14 @@ with rabbit ears, in `design/icon/`).
 - **Find in note matches as vault search does** (Ben, 2026-11-26): case- and
   accent-folded, so "cafe" finds "café" in both. It uses Burrow's own
   matcher, not `GtkSourceSearchContext`; this replaces ED-21's original
-  wording. Neither finds text split by Markdown markers ("Some bold" doesn't
-  find `Some **bold**`).
+  wording.
+- **Search and find match across formatting marks** (Ben, 2026-11-26). The
+  markers of bold, italic, strikethrough, `==highlight==`, inline code and a
+  heading's `#`s don't count when matching, so "Some bold" finds
+  `Some **bold**`, and a highlight covers just the visible text. Links stay as
+  written: a wikilink's target and alias, and a Markdown link's text and URL,
+  are all searchable. Typing the markers themselves ("**bold**") doesn't
+  match. Front matter isn't affected.
 - **Search keeps one copy of the vault's text** (Ben, 2026-11-26). It matches
   the original text case-insensitively, and only notes whose text folding
   changes beyond ASCII case (accented and other non-ASCII letters) also keep
