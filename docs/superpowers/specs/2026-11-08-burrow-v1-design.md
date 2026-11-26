@@ -645,7 +645,7 @@ their info-string language.
 - **Look:** the mockups show it.
 
 **ED-21 Find in note** (Ctrl+F): a search bar above the editor (the GNOME Text
-Editor pattern), using `GtkSourceSearchContext`.
+Editor pattern), matching as vault search does (NAV-05; Ben, 2026-11-26).
 - **Audit first:** check it doesn't use the aborting API (G2).
 - **Behaviour:** matches are highlighted, Enter and Shift+Enter move between
   them, and Esc closes the bar.
@@ -2004,7 +2004,7 @@ with rabbit ears, in `design/icon/`).
 - **Front-matter keys aren't searched,** only values (NAV-05). Titles are
   file names (NOTE-03).
 - **Search keeps the vault's text in memory on a worker thread** (VLT-07,
-  PERF-05). It is filled by its own read of the vault at open and kept
+  PERF-05; one copy, see below). It is filled by its own read of the vault at open and kept
   current from the same changes the index gets. Queries carry a generation;
   stale results are dropped.
 - **Every matching note is listed, with up to five matching lines each.**
@@ -2091,6 +2091,16 @@ with rabbit ears, in `design/icon/`).
   - Ctrl+F works anywhere in the window, the sidebar included (§14 lists
     it under Editor), but not while a dialog is open. Ctrl+G and
     Ctrl+Shift+G step the matches, after any focused search entry.
+- **Find in note matches as vault search does** (Ben, 2026-11-26): case- and
+  accent-folded, so "cafe" finds "café" in both. It uses Burrow's own
+  matcher, not `GtkSourceSearchContext`; this replaces ED-21's original
+  wording. Neither finds text split by Markdown markers ("Some bold" doesn't
+  find `Some **bold**`).
+- **Search keeps one copy of the vault's text** (Ben, 2026-11-26). It matches
+  the original text case-insensitively, and only notes whose text folding
+  changes beyond ASCII case (accented and other non-ASCII letters) also keep
+  a folded copy. Results are unchanged. This replaces keeping a folded copy
+  of every note.
 
 ## 21. Revision history
 
