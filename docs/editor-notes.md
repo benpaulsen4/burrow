@@ -51,7 +51,7 @@ Built-in bindings to keep, but know about:
 | Completion (Ctrl+Space) | Inert (no providers); process survived | Binding list; `drive.sh`; Burrow uses its own popovers |
 | Clicks in text, drag selection | Safe (the spike), and with ED-04's deferral | Spike, `drive.sh` |
 | Hover providers, gutters, space drawing | Not used | Never enabled |
-| `GtkSourceSearchContext` | **Safe** (2026-11-26): it walks buffer iterators only; the view's search hooks use `gtk_text_view_get_line_at_y` | Source read and Xvfb run, below (milestone 6, ED-21) |
+| `GtkSourceSearchContext` | **Not used** since 2026-11-27 (find matches with Burrow's matcher, §20). **Safe** (2026-11-26): it walks buffer iterators only; the view's search hooks use `gtk_text_view_get_line_at_y` | Source read and Xvfb run, below (milestone 6, ED-21) |
 | libspelling menu and word-at-pointer | **To audit** before ED-22 | Milestone 7 |
 | Drop positions (drag and drop) | **To audit**; use Burrow's own hit-testing (ED-18) | Milestone 7 |
 | GtkSourceView's colour drop (`gtk_source_view_rgba_drop`) | **Removed** (2026-11-26): it maps the drop point with `get_iter_at_location`. `LiveView::new` removes the view's `GdkRGBA` drop target | Source read (`gtksourceview.c:1578`, `4733`); fidelity check "the view has no colour drop target (G2)" (milestone 6) |
@@ -69,6 +69,13 @@ Delete, Undo, Redo, Select All, Insert Emoji, Change Case) and the emoji
 chooser with the cursor inside `==highlighted==`.
 
 ## `GtkSourceSearchContext` audit (ED-21, 2026-11-26)
+
+**Update (2026-11-27): find in note no longer uses `GtkSourceSearchContext`.**
+Ben ruled that it matches as the vault search does (spec §20, ED-21), so it
+uses Burrow's own matcher (`burrow_core::search`) on the buffer's text and
+draws with the match layer. The audit below stays true and is kept for
+reference; the fidelity check `find_g2_audit` still exercises the context
+and checks that the view has no colour drop target.
 
 Find in note (ED-21) uses `GtkSourceSearchContext`. G2 says to audit it
 for paths to `gtk_text_view_get_iter_at_location` and

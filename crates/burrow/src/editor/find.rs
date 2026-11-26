@@ -1,30 +1,64 @@
-//! ED-21: find in note. A `GtkSourceSearchContext` finds the matches: the
-//! G2 audit (docs/editor-notes.md) found that it only walks buffer
-//! iterators, never `gtk_text_view_get_iter_at_location` (§6.1 G2). Its own
-//! highlighting is off (`highlight` false): the editor has no style scheme,
-//! so the matches are drawn by Burrow's match layer (`LiveView::set_matches`,
-//! as the sidebar search's are, NAV-05).
+//! ED-21: find in note. It matches as the vault search does (NAV-05; §20,
+//! "Find in note matches as vault search does"): Burrow's own matcher,
+//! `burrow_core::search`, case- and accent-folded, words and "quoted
+//! phrases" as a vault query, and across formatting marks once the core
+//! does that (§20). The matches are drawn by Burrow's match layer
+//! (`LiveView::set_matches`), as the sidebar search's are.
 //!
 //! The current match is selected in the buffer, which reveals the syntax of
 //! the element it is in (ED-03), and scrolled into view (§6.1 G10). With the
 //! properties block showing, a match in the hidden front matter is its
 //! property row's instead (§20): stepping onto it selects nothing, and the
-//! pane highlights and scrolls to the row. A match in a key, a delimiter or
-//! a comment of hidden front matter isn't counted.
+//! pane highlights and scrolls to the row. Front-matter keys aren't
+//! searched (NAV-05).
+//!
+//! An edit moves the drawn matches along at once; matching runs again
+//! after a pause in the edits (`REFIND_DELAY`), off the keystroke path
+//! (PERF-01).
 
 use super::{LiveEditor, WeakEditor, to_pos};
 use burrow_core::markdown::{Pos, Range};
-use burrow_core::search::front_value_keys;
+use burrow_core::search::{Query, matches_in};
 use relm4::gtk::{glib, prelude::*};
-use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-/// One match: where it is in the text, and the property row it belongs to
-/// when it is in a value of hidden front matter.
+/// How long after the last edit the note is matched again.
+const REFIND_DELAY: Duration = Duration::from_millis(150);
+
+/// One match, as the core's `match_groups` gives it: its line, its visible
+/// pieces (bytes in the line; several when it spans formatting marks), and
+/// the property whose value holds it.
+// TODO(core merge): delete `MatchGroup` and `match_groups` below and use
+// `burrow_core::search::{MatchGroup, match_groups}` once the core branch
+// that adds them is merged into m6-draft.
+pub struct MatchGroup {
+    pub line: i32,
+    pub ranges: Vec<std::ops::Range<usize>>,
+    pub property: Option<String>,
+}
+
+/// Shim over `matches_in` until the core's `match_groups` lands: one piece
+/// per match. TODO(core merge): delete.
+fn match_groups(text: &str, query: &Query) -> Vec<MatchGroup> {
+    (matches_in(text, query).into_iter())
+        .map(|(line, r, property)| MatchGroup {
+            line,
+            ranges: vec![r],
+            property,
+        })
+        .collect()
+}
+
+/// One match: where it is in the text (`range`, from its first piece's
+/// start to its last piece's end: what is selected), the pieces drawn, and
+/// the property row it belongs to when it is in a value of hidden front
+/// matter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spot {
     pub range: Range,
+    pub pieces: Vec<Range>,
     pub row: Option<String>,
 }
 
@@ -33,8 +67,8 @@ pub struct Spot {
 /// so a row match's row should scroll into view.
 type ChangeHandler = Rc<dyn Fn(bool)>;
 
-/// What an edit did to the text, for moving the matches along until the
-/// search context has found them again.
+/// What an edit did to the text, for moving the matches along until they
+/// are found again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
     /// Text inserted at `at`: `lines` line breaks, and `tail` bytes after
@@ -102,8 +136,8 @@ impl Edit {
         }
     }
 
-    /// `r` after the edit, or `None` if the edit was inside it (the search
-    /// context finds what is there now).
+    /// `r` after the edit, or `None` if the edit was inside it (matching
+    /// again finds what is there now).
     pub(crate) fn shift(self, r: Range) -> Option<Range> {
         let (a, b) = match self {
             Edit::Insert { at, .. } => (at, at),
@@ -160,19 +194,21 @@ pub struct Count {
 
 struct Shared {
     editor: WeakEditor,
-    settings: sourceview5::SearchSettings,
-    /// The search, while the bar is open.
-    ctx: RefCell<Option<sourceview5::SearchContext>>,
+    /// Finding (the bar is open).
+    active: Cell<bool>,
+    /// The text being found, as typed.
+    text: RefCell<String>,
     /// The matches, in text order.
     spots: RefCell<Vec<Spot>>,
     current: Cell<Option<usize>>,
-    /// The text was typed: once its matches are in, go to the first at or
-    /// after `anchor`.
-    jump: Cell<bool>,
+    /// Where typing searches from: the first match at or after it becomes
+    /// current.
     anchor: Cell<Pos>,
     on_change: RefCell<Option<ChangeHandler>>,
     /// The buffer's insert and delete handlers that move the matches.
     handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// The pending match-again after an edit.
+    refind: RefCell<Option<glib::SourceId>>,
 }
 
 /// One note's find in note (ED-21). Cheap to clone.
@@ -181,26 +217,16 @@ pub struct Finder(Rc<Shared>);
 
 impl Finder {
     pub fn new(editor: &LiveEditor) -> Finder {
-        let settings = sourceview5::SearchSettings::new();
-        // Case-insensitive, literal text (no regex, no escapes), and the
-        // finder wraps around itself. Hidden text is searched too (its
-        // default is visible text only): a match there reveals its element
-        // (ED-21), and what is hidden depends on where the cursor is.
-        settings.set_case_sensitive(false);
-        settings.set_visible_only(false);
-        settings.set_regex_enabled(false);
-        settings.set_wrap_around(false);
-        settings.set_at_word_boundaries(false);
         Finder(Rc::new(Shared {
             editor: editor.downgrade(),
-            settings,
-            ctx: RefCell::default(),
+            active: Cell::new(false),
+            text: RefCell::default(),
             spots: RefCell::default(),
             current: Cell::new(None),
-            jump: Cell::new(false),
             anchor: Cell::new(Pos::default()),
             on_change: RefCell::default(),
             handlers: RefCell::default(),
+            refind: RefCell::default(),
         }))
     }
 
@@ -210,7 +236,7 @@ impl Finder {
     }
 
     pub fn is_active(&self) -> bool {
-        self.0.ctx.borrow().is_some()
+        self.0.active.get()
     }
 
     /// Start finding (the bar opened). Typing goes to the first match at
@@ -223,29 +249,13 @@ impl Finder {
         let Some(ed) = self.0.editor.upgrade() else {
             return;
         };
-        let buffer = ed.buffer().clone();
-        // `highlight` false at construction: with it on and no style scheme,
-        // GtkSourceView warns that it has no match style.
-        let ctx = sourceview5::SearchContext::builder()
-            .buffer(&buffer)
-            .settings(&self.0.settings)
-            .highlight(false)
-            .build();
-        let weak = Rc::downgrade(&self.0);
-        ctx.connect_occurrences_count_notify(move |c| {
-            // -1 while the context is still scanning; it notifies again.
-            if c.occurrences_count() >= 0
-                && let Some(s) = weak.upgrade()
-            {
-                Finder(s).refresh();
-            }
-        });
-        *self.0.ctx.borrow_mut() = Some(ctx);
+        self.0.active.set(true);
         ed.set_find_active(true);
-        // The matches move with an edit until the context, which re-scans
-        // the edited lines in an idle, has found them again: no flicker.
-        // Both run before the buffer's own handler, while the iterators
-        // still describe the text before the edit.
+        // The matches move with an edit until they are found again after a
+        // pause: no flicker, and no matching on the keystroke path. Both
+        // run before the buffer's own handler, while the iterators still
+        // describe the text before the edit.
+        let buffer = ed.buffer().clone();
         let weak = Rc::downgrade(&self.0);
         let ins = buffer.connect_insert_text(move |_, at, text| {
             shift_all(&weak, Edit::insert(to_pos(at), text));
@@ -261,56 +271,37 @@ impl Finder {
     /// Stop finding (the bar closed): no matches drawn, and an edit clears
     /// matches as before. The selection stays.
     pub fn stop(&self) {
-        let Some(ctx) = self.0.ctx.borrow_mut().take() else {
+        if !self.0.active.replace(false) {
             return;
-        };
-        // Dropping the last reference disposes the context, which takes its
-        // tag out of the buffer.
-        drop(ctx);
+        }
+        self.cancel_refind();
         self.0.spots.borrow_mut().clear();
         self.0.current.set(None);
-        self.0.jump.set(false);
         if let Some(ed) = self.0.editor.upgrade() {
             for h in self.0.handlers.take() {
                 ed.buffer().disconnect(h);
             }
             ed.set_find_active(false);
             ed.view().set_matches(Vec::new());
-            ed.view().set_current_match(None);
+            ed.view().set_current_match(Vec::new());
         }
         self.emit(false);
     }
 
-    /// Search for `text` (as typed: case-insensitive, literal), and go to
-    /// the first match at or after the anchor once they are found.
+    /// Find `text` (a vault search query), and go to the first match at or
+    /// after the anchor.
     pub fn set_text(&self, text: &str) {
         if !self.is_active() {
             return;
         }
-        let text = (!text.is_empty()).then_some(text);
-        self.0.jump.set(text.is_some());
-        let same = self.0.settings.search_text().as_deref() == text;
-        if !same {
-            // The old matches go now; the new ones come when the context
-            // has scanned (`occurrences-count`).
-            self.0.spots.borrow_mut().clear();
-            self.0.current.set(None);
-            self.draw();
-            self.emit(false);
-            self.0.settings.set_search_text(text);
-        }
-        // The same text isn't scanned again, and no text has no matches:
-        // neither waits for the context.
-        if same || text.is_none() {
-            self.refresh();
-        }
+        *self.0.text.borrow_mut() = text.to_string();
+        self.0.current.set(None);
+        self.find(true);
     }
 
     /// The text being found ("" for none).
     pub fn text(&self) -> String {
-        (self.0.settings.search_text())
-            .map(|t| t.to_string())
-            .unwrap_or_default()
+        self.0.text.borrow().clone()
     }
 
     /// The matches, in text order.
@@ -346,26 +337,34 @@ impl Finder {
         self.go(&ed, i);
     }
 
-    /// Find the matches again: the context has scanned, Show Markdown
-    /// Syntax was switched, or the text was typed again.
+    /// Find the matches again, keeping the current one: an edit paused, or
+    /// Show Markdown Syntax was switched.
     pub fn refresh(&self) {
+        if self.is_active() {
+            self.cancel_refind();
+            self.find(false);
+        }
+    }
+
+    /// Match the note's text. `jump`: the text was typed, so the first
+    /// match at or after the anchor becomes current (and is selected);
+    /// otherwise the current match stays current if it is still there.
+    fn find(&self, jump: bool) {
         let Some(ed) = self.0.editor.upgrade() else {
             return;
         };
-        let Some(ctx) = self.0.ctx.borrow().clone() else {
-            return;
-        };
         let was = self.current().map(|s| s.range);
-        let ranges = if self.0.settings.search_text().is_some() {
-            occurrences(&ctx, ed.buffer())
-        } else {
+        let query = Query::parse(&self.0.text.borrow());
+        let groups = if query.is_empty() {
             Vec::new()
+        } else {
+            match_groups(&ed.text(), &query)
         };
-        let spots = classify(&ed, ranges);
+        let spots = spots(groups, ed.hidden_front_matter());
         let current = was.and_then(|r| spots.iter().position(|s| s.range == r));
         *self.0.spots.borrow_mut() = spots;
         self.0.current.set(current);
-        if self.0.jump.replace(false) {
+        if jump && !query.is_empty() {
             let anchor = self.0.anchor.get();
             let ranges: Vec<Range> = self.0.spots.borrow().iter().map(|s| s.range).collect();
             let i = next_index(&ranges, None, false, (anchor, anchor), true);
@@ -373,6 +372,26 @@ impl Finder {
         } else {
             self.draw();
             self.emit(false);
+        }
+    }
+
+    /// Match again once the edits pause.
+    fn schedule_refind(&self) {
+        self.cancel_refind();
+        let weak = Rc::downgrade(&self.0);
+        let id = glib::timeout_add_local_once(REFIND_DELAY, move || {
+            if let Some(s) = weak.upgrade() {
+                // It has run: its id must not be removed again.
+                s.refind.take();
+                Finder(s).refresh();
+            }
+        });
+        *self.0.refind.borrow_mut() = Some(id);
+    }
+
+    fn cancel_refind(&self) {
+        if let Some(id) = self.0.refind.take() {
+            id.remove();
         }
     }
 
@@ -399,7 +418,7 @@ impl Finder {
         self.emit(true);
     }
 
-    /// Hand the text matches to the match layer.
+    /// Hand the text matches' pieces to the match layer.
     fn draw(&self) {
         let Some(ed) = self.0.editor.upgrade() else {
             return;
@@ -407,12 +426,13 @@ impl Finder {
         let spots = self.0.spots.borrow();
         let text: Vec<Range> = (spots.iter())
             .filter(|s| s.row.is_none())
-            .map(|s| s.range)
+            .flat_map(|s| s.pieces.iter().copied())
             .collect();
         let current = (self.0.current.get())
             .and_then(|i| spots.get(i))
             .filter(|s| s.row.is_none())
-            .map(|s| s.range);
+            .map(|s| s.pieces.clone())
+            .unwrap_or_default();
         ed.view().set_matches(text);
         ed.view().set_current_match(current);
     }
@@ -427,6 +447,9 @@ impl Finder {
 
 impl Drop for Shared {
     fn drop(&mut self) {
+        if let Some(id) = self.refind.take() {
+            id.remove();
+        }
         if let Some(ed) = self.editor.upgrade() {
             for h in self.handlers.take() {
                 ed.buffer().disconnect(h);
@@ -435,7 +458,8 @@ impl Drop for Shared {
     }
 }
 
-/// An edit is on its way into the buffer: move the matches with it.
+/// An edit is on its way into the buffer: move the matches with it, and
+/// match again once the edits pause.
 fn shift_all(weak: &Weak<Shared>, edit: Edit) {
     let Some(s) = weak.upgrade() else { return };
     let current = s.current.get();
@@ -445,10 +469,14 @@ fn shift_all(weak: &Weak<Shared>, edit: Edit) {
         (old.iter().enumerate())
             .filter_map(|(i, spot)| {
                 let range = edit.shift(spot.range)?;
+                let pieces = (spot.pieces.iter())
+                    .map(|p| edit.shift(*p))
+                    .collect::<Option<Vec<Range>>>()?;
                 Some((
                     i,
                     Spot {
                         range,
+                        pieces,
                         row: spot.row.clone(),
                     },
                 ))
@@ -464,7 +492,9 @@ fn shift_all(weak: &Weak<Shared>, edit: Edit) {
     };
     *s.spots.borrow_mut() = spots;
     s.current.set(kept);
-    Finder(s).draw();
+    let f = Finder(s);
+    f.draw();
+    f.schedule_refind();
 }
 
 /// The selection's start and end (both the cursor when there is none).
@@ -475,53 +505,28 @@ fn selection(ed: &LiveEditor) -> (Pos, Pos) {
     (c.min(s), c.max(s))
 }
 
-/// Every match the context has found, in text order. Called once it has
-/// scanned the whole buffer, so `forward` follows its tag and doesn't search.
-fn occurrences(ctx: &sourceview5::SearchContext, buffer: &sourceview5::Buffer) -> Vec<Range> {
-    let mut out = Vec::new();
-    let mut it = buffer.start_iter();
-    while let Some((start, end, wrapped)) = ctx.forward(&it) {
-        // The settings don't wrap; this is a guard.
-        if wrapped || end <= it && !out.is_empty() {
-            break;
-        }
-        out.push(Range::new(to_pos(&start), to_pos(&end)));
-        it = end;
-    }
-    out
-}
-
-/// §20: with the front matter hidden (the properties block shows it), a
-/// match in a value is that row's, and a match anywhere else in it (a key,
-/// a delimiter, a comment) isn't counted. Elsewhere a match is text.
-fn classify(ed: &LiveEditor, ranges: Vec<Range>) -> Vec<Spot> {
-    let front = ed.hidden_front_matter();
-    let in_front = |r: &Range| front.is_some_and(|f| r.start < f.end);
-    if !ranges.iter().any(in_front) {
-        return (ranges.into_iter())
-            .map(|range| Spot { range, row: None })
-            .collect();
-    }
-    let b = ed.buffer();
-    let offsets: Vec<usize> = (ranges.iter())
-        .filter(|r| in_front(r))
-        .map(|r| {
-            b.text(&b.start_iter(), &ed.view().iter_at(r.start), true)
-                .len()
-        })
-        .collect();
-    let mut keys = front_value_keys(&ed.text(), &offsets).into_iter();
-    (ranges.into_iter())
-        .filter_map(|range| {
-            if in_front(&range) {
-                let key = keys.next().flatten()?;
-                Some(Spot {
-                    range,
-                    row: Some(key),
+/// The core's matches as spots. §20: with the front matter hidden (`front`:
+/// the properties block shows it), a match in a value is that row's; one
+/// in the rest of it isn't counted (the core masks keys anyway).
+/// Elsewhere, and with the front matter showing as text, a match is text.
+pub(crate) fn spots(groups: Vec<MatchGroup>, front: Option<Range>) -> Vec<Spot> {
+    (groups.into_iter())
+        .filter_map(|g| {
+            let pieces: Vec<Range> = (g.ranges.iter())
+                .map(|r| {
+                    Range::new(
+                        Pos::new(g.line, r.start as i32),
+                        Pos::new(g.line, r.end as i32),
+                    )
                 })
+                .collect();
+            let range = Range::new(pieces.first()?.start, pieces.last()?.end);
+            let row = if front.is_some_and(|f| range.start < f.end) {
+                Some(g.property?)
             } else {
-                Some(Spot { range, row: None })
-            }
+                None
+            };
+            Some(Spot { range, pieces, row })
         })
         .collect()
 }
@@ -595,6 +600,46 @@ mod tests {
         };
         assert_eq!(e.shift(r(0, 4, 0, 6)), Some(r(0, 2, 0, 4)));
         assert_eq!(e.shift(r(1, 4, 1, 6)), Some(r(1, 4, 1, 6)));
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)] // one piece per match is the usual case
+    fn groups_become_spots_and_front_matter_rows() {
+        let g = |line, ranges: Vec<std::ops::Range<usize>>, property: Option<&str>| MatchGroup {
+            line,
+            ranges,
+            property: property.map(str::to_string),
+        };
+        let front = Some(r(0, 0, 3, 0));
+        let spots = spots(
+            vec![
+                g(1, vec![8..12], Some("status")),
+                g(2, vec![0..4], None),
+                g(5, vec![5..9, 11..15], None),
+            ],
+            front,
+        );
+        // The value's match is its row's; the rest of hidden front matter
+        // doesn't count; a match over formatting marks is one spot with
+        // its pieces, selected from the first to the last.
+        assert_eq!(
+            spots,
+            vec![
+                Spot {
+                    range: r(1, 8, 1, 12),
+                    pieces: vec![r(1, 8, 1, 12)],
+                    row: Some("status".into()),
+                },
+                Spot {
+                    range: r(5, 5, 5, 15),
+                    pieces: vec![r(5, 5, 5, 9), r(5, 11, 5, 15)],
+                    row: None,
+                },
+            ]
+        );
+        // Front matter shown as text: every match is text.
+        let shown = super::spots(vec![g(1, vec![8..12], Some("status"))], None);
+        assert_eq!(shown[0].row, None);
     }
 
     #[test]

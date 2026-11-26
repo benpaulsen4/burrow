@@ -329,7 +329,8 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
     g11_guard(ed, "with find's matches", r);
 
     // Step forward and back, wrapping; the hidden wikilink target reveals.
-    typed("network notes");
+    // A quoted phrase, as in the vault search (NAV-05, §20).
+    typed("\"network notes\"");
     let spots = bar.finder().spots();
     // The second is the aliased link's target, hidden while the first is
     // current.
@@ -416,7 +417,7 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
     );
 
     // Editing while the bar is open keeps the matches on their text.
-    typed("network notes");
+    typed("\"network notes\"");
     let before = ed.matches();
     let b = ed.buffer().clone();
     b.begin_user_action();
@@ -463,7 +464,7 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
         "Esc closes the bar, clears the matches and selects the match in the note",
         !bar.is_open()
             && ed.matches().is_empty()
-            && ed.view().current_match().is_none()
+            && ed.view().current_match().is_empty()
             && focused(ed.view())
             && cur.is_some()
             && sel == cur,
@@ -510,6 +511,35 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
             )
         },
     );
+
+    // §20: find matches as the vault search does: accent-folded.
+    let b = ed.buffer().clone();
+    b.insert(&mut ed.view().iter_at(Pos::new(bold, 0)), "Café au lait. ");
+    pump(300);
+    typed("cafe");
+    let cafe = bar.finder().current();
+    r.check(
+        "\"cafe\" finds \"café\", as the vault search does",
+        bar.count_text() == "1 of 1"
+            && cafe
+                .as_ref()
+                .is_some_and(|s| s.range == Range::new(Pos::new(bold, 0), Pos::new(bold, 5))),
+        || format!("count {:?}, current {cafe:?}", bar.count_text()),
+    );
+    // §20 "Search and find match across formatting marks": needs the core
+    // change to the matcher. Until it lands this prints XFAIL and doesn't
+    // fail the run; once it has, it must PASS.
+    typed("\"Some bold\"");
+    let across = bar.finder().spots();
+    let ok = across.len() == 1 && across[0].range.start.line == bold;
+    if ok {
+        println!("PASS \"Some bold\" finds `Some **bold**` (across formatting marks)");
+    } else {
+        println!(
+            "XFAIL \"Some bold\" finds `Some **bold**` (across formatting marks): waits for the core matcher change; {} matches",
+            across.len()
+        );
+    }
     bar.close();
     toolbar.remove(bar.widget());
     block.widget().set_visible(false);

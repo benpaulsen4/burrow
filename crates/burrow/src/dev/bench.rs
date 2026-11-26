@@ -399,26 +399,29 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         "text unchanged after the cursor sweep: {}",
         ed.text() == original
     );
-    find_in_note(ed);
+    ok &= find_in_note(ed, original);
     ok
 }
 
-/// ED-21: find in note on this note stays responsive. No §6.2 target:
-/// reported, not asserted. "Found" runs from setting the text until the
-/// first match is selected (the context scans in idles meanwhile, so the
-/// window stays live); "again" is one re-collection of every match, which
-/// an edit with the bar open costs once the context has re-scanned.
-fn find_in_note(ed: &LiveEditor) {
+/// ED-21: find in note on this note stays responsive. "Found" is typing a
+/// query: matching the whole note, then selecting and scrolling to the
+/// first match; "again" is matching again with nothing typed, what a pause
+/// after edits costs (off the keystroke path). Reported, not asserted: §6.2
+/// has no find target. Then PERF-01's keystroke with the bar open, which
+/// must stay within 16 ms: an edit only moves the drawn matches.
+fn find_in_note(ed: &LiveEditor, original: &str) -> bool {
     let finder = Finder::new(ed);
     finder.start(Pos::new(0, 0));
-    for query in ["the", "jellyfin", "restic snapshots"] {
-        let t = Instant::now();
-        finder.set_text(query);
-        let end = Instant::now() + std::time::Duration::from_secs(10);
-        while finder.count().current.is_none() && Instant::now() < end {
-            glib::MainContext::default().iteration(false);
-        }
-        let found = t.elapsed().as_secs_f64() * 1000.0;
+    for query in ["the", "jellyfin", "\"restic snapshots\"", "café"] {
+        let samples: Vec<u128> = (0..5)
+            .map(|_| {
+                finder.set_text("");
+                let t = Instant::now();
+                finder.set_text(query);
+                t.elapsed().as_micros()
+            })
+            .collect();
+        let (found, _) = stats(warm(samples));
         let samples: Vec<u128> = (0..5)
             .map(|_| {
                 let t = Instant::now();
@@ -428,10 +431,30 @@ fn find_in_note(ed: &LiveEditor) {
             .collect();
         let (again, _) = stats(warm(samples));
         println!(
-            "info ED-21 find {query:?}: {} matches, found in {found:.1} ms; finding them again {again:.2} ms",
+            "info ED-21 find {query}: {} matches, found in {found:.2} ms; matching again {again:.2} ms",
             finder.count().total
         );
     }
+    finder.set_text("the");
+    settle(ed);
+    let lines = plain_lines(ed, original);
+    let step = (lines.len() / 40).max(1);
+    let picks: Vec<i32> = lines.iter().step_by(step).take(40).copied().collect();
+    let samples: Vec<u128> = picks
+        .iter()
+        .map(|l| {
+            // The previous keystroke's matching again has run.
+            pump(250);
+            keystroke(ed, *l).0
+        })
+        .collect();
+    let ok = verdict("PERF-01 keystroke with find open", warm(samples), 16.0);
+    pump(250);
+    println!(
+        "info ED-21 matches after the keystrokes: {} (found again after the pause)",
+        finder.count().total
+    );
     finder.stop();
     settle(ed);
+    ok
 }

@@ -90,7 +90,7 @@ mod imp {
         pub matches: RefCell<Vec<Range>>,
         /// Find in note's current match (ED-21), drawn stronger than the
         /// rest.
-        pub current: RefCell<Option<Range>>,
+        pub current: RefCell<Vec<Range>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
@@ -218,18 +218,19 @@ impl LiveView {
         self.imp().matches.borrow().clone()
     }
 
-    /// ED-21: find in note's current match, drawn in a stronger tint than
-    /// the other matches (THEME-01); `None` draws none.
-    pub fn set_current_match(&self, range: Option<Range>) {
-        if *self.imp().current.borrow() != range {
-            *self.imp().current.borrow_mut() = range;
+    /// ED-21: find in note's current match (its pieces, several when it
+    /// spans formatting marks), drawn in a stronger tint than the other
+    /// matches (THEME-01); empty draws none.
+    pub fn set_current_match(&self, pieces: Vec<Range>) {
+        if *self.imp().current.borrow() != pieces {
+            *self.imp().current.borrow_mut() = pieces;
             self.queue_draw();
         }
     }
 
-    /// The current match drawn now.
-    pub fn current_match(&self) -> Option<Range> {
-        *self.imp().current.borrow()
+    /// The current match's pieces drawn now.
+    pub fn current_match(&self) -> Vec<Range> {
+        self.imp().current.borrow().clone()
     }
 
     /// The drawn width of each match, in px, summed over its display-line
@@ -576,7 +577,7 @@ impl LiveView {
             }
         }
         // After the pills, so a match inside one shows on top of its tint.
-        let current = *self.imp().current.borrow();
+        let current = self.imp().current.borrow();
         for range in self.imp().matches.borrow().iter() {
             if range.start.line != range.end.line
                 || range.start.line < first
@@ -592,7 +593,7 @@ impl LiveView {
                     continue;
                 }
                 let rect = graphene::Rect::new(x1, a.y() as f32, x2 - x1, a.height() as f32);
-                let color = if current == Some(*range) {
+                let color = if current.contains(range) {
                     &pal.hit_current_bg
                 } else {
                     &pal.hit_bg
