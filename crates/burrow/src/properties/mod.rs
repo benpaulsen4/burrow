@@ -9,7 +9,7 @@ mod dates;
 pub mod display;
 mod editors;
 mod link_entry;
-mod links;
+pub(crate) mod links;
 mod rename;
 mod row;
 mod suggest;
@@ -172,6 +172,9 @@ pub struct Lookup {
     pub values: ValuesFn,
     /// ED-10: the user followed a link in a value.
     pub follow: Box<dyn Fn(Follow)>,
+    /// NAV-06 (§20): the user clicked a tag chip's name, or pressed Enter
+    /// on a focused tag chip: the tag (no `#`) to filter by.
+    pub tag: Box<dyn Fn(String)>,
     /// PROP-04: the property names the vault uses, for Add property's
     /// suggestions. Empty until the index is built.
     pub names: Box<dyn Fn() -> Vec<PropertyName>>,
@@ -340,6 +343,14 @@ impl Host {
     /// The vault's values for `key`; `None` before the index is ready.
     pub(crate) fn values(&self, key: &str) -> Option<Vec<(String, usize)>> {
         self.lookup().and_then(|l| (l.values)(key))
+    }
+
+    /// NAV-06: open the tag filter for `tag`, as a click on a tag in the
+    /// body does.
+    pub(crate) fn tag(&self, tag: &str) {
+        if let Some(lookup) = self.lookup() {
+            (lookup.tag)(tag.to_string());
+        }
     }
 
     /// ED-10: follow a link in a value, as a click in the body does.

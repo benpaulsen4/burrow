@@ -139,6 +139,10 @@ pub(super) struct LineIndex {
     link_ids: Vec<u32>,
     link_off: Vec<u32>,
     link_rows: Vec<u32>,
+    /// The tags that show as pills (ED-10's clicks and Alt+Enter): every
+    /// `Model::tags` entry except those in a table cell, which the grid
+    /// shows as raw text (LINK-04). In line order, as the parser finds them.
+    tag_ids: Vec<u32>,
     /// Per element: the index of its widget, or `u32::MAX`.
     widget_of: Vec<u32>,
     /// Widget indices and the lines their overlays hang from, by line.
@@ -199,6 +203,10 @@ impl LineIndex {
             .filter(|i| !in_table(m.links[*i].range.start.line))
             .map(|i| i as u32)
             .collect();
+        let tag_ids: Vec<u32> = (0..m.tags.len())
+            .filter(|i| !in_table(m.tags[*i].range.start.line))
+            .map(|i| i as u32)
+            .collect();
         let (link_off, link_rows) = rows(
             link_ids.iter().map(|i| {
                 let r = m.links[*i as usize].range;
@@ -227,6 +235,7 @@ impl LineIndex {
             link_ids,
             link_off,
             link_rows,
+            tag_ids,
             widget_of,
             by_anchor,
         }
@@ -298,6 +307,22 @@ impl LineIndex {
             m.links[self.link_ids[i] as usize].range.start.line
         })
         .map(|i| self.link_ids[i] as usize)
+    }
+
+    /// Each pill tag (an index into `Model::tags`) on lines `first..=last`.
+    /// A tag is one line, and the model lists them in line order.
+    pub(super) fn tags<'a>(
+        &'a self,
+        m: &'a Model,
+        first: i32,
+        last: i32,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let line = move |i: &u32| m.tags[*i as usize].range.start.line;
+        let start = self.tag_ids.partition_point(|i| line(i) < first);
+        self.tag_ids[start..]
+            .iter()
+            .take_while(move |i| line(i) <= last)
+            .map(|i| *i as usize)
     }
 
     /// The widget belonging to element `i`.

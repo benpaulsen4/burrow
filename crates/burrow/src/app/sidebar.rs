@@ -6,8 +6,15 @@
 //!   so a file that appears is inserted once and every window shows it.
 //! - [`Sidebar`] is one window's view of it: a `gtk::ListView` over its own
 //!   `gtk::TreeListModel`, so expansion and selection are per window.
+//! - The Tags section (NAV-01, A1) is the same list's second section: a
+//!   `gtk::FlattenListModel` of the tree's rows, then a "Tags" heading item
+//!   and one item per tag (`tag_view::TagEntry`). The tree's rows keep
+//!   their positions (they come first), so every position the tree code
+//!   uses is the list's; and the tags scroll with the tree, in one list
+//!   that stays virtualized.
 
 use super::context_menu::{self, menu_anchor, popup_menu};
+use super::tag_view::{self, TagEntry};
 use crate::i18n::gettext;
 use burrow_core::vault::{self, Entry, EntryKind};
 use relm4::gtk::glib::subclass::prelude::*;
@@ -396,6 +403,9 @@ pub enum SidebarEvent {
     /// Delete with the tree focused (NAV-03): move the row's note or folder
     /// to the trash (NOTE-07).
     Trash(PathBuf),
+    /// NAV-06: a Tags section row was clicked, or Enter pressed on it: the
+    /// tag filter for this tag.
+    Tag(String),
 }
 
 type Handler = Rc<dyn Fn(SidebarEvent)>;
@@ -721,8 +731,23 @@ fn below_rows(
     list: &gtk::ListView,
     model: &gtk::TreeListModel,
     bound: &RefCell<HashMap<usize, Bound>>,
+    tags: &Tags,
     y: f64,
 ) -> bool {
+    // The Tags section is below the tree: the empty space is below its last
+    // row (a tag row is no folder's).
+    let shown = tags.store.n_items();
+    if shown > 0 {
+        let last = model.n_items() + shown - 1;
+        let row = tags.bound.borrow().values().find_map(|li| {
+            let li = li.upgrade().filter(|li| li.position() == last)?;
+            let child = li.child()?;
+            Some(child.parent().unwrap_or(child))
+        });
+        return row
+            .and_then(|r| r.compute_bounds(list))
+            .is_some_and(|b| f64::from(b.y() + b.height()) <= y);
+    }
     let n = model.n_items();
     if n == 0 {
         return true;
@@ -736,6 +761,127 @@ fn below_rows(
     let row: gtk::Widget = ex.parent().unwrap_or_else(|| ex.upcast());
     row.compute_bounds(list)
         .is_some_and(|b| f64::from(b.y() + b.height()) <= y)
+}
+
+/// The Tags section (NAV-01): its items, after the tree's in the list, and
+/// the list items showing them while they are bound.
+#[derive(Clone)]
+struct Tags {
+    /// `glib::BoxedAnyObject`s holding `Option<TagEntry>`s: the heading
+    /// (`None`) first, then the tags; empty when there are no tags.
+    store: gio::ListStore,
+    bound: Rc<RefCell<HashMap<usize, glib::WeakRef<gtk::ListItem>>>>,
+    /// The list items whose row widget has the heading's mark.
+    marked: Marked,
+}
+
+type Marked = Rc<RefCell<HashMap<usize, glib::WeakRef<gtk::ListItem>>>>;
+
+impl Tags {
+    fn new() -> Tags {
+        Tags {
+            store: gio::ListStore::new::<glib::BoxedAnyObject>(),
+            bound: Rc::default(),
+            marked: Rc::default(),
+        }
+    }
+}
+
+/// What a Tags section item is: `Some(None)` for its heading,
+/// `Some(Some(tag))` for a tag's row; `None` for a tree row.
+fn tag_item(item: &glib::Object) -> Option<Option<TagEntry>> {
+    let obj = item.downcast_ref::<glib::BoxedAnyObject>()?;
+    let entry = obj.try_borrow::<Option<TagEntry>>().ok()?.clone();
+    Some(entry)
+}
+
+/// The tag a list item holds, if it is a tag's row.
+fn tag_entry(item: &glib::Object) -> Option<TagEntry> {
+    tag_item(item).flatten()
+}
+
+/// The CSS class on the list's row widget that holds the Tags heading: it
+/// takes no hover or press tint (`style.css`).
+const HEADING_ROW: &str = "tags-heading-row";
+
+/// Mark (or unmark) the list row widget holding `li`'s child as the Tags
+/// heading's, if that changed (`marked` holds the list items whose row has
+/// the mark). The row is touched from an idle, never inside `bind` (§6.1
+/// G22); by then the item may hold something else, so what it holds then
+/// decides.
+fn mark_heading_row(li: &gtk::ListItem, marked: &Marked) {
+    let key = li.as_ptr() as usize;
+    let heading = li.item().as_ref().and_then(tag_item) == Some(None);
+    // A key whose item went is stale (its address may be reused).
+    let has = marked
+        .borrow()
+        .get(&key)
+        .and_then(|w| w.upgrade())
+        .is_some_and(|m| &m == li);
+    if has == heading {
+        return;
+    }
+    let (weak, marked) = (li.downgrade(), marked.clone());
+    glib::idle_add_local_once(move || {
+        let Some(li) = weak.upgrade() else {
+            marked.borrow_mut().remove(&key);
+            return;
+        };
+        let weak = li.downgrade();
+        let heading = li.item().as_ref().and_then(tag_item) == Some(None);
+        let Some(row) = li.child().and_then(|c| c.parent()) else {
+            return;
+        };
+        if heading {
+            row.add_css_class(HEADING_ROW);
+            marked.borrow_mut().insert(key, weak);
+        } else {
+            row.remove_css_class(HEADING_ROW);
+            marked.borrow_mut().remove(&key);
+        }
+    });
+}
+
+/// Show `entry` in `li`: a tag row (A1), made in place of the tree's
+/// expander if the item had one. It opens on a click, through the list's
+/// "activate" (`Sidebar::new`), as a tree row does.
+fn bind_tag(li: &gtk::ListItem, entry: &TagEntry) {
+    let row = match li.child().and_downcast::<gtk::Box>() {
+        Some(row) => row,
+        None => {
+            let row = tag_view::tag_row();
+            let click = gtk::GestureClick::new();
+            click.set_button(gtk::gdk::BUTTON_PRIMARY);
+            let weak = li.downgrade();
+            click.connect_released(move |g, n_press, _, _| {
+                let (Some(li), Some(w)) = (weak.upgrade(), g.widget()) else {
+                    return;
+                };
+                if n_press == 1 {
+                    w.activate_action("list.activate-item", Some(&li.position().to_variant()))
+                        .ok();
+                }
+            });
+            row.add_controller(click);
+            li.set_child(Some(&row));
+            row
+        }
+    };
+    tag_view::bind_tag_row(&row, entry);
+    li.set_accessible_label(&tag_view::spoken(entry));
+    li.set_selectable(true);
+    li.set_focusable(true);
+}
+
+/// Show the Tags heading in `li` (A1): a dim caption, which isn't a row
+/// to select, focus or click.
+fn bind_heading(li: &gtk::ListItem) {
+    if li.child().and_downcast::<gtk::Label>().is_none() {
+        li.set_child(Some(&tag_view::tags_heading()));
+    }
+    li.set_property("accessible-label", None::<String>);
+    li.set_selectable(false);
+    li.set_focusable(false);
 }
 
 /// What a bound list item holds on to until it is unbound.
@@ -767,6 +913,8 @@ pub struct Sidebar {
     /// Set by `clear_selection`: the tree keeps no selection (whatever the
     /// window shows) until the user picks a row.
     cleared: Rc<std::cell::Cell<bool>>,
+    /// The Tags section under the tree.
+    tags: Tags,
 }
 
 /// A popover over the row showing `item`.
@@ -862,7 +1010,13 @@ impl Sidebar {
         let expanded = Rc::new(RefCell::new(expanded.clone()));
         let token = next_token();
         let model = new_model(store, token);
-        let selection = gtk::SingleSelection::new(Some(model.clone()));
+        // The tree's rows, then the Tags section's (see the module comment).
+        let tags = Tags::new();
+        let sections = gio::ListStore::new::<gio::ListModel>();
+        sections.append(&model);
+        sections.append(&tags.store);
+        let flat = gtk::FlattenListModel::new(Some(sections));
+        let selection = gtk::SingleSelection::new(Some(flat.clone()));
         selection.set_autoselect(false);
         selection.set_can_unselect(true);
         // Built over a full model it starts on the first row.
@@ -908,8 +1062,10 @@ impl Sidebar {
         let (for_store, for_marks) = (store.clone(), marks.clone());
         let factory = gtk::SignalListItemFactory::new();
         let on = on_event.clone();
-        factory.connect_setup(move |_, li| {
-            let li = li.downcast_ref::<gtk::ListItem>().expect("list item");
+        // A tree row's widget. Every list item starts as one; one that shows
+        // a tag gets a tag row instead (bind), and one rebound to the tree
+        // gets an expander again.
+        let make_expander = Rc::new(move |li: &gtk::ListItem| {
             // The row's layout; bind finds the icon and label by position.
             relm4::view! {
                 ex = gtk::TreeExpander {
@@ -983,13 +1139,37 @@ impl Sidebar {
             add_drag_and_drop(&ex, for_drag, for_store.clone(), for_marks.clone());
             li.set_child(Some(&ex));
         });
-        let (bound_b, record_b) = (bound.clone(), record.clone());
+        let make = make_expander.clone();
+        factory.connect_setup(move |_, li| {
+            make(li.downcast_ref::<gtk::ListItem>().expect("list item"));
+        });
+        let (bound_b, record_b, tags_b) = (bound.clone(), record.clone(), tags.clone());
         factory.connect_bind(move |_, li| {
             let li = li.downcast_ref::<gtk::ListItem>().expect("list item");
+            let key = li.as_ptr() as usize;
+            if let Some(tag) = li.item().as_ref().and_then(tag_item) {
+                match tag {
+                    Some(entry) => bind_tag(li, &entry),
+                    None => bind_heading(li),
+                }
+                mark_heading_row(li, &tags_b.marked);
+                tags_b.bound.borrow_mut().insert(key, li.downgrade());
+                return;
+            }
+            tags_b.bound.borrow_mut().remove(&key);
             let Some(row) = li.item().and_downcast::<gtk::TreeListRow>() else {
                 return;
             };
             let Some(item) = row_item(&row) else { return };
+            if li.child().and_downcast::<gtk::TreeExpander>().is_none() {
+                make_expander(li);
+            }
+            // A tag row's label must not stay on a tree row (bind_tag); the
+            // tree's rows are named by their label.
+            li.set_property("accessible-label", None::<String>);
+            li.set_selectable(true);
+            li.set_focusable(true);
+            mark_heading_row(li, &tags_b.marked);
             let ex = li
                 .child()
                 .and_downcast::<gtk::TreeExpander>()
@@ -1026,9 +1206,10 @@ impl Sidebar {
                 },
             );
         });
-        let (bound_u, anchored_u) = (bound.clone(), anchored.clone());
+        let (bound_u, anchored_u, tags_u) = (bound.clone(), anchored.clone(), tags.clone());
         factory.connect_unbind(move |_, li| {
             let li = li.downcast_ref::<gtk::ListItem>().expect("list item");
+            tags_u.bound.borrow_mut().remove(&(li.as_ptr() as usize));
             // The row a popover points at leaves its widget (scrolled away,
             // removed, moved by another window): the popover can't follow it
             // and would be left over another row, or hidden but still
@@ -1068,9 +1249,14 @@ impl Sidebar {
             .child(&list)
             .build();
 
-        // Enter and a click: GTK's "activate". A folder toggles, a note opens.
-        let (m, on) = (model.clone(), on_event.clone());
+        // Enter and a click: GTK's "activate". A folder toggles, a note opens,
+        // a tag opens its filter (NAV-06).
+        let (m, on, f) = (model.clone(), on_event.clone(), flat.clone());
         list.connect_activate(move |_, pos| {
+            if let Some(entry) = f.item(pos).as_ref().and_then(tag_entry) {
+                on(SidebarEvent::Tag(entry.name));
+                return;
+            }
             let Some(row) = m.row(pos) else { return };
             let Some(item) = row_item(&row) else { return };
             if item.is_folder() {
@@ -1086,10 +1272,12 @@ impl Sidebar {
         // gesture above). Delete is never a window shortcut: it would delete
         // notes while you type. The Menu key and Shift+F10 open the row's
         // context menu (NAV-02).
+        let open: Rc<RefCell<Option<PathBuf>>> = Rc::default();
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (m, sel, on) = (model.clone(), selection.clone(), on_event.clone());
         let (list_weak, bound_k, anchored_k) = (list.downgrade(), bound.clone(), anchored.clone());
+        let (f, o) = (flat.clone(), open.clone());
         keys.connect_key_pressed(move |_, key, _, mods| {
             use gtk::gdk::{Key, ModifierType};
             let mods = mods & gtk::accelerator_get_default_mod_mask();
@@ -1100,6 +1288,53 @@ impl Sidebar {
             let Some(list) = list_weak.upgrade().filter(plain_tree_focus) else {
                 return glib::Propagation::Proceed;
             };
+            // The Tags heading isn't a row to pick, so it can't take focus,
+            // and the keys step over it (NAV-01): Down on the tree's last
+            // row and Tab in the tree go to the first tag; Up on the first
+            // tag goes to the tree's last row, and Shift+Tab on a tag to
+            // the open note's row (else the first).
+            let (tree_n, at) = (m.n_items(), sel.selected());
+            if f.n_items() > tree_n + 1 {
+                let first_tag = tree_n + 1;
+                let in_tree = at == gtk::INVALID_LIST_POSITION || at < tree_n;
+                let shift_tab = key == Key::ISO_Left_Tab
+                    || (matches!(key, Key::Tab | Key::KP_Tab) && mods == ModifierType::SHIFT_MASK);
+                let to = match key {
+                    Key::Down | Key::KP_Down if mods.is_empty() && at + 1 == tree_n => {
+                        Some(first_tag)
+                    }
+                    Key::Tab | Key::KP_Tab if mods.is_empty() && in_tree => Some(first_tag),
+                    Key::Up | Key::KP_Up if mods.is_empty() && at == first_tag => {
+                        tree_n.checked_sub(1)
+                    }
+                    _ if shift_tab && !in_tree && tree_n > 0 => Some(
+                        o.borrow()
+                            .as_deref()
+                            .and_then(|rel| find_row(&m, rel))
+                            .map_or(0, |r| r.position()),
+                    ),
+                    _ => None,
+                };
+                if let Some(to) = to {
+                    let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+                    list.scroll_to(to, flags, None);
+                    return glib::Propagation::Stop;
+                }
+            }
+            // A Tags section row: Enter opens its filter (NAV-06); it has no
+            // menu, and nothing else here is for it.
+            if let Some(entry) = f.item(sel.selected()).as_ref().and_then(tag_entry) {
+                let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
+                if enter && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
+                    on(SidebarEvent::Tag(entry.name));
+                    return glib::Propagation::Stop;
+                }
+                return if menu_key {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                };
+            }
             if menu_key {
                 let item = item.filter(|i| !i.is_placeholder());
                 match item.as_ref().and_then(|i| bound_widget(&bound_k, i)) {
@@ -1161,7 +1396,6 @@ impl Sidebar {
         // Arrowing through the tree moves the selection; once focus leaves
         // it, the highlight goes back to the open note (NAV-01). A selected
         // folder stays: it is where a new note goes (NOTE-02).
-        let open: Rc<RefCell<Option<PathBuf>>> = Rc::default();
         let focus = gtk::EventControllerFocus::new();
         let (m, sel, o) = (model.clone(), selection.clone(), open.clone());
         focus.connect_leave(move |_| {
@@ -1186,7 +1420,7 @@ impl Sidebar {
         let menu_click = gtk::GestureClick::new();
         menu_click.set_button(gtk::gdk::BUTTON_SECONDARY);
         let (list_weak, anchored_c) = (list.downgrade(), anchored.clone());
-        let (model_c, bound_c) = (model.clone(), bound.clone());
+        let (model_c, bound_c, tags_c) = (model.clone(), bound.clone(), tags.clone());
         menu_click.connect_pressed(move |g, _, x, y| {
             let Some(list) = list_weak.upgrade() else {
                 return;
@@ -1194,7 +1428,7 @@ impl Sidebar {
             g.set_state(gtk::EventSequenceState::Claimed);
             let Some(ex) = expander_at(&list, x, y) else {
                 // A gap between rows is no row's, and not the empty space.
-                if !below_rows(&list, &model_c, &bound_c, y) {
+                if !below_rows(&list, &model_c, &bound_c, &tags_c, y) {
                     return;
                 }
                 show_context_menu(
@@ -1252,10 +1486,11 @@ impl Sidebar {
         let root_drop =
             gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
         let into_at = {
-            let (l, m, bound) = (list.downgrade(), model.clone(), bound.clone());
+            let (l, m, bound, tags) =
+                (list.downgrade(), model.clone(), bound.clone(), tags.clone());
             move |x: f64, y: f64| {
                 let l = l.upgrade()?;
-                if below_rows(&l, &m, &bound, y) {
+                if below_rows(&l, &m, &bound, &tags, y) {
                     return Some(PathBuf::new());
                 }
                 row_drop_into(&drop_row_at(&l, &bound, x, y)?)
@@ -1344,9 +1579,41 @@ impl Sidebar {
             token,
             bound,
             anchored,
+            tags,
         };
         sidebar.reapply_expanded();
         sidebar
+    }
+
+    /// NAV-01: the Tags section shows these tags (`Index::tags()`), in this
+    /// order, under its heading; none hides it, heading and all. An
+    /// unchanged list is left alone.
+    pub fn set_tags(&self, entries: Vec<TagEntry>) {
+        let store = &self.tags.store;
+        let mut want: Vec<Option<TagEntry>> = Vec::with_capacity(entries.len() + 1);
+        if !entries.is_empty() {
+            want.push(None);
+            want.extend(entries.into_iter().map(Some));
+        }
+        let same = store.n_items() as usize == want.len()
+            && want
+                .iter()
+                .enumerate()
+                .all(|(i, e)| store.item(i as u32).as_ref().and_then(tag_item).as_ref() == Some(e));
+        if same {
+            return;
+        }
+        let items: Vec<glib::BoxedAnyObject> =
+            want.into_iter().map(glib::BoxedAnyObject::new).collect();
+        let top = self.list.vadjustment().map(|a| a.value());
+        store.splice(0, store.n_items(), &items);
+        // A tree at its top stays there. The list keeps its anchor where
+        // the open note's row was put (`select`), and a list that grows past
+        // the window would otherwise scroll to it.
+        if top == Some(0.0) {
+            self.list
+                .scroll_to(0, gtk::ListScrollFlags::NONE, None::<gtk::ScrollInfo>);
+        }
     }
 
     pub fn widget(&self) -> &gtk::Widget {

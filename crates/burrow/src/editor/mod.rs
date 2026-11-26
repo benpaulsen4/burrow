@@ -151,6 +151,8 @@ struct Inner {
     image_located: RefCell<HashMap<burrow_core::markdown::ImageSource, images::Located>>,
     /// ED-10: called when a link is followed.
     on_follow: RefCell<Option<links::FollowHandler>>,
+    /// NAV-06: where a clicked tag goes (`LiveEditor::connect_tag`).
+    on_tag: RefCell<Option<links::TagHandler>>,
     /// A press on a link that its release will follow (ED-10).
     press: RefCell<Option<links::Press>>,
     /// Where the last button went down, on the surface, to tell a click
@@ -247,6 +249,7 @@ impl LiveEditor {
             link_states: RefCell::default(),
             image_located: RefCell::default(),
             on_follow: RefCell::default(),
+            on_tag: RefCell::default(),
             press: RefCell::default(),
             press_at: Cell::new(None),
             complete,

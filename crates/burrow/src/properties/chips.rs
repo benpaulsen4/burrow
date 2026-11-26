@@ -9,6 +9,9 @@
 //! entry's start, or Backspace in the empty entry, moves to the last chip;
 //! Left and Right move between chips and back to the entry; Backspace or
 //! Delete on a chip removes it. Tab and Shift+Tab leave the row.
+//!
+//! A tag chip opens the tag filter (NAV-06, §20): a click on its name, or
+//! Enter while it has focus. A click beside the name selects the chip.
 
 use super::display::{RowModel, ValueLink};
 use super::editors::{Commit, flatten};
@@ -185,7 +188,9 @@ glib::wrapper! {
 }
 
 impl Chip {
-    fn new(shown: &str, resolves: &dyn Fn(&str) -> bool) -> Self {
+    /// A chip showing `shown`. A tag chip (`tag`) shows its name as plain
+    /// text: a tag is a name, not a link.
+    fn new(shown: &str, resolves: &dyn Fn(&str) -> bool, tag: bool) -> Self {
         let chip: Self = glib::Object::builder()
             .property("accessible-role", gtk::AccessibleRole::ListItem)
             .property("focusable", true)
@@ -194,7 +199,11 @@ impl Chip {
         let text = LinkText::new();
         let label = text.label();
         label.set_ellipsize(pango::EllipsizeMode::End);
-        text.set_value(shown, resolves);
+        if tag {
+            text.set_plain(shown);
+        } else {
+            text.set_value(shown, resolves);
+        }
         text.set_parent(&chip);
         // Outside `view!`: xgettext skips a macro called by its path (§15).
         let remove_label = gettext_f("Remove “{item}”", &[("item", &label.label())]);
@@ -212,7 +221,9 @@ impl Chip {
         }
         remove.set_parent(&chip);
         // What the chip's keys do, since a list item doesn't say (M4).
-        let keys = if text.has_links() {
+        let keys = if tag {
+            gettext("Tag. Press Enter to show its notes, or Delete to remove it.")
+        } else if text.has_links() {
             gettext("Link. Press Enter to open it, or Delete to remove it.")
         } else {
             gettext("Press Delete to remove it.")
@@ -524,9 +535,10 @@ impl ChipState {
         let items = self.items.borrow().clone();
         let mut chips = Vec::with_capacity(items.len());
         for item in &items {
-            let chip = Chip::new(chip_text(item, self.tags), &resolves);
+            let shown = chip_text(item, self.tags);
+            let chip = Chip::new(shown, &resolves, self.tags);
             self.wrap.insert_child_after(&chip, chips.last());
-            self.connect_chip(&chip);
+            self.connect_chip(&chip, shown);
             chips.push(chip);
         }
         *self.chips.borrow_mut() = chips;
@@ -536,7 +548,8 @@ impl ChipState {
         }
     }
 
-    fn connect_chip(self: &Rc<Self>, chip: &Chip) {
+    /// `shown` is the chip's text: for a tag chip, the tag.
+    fn connect_chip(self: &Rc<Self>, chip: &Chip, shown: &str) {
         let weak = Rc::downgrade(self);
         chip.remove_button().connect_clicked(move |b| {
             let Some(st) = weak.upgrade() else { return };
@@ -546,9 +559,15 @@ impl ChipState {
             }
         });
         let host = self.host.clone();
-        chip.text().connect_follow(move |link, new_window| {
-            host.follow(link, new_window);
-        });
+        if self.tags {
+            let tag = shown.to_string();
+            chip.text().connect_text_click(move || host.tag(&tag));
+        } else {
+            chip.text().connect_follow(move |link, new_window| {
+                host.follow(link, new_window);
+            });
+        }
+        let tag = self.tags.then(|| shown.to_string());
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |ctl, key, _, mods| {
@@ -582,6 +601,10 @@ impl ChipState {
                 }
                 gdk::Key::Escape if !ctrl => {
                     st.entry.grab_focus_without_selecting();
+                }
+                // NAV-06 (§20): Enter on a tag chip opens the tag filter.
+                gdk::Key::Return | gdk::Key::KP_Enter if tag.is_some() => {
+                    st.host.tag(tag.as_deref().unwrap_or_default());
                 }
                 // ED-10's keyboard follow, for a chip that is a link.
                 gdk::Key::Return | gdk::Key::KP_Enter => {
@@ -965,7 +988,8 @@ fn commit_after_focus_change(field: Weak<ChipState>) {
     });
 }
 
-/// Chips for a list on a note that can't be edited: links still open.
+/// Chips for a list on a note that can't be edited: links still open, and
+/// a tag chip's name opens the tag filter (NAV-06).
 pub fn display_chips(items: &[String], tags: bool, host: &Host) -> adw::WrapBox {
     relm4::view! {
         wrap = adw::WrapBox {
@@ -979,10 +1003,17 @@ pub fn display_chips(items: &[String], tags: bool, host: &Host) -> adw::WrapBox 
     for item in items {
         let text = LinkText::new();
         text.label().set_ellipsize(pango::EllipsizeMode::End);
-        text.set_value(chip_text(item, tags), &resolves);
+        let shown = chip_text(item, tags);
         text.add_css_class("property-chip");
         let h = host.clone();
-        text.connect_follow(move |link, new_window| h.follow(link, new_window));
+        if tags {
+            text.set_plain(shown);
+            let tag = shown.to_string();
+            text.connect_text_click(move || h.tag(&tag));
+        } else {
+            text.set_value(shown, &resolves);
+            text.connect_follow(move |link, new_window| h.follow(link, new_window));
+        }
         wrap.append(&text);
     }
     wrap

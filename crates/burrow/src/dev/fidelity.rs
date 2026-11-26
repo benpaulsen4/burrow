@@ -104,6 +104,8 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     links(ed, original, &mut r);
     ed.load(original);
+    tag_clicks(ed, original, &mut r);
+    ed.load(original);
     completion(ed, original, &mut r);
     ed.load(original);
     tables(ed, original, &mut r);
@@ -459,6 +461,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         resolves: Box::new(|_| true),
         values: Box::new(|_| Some(vec![("[[Weekly review]]".to_string(), 1)])),
         follow: Box::new(|_| {}),
+        tag: Box::new(|_| {}),
         names: Box::new(Vec::new),
         stored_type: Box::new(|_| None),
         set_type: Box::new(|_, _| Ok(())),
@@ -496,6 +499,44 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         }
         n
     };
+    // NAV-06 (§20): a tag chip's name is its click target; beside it is
+    // the chip's (which selects it). Its name shows without links.
+    ed.load(start);
+    block.show(&burrow_core::frontmatter::parse(start), &|_| None);
+    settle();
+    let texts: Vec<crate::properties::links::LinkText> = (block.rows_for_checks().into_iter())
+        .filter(|(k, _)| k == "tags")
+        .flat_map(|(_, row)| {
+            let mut out = Vec::new();
+            let mut stack = vec![row.clone()];
+            while let Some(w) = stack.pop() {
+                if let Ok(t) = w.clone().downcast::<crate::properties::links::LinkText>() {
+                    out.push(t);
+                }
+                let mut child = w.first_child();
+                while let Some(c) = child {
+                    child = c.next_sibling();
+                    stack.push(c);
+                }
+            }
+            out
+        })
+        .collect();
+    let on_text = texts.first().map(|t| {
+        let (w, h) = (f64::from(t.width()), f64::from(t.height()));
+        (
+            t.label().label(),
+            t.text_at(w / 2.0, h / 2.0),
+            t.text_at(-4.0, h / 2.0),
+        )
+    });
+    r.check(
+        "a tag chip's name takes the tag click, beside it doesn't",
+        on_text
+            .as_ref()
+            .is_some_and(|(l, mid, beside)| l == "a" && *mid && !*beside),
+        || format!("{on_text:?}"),
+    );
     for (key, opens) in [("see", true), ("tags", false)] {
         ed.load(start);
         block.show(&burrow_core::frontmatter::parse(start), &|_| None);
@@ -3124,6 +3165,189 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
     }
     ed.connect_follow(|_| {});
     ed.set_link_resolver(Box::new(|_| LinkState::Resolved));
+}
+
+/// ED-10, NAV-06: tags in the text are hit-tested on their pills (G1/G2:
+/// `pill_segments`, the pill's padding included), and a click routes as a
+/// link's does: an inactive tag opens the filter, an active one (or any in
+/// Show Markdown Syntax mode) just takes the cursor, and Ctrl+click and a
+/// middle click open the filter too (a tag has no new window). Alt+Enter
+/// and Ctrl+Alt+Enter open it from the cursor. A tag in a table cell has
+/// no pill and takes no click, as a link there.
+fn tag_clicks(ed: &LiveEditor, original: &str, r: &mut Report) {
+    use burrow_core::markdown::TagRef;
+    use gtk::gdk::ModifierType as Mods;
+    use std::cell::RefCell;
+
+    let tags: Vec<TagRef> = ed.with_model(|m| m.tags.clone());
+    let Some(t) = tags.first().cloned() else {
+        r.skip("tag clicks", "no tags in this note");
+        return;
+    };
+    let shown: Rc<RefCell<Vec<String>>> = Rc::default();
+    let sink = shown.clone();
+    ed.connect_tag(move |name| sink.borrow_mut().push(name));
+    // A link's handler too: a tag must never follow as a link.
+    let followed = Rc::new(Cell::new(0));
+    let f = followed.clone();
+    ed.connect_follow(move |_| f.set(f.get() + 1));
+    ed.view().scroll_to_pos(t.range.start, 0.3);
+    settle();
+    let away = Pos::new(
+        if t.range.start.line > 4 {
+            0
+        } else {
+            t.range.start.line + 12
+        },
+        0,
+    );
+    ed.place_cursor(away);
+    settle();
+    let pieces = ed.tag_pieces();
+    let all_hit = pieces
+        .iter()
+        .all(|(tag, (a, b, y))| ed.tag_at((a + b) / 2.0, *y).map(|h| h.range) == Some(tag.range));
+    r.check(
+        "every visible tag is hit at its own centre",
+        !pieces.is_empty() && all_hit,
+        || format!("{} tags on screen", pieces.len()),
+    );
+    let Some((left, right, y)) = pieces
+        .iter()
+        .find(|(tag, _)| tag.range == t.range)
+        .map(|(_, p)| *p)
+    else {
+        r.check("the first tag is on screen", false, || {
+            "tag_pieces lacks it".into()
+        });
+        return;
+    };
+    let hit = |x: f64, y: f64| ed.tag_at(x, y).map(|h| h.range) == Some(t.range);
+    r.check(
+        "a tag's pill padding counts as the tag, and beyond it doesn't",
+        hit(left - 4.0, y) && hit(right + 4.0, y) && !hit(right + 14.0, y),
+        || {
+            format!(
+                "at -4 {}, +4 {}, +14 {}",
+                hit(left - 4.0, y),
+                hit(right + 4.0, y),
+                hit(right + 14.0, y)
+            )
+        },
+    );
+    let (x, none) = ((left + right) / 2.0, Mods::empty());
+    let click = |button: u32, mods: Mods, x: f64, y: f64| {
+        shown.borrow_mut().clear();
+        let claimed = ed.press_at(button, mods, x, y);
+        ed.release(button);
+        let got = shown.borrow().clone();
+        (claimed, got)
+    };
+    let name = vec![t.name.clone()];
+    let (claimed, got) = click(1, none, x, y);
+    r.check(
+        "a click on a tag that isn't active opens its filter",
+        !claimed && got == name,
+        || format!("claimed {claimed}, shown {got:?}"),
+    );
+    let (claimed, got) = click(1, none, left - 4.0, y);
+    r.check(
+        "a click on a tag's pill padding opens its filter",
+        !claimed && got == name,
+        || format!("claimed {claimed}, shown {got:?}"),
+    );
+    let (c1, ctrl) = click(1, Mods::CONTROL_MASK, x, y);
+    let (c2, middle) = click(2, none, x, y);
+    r.check(
+        "Ctrl+click and a middle click on a tag open its filter (claimed)",
+        c1 && c2 && ctrl == name && middle == name,
+        || format!("ctrl {c1} {ctrl:?}, middle {c2} {middle:?}"),
+    );
+    let (_, got) = click(3, none, x, y);
+    r.check(
+        "a right click on a tag opens nothing",
+        got.is_empty(),
+        || format!("{got:?}"),
+    );
+    // ED-10: a click on an active tag just places the cursor.
+    ed.place_cursor(Pos::new(t.range.start.line, t.range.start.col + 2));
+    settle();
+    let at = ed
+        .tag_pieces()
+        .into_iter()
+        .find(|(tag, _)| tag.range == t.range)
+        .map_or((x, y), |(_, (a, b, y))| ((a + b) / 2.0, y));
+    let (_, plain) = click(1, none, at.0, at.1);
+    let (_, ctrl) = click(1, Mods::CONTROL_MASK, at.0, at.1);
+    r.check(
+        "a click on an active tag places the cursor; Ctrl+click still opens the filter",
+        plain.is_empty() && ctrl == name,
+        || format!("plain {plain:?}, ctrl {ctrl:?}"),
+    );
+    // ED-06: in Show Markdown Syntax mode a plain click places the cursor.
+    ed.place_cursor(away);
+    ed.set_raw(true);
+    settle();
+    let at = ed
+        .tag_pieces()
+        .into_iter()
+        .find(|(tag, _)| tag.range == t.range)
+        .map_or((x, y), |(_, (a, b, y))| ((a + b) / 2.0, y));
+    let (_, plain) = click(1, none, at.0, at.1);
+    ed.set_raw(false);
+    settle();
+    r.check(
+        "in Show Markdown Syntax mode a plain click on a tag places the cursor",
+        plain.is_empty(),
+        || format!("{plain:?}"),
+    );
+    // ED-10: Alt+Enter and Ctrl+Alt+Enter, at either end of the tag too.
+    shown.borrow_mut().clear();
+    let mut keyed = Vec::new();
+    for (col, new_window) in [
+        (t.range.start.col + 1, false),
+        (t.range.end.col, true),
+        (t.range.start.col, false),
+    ] {
+        ed.place_cursor(Pos::new(t.range.start.line, col));
+        keyed.push(ed.follow_at_cursor(new_window));
+    }
+    ed.place_cursor(away);
+    let outside = ed.follow_at_cursor(false);
+    let got = shown.borrow().clone();
+    r.check(
+        "Alt+Enter and Ctrl+Alt+Enter in a tag open its filter",
+        keyed == [true, true, true]
+            && !outside
+            && got == [t.name.clone(), t.name.clone(), t.name.clone()],
+        || format!("{keyed:?}, outside {outside}: {got:?}"),
+    );
+    r.check("no tag click followed a link", followed.get() == 0, || {
+        format!("{} follows", followed.get())
+    });
+    // LINK-04: a tag in a table cell has no pill, so no click and no
+    // Alt+Enter; the same tag outside the table has both.
+    ed.load("| a | b |\n|---|---|\n| #cell | x |\n\nAfter #free here\n");
+    settle();
+    shown.borrow_mut().clear();
+    let names: Vec<String> = ed.tag_pieces().into_iter().map(|(t, _)| t.name).collect();
+    ed.place_cursor(Pos::new(2, 4));
+    let in_cell = ed.follow_at_cursor(false);
+    ed.place_cursor(Pos::new(4, 8));
+    let free = ed.follow_at_cursor(false);
+    r.check(
+        "a tag in a table cell takes no click or Alt+Enter",
+        names == ["free"] && !in_cell && free && *shown.borrow() == ["free"],
+        || {
+            format!(
+                "pills {names:?}, cell {in_cell}, free {free}: {:?}",
+                shown.borrow()
+            )
+        },
+    );
+    ed.load(original);
+    ed.connect_tag(|_| {});
+    ed.connect_follow(|_| {});
 }
 
 /// FILE-01, VLT-08: what autosave writes is `text()`, hidden syntax and

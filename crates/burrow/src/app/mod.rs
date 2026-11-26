@@ -15,6 +15,7 @@ pub mod search_view;
 pub mod sidebar;
 pub mod suggest;
 pub mod switcher;
+pub mod tag_view;
 pub mod vault;
 pub mod vault_index;
 pub mod welcome;

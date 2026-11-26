@@ -429,3 +429,46 @@ dialog.quick-switcher box.complete-hints label.dim-label {
 /* Dark: a class from the style manager, not `@media (prefers-color-scheme)`,
    which the app's provider doesn't follow (spec §6.1 G21). */
 .property-value.search-match.search-match-dark { background-color: alpha(@yellow_3, 0.45); }
+
+/* The Tags section (NAV-01, board A1): under the tree, in the same list.
+   Its "Tags" heading is an item of the list that can't be selected; its row
+   takes no tint. The tag rows take the tree's tints. */
+.navigation-sidebar.vault-tree > row.tags-heading-row,
+.navigation-sidebar.vault-tree > row.tags-heading-row:hover,
+.navigation-sidebar.vault-tree > row.tags-heading-row:active {
+  background-color: transparent;
+  box-shadow: none;
+}
+.navigation-sidebar.vault-tree label.tags-heading { margin: 18px 0 2px 0; }
+.tag-row { padding-left: 2px; }
+.tag-row label.tag-count { font-size: 13px; }
+
+/* The tag filter (NAV-06, board C3): back, the tag's pill and the count,
+   then one row per note: its title, the line, the pill. The pill is the
+   editor's tag pill: the accent on its tint (14%, 30% in dark: a class
+   from the style manager, spec §6.1 G21). */
+.tag-filter-header { margin: 2px 16px 4px 10px; min-height: 34px; }
+label.tag-pill {
+  color: @accent_color;
+  background-color: alpha(@accent_bg_color, 0.14);
+  border-radius: 9999px;
+  padding: 1px 8px;
+}
+.tag-filter.tag-filter-dark label.tag-pill { background-color: alpha(@accent_bg_color, 0.30); }
+.tag-filter label.tag-filter-count { font-size: 13px; }
+.tag-filter .search-indexing { margin: 12px 19px; }
+.navigation-sidebar.tag-notes > row { min-height: 0; padding: 0 10px; }
+.tag-note { padding: 7px 0 8px 0; }
+.tag-note > label.tag-snippet { font-size: 14px; margin-top: 1px; }
+.tag-note > label.tag-pill { font-size: 13px; margin-top: 5px; }
+.navigation-sidebar.tag-notes > row:hover {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+.navigation-sidebar.tag-notes > row:active {
+  background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+.navigation-sidebar.tag-notes > row:selected:hover {
+  background-color: color-mix(in srgb, currentColor 13%, transparent);
+}
+.tag-filter statuspage.compact > scrolledwindow > viewport > box { margin-top: 84px; }
+.tag-filter statuspage.compact .icon { -gtk-icon-size: 48px; margin-bottom: 0; }

@@ -347,9 +347,13 @@ pub struct Pane {
     /// Where a link followed in a property value goes (ED-10): the window's
     /// handler, once `connect_follow` gives it.
     follow: FollowSlot,
+    /// Where a tag clicked in a property value goes (NAV-06): the window's
+    /// handler, once `connect_tag` gives it.
+    tag: TagSlot,
 }
 
 type FollowSlot = Rc<RefCell<Option<Rc<dyn Fn(Follow)>>>>;
+type TagSlot = Rc<RefCell<Option<Rc<dyn Fn(String)>>>>;
 
 impl Drop for Pane {
     fn drop(&mut self) {
@@ -469,12 +473,14 @@ fn install_property_lookup(
     vault: &Vault,
     from: &Rc<RefCell<PathBuf>>,
     follow: &FollowSlot,
+    tag: &TagSlot,
     folder: &NoteFolder,
 ) {
     let (w1, n1) = (vault.downgrade(), from.clone());
     let w2 = vault.downgrade();
     let (w3, w4, w5) = (vault.downgrade(), vault.downgrade(), vault.downgrade());
     let slot = follow.clone();
+    let tag_slot = tag.clone();
     block.set_lookup(Lookup {
         resolves: Box::new(move |target| {
             let Some(vault) = w1.upgrade() else {
@@ -496,6 +502,12 @@ fn install_property_lookup(
             let handler = slot.borrow().clone();
             if let Some(h) = handler {
                 h(f);
+            }
+        }),
+        tag: Box::new(move |name| {
+            let handler = tag_slot.borrow().clone();
+            if let Some(h) = handler {
+                h(name);
             }
         }),
         names: Box::new(move || {
@@ -589,6 +601,7 @@ impl Pane {
         let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
         let note_folder = NoteFolder::default();
         let follow = FollowSlot::default();
+        let tag = TagSlot::default();
         let search = Rc::new(RefCell::new(SearchHits::default()));
 
         // The text area. A fresh editor, empty until the first paint.
@@ -648,7 +661,7 @@ impl Pane {
                 margin.sync_top_margin_for(parsed);
             });
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
-            install_property_lookup(&properties, vault, &link_from, &follow, &note_folder);
+            install_property_lookup(&properties, vault, &link_from, &follow, &tag, &note_folder);
             properties.set_title_widget(header.title());
             // Weak: the header holds this handler, and the block lives in it.
             let block = properties.downgrade();
@@ -736,6 +749,7 @@ impl Pane {
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
             note_folder,
             follow,
+            tag,
         };
         pane.defer_load(opened, t0);
         Ok(pane)
@@ -808,6 +822,17 @@ impl Pane {
         *self.follow.borrow_mut() = Some(f.clone());
         if let Body::Live(e) = &self.body {
             e.connect_follow(move |link| f(link));
+        }
+    }
+
+    /// NAV-06: `f` runs with a tag's name when the user clicks a tag in the
+    /// note's text or a tag chip, or presses Alt+Enter in a tag (ED-10,
+    /// §20).
+    pub fn connect_tag(&self, f: impl Fn(String) + 'static) {
+        let f: Rc<dyn Fn(String)> = Rc::new(f);
+        *self.tag.borrow_mut() = Some(f.clone());
+        if let Body::Live(e) = &self.body {
+            e.connect_tag(move |name| f(name));
         }
     }
 
