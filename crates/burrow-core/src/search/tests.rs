@@ -539,3 +539,326 @@ fn a_notes_text_is_read_back_as_given() {
         ]
     );
 }
+
+/// The one note's matches as `match_groups` gives them: `(line, pieces)`.
+fn groups(text: &str, query: &str) -> Vec<(i32, Vec<Range<usize>>)> {
+    match_groups(text, &Query::parse(query))
+        .into_iter()
+        .map(|g| (g.line, g.ranges))
+        .collect()
+}
+
+#[test]
+fn formatting_marks_are_skipped() {
+    // §20: "Some bold" finds `Some **bold**`, and the match covers only
+    // what shows.
+    let text = "Some **bold** text";
+    let c = corpus(&[("n.md", text)]);
+    let r = search(&c, "\"some bold\"");
+    assert_eq!(lines_of(&r), vec![(0, vec![0..5, 7..11], None)]);
+    assert_eq!(r.notes[0].matches, 1);
+    assert_eq!(groups(text, "\"some bold\""), vec![(0, vec![0..5, 7..11])]);
+    assert_eq!(
+        matches_in(text, &Query::parse("\"some bold\"")),
+        vec![(0, 0..5, None), (0, 7..11, None)]
+    );
+    // Typing the marks doesn't match them.
+    assert!(search(&c, "**bold**").notes.is_empty());
+    assert!(search(&c, "*").notes.is_empty());
+    assert!(groups(text, "**").is_empty());
+}
+
+#[test]
+fn every_kind_of_mark_is_skipped() {
+    let text = "*em* ~~strike~~ ==mark== `code`";
+    assert_eq!(
+        groups(text, "em strike mark code"),
+        vec![
+            (0, vec![1..3]),
+            (0, vec![7..13]),
+            (0, vec![18..22]),
+            (0, vec![26..30])
+        ]
+    );
+    assert_eq!(
+        groups(text, "\"em strike\""),
+        vec![(0, vec![1..3, 4..5, 7..13])]
+    );
+    for marks in ["~", "=", "`", "~~strike"] {
+        assert!(groups(text, marks).is_empty(), "{marks}");
+    }
+}
+
+#[test]
+fn heading_marks_are_skipped_and_lines_never_shift() {
+    let text = "# Title here\n## Sub ##\nSetext\n===\nnext";
+    assert_eq!(groups(text, "\"title here\""), vec![(0, vec![2..12])]);
+    assert_eq!(groups(text, "sub"), vec![(1, vec![3..6])]);
+    assert!(groups(text, "#").is_empty());
+    // A setext underline is a mark; the line after it keeps its number.
+    assert!(groups(text, "===").is_empty());
+    assert_eq!(groups(text, "next"), vec![(4, vec![0..4])]);
+    assert_eq!(groups(text, "setext"), vec![(2, vec![0..6])]);
+}
+
+#[test]
+fn nested_and_unclosed_marks() {
+    assert_eq!(groups("***both***", "both"), vec![(0, vec![3..7])]);
+    let text = "**bold _it_ x**";
+    assert_eq!(
+        groups(text, "\"bold it x\""),
+        vec![(0, vec![2..7, 8..10, 11..13])]
+    );
+    // An unclosed mark is text.
+    assert_eq!(groups("**bold", "bold"), vec![(0, vec![2..6])]);
+    assert_eq!(groups("**bold", "**bold"), vec![(0, vec![0..6])]);
+}
+
+#[test]
+fn code_spans_keep_their_text() {
+    let text = "see `a*b*c` here";
+    assert_eq!(groups(text, "a*b*c"), vec![(0, vec![5..10])]);
+    assert_eq!(groups(text, "*"), vec![(0, vec![6..7]), (0, vec![8..9])]);
+    assert_eq!(groups(text, "\"see a*b\""), vec![(0, vec![0..4, 5..8])]);
+    // Inside a fenced block nothing is a mark.
+    assert_eq!(groups("```\n**x**\n```\n", "**x**"), vec![(1, vec![0..5])]);
+}
+
+#[test]
+fn links_stay_as_written() {
+    let text = "[text](http://ex.com/x) [[Target|alias]]";
+    for q in [
+        "text",
+        "ex.com",
+        "target",
+        "alias",
+        "\"[[target|alias]]\"",
+        "](http",
+    ] {
+        assert_eq!(groups(text, q).len(), 1, "{q}");
+    }
+}
+
+#[test]
+fn front_matter_ignores_marks() {
+    let text = "---\ntitle: \"**x**\"\n---\n**y**\n";
+    let c = corpus(&[("n.md", text)]);
+    assert_eq!(
+        lines_of(&search(&c, "**x**")),
+        vec![(1, vec![8..13], Some("title".into()))]
+    );
+    assert!(search(&c, "**y**").notes.is_empty());
+    assert_eq!(lines_of(&search(&c, "y")), vec![(3, vec![2..3], None)]);
+}
+
+#[test]
+fn match_groups_are_one_per_match() {
+    let text = "a **bold** and **bo**ld\nbold";
+    let g = match_groups(text, &Query::parse("bold"));
+    assert_eq!(
+        g,
+        vec![
+            MatchGroup {
+                line: 0,
+                ranges: vec![4..8],
+                property: None
+            },
+            MatchGroup {
+                line: 0,
+                ranges: vec![17..19, 21..23],
+                property: None
+            },
+            MatchGroup {
+                line: 1,
+                ranges: vec![0..4],
+                property: None
+            },
+        ]
+    );
+    let c = corpus(&[("n.md", text)]);
+    let r = search(&c, "bold");
+    assert_eq!(r.notes[0].matches, 3);
+    assert_eq!(r.notes[0].lines[0].ranges, vec![4..8, 17..19, 21..23]);
+    assert!(match_groups(text, &Query::parse("")).is_empty());
+}
+
+#[test]
+fn only_notes_that_fold_beyond_ascii_case_keep_a_folded_copy() {
+    let c = corpus(&[
+        ("plain.md", "Plain TEXT with **marks** and ß → 日本"),
+        ("accent.md", "Café"),
+        ("crlf.md", "a\r\nb"),
+    ]);
+    let folded = |p: &str| c.notes[Path::new(p)].body.folded.is_some();
+    assert!(!folded("plain.md"));
+    assert!(folded("accent.md"));
+    assert!(folded("crlf.md"));
+    // A plain note holds its text and a few marks, nothing near a copy.
+    let text = format!(
+        "# Heading\n{}",
+        "Plain words, **one** mark.\nNo marks on this line at all.\n".repeat(20)
+    );
+    let c = corpus(&[("long.md", &text)]);
+    let body = &c.notes[Path::new("long.md")].body;
+    assert!(body.folded.is_none());
+    assert!(
+        body.heap_size() < text.len() * 3 / 2,
+        "{}",
+        body.heap_size()
+    );
+}
+
+/// The reference: each line folded into its visible text (marks dropped,
+/// front matter outside values masked), every term found in it with
+/// `str::match_indices`, hits merged, mapped back to whole characters and
+/// cut into visible pieces. Returns the match count before widening and the
+/// groups.
+fn oracle(text: &str, query: &Query) -> (usize, Vec<MatchGroup>) {
+    let front = Front::of(text);
+    let marks = marks_of(text);
+    let marked = |at: usize| {
+        marks
+            .iter()
+            .any(|m| (m.start as usize..m.end as usize).contains(&at))
+    };
+    let src = crate::markdown::Src::new(text);
+    let (mut count, mut out) = (0, Vec::new());
+    for l in 0..src.line_count() {
+        let line = src.line(l);
+        let base = src.offset(crate::markdown::Pos::new(l, 0));
+        // (folded start, raw start, raw end) of each visible character.
+        let mut map: Vec<(usize, usize, usize)> = Vec::new();
+        let mut proj = String::new();
+        for (i, c) in line.char_indices() {
+            if marked(base + i) {
+                continue;
+            }
+            let before = proj.len();
+            if front.as_ref().is_some_and(|f| f.masked(base + i)) {
+                proj.push(MASK);
+            } else {
+                fold_char(c, &mut proj);
+            }
+            if proj.len() > before {
+                map.push((before, i, i + c.len_utf8()));
+            } else if let Some(last) = map.last_mut().filter(|m| m.2 == i) {
+                last.2 = i + c.len_utf8();
+            }
+        }
+        let mut hits: Vec<Range<usize>> = Vec::new();
+        for t in &query.terms {
+            hits.extend(proj.match_indices(t.as_str()).map(|(a, s)| a..a + s.len()));
+        }
+        hits.sort_by_key(|r| (r.start, r.end));
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for h in hits {
+            match merged.last_mut() {
+                Some(m) if h.start < m.end => m.end = m.end.max(h.end),
+                _ => merged.push(h),
+            }
+        }
+        count += merged.len();
+        let at = |f: usize| map.iter().rev().find(|m| m.0 <= f).unwrap();
+        let mut raw: Vec<Range<usize>> = Vec::new();
+        for h in merged {
+            let r = at(h.start).1..at(h.end - 1).2;
+            match raw.last_mut() {
+                Some(m) if r.start < m.end => m.end = m.end.max(r.end),
+                _ => raw.push(r),
+            }
+        }
+        for r in raw {
+            let mut pieces: Vec<Range<usize>> = Vec::new();
+            for i in r.clone() {
+                if marked(base + i) {
+                    continue;
+                }
+                match pieces.last_mut() {
+                    Some(p) if p.end == i => p.end = i + 1,
+                    _ => pieces.push(i..i + 1),
+                }
+            }
+            let property = front
+                .as_ref()
+                .and_then(|f| f.property(base + pieces[0].start));
+            out.push(MatchGroup {
+                line: l,
+                ranges: pieces,
+                property,
+            });
+        }
+    }
+    (count, out)
+}
+
+mod oracle_props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Plain-ASCII text (the fast path) and text that folds (the folded
+    /// copy), both with every kind of mark, links, code and front matter.
+    fn text() -> impl Strategy<Value = String> {
+        const ASCII: [&str; 24] = [
+            "a", "b", "B", "ab ", " ", "\n", "**", "*", "_", "~~", "==", "`", "# ", "\n## ",
+            "\n===\n", "[[", "]]", "|", "[", "](u)", "---\n", "k: ", "\"", "```\n",
+        ];
+        let plain = prop::collection::vec(prop::sample::select(ASCII.to_vec()), 0..40);
+        let mut mixed = ASCII.to_vec();
+        // ß and → fold to themselves (the text is still matched in place);
+        // é, 한 and \r\n need the folded copy.
+        mixed.extend(["é", "ß", "→", "한", "\r\n"]);
+        let mixed = prop::collection::vec(prop::sample::select(mixed), 0..40);
+        prop_oneof![plain, mixed].prop_map(|v| v.concat())
+    }
+
+    fn query() -> impl Strategy<Value = String> {
+        let pieces = prop::sample::select(vec![
+            "a", "b", "ab", " ", "\"", "*", "k", "é", "ß", "u", "|", "#",
+        ]);
+        prop::collection::vec(pieces, 1..6).prop_map(|v| v.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1000))]
+
+        #[test]
+        fn search_and_match_groups_agree_with_the_oracle(text in text(), q in query()) {
+            let query = Query::parse(&q);
+            let (count, want) = oracle(&text, &query);
+            prop_assert_eq!(&match_groups(&text, &query), &want);
+            // The forced folded copy agrees too.
+            prop_assert_eq!(&match_groups_folded(&text, &query), &want);
+            let flat: Vec<(i32, Range<usize>, Option<String>)> = want
+                .iter()
+                .flat_map(|g| g.ranges.iter().map(|r| (g.line, r.clone(), g.property.clone())))
+                .collect();
+            prop_assert_eq!(&matches_in(&text, &query), &flat);
+            // A title that never matches, so the body decides.
+            let c = corpus(&[("~.md", &text)]);
+            let r = c.search(&query);
+            // Search wants every term somewhere.
+            let every = !query.is_empty() && query.terms.iter().all(|t| {
+                let mut one = Query::default();
+                one.push(t);
+                !oracle(&text, &one).1.is_empty()
+            });
+            prop_assert_eq!(r.notes.is_empty(), !every);
+            match r.notes.first() {
+                None => {}
+                Some(n) => {
+                    prop_assert_eq!(n.matches, count);
+                    let mut lines: Vec<i32> = want.iter().map(|g| g.line).collect();
+                    lines.dedup();
+                    let shown: Vec<(i32, Vec<Range<usize>>)> = n.lines.iter().map(|l| (l.line, l.ranges.clone())).collect();
+                    let expect: Vec<(i32, Vec<Range<usize>>)> = lines
+                        .iter()
+                        .take(MAX_LINES)
+                        .map(|l| (*l, want.iter().filter(|g| g.line == *l).flat_map(|g| g.ranges.clone()).collect()))
+                        .collect();
+                    prop_assert_eq!(shown, expect);
+                    prop_assert_eq!(n.more_lines, lines.len().saturating_sub(MAX_LINES));
+                }
+            }
+        }
+    }
+}

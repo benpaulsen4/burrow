@@ -4,9 +4,9 @@
 //! kept between runs), then times `vault::scan` plus `Index::build` five times
 //! and prints the median and p95 against the 3 s target. Also prints the first,
 //! cold run, the single-threaded build, one 3 KB `update`, and the query times.
-//! Then builds the search corpus, prints its build time and size, and times
-//! five kinds of search against the 150 ms target, and `matches_in` on the
-//! largest note against 16 ms.
+//! Then fills the search corpus five times (median and p95, and its size),
+//! times six kinds of search against the 150 ms target, and `matches_in` on
+//! the largest note against 16 ms.
 
 use burrow_core::fixture::write_fixture_vault;
 use burrow_core::index::Index;
@@ -148,11 +148,20 @@ fn main() {
     drop(ix);
 
     // PERF-05 (search): one call on this thread, as the worker makes it.
-    let t = Instant::now();
+    // The fill reads and parses every note (formatting marks, §20), on as
+    // many threads as `Index::build`.
+    let mut fills = Vec::new();
+    for _ in 0..RUNS {
+        let t = Instant::now();
+        drop(Corpus::build(&dir, &list));
+        fills.push(t.elapsed());
+    }
+    let (fill, fill_p95) = stats(fills);
     let corpus = Corpus::build(&dir, &list);
     println!(
-        "search corpus build: {:.0} ms, {:.1} MB held ({:.2}x the notes' bytes)",
-        ms(t.elapsed()),
+        "search corpus fill: median {:.0} ms, p95 {:.0} ms, {:.1} MB held ({:.2}x the notes' bytes)",
+        ms(fill),
+        ms(fill_p95),
         corpus.heap_size() as f64 / 1e6,
         corpus.heap_size() as f64 / bytes as f64,
     );
@@ -164,6 +173,8 @@ fn main() {
         ("two words", "garden budget"),
         ("quoted phrase", "\"backup snapshot\""),
         ("no hit", "zyzzyva"),
+        // A heading's `## ` is a mark: this phrase is matched across it.
+        ("heading phrase", "\"section 3\""),
     ] {
         let query = Query::parse(input);
         let mut runs = Vec::new();
