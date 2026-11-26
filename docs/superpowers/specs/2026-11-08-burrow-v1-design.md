@@ -2095,6 +2095,8 @@ with rabbit ears, in `design/icon/`).
   accent-folded, so "cafe" finds "café" in both. It uses Burrow's own
   matcher, not `GtkSourceSearchContext`; this replaces ED-21's original
   wording.
+  Find's text is one phrase exactly as typed, quotes included, as in GNOME
+  Text Editor; only vault search splits words and reads quotes.
 - **Search and find match across formatting marks** (Ben, 2026-11-26). The
   markers of bold, italic, strikethrough, `==highlight==`, inline code and a
   heading's `#`s don't count when matching, so "Some bold" finds
