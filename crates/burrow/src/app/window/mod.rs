@@ -7,6 +7,7 @@
 
 pub mod backlinks;
 pub mod breadcrumb;
+pub mod find_bar;
 pub mod notice;
 pub mod pane;
 
@@ -246,6 +247,13 @@ pub enum WinMsg {
     ShowTag(String),
     /// What the tag filter page asks for.
     TagEvent(TagOut),
+    /// ED-21: Ctrl+F (`win.find`): the find bar, its entry focused.
+    Find,
+    /// Open the find bar with this text (the leak probe).
+    FindFor(String),
+    /// ED-21: Ctrl+G (`win.find-next`, true) and Ctrl+Shift+G
+    /// (`win.find-previous`): the next or previous match.
+    FindStep(bool),
 }
 
 /// What the sidebar shows under its header (NAV-01, NAV-05, NAV-06). The
@@ -309,6 +317,9 @@ pub struct NoteWindow {
     autosave: Rc<Cell<Option<glib::SourceId>>>,
     sidebar: Sidebar,
     rename: gio::SimpleAction,
+    /// ED-21: `win.find`, `win.find-next` and `win.find-previous`: on while
+    /// a note that can be searched shows (§20).
+    find: [gio::SimpleAction; 3],
     sidebar_shown: bool,
     raw: gio::SimpleAction,
     history: History,
@@ -779,6 +790,18 @@ impl Component for NoteWindow {
         // On while a note shows.
         let rename = action("rename-note", || WinMsg::RenameNote);
         rename.set_enabled(false);
+        // Ctrl+F, Ctrl+G and Ctrl+Shift+G (ED-21, §14): application
+        // accelerators; GtkTextView binds none of them (docs/editor-notes.md,
+        // binding audit), and the find bar's entry, whose own Ctrl+G and
+        // Ctrl+Shift+G they pre-empt (§6.1 G16), does the same with them.
+        let find = [
+            action("find", || WinMsg::Find),
+            action("find-next", || WinMsg::FindStep(true)),
+            action("find-previous", || WinMsg::FindStep(false)),
+        ];
+        for a in &find {
+            a.set_enabled(false);
+        }
         // F2 is window-wide, and also the tree's own key (NAV-03), so it is
         // a bubble-phase shortcut: the focused tree sees it first and
         // handles it, where an application accelerator would run before it
@@ -898,6 +921,7 @@ impl Component for NoteWindow {
             autosave: Rc::default(),
             sidebar,
             rename,
+            find,
             sidebar_shown: init.state.sidebar_shown,
             raw,
             history: History::default(),
@@ -1002,6 +1026,21 @@ impl Component for NoteWindow {
             WinMsg::NewNoteIn(folder) => self.new_note(&sender, Some(folder)),
             WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root, &sender),
             WinMsg::RenameNote => self.focus_title(),
+            WinMsg::Find => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.find();
+                }
+            }
+            WinMsg::FindFor(text) => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.find_for(&text);
+                }
+            }
+            WinMsg::FindStep(forward) => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.find_step(forward);
+                }
+            }
             WinMsg::Sidebar(SidebarEvent::RenameFolder(rel)) => {
                 sender.input_sender().send(WinMsg::RenameFolder(rel)).ok();
             }
@@ -2959,6 +2998,10 @@ impl NoteWindow {
         self.show_names(Some(&rel));
         self.sidebar.select(Some(&rel));
         self.rename.set_enabled(true);
+        let can_find = pane.can_find();
+        for a in &self.find {
+            a.set_enabled(can_find);
+        }
         // Focus waits for the stack to show the pane (`after_update`).
         self.focus = PendingFocus::Body;
         // The previous note's pane drops here, with its editor.
@@ -2990,6 +3033,9 @@ impl NoteWindow {
         self.show_names(None);
         self.sidebar.select(None);
         self.rename.set_enabled(false);
+        for a in &self.find {
+            a.set_enabled(false);
+        }
     }
 
     /// The breadcrumb (WIN-02), the page title and the window title: the

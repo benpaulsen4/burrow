@@ -4,6 +4,7 @@
 //! syntax hides with an invisible tag unless its element is active (ED-03).
 
 pub mod complete;
+pub mod find;
 pub mod images;
 pub mod links;
 mod overlays;
@@ -167,6 +168,9 @@ struct Inner {
     front_warning: gtk::Image,
     /// Where the warning was last moved to.
     front_warning_at: Cell<Option<(i32, i32)>>,
+    /// ED-21: find in note owns the matches drawn: it moves them with the
+    /// edits and finds them again, so an edit doesn't clear them.
+    find_active: Cell<bool>,
 }
 
 impl Inner {
@@ -256,6 +260,7 @@ impl LiveEditor {
             on_front_matter: RefCell::new(None),
             front_warning,
             front_warning_at: Cell::new(None),
+            find_active: Cell::new(false),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
@@ -391,8 +396,11 @@ impl LiveEditor {
         inner.buffer.connect_changed(move |_| {
             if let Some(i) = w.upgrade() {
                 // NAV-05: search matches were found in the text as it was;
-                // any change (an edit, a load, a reload) clears them.
-                i.view.set_matches(Vec::new());
+                // any change (an edit, a load, a reload) clears them. Find
+                // in note's follow the edit instead (ED-21, `find`).
+                if !i.find_active.get() {
+                    i.view.set_matches(Vec::new());
+                }
                 Inner::schedule(&i);
             }
         });
@@ -607,6 +615,19 @@ impl LiveEditor {
     /// load: loading changes the text.
     pub fn set_matches(&self, ranges: Vec<Range>) {
         self.inner.view.set_matches(ranges);
+    }
+
+    /// ED-21: find in note owns the drawn matches while it is open: an
+    /// edit no longer clears them (`find::Finder` moves them along).
+    pub fn set_find_active(&self, on: bool) {
+        self.inner.find_active.set(on);
+    }
+
+    /// ED-05: the front matter's range while it is hidden (the properties
+    /// block shows it instead), or `None`: Show Markdown Syntax is on, the
+    /// block is open for typing or isn't valid, or there is none.
+    pub fn hidden_front_matter(&self) -> Option<Range> {
+        self.inner.hidden_front_matter()
     }
 
     /// The search matches drawn now (the fidelity checks).

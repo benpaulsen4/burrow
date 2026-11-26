@@ -421,6 +421,20 @@ pub fn matches_in(text: &str, query: &Query) -> Vec<(i32, Range<usize>, Option<S
     out
 }
 
+/// ED-21 (§20): for each byte offset into `text`, the key of the
+/// front-matter value it is in, or `None`: in a key, a delimiter, a
+/// comment, or outside the front matter. Find in note steps onto that
+/// key's property row while the properties block shows.
+pub fn front_value_keys(text: &str, offsets: &[usize]) -> Vec<Option<String>> {
+    if offsets.is_empty() {
+        return Vec::new();
+    }
+    let front = Front::of(text);
+    (offsets.iter())
+        .map(|at| front.as_ref().and_then(|f| f.property(*at)))
+        .collect()
+}
+
 /// The note's result, if it holds every term.
 fn note_result(path: &Path, note: &Note, query: &Query) -> Option<NoteResult> {
     let mut hits: Vec<Range<usize>> = Vec::new();

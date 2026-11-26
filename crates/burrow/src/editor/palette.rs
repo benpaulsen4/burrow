@@ -65,6 +65,9 @@ pub struct Palette {
     /// A search match (NAV-05, board C2's `.hit`, the generator's `--hit`):
     /// GNOME's yellow under the text, in the results and in the note.
     pub hit_bg: RGBA,
+    /// Find in note's current match (ED-21): GNOME's orange, stronger than
+    /// the other matches' yellow.
+    pub hit_current_bg: RGBA,
     callouts: [CalloutColors; 4],
 }
 
@@ -101,6 +104,8 @@ impl Palette {
                 unresolved,
                 // GNOME's yellow 3 (`@yellow_3`) at 45%.
                 hit_bg: rgba(0xf6d32d, 0.45),
+                // GNOME's orange 3 (`@orange_3`) at 55%.
+                hit_current_bg: rgba(0xff7800, 0.55),
                 callouts: [
                     CalloutColors {
                         bg: rgba(0x3584e4, 0.17),
@@ -138,6 +143,8 @@ impl Palette {
                 unresolved,
                 // GNOME's yellow 2 (`@yellow_2`) at 75%.
                 hit_bg: rgba(0xf8e45c, 0.75),
+                // GNOME's orange 2 (`@orange_2`) at 85%.
+                hit_current_bg: rgba(0xffa348, 0.85),
                 callouts: [
                     CalloutColors {
                         bg: rgb(0xe6effb),
@@ -208,6 +215,7 @@ mod tests {
         assert_eq!(p.highlight_bg, rgb(0xfbef9d));
         // C2's search match (`--hit`).
         assert_eq!(p.hit_bg, rgba(0xf8e45c, 0.75));
+        assert_eq!(p.hit_current_bg, rgba(0xffa348, 0.85));
     }
 
     #[test]
@@ -219,6 +227,7 @@ mod tests {
         // Sampled from the highlighted word on board R2.
         assert_eq!(p.highlight_bg, rgb(0x625723));
         assert_eq!(p.hit_bg, rgba(0xf6d32d, 0.45));
+        assert_eq!(p.hit_current_bg, rgba(0xff7800, 0.55));
     }
 
     #[test]

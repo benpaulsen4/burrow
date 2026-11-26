@@ -9,6 +9,7 @@
 //! takes a few. Until the load, the pane is "not loaded": it holds no text
 //! of the note's, so it never saves.
 
+use super::find_bar::FindBar;
 use super::notice::{DiskNotice, NoticeAction, NoticeKind};
 use crate::app::probe;
 use crate::app::vault::{Vault, WeakVault};
@@ -230,6 +231,15 @@ impl SearchHits {
         });
     }
 
+    /// ED-21: the find bar opened, and its matches replace the search's in
+    /// this note. They don't come back when it closes.
+    pub(crate) fn give_way(&mut self, e: &LiveEditor, block: &PropertiesBlock) {
+        self.query = None;
+        self.hits.clear();
+        e.set_matches(Vec::new());
+        block.set_matches(&[]);
+    }
+
     /// The text changed: the matches no longer fit it. The editor clears
     /// its own.
     pub(crate) fn forget(&mut self, block: &PropertiesBlock) {
@@ -312,6 +322,8 @@ pub struct Pane {
     heading: Rc<RefCell<Option<Goto>>>,
     /// NAV-05: the search matches shown in the note.
     search: Rc<RefCell<SearchHits>>,
+    /// ED-21: the find bar; none for a plain, too-large note (§20).
+    find: Option<FindBar>,
     full: PathBuf,
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
@@ -603,6 +615,7 @@ impl Pane {
         let follow = FollowSlot::default();
         let tag = TagSlot::default();
         let search = Rc::new(RefCell::new(SearchHits::default()));
+        let mut find = None;
 
         // The text area. A fresh editor, empty until the first paint.
         let (body, view): (Body, gtk::TextView) = match opened.read_only {
@@ -671,6 +684,9 @@ impl Pane {
                 }
             });
             properties.set_editable(opened.read_only.is_none());
+            // ED-21: find works in a read-only note that shows live, not in
+            // a plain one (§20).
+            find = Some(FindBar::new(editor, &properties));
             SearchHits::clear_on_change(&search, editor.buffer(), &properties, &loaded);
             let toast = on_toast.clone();
             properties.connect_notice(move |text| toast(text));
@@ -713,6 +729,10 @@ impl Pane {
                 let w = e.downgrade();
                 items.push(("editor", Box::new(move || w.upgrade().is_some())));
             }
+            if let Some(f) = &find {
+                let w = f.widget().downgrade();
+                items.push(("find bar", Box::new(move || w.upgrade().is_some())));
+            }
             probe::track(items);
         }
 
@@ -724,6 +744,10 @@ impl Pane {
             .build();
         root.append(&banner);
         root.append(notice.widget());
+        // ED-21: above the title and the text, as in GNOME Text Editor.
+        if let Some(f) = &find {
+            root.append(f.widget());
+        }
         root.append(header.widget());
 
         let pane = Pane {
@@ -731,6 +755,7 @@ impl Pane {
             link_from,
             heading: Rc::default(),
             search,
+            find,
             full,
             doc,
             body,
@@ -871,9 +896,55 @@ impl Pane {
     pub fn set_search(&self, query: Option<&Query>) {
         let mut hits = self.search.borrow_mut();
         hits.query = query.cloned();
+        if self.find_open() {
+            // ED-21: the find bar's matches show while it is open.
+            hits.hits.clear();
+            return;
+        }
         match &self.body {
             Body::Live(e) if self.loaded.get() => hits.apply(e, &self.properties),
             _ => hits.hits.clear(),
+        }
+    }
+
+    /// ED-21: whether find in note works here: not in a note opened
+    /// read-only as plain text (§20).
+    pub fn can_find(&self) -> bool {
+        self.find.is_some()
+    }
+
+    fn find_open(&self) -> bool {
+        self.find.as_ref().is_some_and(FindBar::is_open)
+    }
+
+    /// ED-21: Ctrl+F: open the find bar (its matches replace the search's
+    /// in this note), or focus it again. Once the note has loaded.
+    pub fn find(&self) {
+        let (Some(f), Body::Live(e)) = (&self.find, &self.body) else {
+            return;
+        };
+        if !self.loaded.get() {
+            return;
+        }
+        if !f.is_open() {
+            self.search.borrow_mut().give_way(e, &self.properties);
+        }
+        f.open();
+    }
+
+    /// Open the find bar with `text` in it (the leak probe).
+    pub fn find_for(&self, text: &str) {
+        self.find();
+        if let Some(f) = self.find.as_ref().filter(|f| f.is_open()) {
+            f.entry().set_text(text);
+        }
+    }
+
+    /// ED-21: Ctrl+G and Ctrl+Shift+G: the next or previous match, while
+    /// the find bar is open.
+    pub fn find_step(&self, forward: bool) {
+        if let Some(f) = &self.find {
+            f.step(forward);
         }
     }
 
@@ -968,9 +1039,12 @@ impl Pane {
             && let Body::Live(e) = &self.body
         {
             e.set_raw(raw);
-            // NAV-05: front-matter matches move between the text and the
-            // block's rows.
-            self.search.borrow().show(e, &self.properties);
+            // NAV-05, ED-21: front-matter matches move between the text
+            // and the block's rows.
+            match &self.find {
+                Some(f) if f.is_open() => f.refresh(),
+                _ => self.search.borrow().show(e, &self.properties),
+            }
         }
         self.header.sync_top_margin_after_raw_switch();
     }

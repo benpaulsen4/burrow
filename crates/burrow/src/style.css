@@ -429,6 +429,10 @@ dialog.quick-switcher box.complete-hints label.dim-label {
 /* Dark: a class from the style manager, not `@media (prefers-color-scheme)`,
    which the app's provider doesn't follow (spec §6.1 G21). */
 .property-value.search-match.search-match-dark { background-color: alpha(@yellow_3, 0.45); }
+/* ED-21: find in note's current match, when it is in this value: GNOME's
+   orange, as the editor draws the current match in the text (THEME-01). */
+.property-value.search-match.search-match-current { background-color: alpha(@orange_2, 0.85); }
+.property-value.search-match.search-match-current.search-match-dark { background-color: alpha(@orange_3, 0.55); }
 
 /* The Tags section (NAV-01, board A1): under the tree, in the same list.
    Its "Tags" heading is an item of the list that can't be selected; its row

@@ -88,6 +88,9 @@ mod imp {
         pub unresolved: RefCell<Vec<Range>>,
         /// Search matches (NAV-05), each on one line, drawn under the text.
         pub matches: RefCell<Vec<Range>>,
+        /// Find in note's current match (ED-21), drawn stronger than the
+        /// rest.
+        pub current: RefCell<Option<Range>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
@@ -206,6 +209,20 @@ impl LiveView {
     /// The matches drawn now.
     pub fn matches(&self) -> Vec<Range> {
         self.imp().matches.borrow().clone()
+    }
+
+    /// ED-21: find in note's current match, drawn in a stronger tint than
+    /// the other matches (THEME-01); `None` draws none.
+    pub fn set_current_match(&self, range: Option<Range>) {
+        if *self.imp().current.borrow() != range {
+            *self.imp().current.borrow_mut() = range;
+            self.queue_draw();
+        }
+    }
+
+    /// The current match drawn now.
+    pub fn current_match(&self) -> Option<Range> {
+        *self.imp().current.borrow()
     }
 
     /// The drawn width of each match, in px, summed over its display-line
@@ -400,6 +417,21 @@ impl LiveView {
         self.scroll_to_mark(&mark, 0.0, true, 0.0, yalign);
     }
 
+    /// Scroll as little as brings `p` into view, a margin from the edges
+    /// (ED-21's stepping). §6.1 G10, as `scroll_to_pos`.
+    pub fn scroll_into_view(&self, p: Pos) {
+        let b = self.buffer();
+        let it = self.iter_at(p);
+        let mark = match b.mark("burrow-scroll") {
+            Some(m) => {
+                b.move_mark(&m, &it);
+                m
+            }
+            None => b.create_mark(Some("burrow-scroll"), &it, true),
+        };
+        self.scroll_to_mark(&mark, 0.15, false, 0.0, 0.0);
+    }
+
     fn line_top(&self, line: i32) -> (i32, i32) {
         self.line_yrange(&self.iter_at(Pos::new(line, 0)))
     }
@@ -537,6 +569,7 @@ impl LiveView {
             }
         }
         // After the pills, so a match inside one shows on top of its tint.
+        let current = *self.imp().current.borrow();
         for range in self.imp().matches.borrow().iter() {
             if range.start.line != range.end.line
                 || range.start.line < first
@@ -552,7 +585,12 @@ impl LiveView {
                     continue;
                 }
                 let rect = graphene::Rect::new(x1, a.y() as f32, x2 - x1, a.height() as f32);
-                rounded(snapshot, rect, MATCH_RADIUS, &pal.hit_bg);
+                let color = if current == Some(*range) {
+                    &pal.hit_current_bg
+                } else {
+                    &pal.hit_bg
+                };
+                rounded(snapshot, rect, MATCH_RADIUS, color);
             }
         }
         for (at, kind) in self.imp().icons.borrow().iter() {

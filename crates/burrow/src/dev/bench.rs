@@ -6,6 +6,7 @@
 
 use super::fidelity::pump;
 use crate::editor::LiveEditor;
+use crate::editor::find::Finder;
 use burrow_core::markdown::{Caret, Cursor, Pos, Widget, active_elements, parse};
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
@@ -398,5 +399,39 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         "text unchanged after the cursor sweep: {}",
         ed.text() == original
     );
+    find_in_note(ed);
     ok
+}
+
+/// ED-21: find in note on this note stays responsive. No §6.2 target:
+/// reported, not asserted. "Found" runs from setting the text until the
+/// first match is selected (the context scans in idles meanwhile, so the
+/// window stays live); "again" is one re-collection of every match, which
+/// an edit with the bar open costs once the context has re-scanned.
+fn find_in_note(ed: &LiveEditor) {
+    let finder = Finder::new(ed);
+    finder.start(Pos::new(0, 0));
+    for query in ["the", "jellyfin", "restic snapshots"] {
+        let t = Instant::now();
+        finder.set_text(query);
+        let end = Instant::now() + std::time::Duration::from_secs(10);
+        while finder.count().current.is_none() && Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+        }
+        let found = t.elapsed().as_secs_f64() * 1000.0;
+        let samples: Vec<u128> = (0..5)
+            .map(|_| {
+                let t = Instant::now();
+                finder.refresh();
+                t.elapsed().as_micros()
+            })
+            .collect();
+        let (again, _) = stats(warm(samples));
+        println!(
+            "info ED-21 find {query:?}: {} matches, found in {found:.1} ms; finding them again {again:.2} ms",
+            finder.count().total
+        );
+    }
+    finder.stop();
+    settle(ed);
 }

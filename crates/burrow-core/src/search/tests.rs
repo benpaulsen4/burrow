@@ -395,6 +395,35 @@ fn matches_in_lists_every_match_of_any_term() {
     assert!(matches_in("alpha", &Query::parse("")).is_empty());
 }
 
+#[test]
+fn front_value_keys_names_the_value_an_offset_is_in() {
+    // ED-21 (§20): find in note steps onto a value's row, and drops a match
+    // in a key, a delimiter or a comment.
+    let text = "---\ntitle: Café notes # c\ntags: [cafe, b]\n---\nbody tags\n";
+    let at = |s: &str| text.find(s).unwrap();
+    assert_eq!(
+        front_value_keys(text, &[at("Café"), at("notes"), at("cafe"), at(" b]") + 1]),
+        vec![
+            Some("title".to_string()),
+            Some("title".to_string()),
+            Some("tags".to_string()),
+            Some("tags".to_string()),
+        ]
+    );
+    assert_eq!(
+        front_value_keys(
+            text,
+            &[0, at("title"), at("# c") + 2, at("tags:"), at("body")]
+        ),
+        vec![None, None, None, None, None]
+    );
+    assert_eq!(
+        front_value_keys("no front matter\n", &[0, 3]),
+        vec![None, None]
+    );
+    assert!(front_value_keys(text, &[]).is_empty());
+}
+
 mod props {
     use super::*;
     use proptest::prelude::*;

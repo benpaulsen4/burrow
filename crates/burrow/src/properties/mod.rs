@@ -214,6 +214,8 @@ struct Inner {
     raw: Cell<bool>,
     /// NAV-05: the keys whose values hold a search match (§20).
     matches: RefCell<Vec<String>>,
+    /// ED-21: the key whose value holds find in note's current match.
+    current_match: RefCell<Option<String>>,
     /// False on a note Burrow won't change: values have no editors.
     editable: Cell<bool>,
     on_edit: RefCell<Option<EditHandler>>,
@@ -496,6 +498,7 @@ impl PropertiesBlock {
             parsed: RefCell::new(Parsed::None),
             raw: Cell::new(false),
             matches: RefCell::default(),
+            current_match: RefCell::default(),
             editable: Cell::new(true),
             on_edit: RefCell::default(),
             on_notice: RefCell::default(),
@@ -870,6 +873,29 @@ impl PropertiesBlock {
         self.show_matches();
     }
 
+    /// ED-21: the row whose value holds find in note's current match (§20)
+    /// is highlighted more strongly than the other matched rows; `None`
+    /// for none.
+    pub fn set_current_match(&self, key: Option<&str>) {
+        *self.0.current_match.borrow_mut() = key.map(str::to_string);
+        self.show_matches();
+    }
+
+    /// The row holding the current match now (the fidelity checks).
+    pub(crate) fn current_row(&self) -> Option<String> {
+        let current = self.0.current_match.borrow();
+        (self.0.rows.borrow().iter())
+            .map(|r| r.model().key.clone())
+            .find(|k| current.as_ref() == Some(k))
+    }
+
+    /// The widget of the row for `key` (find in note scrolls it into view).
+    pub fn row_widget(&self, key: &str) -> Option<gtk::Widget> {
+        (self.0.rows.borrow().iter())
+            .find(|r| r.model().key == key)
+            .map(|r| r.widget().clone().upcast())
+    }
+
     /// The keys highlighted now (the fidelity checks).
     pub(crate) fn matched_rows(&self) -> Vec<String> {
         let keys = self.0.matches.borrow();
@@ -881,9 +907,11 @@ impl PropertiesBlock {
 
     fn show_matches(&self) {
         let keys = self.0.matches.borrow();
+        let current = self.0.current_match.borrow();
         let dark = adw::StyleManager::default().is_dark();
         for row in self.0.rows.borrow().iter() {
-            row.set_matched(keys.contains(&row.model().key), dark);
+            let key = &row.model().key;
+            row.set_matched(keys.contains(key), current.as_ref() == Some(key), dark);
         }
     }
 

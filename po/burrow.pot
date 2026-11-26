@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 21:27+1000\n"
+"POT-Creation-Date: 2026-11-26 21:59+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -23,8 +23,8 @@ msgid "Close"
 msgstr ""
 
 #: crates/burrow/src/app/app.rs:239 crates/burrow/src/app/welcome.rs:115
-#: crates/burrow/src/app/window/mod.rs:894
-#: crates/burrow/src/app/window/mod.rs:3004
+#: crates/burrow/src/app/window/mod.rs:917
+#: crates/burrow/src/app/window/mod.rs:3050
 msgid "Burrow"
 msgstr ""
 
@@ -36,7 +36,7 @@ msgstr ""
 msgid "Create a Vault"
 msgstr ""
 
-#: crates/burrow/src/app/welcome.rs:58 crates/burrow/src/app/window/mod.rs:2291
+#: crates/burrow/src/app/welcome.rs:58 crates/burrow/src/app/window/mod.rs:2330
 msgid "Create"
 msgstr ""
 
@@ -151,214 +151,214 @@ msgstr[1] ""
 msgid "Backlinks"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:443
+#: crates/burrow/src/app/window/mod.rs:454
 #: crates/burrow/src/app/folder_popover.rs:32
 #: crates/burrow/src/properties/mod.rs:134
 #: crates/burrow/src/properties/rename.rs:29
 msgid "This name is already taken"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:444
+#: crates/burrow/src/app/window/mod.rs:455
 msgid "This name can't be used"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:447
-#: crates/burrow/src/app/window/mod.rs:2295
+#: crates/burrow/src/app/window/mod.rs:458
+#: crates/burrow/src/app/window/mod.rs:2334
 msgid "Couldn't create the folder"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:485
+#: crates/burrow/src/app/window/mod.rs:496
 #, rust-format
 msgid "Notes are plain Markdown files in {path}."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:497
+#: crates/burrow/src/app/window/mod.rs:508
 msgid "New Window"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:499
+#: crates/burrow/src/app/window/mod.rs:510
 msgid "Show Markdown Syntax"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:504
+#: crates/burrow/src/app/window/mod.rs:515
 msgid "Rename Note…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:509
+#: crates/burrow/src/app/window/mod.rs:520
 msgid "About Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:558
+#: crates/burrow/src/app/window/mod.rs:569
 msgid "Hide Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:564
-#: crates/burrow/src/app/window/mod.rs:669
-#: crates/burrow/src/app/window/mod.rs:713
+#: crates/burrow/src/app/window/mod.rs:575
+#: crates/burrow/src/app/window/mod.rs:680
+#: crates/burrow/src/app/window/mod.rs:724
 #: crates/burrow/src/app/context_menu.rs:133
 #: crates/burrow/src/app/context_menu.rs:165
 msgid "New Note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:572
-#: crates/burrow/src/app/window/mod.rs:573
+#: crates/burrow/src/app/window/mod.rs:583
+#: crates/burrow/src/app/window/mod.rs:584
 msgid "Search"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:621
+#: crates/burrow/src/app/window/mod.rs:632
 msgid "Show Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:641
+#: crates/burrow/src/app/window/mod.rs:652
 msgid "Main Menu"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:660
+#: crates/burrow/src/app/window/mod.rs:671
 msgid "No Notes Yet"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:683
+#: crates/burrow/src/app/window/mod.rs:694
 msgid "or press"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:685
+#: crates/burrow/src/app/window/mod.rs:696
 msgid "Ctrl"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:702
+#: crates/burrow/src/app/window/mod.rs:713
 msgid "No Note Open"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:704
+#: crates/burrow/src/app/window/mod.rs:715
 msgid "Choose a note in the sidebar, or create a new one."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1153
-#: crates/burrow/src/app/window/mod.rs:1183
-#: crates/burrow/src/app/window/mod.rs:1691
-#: crates/burrow/src/app/window/mod.rs:1709
-#: crates/burrow/src/app/window/mod.rs:1866
-#: crates/burrow/src/app/window/mod.rs:2089
+#: crates/burrow/src/app/window/mod.rs:1192
+#: crates/burrow/src/app/window/mod.rs:1222
+#: crates/burrow/src/app/window/mod.rs:1730
+#: crates/burrow/src/app/window/mod.rs:1748
+#: crates/burrow/src/app/window/mod.rs:1905
+#: crates/burrow/src/app/window/mod.rs:2128
 #: crates/burrow/src/app/vault/moving.rs:168
 msgid "Still updating links. Try again in a moment."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1558
+#: crates/burrow/src/app/window/mod.rs:1597
 msgid "Links can't be followed in this vault"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1559
+#: crates/burrow/src/app/window/mod.rs:1598
 msgid "Still indexing this vault. Try again in a moment."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1575
+#: crates/burrow/src/app/window/mod.rs:1614
 #, rust-format
 msgid "Couldn't find “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1586
+#: crates/burrow/src/app/window/mod.rs:1625
 #, rust-format
 msgid "“{name}” is outside this vault"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1609
-#: crates/burrow/src/app/window/mod.rs:2920
+#: crates/burrow/src/app/window/mod.rs:1648
+#: crates/burrow/src/app/window/mod.rs:2959
 #, rust-format
 msgid "Couldn't open “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:1686
-#: crates/burrow/src/app/window/mod.rs:1714
-#: crates/burrow/src/app/window/mod.rs:1807
-#: crates/burrow/src/app/window/mod.rs:2113
+#: crates/burrow/src/app/window/mod.rs:1725
+#: crates/burrow/src/app/window/mod.rs:1753
+#: crates/burrow/src/app/window/mod.rs:1846
+#: crates/burrow/src/app/window/mod.rs:2152
 msgid "Couldn't create a note"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2128
+#: crates/burrow/src/app/window/mod.rs:2167
 msgid "A note with this name already exists"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2239
+#: crates/burrow/src/app/window/mod.rs:2278
 #: crates/burrow/src/properties/rename.rs:66
 msgid "Rename"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2246
+#: crates/burrow/src/app/window/mod.rs:2285
 msgid "Couldn't rename the folder"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2434
+#: crates/burrow/src/app/window/mod.rs:2473
 msgid "Updating links…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2487
+#: crates/burrow/src/app/window/mod.rs:2526
 #: crates/burrow/src/app/vault/moving.rs:172
 #, rust-format
 msgid "Couldn't rename “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2537
-#: crates/burrow/src/app/window/mod.rs:2695
+#: crates/burrow/src/app/window/mod.rs:2576
+#: crates/burrow/src/app/window/mod.rs:2734
 msgid "Undo"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2615
+#: crates/burrow/src/app/window/mod.rs:2654
 #: crates/burrow/src/app/vault/trashing.rs:563
 #, rust-format
 msgid "Couldn't move “{name}” to the trash"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2653
+#: crates/burrow/src/app/window/mod.rs:2692
 #, rust-format
 msgid "“{name}” changed while you were deciding. Nothing was done."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2694
+#: crates/burrow/src/app/window/mod.rs:2733
 #, rust-format
 msgid "“{name}” moved to trash"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2719
+#: crates/burrow/src/app/window/mod.rs:2758
 #, rust-format
 msgid "“{name}” is already on its way to the trash"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2723
+#: crates/burrow/src/app/window/mod.rs:2762
 #, rust-format
 msgid "“{name}” is already in the trash. You can restore it from Files."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2793
+#: crates/burrow/src/app/window/mod.rs:2832
 msgid "Couldn't open Files"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2825
+#: crates/burrow/src/app/window/mod.rs:2864
 #, rust-format
 msgid "Couldn't save “{name}”"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:2827
+#: crates/burrow/src/app/window/mod.rs:2866
 msgid "Retry"
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:94
+#: crates/burrow/src/app/window/pane.rs:95
 msgid "This note isn't valid UTF-8 text, so Burrow won't edit it."
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:100
+#: crates/burrow/src/app/window/pane.rs:101
 msgid "This note is too large to edit in Burrow."
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:521
+#: crates/burrow/src/app/window/pane.rs:533
 msgid "The vault is closed"
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:535
+#: crates/burrow/src/app/window/pane.rs:547
 msgid "The vault's property types file isn't valid, so the type wasn't changed"
 msgstr ""
 
-#: crates/burrow/src/app/window/pane.rs:537
-#: crates/burrow/src/properties/mod.rs:376
+#: crates/burrow/src/app/window/pane.rs:549
+#: crates/burrow/src/properties/mod.rs:378
 msgid "The property type couldn't be saved"
 msgstr ""
 
@@ -747,7 +747,7 @@ msgstr ""
 msgid "Burrow couldn't make this edit safely, so the note wasn't changed"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:449
+#: crates/burrow/src/properties/mod.rs:451
 msgid "Add property"
 msgstr ""
 
@@ -935,3 +935,33 @@ msgstr ""
 #: crates/burrow/src/properties/suggest.rs:122
 msgid "Suggestions"
 msgstr ""
+
+#: crates/burrow/src/app/window/find_bar.rs:38
+msgid "Find in note"
+msgstr ""
+
+#: crates/burrow/src/app/window/find_bar.rs:40
+#, rust-format
+msgid "Previous Match ({shortcut})"
+msgstr ""
+
+#: crates/burrow/src/app/window/find_bar.rs:44
+#, rust-format
+msgid "Next Match ({shortcut})"
+msgstr ""
+
+#: crates/burrow/src/app/window/find_bar.rs:266
+msgid "No matches"
+msgstr ""
+
+#: crates/burrow/src/app/window/find_bar.rs:268
+#, rust-format
+msgid "{current} of {total}"
+msgstr ""
+
+#: crates/burrow/src/app/window/find_bar.rs:272
+#, rust-format
+msgid "{total} match"
+msgid_plural "{total} matches"
+msgstr[0] ""
+msgstr[1] ""
