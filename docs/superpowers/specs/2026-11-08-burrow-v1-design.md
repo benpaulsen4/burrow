@@ -2054,6 +2054,25 @@ with rabbit ears, in `design/icon/`).
 - **The search entry's placeholder is "Search notes".**
 - **A front-matter match tints its whole value cell** in the properties
   block.
+- **The tag filter's Back and Esc always return to the tree.** Opening the
+  filter while the search is open closes the search and clears its
+  highlights. Opening it moves focus onto its first row, even from a click
+  in a note.
+- **Every click on a body tag opens the filter in this window** (ED-10),
+  Ctrl+click and middle click included, which are claimed so a middle click
+  doesn't paste. Ctrl+Alt+Enter is the same as Alt+Enter.
+- **The tag pill under a filter row hugs its text** (C3 draws a full-width
+  bar), and it shows the filter's tag even for a note listed through a
+  nested tag.
+- **The Tags section is part of the sidebar's list,** after the tree. Down
+  from the tree's last row, or Tab in the tree, reaches the first tag; Up
+  goes back. A strip at least one row tall between the tree and the Tags
+  heading stays the vault root's empty space (D5, NOTE-06).
+- **Tag filter copy:** an empty filter says "No Notes" / "No notes are
+  tagged “#x”."; its list is "Notes tagged #x"; a tag row reads "Tag
+  homelab, 3 notes"; a tag chip's description is "Tag. Press Enter to show
+  its notes, or Delete to remove it."
+- **Tag chips show their name as plain text,** not as a link.
 
 ## 21. Revision history
 
