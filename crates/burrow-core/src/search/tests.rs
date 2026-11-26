@@ -424,6 +424,23 @@ fn front_value_keys_names_the_value_an_offset_is_in() {
     assert!(front_value_keys(text, &[]).is_empty());
 }
 
+#[test]
+fn a_phrase_query_is_the_text_as_typed() {
+    // ED-21 (§20): find in note takes its whole text as one phrase, quotes
+    // included.
+    let text = "say \"hi there\" and hi, then there\n";
+    let found = |q: &Query| {
+        match_groups(text, q)
+            .into_iter()
+            .map(|g| g.ranges)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(&Query::phrase("hi there")), vec![vec![5..13]]);
+    assert_eq!(found(&Query::phrase("\"hi there\"")), vec![vec![4..14]]);
+    assert_eq!(found(&Query::phrase("  HI ")).len(), 2);
+    assert!(Query::phrase("   ").is_empty());
+}
+
 mod props {
     use super::*;
     use proptest::prelude::*;

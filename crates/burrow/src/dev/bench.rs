@@ -412,7 +412,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
 fn find_in_note(ed: &LiveEditor, original: &str) -> bool {
     let finder = Finder::new(ed);
     finder.start(Pos::new(0, 0));
-    for query in ["the", "jellyfin", "\"restic snapshots\"", "café"] {
+    for query in ["the", "jellyfin", "restic snapshots", "café"] {
         let samples: Vec<u128> = (0..5)
             .map(|_| {
                 finder.set_text("");

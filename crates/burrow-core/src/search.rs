@@ -113,6 +113,15 @@ impl Query {
         q
     }
 
+    /// ED-21 (§20): the whole of `text` as one phrase, as typed: quotes and
+    /// all, with no query syntax. Find in note matches its text this way,
+    /// as GNOME Text Editor does. Folded and trimmed as a quoted phrase is.
+    pub fn phrase(text: &str) -> Query {
+        let mut q = Query::default();
+        q.push(text);
+        q
+    }
+
     pub fn is_empty(&self) -> bool {
         self.terms.is_empty()
     }

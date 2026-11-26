@@ -1,8 +1,8 @@
 //! ED-21: find in note. It matches as the vault search does (NAV-05; §20,
 //! "Find in note matches as vault search does"): Burrow's own matcher,
-//! `burrow_core::search`, case- and accent-folded, words and "quoted
-//! phrases" as a vault query, and across formatting marks once the core
-//! does that (§20). The matches are drawn by Burrow's match layer
+//! `burrow_core::search::match_groups`, case- and accent-folded and across
+//! formatting marks (§20). Its whole text is one phrase, as typed, quotes
+//! included (`Query::phrase`), as in GNOME Text Editor (Ben, 2026-11-27). The matches are drawn by Burrow's match layer
 //! (`LiveView::set_matches`), as the sidebar search's are.
 //!
 //! The current match is selected in the buffer, which reveals the syntax of
@@ -18,7 +18,7 @@
 
 use super::{LiveEditor, WeakEditor, to_pos};
 use burrow_core::markdown::{Pos, Range};
-use burrow_core::search::{Query, matches_in};
+use burrow_core::search::{MatchGroup, Query, match_groups};
 use relm4::gtk::{glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -26,30 +26,6 @@ use std::time::Duration;
 
 /// How long after the last edit the note is matched again.
 const REFIND_DELAY: Duration = Duration::from_millis(150);
-
-/// One match, as the core's `match_groups` gives it: its line, its visible
-/// pieces (bytes in the line; several when it spans formatting marks), and
-/// the property whose value holds it.
-// TODO(core merge): delete `MatchGroup` and `match_groups` below and use
-// `burrow_core::search::{MatchGroup, match_groups}` once the core branch
-// that adds them is merged into m6-draft.
-pub struct MatchGroup {
-    pub line: i32,
-    pub ranges: Vec<std::ops::Range<usize>>,
-    pub property: Option<String>,
-}
-
-/// Shim over `matches_in` until the core's `match_groups` lands: one piece
-/// per match. TODO(core merge): delete.
-fn match_groups(text: &str, query: &Query) -> Vec<MatchGroup> {
-    (matches_in(text, query).into_iter())
-        .map(|(line, r, property)| MatchGroup {
-            line,
-            ranges: vec![r],
-            property,
-        })
-        .collect()
-}
 
 /// One match: where it is in the text (`range`, from its first piece's
 /// start to its last piece's end: what is selected), the pieces drawn, and
@@ -288,7 +264,7 @@ impl Finder {
         self.emit(false);
     }
 
-    /// Find `text` (a vault search query), and go to the first match at or
+    /// Find `text` (one phrase, as typed), and go to the first match at or
     /// after the anchor.
     pub fn set_text(&self, text: &str) {
         if !self.is_active() {
@@ -354,7 +330,7 @@ impl Finder {
             return;
         };
         let was = self.current().map(|s| s.range);
-        let query = Query::parse(&self.0.text.borrow());
+        let query = Query::phrase(&self.0.text.borrow());
         let groups = if query.is_empty() {
             Vec::new()
         } else {

@@ -329,8 +329,8 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
     g11_guard(ed, "with find's matches", r);
 
     // Step forward and back, wrapping; the hidden wikilink target reveals.
-    // A quoted phrase, as in the vault search (NAV-05, §20).
-    typed("\"network notes\"");
+    // The whole text is one phrase (§20, as GNOME Text Editor).
+    typed("network notes");
     let spots = bar.finder().spots();
     // The second is the aliased link's target, hidden while the first is
     // current.
@@ -417,7 +417,7 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
     );
 
     // Editing while the bar is open keeps the matches on their text.
-    typed("\"network notes\"");
+    typed("network notes");
     let before = ed.matches();
     let b = ed.buffer().clone();
     b.begin_user_action();
@@ -526,20 +526,61 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
                 .is_some_and(|s| s.range == Range::new(Pos::new(bold, 0), Pos::new(bold, 5))),
         || format!("count {:?}, current {cafe:?}", bar.count_text()),
     );
-    // §20 "Search and find match across formatting marks": needs the core
-    // change to the matcher. Until it lands this prints XFAIL and doesn't
-    // fail the run; once it has, it must PASS.
-    typed("\"Some bold\"");
+    // §20 "Search and find match across formatting marks": one match, in
+    // visible pieces; selecting it reveals the markers between them. The
+    // line now starts with "Café au lait. " (15 bytes).
+    let line_text = |l: i32| {
+        let b = ed.buffer();
+        let start = ed.view().iter_at(Pos::new(l, 0));
+        let mut end = start;
+        end.forward_to_line_end();
+        b.text(&start, &end, true).to_string()
+    };
+    let col = |l: i32, needle: &str| line_text(l).find(needle).map_or(-1, |c| c as i32);
+    typed("some BOLD");
     let across = bar.finder().spots();
-    let ok = across.len() == 1 && across[0].range.start.line == bold;
-    if ok {
-        println!("PASS \"Some bold\" finds `Some **bold**` (across formatting marks)");
-    } else {
-        println!(
-            "XFAIL \"Some bold\" finds `Some **bold**` (across formatting marks): waits for the core matcher change; {} matches",
-            across.len()
-        );
-    }
+    let stars = Pos::new(bold, col(bold, "**bold"));
+    r.check(
+        "\"some BOLD\" finds `Some **bold**` across its markers, and reveals them",
+        across.len() == 1
+            && across[0].pieces.len() == 2
+            && across[0].range.start == Pos::new(bold, col(bold, "Some"))
+            && across[0].range.end == Pos::new(bold, col(bold, "bold**") + 4)
+            && bar.count_text() == "1 of 1"
+            && !hidden_at(ed, stars),
+        || {
+            format!(
+                "spots {across:?}, count {:?}, ** hidden {}",
+                bar.count_text(),
+                hidden_at(ed, stars)
+            )
+        },
+    );
+    typed("highlighted and inline");
+    let across = bar.finder().spots();
+    let marks = Pos::new(bold, col(bold, "==highlighted"));
+    r.check(
+        "a match across ==highlight== and inline code is one match in pieces",
+        across.len() == 1
+            && across[0].pieces.len() >= 2
+            && across[0].range.start == Pos::new(bold, col(bold, "highlighted"))
+            && across[0].range.end == Pos::new(bold, col(bold, "inline code") + 6)
+            && bar.count_text() == "1 of 1"
+            && !hidden_at(ed, marks),
+        || {
+            format!(
+                "spots {across:?}, count {:?}, == hidden {}",
+                bar.count_text(),
+                hidden_at(ed, marks)
+            )
+        },
+    );
+    typed("**bold**");
+    r.check(
+        "typing the markers themselves doesn't match",
+        bar.count_text() == "No matches",
+        || format!("count {:?}", bar.count_text()),
+    );
     bar.close();
     toolbar.remove(bar.widget());
     block.widget().set_visible(false);
