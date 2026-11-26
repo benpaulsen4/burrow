@@ -23,6 +23,13 @@ pub struct TagLine {
     pub in_front_matter: bool,
 }
 
+/// What two spellings of a tag share when they are the same tag (LINK-04):
+/// without its `#` and a trailing `/`, case-folded and in NFC, as the index
+/// compares them.
+pub fn tag_key(tag: &str) -> String {
+    fold(tag.trim_start_matches('#').trim_end_matches('/'))
+}
+
 /// Whether `name` is the already folded `wanted` or nested under it.
 pub(crate) fn tag_is_under(name: &str, wanted: &str) -> bool {
     let name = fold(name.trim_end_matches('/'));
@@ -207,6 +214,15 @@ fn marker_len(s: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_tag_key_ignores_case_hash_trailing_slash_and_normal_form() {
+        assert_eq!(tag_key("#Homelab/"), tag_key("homelab"));
+        // "café" typed decomposed (NFD) is the composed tag.
+        assert_eq!(tag_key("cafe\u{301}"), tag_key("Café"));
+        assert_ne!(tag_key("a/b"), tag_key("a"));
+    }
+
     use super::*;
 
     fn lines(text: &str, tag: &str) -> Vec<(i32, String, bool)> {

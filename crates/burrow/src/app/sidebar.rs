@@ -722,11 +722,20 @@ fn expander_at(list: &gtk::ListView, x: f64, y: f64) -> Option<gtk::TreeExpander
     }
 }
 
-/// Whether `y` (in `list`'s coordinates) is in the empty space below the
-/// tree's last row: the vault root's drop area and menu (NOTE-06, NAV-02).
-/// The gaps between the rows and beside them are not, so a drag crossing
-/// them doesn't light the root up for a moment. A tree longer than the list
-/// has no empty space on show.
+/// Whether `y` is the vault root's: in `strip` (top, bottom: the band
+/// between the tree and the Tags heading) or at or below `end` (the bottom
+/// of the list's last row, when it is on show).
+fn in_root_area(y: f64, strip: Option<(f64, f64)>, end: Option<f64>) -> bool {
+    strip.is_some_and(|(top, bottom)| y >= top && y < bottom) || end.is_some_and(|e| e <= y)
+}
+
+/// Whether `y` (in `list`'s coordinates) is the sidebar's empty space: the
+/// vault root's drop area and menu (NOTE-06, NAV-02). That is the space
+/// below the list's last row and, with tags shown, the strip above the Tags
+/// heading (at least a row tall, `style.css`), so the root stays in reach
+/// however many tags there are (Ben). The gaps between the rows and beside
+/// them are not, so a drag crossing them doesn't light the root up for a
+/// moment. A list longer than the sidebar has no space below it on show.
 fn below_rows(
     list: &gtk::ListView,
     model: &gtk::TreeListModel,
@@ -735,18 +744,30 @@ fn below_rows(
     y: f64,
 ) -> bool {
     // The Tags section is below the tree: the empty space is below its last
-    // row (a tag row is no folder's).
+    // row (a tag row is no folder's), and above its heading.
     let shown = tags.store.n_items();
     if shown > 0 {
-        let last = model.n_items() + shown - 1;
-        let row = tags.bound.borrow().values().find_map(|li| {
-            let li = li.upgrade().filter(|li| li.position() == last)?;
-            let child = li.child()?;
-            Some(child.parent().unwrap_or(child))
+        let first = model.n_items();
+        let last = first + shown - 1;
+        // A bound item's child and its list row, if mapped (§6.1 G22: a
+        // mapped child's row is in the list).
+        let at = |pos: u32| {
+            tags.bound.borrow().values().find_map(|li| {
+                let li = li.upgrade().filter(|li| li.position() == pos)?;
+                let child = li.child().filter(|c| c.is_mapped())?;
+                let row = child.parent()?;
+                Some((child, row))
+            })
+        };
+        let strip = at(first).and_then(|(label, row)| {
+            let top = row.compute_bounds(list)?.y();
+            let text = label.compute_bounds(list)?.y();
+            Some((f64::from(top), f64::from(text)))
         });
-        return row
-            .and_then(|r| r.compute_bounds(list))
-            .is_some_and(|b| f64::from(b.y() + b.height()) <= y);
+        let end = at(last)
+            .and_then(|(_, row)| row.compute_bounds(list))
+            .map(|b| f64::from(b.y() + b.height()));
+        return in_root_area(y, strip, end);
     }
     let n = model.n_items();
     if n == 0 {
@@ -829,7 +850,14 @@ fn mark_heading_row(li: &gtk::ListItem, marked: &Marked) {
         };
         let weak = li.downgrade();
         let heading = li.item().as_ref().and_then(tag_item) == Some(None);
-        let Some(row) = li.child().and_then(|c| c.parent()) else {
+        // A mapped child's row is in the list, so `parent()` can't sink it
+        // (G22), whatever ran first. An unmapped one is marked when it is
+        // bound again.
+        let Some(row) = li
+            .child()
+            .filter(|c| c.is_mapped())
+            .and_then(|c| c.parent())
+        else {
             return;
         };
         if heading {
@@ -2085,6 +2113,21 @@ mod tests {
         assert!(t.add_placeholder(Path::new("Nowhere"), 1).is_none());
     }
 
+    #[test]
+    fn the_vault_root_is_the_strip_above_the_tags_and_the_space_below() {
+        let strip = Some((100.0, 140.0));
+        assert!(in_root_area(100.0, strip, Some(400.0)));
+        assert!(in_root_area(139.0, strip, Some(400.0)));
+        // The heading's text, the tag rows: not the root.
+        assert!(!in_root_area(140.0, strip, Some(400.0)));
+        assert!(!in_root_area(300.0, strip, Some(400.0)));
+        assert!(in_root_area(400.0, strip, Some(400.0)));
+        // Tags filling the sidebar: the strip is still there.
+        assert!(in_root_area(120.0, strip, None));
+        assert!(!in_root_area(500.0, strip, None));
+        assert!(!in_root_area(120.0, None, None));
+    }
+
     /// `TreeListModel` needs GTK initialised, so these run only where there
     /// is a display (the Xvfb container, `tools/xvfb/`); both in one test,
     /// since GTK can be initialised on one thread only.
@@ -2099,6 +2142,50 @@ mod tests {
         nested_folders_reopen_with_their_parent();
         a_placeholder_shows_in_its_own_window_only();
         expansion_survives_a_drop_into_a_folder_and_back_to_the_root();
+        the_tags_section_follows_the_tree();
+    }
+
+    /// NAV-01: the Tags section comes after the tree's rows, which keep
+    /// their positions; no tags is no section, heading and all; an
+    /// unchanged list isn't touched; activating a tag row asks for its
+    /// filter, and the heading is no row to pick.
+    fn the_tags_section_follows_the_tree() {
+        let t = sample();
+        let events: Rc<RefCell<Vec<SidebarEvent>>> = Rc::default();
+        let sink = events.clone();
+        let side = Sidebar::new(&t, &BTreeSet::new(), move |e| sink.borrow_mut().push(e));
+        let tree_n = side.model.n_items();
+        let first = side.model.row(0).as_ref().and_then(row_item).unwrap();
+        let entry = |n: &str, c| TagEntry {
+            name: n.into(),
+            count: c,
+        };
+        let changes = Rc::new(std::cell::Cell::new(0));
+        let c = changes.clone();
+        side.tags
+            .store
+            .connect_items_changed(move |_, _, _, _| c.set(c.get() + 1));
+        side.set_tags(vec![entry("homelab", 3), entry("todo", 1)]);
+        let flat = side.selection.model().unwrap();
+        // The heading, then the tags, after the tree.
+        assert_eq!(flat.n_items(), tree_n + 3);
+        assert_eq!(flat.item(tree_n).as_ref().and_then(tag_item), Some(None));
+        assert_eq!(
+            flat.item(tree_n + 2).as_ref().and_then(tag_entry),
+            Some(entry("todo", 1))
+        );
+        // The tree's rows are where they were.
+        assert_eq!(side.model.row(0).as_ref().and_then(row_item), Some(first));
+        // The same list again: nothing changes.
+        side.set_tags(vec![entry("homelab", 3), entry("todo", 1)]);
+        assert_eq!(changes.get(), 1);
+        // Activating a tag row asks for its filter; the heading asks nothing.
+        side.list.emit_by_name::<()>("activate", &[&(tree_n + 1)]);
+        side.list.emit_by_name::<()>("activate", &[&tree_n]);
+        assert_eq!(*events.borrow(), [SidebarEvent::Tag("homelab".into())]);
+        // No tags: no section.
+        side.set_tags(Vec::new());
+        assert_eq!(flat.n_items(), tree_n);
     }
 
     /// After Delete the next note shows but the tree selects nothing, so a

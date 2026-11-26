@@ -34,6 +34,7 @@ use burrow_core::history::{History, Step};
 use burrow_core::index::Index;
 use burrow_core::markdown::Pos;
 use burrow_core::search::Query;
+use burrow_core::tags::tag_key;
 use burrow_core::title;
 use burrow_core::trash::count_files;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
@@ -336,6 +337,8 @@ pub struct NoteWindow {
     /// filter). Answers for any other generation are dropped.
     tag_gen: u64,
     tag_name: String,
+    /// NAV-01: the tag list the Tags section shows (`Vault::tags`).
+    tags_shown: Option<Rc<Vec<(String, usize)>>>,
     /// The last question generation this window used, for searches and tag
     /// lookups alike (`next_generation`), so `Found::Indexing` names one
     /// question.
@@ -910,6 +913,7 @@ impl Component for NoteWindow {
             side: Side::Tree,
             tag_gen: 0,
             tag_name: String::new(),
+            tags_shown: None,
             generation: 0,
             search_gen: 0,
             search_query: String::new(),
@@ -918,7 +922,7 @@ impl Component for NoteWindow {
         };
         let mut widgets = view_output!();
         // NAV-01: the Tags section, if the index is there already.
-        model.refresh_tags();
+        model.refresh_tags(None);
         match init.note {
             Some(rel) if model.show(rel.clone(), &sender) => {}
             _ => model.show_empty(),
@@ -1034,7 +1038,7 @@ impl Component for NoteWindow {
                 if ready {
                     self.rerun_search();
                     self.rerun_tag();
-                    self.refresh_tags();
+                    self.refresh_tags(None);
                 }
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.links_changed();
@@ -1056,12 +1060,12 @@ impl Component for NoteWindow {
             WinMsg::IndexChanged(paths) => {
                 self.backlinks
                     .sender()
-                    .send(backlinks::Msg::Changed(paths))
+                    .send(backlinks::Msg::Changed(paths.clone()))
                     .ok();
                 // NAV-05, NAV-06: what the notes say changed: ask again.
                 self.rerun_search();
                 self.rerun_tag();
-                self.refresh_tags();
+                self.refresh_tags(Some(&paths));
             }
             WinMsg::Found(found) => self.found(found),
             WinMsg::Search => self.open_search(root),
@@ -1398,9 +1402,22 @@ impl NoteWindow {
 
     /// NAV-01: the Tags section lists the index's tags; while the index
     /// builds (or if it failed) there is none, and the section hides.
-    fn refresh_tags(&self) {
-        let tags = self.vault.with_index(|ix| ix.tags()).unwrap_or_default();
-        self.sidebar.set_tags(tag_view::entries(tags));
+    /// `changed`: the notes an index change touched (`None`: any). The vault
+    /// makes the list again only if their tags changed (`Vault::tags`), and
+    /// an unchanged list leaves the section alone.
+    fn refresh_tags(&mut self, changed: Option<&[PathBuf]>) {
+        let tags = self.vault.tags(changed);
+        let same = match (&tags, &self.tags_shown) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        let entries = tags.as_deref().cloned().unwrap_or_default();
+        self.sidebar.set_tags(tag_view::entries(entries));
+        self.tags_shown = tags;
     }
 
     /// NAV-06: the tag filter for `tag` (no `#`) in place of the tree, or of
@@ -1421,17 +1438,17 @@ impl NoteWindow {
         if self.side == Side::Search {
             self.close_search();
         }
-        // The pill shows the tag as the vault first wrote it (LINK-04).
-        let wanted = tag.to_lowercase();
+        // The pill shows the tag as the vault first wrote it (LINK-04),
+        // matched as the index matches tags (`tag_key`).
+        let wanted = tag_key(&tag);
         let shown = self
             .vault
-            .with_index(|ix| {
-                ix.tags()
-                    .into_iter()
-                    .find(|(name, _)| name.to_lowercase() == wanted)
-                    .map(|(name, _)| name)
+            .tags(Some(&[]))
+            .and_then(|all| {
+                all.iter()
+                    .find(|(name, _)| tag_key(name) == wanted)
+                    .map(|(name, _)| name.clone())
             })
-            .flatten()
             .unwrap_or(tag);
         self.side = Side::Tag;
         self.focus = PendingFocus::None;

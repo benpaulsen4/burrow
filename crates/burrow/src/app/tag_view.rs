@@ -13,7 +13,7 @@
 //!   a middle click) in a new window. Esc anywhere on the page, and the back
 //!   button, close the filter (`TagOut::Close`).
 
-use crate::app::search_view::{self, Open};
+use crate::app::search_view::{self, Open, key_mods, title_of};
 use crate::app::window::pane::Goto;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::markdown::Pos;
@@ -131,12 +131,6 @@ pub struct NoteRow {
     pub snippet: String,
     /// Where the note opens: its first body use, else the top.
     pub to: Goto,
-}
-
-fn title_of(path: &Path) -> String {
-    path.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// The filter's rows, one per note in the answer's (path) order. A note's
@@ -288,6 +282,8 @@ impl RelmListItem for FilterRow {
 /// Which page of the filter shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
+    /// A new tag's answer hasn't come yet: nothing shows.
+    Waiting,
     /// The index isn't built yet (VLT-07).
     Indexing,
     Notes,
@@ -298,6 +294,7 @@ enum Page {
 impl Page {
     fn name(self) -> &'static str {
         match self {
+            Page::Waiting => "waiting",
             Page::Indexing => "indexing",
             Page::Notes => "notes",
             Page::NoNotes => "none",
@@ -441,6 +438,7 @@ impl Component for TagView {
             add_controller = gtk::EventControllerKey {
                 set_propagation_phase: gtk::PropagationPhase::Capture,
                 connect_key_pressed[sender] => move |_, key, _, mods| {
+                    let mods = key_mods(mods);
                     if key == gdk::Key::Escape && mods.is_empty() {
                         sender.output(TagOut::Close).ok();
                         return glib::Propagation::Stop;
@@ -489,6 +487,8 @@ impl Component for TagView {
                 set_hhomogeneous: false,
                 set_vhomogeneous: false,
 
+                add_named[Some(Page::Waiting.name())] = &gtk::Box {},
+
                 // VLT-07: the index is still being built.
                 add_named[Some(Page::Indexing.name())] = &gtk::Box {
                     set_spacing: 10,
@@ -521,6 +521,7 @@ impl Component for TagView {
                         add_controller = gtk::EventControllerKey {
                             set_propagation_phase: gtk::PropagationPhase::Capture,
                             connect_key_pressed[sender] => move |_, key, _, mods| {
+                                let mods = key_mods(mods);
                                 let enter = matches!(
                                     key,
                                     gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
@@ -566,7 +567,7 @@ impl Component for TagView {
             count: String::new(),
             no_notes: String::new(),
             rows: Vec::new(),
-            page: Page::Indexing,
+            page: Page::Waiting,
             want_focus: false,
             dark: sm.is_dark(),
             style_id: None,
@@ -608,7 +609,9 @@ impl Component for TagView {
                     self.tag = tag;
                     self.count.clear();
                     self.show_rows(Vec::new(), None);
-                    self.page = Page::Indexing;
+                    // "Indexing" only when the window says so: the worker
+                    // may just be busy with something else.
+                    self.page = Page::Waiting;
                 }
                 self.want_focus = focus;
                 if focus {

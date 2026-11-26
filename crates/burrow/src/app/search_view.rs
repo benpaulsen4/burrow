@@ -117,6 +117,19 @@ pub fn shown(snippet: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize
     shorten(&text, &ranges, SNIPPET_CHARS)
 }
 
+/// A key's modifiers that count: Caps Lock (and Num Lock) don't.
+pub(crate) fn key_mods(mods: gdk::ModifierType) -> gdk::ModifierType {
+    // GTK's default modifier mask (`accelerator_get_default_mod_mask`),
+    // spelled out so it needs no initialised GTK.
+    use gdk::ModifierType as M;
+    mods & (M::SHIFT_MASK
+        | M::CONTROL_MASK
+        | M::ALT_MASK
+        | M::SUPER_MASK
+        | M::HYPER_MASK
+        | M::META_MASK)
+}
+
 /// The folder a result names: its vault-relative folder, empty at the root.
 fn folder_of(path: &Path) -> String {
     path.parent()
@@ -124,7 +137,7 @@ fn folder_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn title_of(path: &Path) -> String {
+pub(crate) fn title_of(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -807,6 +820,7 @@ impl Component for SearchView {
             add_controller = gtk::EventControllerKey {
                 set_propagation_phase: gtk::PropagationPhase::Capture,
                 connect_key_pressed[sender] => move |_, key, _, mods| {
+                    let mods = key_mods(mods);
                     if key == gdk::Key::Escape && mods.is_empty() {
                         sender.output(SearchOut::Close).ok();
                         return glib::Propagation::Stop;
@@ -830,6 +844,7 @@ impl Component for SearchView {
                 add_controller = gtk::EventControllerKey {
                     set_propagation_phase: gtk::PropagationPhase::Capture,
                     connect_key_pressed[sender] => move |_, key, _, mods| {
+                        let mods = key_mods(mods);
                         let enter = matches!(
                             key,
                             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
@@ -895,6 +910,7 @@ impl Component for SearchView {
                             add_controller = gtk::EventControllerKey {
                                 set_propagation_phase: gtk::PropagationPhase::Capture,
                                 connect_key_pressed[sender, selection] => move |_, key, _, mods| {
+                                    let mods = key_mods(mods);
                                     let enter = matches!(
                                         key,
                                         gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
@@ -1252,6 +1268,16 @@ mod tests {
         assert_eq!(caption(1, 1), "1 result in 1 note");
         assert_eq!(caption(3, 1), "3 results in 1 note");
         assert_eq!(caption(198_157, 4970), "198157 results in 4970 notes");
+    }
+
+    #[test]
+    fn caps_lock_is_not_a_modifier() {
+        let lock = gdk::ModifierType::LOCK_MASK;
+        assert!(key_mods(lock).is_empty());
+        assert_eq!(
+            key_mods(lock | gdk::ModifierType::SHIFT_MASK),
+            gdk::ModifierType::SHIFT_MASK
+        );
     }
 
     #[test]

@@ -439,7 +439,10 @@ dialog.quick-switcher box.complete-hints label.dim-label {
   background-color: transparent;
   box-shadow: none;
 }
-.navigation-sidebar.vault-tree label.tags-heading { margin: 18px 0 2px 0; }
+/* The strip above the heading is the vault root's empty space (D5's menu,
+   a drop to the root), at least a row tall, so it stays in reach however
+   many tags there are (Ben, `sidebar.rs` `below_rows`). */
+.navigation-sidebar.vault-tree label.tags-heading { margin: 38px 0 2px 0; }
 .tag-row { padding-left: 2px; }
 .tag-row label.tag-count { font-size: 13px; }
 

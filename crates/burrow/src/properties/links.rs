@@ -346,12 +346,13 @@ impl LinkText {
             }
         });
         let d = down.clone();
-        click.connect_released(move |g, _, x, y| {
+        click.connect_released(move |g, n_press, x, y| {
             let Some(me) = g.widget().and_downcast::<LinkText>() else {
                 return;
             };
             let Some((px, py)) = d.take() else { return };
-            if (x - px).hypot(y - py) <= CLICK_SLOP && me.text_at(x, y) {
+            // The second click of a double click opens nothing more.
+            if n_press == 1 && (x - px).hypot(y - py) <= CLICK_SLOP && me.text_at(x, y) {
                 on_click();
             }
         });

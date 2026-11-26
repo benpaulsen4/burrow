@@ -274,6 +274,10 @@ struct Inner {
     reads_in_flight: usize,
     /// Bumped whenever what links resolve against changes (LINK-05).
     catalog_gen: u64,
+    /// NAV-01: the Tags section's list (`Vault::tags`), and each note's
+    /// tags when it was made, to tell whether a change touched any.
+    tags_list: Option<Rc<Vec<(String, usize)>>>,
+    tags_seen: HashMap<PathBuf, Vec<String>>,
     /// A restyle is already scheduled.
     restyle_pending: bool,
     /// An `IndexChanged` is already scheduled (LINK-03).
@@ -385,6 +389,8 @@ impl Vault {
             clock: vix::Clock::default(),
             reads_in_flight: 0,
             catalog_gen: 0,
+            tags_list: None,
+            tags_seen: HashMap::new(),
             restyle_pending: false,
             index_pending: false,
             index_touched: BTreeSet::new(),
@@ -1053,6 +1059,39 @@ impl Vault {
     /// The index's updates parse on the main thread (see `note_saved`).
     pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> Option<R> {
         self.0.borrow().index.index().map(f)
+    }
+
+    /// NAV-01: the vault's tags with how many notes carry each
+    /// (`Index::tags`), or `None` while there is no index. The list is made
+    /// again only when a note's tags changed: `changed` names the notes an
+    /// index change touched (`None`: anything may have, after a build).
+    /// Every window shares it, so an autosave that touches no tag costs a
+    /// lookup per changed note, not a walk over the vault's tags.
+    pub fn tags(&self, changed: Option<&[PathBuf]>) -> Option<Rc<Vec<(String, usize)>>> {
+        let mut b = self.0.borrow_mut();
+        let b = &mut *b;
+        let Some(ix) = b.index.index() else {
+            b.tags_list = None;
+            b.tags_seen.clear();
+            return None;
+        };
+        let now = |p: &Path| ix.note(p).map_or(&[][..], |n| &n.tags[..]);
+        let stale = match (changed, &b.tags_list) {
+            (Some(paths), Some(_)) => paths
+                .iter()
+                .any(|p| b.tags_seen.get(p).map_or(&[][..], |v| &v[..]) != now(p)),
+            _ => true,
+        };
+        if stale {
+            b.tags_seen = ix
+                .catalog()
+                .notes()
+                .filter(|p| !now(p).is_empty())
+                .map(|p| (p.to_path_buf(), now(p).to_vec()))
+                .collect();
+            b.tags_list = Some(Rc::new(ix.tags()));
+        }
+        b.tags_list.clone()
     }
 
     /// Bumped whenever what links resolve against changes: a file came, went
@@ -3719,6 +3758,30 @@ mod tests {
                 (1, "tagged 2: a.md:a:3".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn the_tag_list_is_made_again_only_when_a_change_touched_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "#proj");
+        write(dir.path(), "b.md", "plain");
+        let v = vault_in(dir.path());
+        // No index yet: no list.
+        assert!(v.tags(None).is_none());
+        finish_build(&v);
+        let first = v.tags(None).unwrap();
+        assert_eq!(*first, [("proj".to_string(), 1)]);
+        // A save that touched no tag: the same list, not made again.
+        v.note_saved(Path::new("b.md"), "still plain");
+        let same = v.tags(Some(&[PathBuf::from("b.md")])).unwrap();
+        assert!(Rc::ptr_eq(&first, &same));
+        // A save that added one: a new list.
+        v.note_saved(Path::new("b.md"), "now #proj and #new");
+        let next = v.tags(Some(&[PathBuf::from("b.md")])).unwrap();
+        assert_eq!(*next, [("new".to_string(), 1), ("proj".to_string(), 2)]);
+        // Another window asking about the same change shares it.
+        let shared = v.tags(Some(&[PathBuf::from("b.md")])).unwrap();
+        assert!(Rc::ptr_eq(&next, &shared));
     }
 
     #[test]
