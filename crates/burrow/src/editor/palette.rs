@@ -167,7 +167,9 @@ impl Palette {
                     rgb(0xb04200),
                     accent_text,
                     rgb(0x1c7084),
-                    rgb(0xa347ba),
+                    // GNOME's purple 4 (`@purple_4`): the mockup's `.f`
+                    // (#a347ba) is 4.4:1, under AA.
+                    rgb(0x813d9c),
                     rgb(0xa51d2d),
                 ],
                 callouts: [
@@ -263,9 +265,10 @@ mod tests {
     #[test]
     fn code_token_colours_follow_the_mockups() {
         let light = Palette::new(false, BLUE, BLUE_TEXT);
-        // The generator's `.k` (the accent text) and `.f`.
+        // The generator's `.k` (the accent text); `.f` darkened to `@purple_4`
+        // for AA contrast.
         assert_eq!(light.token(Cat::Keyword), BLUE_TEXT);
-        assert_eq!(light.token(Cat::Function), rgb(0xa347ba));
+        assert_eq!(light.token(Cat::Function), rgb(0x813d9c));
         let dark = Palette::new(true, BLUE, rgb(0x81d0ff));
         assert_eq!(dark.token(Cat::Keyword), rgb(0x81d0ff));
         assert_eq!(dark.token(Cat::Function), rgb(0xdc8add));
@@ -289,10 +292,6 @@ mod tests {
     fn light_code_tokens_are_readable_on_the_code_background() {
         let p = Palette::new(false, BLUE, BLUE_TEXT);
         for c in crate::editor::highlight::CATS {
-            // The function colour is the mockup's `.f` (#a347ba), 4.4:1.
-            if c == Cat::Function {
-                continue;
-            }
             let ratio = contrast(p.token(c), p.code_bg);
             assert!(ratio >= 4.5, "{c:?}: {ratio:.2}:1");
         }
