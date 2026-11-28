@@ -134,7 +134,7 @@ pub scalar_spans: Vec<Range<usize>>,
 
 **Verification:** unit-tested. `search/tests.rs` has 38 example tests and two property tests: one checks ranges against `search` over 400 cases, the other checks both storage paths against a line-by-line reference over 1,000 cases. `frontmatter/tests.rs` adds `scalar_spans_are_the_values_leaves`. Also run: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check`. The PERF-05 bench, `cargo run --release -p burrow-core --example index_bench`, prints PASS on every search line. On Ben's 12-thread desktop, search medians are 8 to 48 ms against 150 ms, `matches_in` on the 1 MB note takes 5.8 ms, `match_groups` on one 580 KB line holding 40,000 marks takes 11.3 ms (16 ms budget; 8.3 ms of it is the Markdown parse), and the corpus holds 70.1 MB, 1.01× the notes' bytes. `search/tests.rs` also checks that one long line stays linear.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/burrow-core/src/search/tests.rs`:
 
@@ -1097,12 +1097,12 @@ and create `crates/burrow-core/src/search.rs` holding only the test module, so t
 mod tests;
 ```
 
-- [ ] **Step 2: Run them and see them fail**
+- [x] **Step 2: Run them and see them fail**
 
 Run: `cargo test -p burrow-core --lib search`
 Expected: the crate fails to compile: `cannot find type Corpus` (and `Query`, `Results`, `MatchGroup`, `PathBuf`, `Range`), `cannot find function matches_in` (and `match_groups`, `marks_of`, `match_groups_folded`), `cannot find value MAX_LINES`, and `no field scalar_spans on type Prop`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Add to `[dependencies]` in `crates/burrow-core/Cargo.toml`, after `saphyr-parser`:
 
@@ -2435,7 +2435,7 @@ fn read_note(root: &Path, rel: &Path) -> Note {
 }
 ````
 
-- [ ] **Step 4: Run them and see them pass**
+- [x] **Step 4: Run them and see them pass**
 
 Run: `cargo test -p burrow-core --lib search`
 Expected: `test result: ok. 40 passed; 0 failed`. And `cargo test -p burrow-core --lib frontmatter::tests::scalar_spans` passes.
@@ -2443,7 +2443,7 @@ Expected: `test result: ok. 40 passed; 0 failed`. And `cargo test -p burrow-core
 Run: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`
 Expected: all pass, clean.
 
-- [ ] **Step 5: Add search to the PERF-05 bench**
+- [x] **Step 5: Add search to the PERF-05 bench**
 
 Apply this change to `crates/burrow-core/examples/index_bench.rs`. It adds the module doc lines, the `search` import, `SEARCH_TARGET` and `SEARCH_RUNS`, and, at the end of `main`, the corpus fill timing (five runs), six search timings and `matches_in`:
 
@@ -2612,7 +2612,7 @@ match_groups on one 580 KB line with 40000 marks: median 11.34 ms, p95 12.42 ms,
 search of that one note: median 1.57 ms, p95 1.59 ms, 20000 results
 ```
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add Cargo.lock crates/burrow-core/Cargo.toml crates/burrow-core/src/lib.rs crates/burrow-core/src/frontmatter/mod.rs crates/burrow-core/src/frontmatter/parse.rs crates/burrow-core/src/frontmatter/tests.rs crates/burrow-core/src/search.rs crates/burrow-core/src/search/tests.rs crates/burrow-core/examples/index_bench.rs
@@ -2667,7 +2667,7 @@ pub(crate) fn tag_is_under(name: &str, wanted_folded: &str) -> bool;
 
 **Verification:** unit-tested (`cargo test -p burrow-core`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod tags;` to `lib.rs` (between `markdown` and `title`). Append to `crates/burrow-core/src/index/tests.rs`:
 
@@ -2821,12 +2821,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run and see them fail**
+- [x] **Step 2: Run and see them fail**
 
 Run: `cargo test -p burrow-core tags`
 Expected: compile error (`notes_with_tag` missing) or panics from `todo!()`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `crates/burrow-core/src/index/mod.rs`: make `SNIPPET_MAX` and `SNIPPET_CONTEXT` `pub(crate) const`, make `fold` `pub(crate) fn fold`, and add this method to `impl Index`, just before `property_names`:
 
@@ -3061,12 +3061,12 @@ fn marker_len(s: &str) -> usize {
 }
 ```
 
-- [ ] **Step 4: Run and see them pass**
+- [x] **Step 4: Run and see them pass**
 
 Run: `cargo test -p burrow-core && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check`
 Expected: all pass (279 burrow-core unit tests).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```
 git add -A
@@ -3123,7 +3123,7 @@ impl Corpus {
 
 **Verification:** unit-tested (5 service tests, 11 vault tests, 1 core test) and container-verified: run `t3-resp` (fixture vault, 5,000 notes, fill held back 6 s; screenshots `shots/t3-resp-2.png`, `shots/t3-resp-3.png`); fidelity r1, 0 FAIL.
 
-- [ ] **Step 1: The core accessors' failing test**
+- [x] **Step 1: The core accessors' failing test**
 
 Append to `crates/burrow-core/src/search/tests.rs`:
 
@@ -3151,7 +3151,7 @@ fn a_notes_text_is_read_back_as_given() {
 
 Run `cargo test -q -p burrow-core --lib search::tests::a_notes_text`. Expected: it fails to compile (`no method named text` / `texts`).
 
-- [ ] **Step 2: `Corpus::text` and `Corpus::texts`**
+- [x] **Step 2: `Corpus::text` and `Corpus::texts`**
 
 In `crates/burrow-core/src/search.rs`, inside `impl Corpus`, just before `heap_size`:
 
@@ -3184,7 +3184,7 @@ index 7cff7d5..b0af28a 100644
 
 Run the test again. Expected: `1 passed`.
 
-- [ ] **Step 3: The service, `crates/burrow/src/app/search_service.rs`**
+- [x] **Step 3: The service, `crates/burrow/src/app/search_service.rs`**
 
 Create the file whole:
 
@@ -3858,7 +3858,7 @@ mod tests {
 
 Register it in `app/mod.rs` and add `WinMsg::Found` (Step 4's diff shows both).
 
-- [ ] **Step 4: Wire it into the vault and the window**
+- [x] **Step 4: Wire it into the vault and the window**
 
 Apply these changes (a unified diff against the tree after Tasks 1, 2 and 4; `git apply` takes it). The `vault.rs` hunks add: the import; `Inner::search` and the test-only `found` field; `send` recording `Found` in tests; `window_closed` forgetting the window; `close_all` dropping the service; `start_indexing` starting it, then `begin_fill`, `search`, `tagged`, `ask_tagged`, `ask_waiting_tags` and `search_reply`; `ask_waiting_tags` on both `Built` paths; the op forwarding in `push_index_ops`; `begin_fill` on a rescan; the test support (`Searcher`, `start_search`, `found`); and the eleven tests at the end of `mod tests`.
 
@@ -4603,7 +4603,7 @@ index 988e9e8..14e81e1 100644
  }
 ```
 
-- [ ] **Step 5: Run the checks**
+- [x] **Step 5: Run the checks**
 
 ```sh
 cargo fmt --check
@@ -4614,7 +4614,7 @@ Expected: clean; `search_service` 5 passed; `app::vault::tests` 58 passed (11 ne
 
 Check that the rename re-read is needed: in `SearchService::filled`, replace `self.jobs.send(Job::Reread(renamed)).ok();` with `drop(renamed);`. Expected failures: `the_service_tracks_the_newest_question_and_the_current_fill`, `a_rename_during_the_fill_is_read_again_at_its_new_name` and `a_rescan_rereads_a_renamed_note_burrow_saved_itself`. Restore the line.
 
-- [ ] **Step 6: Verify in the container**
+- [x] **Step 6: Verify in the container**
 
 ```sh
 export BURROW_XVFB_CONTAINER=burrow-m6-draft
@@ -4631,7 +4631,7 @@ Expected:
 
 Then run `tools/xvfb/down.sh`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```sh
 git add crates
@@ -4708,7 +4708,7 @@ Shift+Enter, Ctrl+Enter new and existing, `Work/Plan`, index building,
 refresh, dark, no note open, click and Ctrl+click); fidelity r1 162 PASS,
 0 FAIL; pot regenerated.
 
-- [ ] **Step 1: Share the link popup's ranking (`suggest::rank`).**
+- [x] **Step 1: Share the link popup's ranking (`suggest::rank`).**
 
   In `crates/burrow/src/app/suggest.rs`, the module doc comment becomes:
 
@@ -4882,7 +4882,7 @@ pub fn folder_of(path: &Path, vault: &str) -> String {
   Run: `cargo test -q -p burrow suggest` → 16 passed (the link popup's
   tests are unchanged and still pass).
 
-- [ ] **Step 2: `Vault::recent()`.**
+- [x] **Step 2: `Vault::recent()`.**
 
   In `crates/burrow/src/app/vault.rs`, after `recent_unopened`:
 
@@ -4929,7 +4929,7 @@ pub fn folder_of(path: &Path, vault: &str) -> String {
 
   Run: `cargo test -q -p burrow recent_lists` → 1 passed.
 
-- [ ] **Step 3: The dialog, `app/quick_switcher.rs`.**
+- [x] **Step 3: The dialog, `app/quick_switcher.rs`.**
 
   In `crates/burrow/src/editor/complete.rs`, make the row builder shared:
   `fn row_for(entry: &Entry)` becomes `pub(crate) fn row_for(entry: &Entry)`.
@@ -5744,7 +5744,7 @@ dialog.quick-switcher box.complete-hints label.dim-label {
 
   Run: `cargo test -q -p burrow quick_switcher` → 10 passed.
 
-- [ ] **Step 4: The action, the accelerator and the window's handling.**
+- [x] **Step 4: The action, the accelerator and the window's handling.**
 
   `crates/burrow/src/app/app.rs`, in the accelerator table after
   `win.new-note`:
@@ -5969,7 +5969,7 @@ use super::quick_switcher::{self, Choice, QuickSwitcher};
   `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo test --workspace` (all pass).
 
-- [ ] **Step 5: Verify in the container.**
+- [x] **Step 5: Verify in the container.**
 
 ```sh
 export BURROW_XVFB_CONTAINER=burrow-m6-t4
@@ -6035,7 +6035,7 @@ tools/xvfb/down.sh
     (`./Projects/Brand new.md`, the sidebar's folder).
   - Fidelity: 162 PASS, 0 FAIL.
 
-- [ ] **Step 6: Commit.** (As built, the review fixes landed as a second
+- [x] **Step 6: Commit.** (As built, the review fixes landed as a second
   commit, `fix(app): quick switcher review round 1 (NAV-04, VLT-07)`; one
   commit of the final code is equivalent.)
 
@@ -6074,7 +6074,7 @@ git commit -m "feat(app): the quick switcher (NAV-04)"
 - The entry's placeholder and accessible label are "Search notes"; the list is "Search results".
 - The property highlight tints the whole value cell (36 px tall), not just its text: the value widgets fill the column, so a CSS class can't hug the text.
 
-- [ ] **Step 1: The search match colour (THEME-01)**
+- [x] **Step 1: The search match colour (THEME-01)**
 
 `hit_bg` in the palette, from the mockup generator's `--hit`, with tests. Apply this diff (against `0fb63d2`):
 
@@ -6130,7 +6130,7 @@ index 6dd4e4a..eb88f15 100644
      #[test]
 ```
 
-- [ ] **Step 2: Share the snippet chips with backlinks**
+- [x] **Step 2: Share the snippet chips with backlinks**
 
 `chipped_all` (several ranges) and `snippet_attrs` (any tint, dim or not) replace the private `highlight`; `chipped` wraps `chipped_all`; a new test. Apply this diff (against `0fb63d2`):
 
@@ -6284,7 +6284,7 @@ index eb54999..01571b6 100644
          let (list, _) = entries(vec![link(
 ```
 
-- [ ] **Step 3: The editor's match layer (G1/G2-safe)**
+- [x] **Step 3: The editor's match layer (G1/G2-safe)**
 
 Matches are drawn in `draw_decos` after the pills, one rounded box per display-line piece from `pill_segments` (cursor locations only, never `get_iter_location`/`get_iter_at_location`). The editor clears them on every buffer change. Apply this diff (against `0fb63d2`):
 
@@ -6411,7 +6411,7 @@ index 9df5655..2ca3313 100644
  pub const PILL_GAP: f32 = 4.0;
 ```
 
-- [ ] **Step 4: Property rows highlighted for front-matter matches (§20)**
+- [x] **Step 4: Property rows highlighted for front-matter matches (§20)**
 
 The block remembers the matched keys and re-applies them to rows it rebuilds and on a style change (the dark variant is a class, because the app CSS's `prefers-color-scheme` query doesn't follow `AdwStyleManager`). Apply this diff (against `0fb63d2`):
 
@@ -6511,7 +6511,7 @@ index f6fb957..bd396a2 100644
          self.root
 ```
 
-- [ ] **Step 5: The pane's search state and the new `Goto` targets**
+- [x] **Step 5: The pane's search state and the new `Goto` targets**
 
 `SearchHits` finds `search::matches_in` in the pane's own text and shows them (front-matter ones as rows unless raw); an edit (`connect_changed` while loaded) or a reload forgets them; the load job applies them after the text is in and before the deferred `go_to`; a plain (>10 MB) view gets `plain_go`. `first_after` has a unit test. Apply this diff (against `0fb63d2`):
 
@@ -6880,7 +6880,7 @@ index cefa282..d428062 100644
          assert_eq!(stem(Path::new("Sub/My note.md")), "My note");
 ```
 
-- [ ] **Step 6: The search page**
+- [x] **Step 6: The search page**
 
 Create `crates/burrow/src/app/search_view.rs` with exactly this content, and register it:
 
@@ -8169,7 +8169,7 @@ index b9840b4..a0b5674 100644
 
 Run `cargo test -p burrow search_view`. Expected: 8 passed (`a_note_is_its_title_then_its_lines_then_how_many_more`, `each_row_opens_where_its_match_is`, `the_first_line_is_chosen_or_a_title_only_note`, `a_re_run_keeps_the_selected_row_by_note_and_line`, `snippets_show_without_markdown_markers`, `a_long_snippet_is_cut_around_its_first_match`, `the_caption_counts_results_and_notes_each_in_its_plural`, `rows_are_spoken_with_their_note`).
 
-- [ ] **Step 7: The window: toggle, stack, Ctrl+Shift+F, answers, re-runs, opening results**
+- [x] **Step 7: The window: toggle, stack, Ctrl+Shift+F, answers, re-runs, opening results**
 
 Apply:
 
@@ -8614,7 +8614,7 @@ index ebed5c4..c8b757f 100644
          let home = Path::new("/home/ben");
 ```
 
-- [ ] **Step 8: Leak probe with highlights**
+- [x] **Step 8: Leak probe with highlights**
 
 `BURROW_LEAK_PROBE_QUERY=word` opens the search first; the report names the matches in the shown note.
 
@@ -8673,7 +8673,7 @@ index 14e81e1..2996c18 100644
      pub fn window_closed(&self, win: WinId) {
 ```
 
-- [ ] **Step 9: Style and translations**
+- [x] **Step 9: Style and translations**
 
 ```diff
 diff --git a/crates/burrow/src/style.css b/crates/burrow/src/style.css
@@ -8742,7 +8742,7 @@ index f7f7388..3a4c10b 100644
 
 Then run `tools/i18n/update-pot.sh`. Expected: `po/burrow.pot: 186 entries`; the new msgids are "Search", "{n} result"/"{n} results", "{results} in {n} note"/"{results} in {n} notes", "{title}, {folder}", "{n} more in this note" (both forms), "No notes contain “{query}”.", "Search notes", "Search results", "No Results" ("Indexing the vault…" already exists).
 
-- [ ] **Step 9b: Log the CSS finding in spec §6.1 (G21)**
+- [x] **Step 9b: Log the CSS finding in spec §6.1 (G21)**
 
 ```diff
 diff --git a/docs/superpowers/specs/2026-11-08-burrow-v1-design.md b/docs/superpowers/specs/2026-11-08-burrow-v1-design.md
@@ -8759,7 +8759,7 @@ index 5216646..fe7dbe6 100644
  
 ```
 
-- [ ] **Step 10: Fidelity checks for the match layer**
+- [x] **Step 10: Fidelity checks for the match layer**
 
 ```diff
 diff --git a/crates/burrow/src/dev/fidelity.rs b/crates/burrow/src/dev/fidelity.rs
@@ -8869,7 +8869,7 @@ index f8c1709..66d247e 100644
      let mut stack = vec![row.clone()];
 ```
 
-- [ ] **Step 11: Verify**
+- [x] **Step 11: Verify**
 
 ```sh
 cd /home/ben/source/burrow-m6-draft
@@ -8902,8 +8902,8 @@ Running on the old ThinkPad in the hall cupboard. Backups go to the [[NAS]] ever
 ## To do
 - [x] Install **Fedora Server** on the SSD
 - [x] Set up Tailscale
-- [ ] Move Jellyfin to Podman
-- [ ] Configure **restic** backups #todo
+- [x] Move Jellyfin to Podman
+- [x] Configure **restic** backups #todo
 
 ## Backups
 Nightly restic snapshots go to the NAS over SFTP.
@@ -8952,7 +8952,7 @@ tools/xvfb/down.sh
 
 Look at each screenshot next to `design/mockups/C2-Search.png` and `C4-No-results.png`: the toggle pressed between the vault switcher and New Note; the entry under the header; the dim caption; note rows with the document icon, bold title (match tinted) and dim folder on the right; dim snippets indented to the title, matches in yellow; the first snippet selected; C4's icon, "No Results" and “query” near the top.
 
-- [ ] **Step 12: Commit**
+- [x] **Step 12: Commit**
 
 ```sh
 git add -A crates po docs
@@ -8982,7 +8982,7 @@ git commit -m "feat(app): search the vault from the sidebar (NAV-05)"   # body a
 
 The steps reproduce commits `fec7624` and `eb258cd` (review round 1) together, on top of `2e62394`: the new file whole, then each modified file's diff, verbatim from the commit (apply each with `git apply`; 4 lines of context).
 
-- [ ] **Step 1: Create `crates/burrow/src/app/tag_view.rs`**
+- [x] **Step 1: Create `crates/burrow/src/app/tag_view.rs`**
 
 ```rust
 //! Tags in the sidebar (NAV-01, NAV-06, boards A1 and C3).
@@ -9734,7 +9734,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: `tag_key`, test first (`crates/burrow-core/src/tags.rs`)**
+- [x] **Step 2: `tag_key`, test first (`crates/burrow-core/src/tags.rs`)**
 
 ```diff
 diff --git a/crates/burrow-core/src/tags.rs b/crates/burrow-core/src/tags.rs
@@ -9777,7 +9777,7 @@ index 88ce474..5c4cddf 100644
          tag_lines(text, tag)
 ```
 
-- [ ] **Step 3: The pill-tag index (`crates/burrow/src/editor/restyle.rs`)**
+- [x] **Step 3: The pill-tag index (`crates/burrow/src/editor/restyle.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/editor/restyle.rs b/crates/burrow/src/editor/restyle.rs
@@ -9847,7 +9847,7 @@ index 3c1623b..3c95200 100644
              .get(i)
 ```
 
-- [ ] **Step 4: Tag hit-testing, clicks and Alt+Enter (`crates/burrow/src/editor/links.rs`)**
+- [x] **Step 4: Tag hit-testing, clicks and Alt+Enter (`crates/burrow/src/editor/links.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/editor/links.rs b/crates/burrow/src/editor/links.rs
@@ -10123,7 +10123,7 @@ index a75ea11..184c3c3 100644
          st.index
 ```
 
-- [ ] **Step 5: The editor's tag handler slot (`crates/burrow/src/editor/mod.rs`)**
+- [x] **Step 5: The editor's tag handler slot (`crates/burrow/src/editor/mod.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/editor/mod.rs b/crates/burrow/src/editor/mod.rs
@@ -10153,7 +10153,7 @@ index 7e0bcc1..57d38a4 100644
              on_front_matter: RefCell::new(None),
 ```
 
-- [ ] **Step 6: A click on a value's text (`crates/burrow/src/properties/links.rs`)**
+- [x] **Step 6: A click on a value's text (`crates/burrow/src/properties/links.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/properties/links.rs b/crates/burrow/src/properties/links.rs
@@ -10260,7 +10260,7 @@ index 6c1b7ad..5e01f01 100644
  }
 ```
 
-- [ ] **Step 7: `Lookup::tag`, `Host::tag`, `links` crate-visible (`crates/burrow/src/properties/mod.rs`)**
+- [x] **Step 7: `Lookup::tag`, `Host::tag`, `links` crate-visible (`crates/burrow/src/properties/mod.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/properties/mod.rs b/crates/burrow/src/properties/mod.rs
@@ -10309,7 +10309,7 @@ index 261a160..5f9cadf 100644
          let at = Pos::new(0, 0);
 ```
 
-- [ ] **Step 8: Tag chips open the filter (`crates/burrow/src/properties/chips.rs`)**
+- [x] **Step 8: Tag chips open the filter (`crates/burrow/src/properties/chips.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/properties/chips.rs b/crates/burrow/src/properties/chips.rs
@@ -10465,7 +10465,7 @@ index 4fa98ae..b3f5bee 100644
  }
 ```
 
-- [ ] **Step 9: `Pane::connect_tag` (`crates/burrow/src/app/window/pane.rs`)**
+- [x] **Step 9: `Pane::connect_tag` (`crates/burrow/src/app/window/pane.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/app/window/pane.rs b/crates/burrow/src/app/window/pane.rs
@@ -10573,7 +10573,7 @@ index d428062..895e348 100644
      }
 ```
 
-- [ ] **Step 10: Register the module (`crates/burrow/src/app/mod.rs`)**
+- [x] **Step 10: Register the module (`crates/burrow/src/app/mod.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/app/mod.rs b/crates/burrow/src/app/mod.rs
@@ -10592,7 +10592,7 @@ index a0b5674..d811182 100644
  pub mod window;
 ```
 
-- [ ] **Step 11: `key_mods`, a shared `title_of` (`crates/burrow/src/app/search_view.rs`)**
+- [x] **Step 11: `key_mods`, a shared `title_of` (`crates/burrow/src/app/search_view.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/app/search_view.rs b/crates/burrow/src/app/search_view.rs
@@ -10681,7 +10681,7 @@ index 5810758..b399349 100644
          assert_eq!(spoken(&r[0]), "Restic");
 ```
 
-- [ ] **Step 12: The shared tag list (`Vault::tags`) (`crates/burrow/src/app/vault.rs`)**
+- [x] **Step 12: The shared tag list (`Vault::tags`) (`crates/burrow/src/app/vault.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/app/vault.rs b/crates/burrow/src/app/vault.rs
@@ -10789,7 +10789,7 @@ index 2996c18..9cb72a7 100644
          write(dir.path(), "a.md", "apple");
 ```
 
-- [ ] **Step 13: The Tags section in the tree's list (`crates/burrow/src/app/sidebar.rs`)**
+- [x] **Step 13: The Tags section in the tree's list (`crates/burrow/src/app/sidebar.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/app/sidebar.rs b/crates/burrow/src/app/sidebar.rs
@@ -11383,7 +11383,7 @@ index fc9a0c0..c2d02f1 100644
      /// second Delete (or key repeat) can't trash it too (NAV-03). Only the
 ```
 
-- [ ] **Step 14: The window: `Side`, tag messages, the filter (`crates/burrow/src/app/window/mod.rs`)**
+- [x] **Step 14: The window: `Side`, tag messages, the filter (`crates/burrow/src/app/window/mod.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/app/window/mod.rs b/crates/burrow/src/app/window/mod.rs
@@ -11781,7 +11781,7 @@ index c8b757f..1a6816f 100644
          // note does. The vault is held weakly: it owns this window.
 ```
 
-- [ ] **Step 15: Styles (`crates/burrow/src/style.css`)**
+- [x] **Step 15: Styles (`crates/burrow/src/style.css`)**
 
 ```diff
 diff --git a/crates/burrow/src/style.css b/crates/burrow/src/style.css
@@ -11841,7 +11841,7 @@ index f922aa8..4989966 100644
 +.tag-filter statuspage.compact .icon { -gtk-icon-size: 48px; margin-bottom: 0; }
 ```
 
-- [ ] **Step 16: Fidelity checks (`crates/burrow/src/dev/fidelity.rs`)**
+- [x] **Step 16: Fidelity checks (`crates/burrow/src/dev/fidelity.rs`)**
 
 ```diff
 diff --git a/crates/burrow/src/dev/fidelity.rs b/crates/burrow/src/dev/fidelity.rs
@@ -12110,7 +12110,7 @@ index 66d247e..e7d3bb4 100644
      ed.load(original);
 ```
 
-- [ ] **Step 17: Spec §6.1 G22 (`docs/superpowers/specs/2026-11-08-burrow-v1-design.md`)**
+- [x] **Step 17: Spec §6.1 G22 (`docs/superpowers/specs/2026-11-08-burrow-v1-design.md`)**
 
 ```diff
 diff --git a/docs/superpowers/specs/2026-11-08-burrow-v1-design.md b/docs/superpowers/specs/2026-11-08-burrow-v1-design.md
@@ -12129,7 +12129,7 @@ index 7da78ad..22efd6b 100644
  All targets are measured **in-process, in a release build, on Ben's
 ```
 
-- [ ] **Step 18: POTFILES (`po/POTFILES`)**
+- [x] **Step 18: POTFILES (`po/POTFILES`)**
 
 ```diff
 diff --git a/po/POTFILES b/po/POTFILES
@@ -12148,7 +12148,7 @@ index 3a4c10b..c11ef10 100644
  crates/burrow/src/properties/row.rs
 ```
 
-- [ ] **Step 19: Sample vault tags (`tools/sample-vault.sh`)**
+- [x] **Step 19: Sample vault tags (`tools/sample-vault.sh`)**
 
 ```diff
 diff --git a/tools/sample-vault.sh b/tools/sample-vault.sh
@@ -12246,7 +12246,7 @@ index a1448e4..2c6faa1 100755
  # 2026-11-16
 ```
 
-- [ ] **Step 20: Check and regenerate**
+- [x] **Step 20: Check and regenerate**
 
 ```sh
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
@@ -12261,7 +12261,7 @@ Expect:
 - The pot has 194 entries. The new msgids are "Tag {name}, {n} note(s)", "{n} note(s)", "Tags", "{title}, {line}", "Back", "Notes tagged {tag}", "No Notes", "No notes are tagged “{tag}”." and "Tag. Press Enter to show its notes, or Delete to remove it.".
 - Fidelity gives 179 PASS and 0 FAIL. The 12 new checks cover tag hits at their centres, the pill padding, plain, Ctrl and middle clicks, right clicks, active tags, raw mode, Alt+Enter, table-cell tags, no link followed, and the tag chip's text.
 
-- [ ] **Step 21: Container runs**
+- [x] **Step 21: Container runs**
 
 Make the vault with `tools/sample-vault.sh target/t6-vault`. Run each with `tools/xvfb/app.sh NAME "ACTIONS" target/t6-vault` and `size 1000,1000`, and look at each shot next to A1 or C3.
 
@@ -12291,7 +12291,7 @@ Make the vault with `tools/sample-vault.sh target/t6-vault`. Run each with `tool
 - **`t6-s1-filter`, `t6-s2-capslock-esc`:** with Caps Lock on, Esc closes the filter.
 - **`t6-p`:** Shift+Enter in the filter opens a new window (`list` shows 2 windows).
 
-- [ ] **Step 22: Commit**
+- [x] **Step 22: Commit**
 
 ```sh
 git add -A crates docs po tools
@@ -12322,7 +12322,7 @@ git commit -m "feat(app): the Tags section, the tag filter and tag clicks (NAV-0
 
 The steps reproduce commits `53b9adb`, `6442aa4` (review round 1), `4c604d1` (Ben's matcher ruling), `2132833` (the core's match groups; the text as one phrase) and `24e467e` (review of the rulings: `find.rs`'s module doc) together: every step on top of `4bdc2ab`, except Step 2b, which needs the core branch merged at `1f30235`: the two new files whole, then each modified file's diff, verbatim from the commit (apply each with `git apply`; 4 lines of context). `po/burrow.pot` is regenerated, not applied.
 
-- [ ] **Step 1: The G2 audit (before any code)**
+- [x] **Step 1: The G2 audit (before any code)**
 
 Download GtkSourceView 5.22.0's source into a scratch folder and read `gtksourceview/gtksourcesearchcontext.c`:
 
@@ -12340,11 +12340,11 @@ grep -n "No match style" gtksourcesearchcontext.c                               
 
 Expect: the context uses only buffer iterators. Of the other `get_iter_at_location` callers, the map, annotations, hover, gutters, space drawing and Vim emulation are never enabled; the background grid is drawn from `snapshot_layer`, which `LiveView` doesn't chain up to; but `gtk_source_view_rgba_drop` is live through the `GdkRGBA` drop target the view adds in its init, so `LiveView::new` removes it. In the context (`gtk_text_iter_forward_search`, tag toggles); the view's hooks (`search_start_cb`, `gtk_source_view_ensure_redrawn_rect_is_highlighted`) use `gtk_text_view_get_line_at_y`. `visible-only` defaults to true, so set it false; `highlight` is a construct property defaulting to true, so build the context with it false. The Xvfb half of the audit is the fidelity check `find_g2_audit` (Step 15). Record both in `docs/editor-notes.md` (Step 17).
 
-- [ ] **Step 2: The core's part (nothing to apply here)**
+- [x] **Step 2: The core's part (nothing to apply here)**
 
 `find.rs` needs `Query::phrase`, `match_groups` and `MatchGroup` from `burrow_core::search`. All three are in Task 1's final `search.rs` (reproduced in full in Task 1's section, with their tests, including `a_phrase_query_is_the_text_as_typed`). `Query::phrase` takes find's text as one phrase, exactly as typed, quotes and spaces at its ends included; only empty text is an empty query (Ben, 2026-11-26, §20). The first, search-context version of find used a helper, `front_value_keys`; the final `Finder` takes a match's property row from `MatchGroup::property`, and the helper was removed in `24e467e`.
 
-- [ ] **Step 3: Create `crates/burrow/src/editor/find.rs`**
+- [x] **Step 3: Create `crates/burrow/src/editor/find.rs`**
 
 ```rust
 //! ED-21: find in note. It matches as the vault search does (NAV-05; §20,
@@ -12990,7 +12990,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 4: Create `crates/burrow/src/app/window/find_bar.rs`**
+- [x] **Step 4: Create `crates/burrow/src/app/window/find_bar.rs`**
 
 ```rust
 //! ED-21: the find bar above a note (Ctrl+F), in GNOME Text Editor's form:
@@ -13329,7 +13329,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 5: Modify `crates/burrow/src/editor/mod.rs`**
+- [x] **Step 5: Modify `crates/burrow/src/editor/mod.rs`**
 
 `pub mod find`; the `find_active` flag, so an edit no longer clears the matches while find owns them; `set_find_active` and `hidden_front_matter`.
 
@@ -13410,7 +13410,7 @@ index 57d38a4..86aea74 100644
      }
 ```
 
-- [ ] **Step 6: Modify `crates/burrow/src/editor/view.rs`**
+- [x] **Step 6: Modify `crates/burrow/src/editor/view.rs`**
 
 The current match (drawn in `hit_current_bg`), and `scroll_into_view` (§6.1 G10, through the shared mark).
 
@@ -13545,7 +13545,7 @@ index 2ca3313..7c3c710 100644
  /// How far above a line's bottom the dashes sit, in px.
 ```
 
-- [ ] **Step 7: Modify `crates/burrow/src/editor/palette.rs`**
+- [x] **Step 7: Modify `crates/burrow/src/editor/palette.rs`**
 
 `hit_current_bg`: GNOME orange 2 at 85% (light), orange 3 at 55% (dark).
 
@@ -13610,7 +13610,7 @@ index eb88f15..faa322d 100644
      fn accent_colours_follow_the_accent() {
 ```
 
-- [ ] **Step 8: Modify `crates/burrow/src/properties/mod.rs`**
+- [x] **Step 8: Modify `crates/burrow/src/properties/mod.rs`**
 
 The current-match row, and `row_widget` for scrolling to it.
 
@@ -13689,7 +13689,7 @@ index 5f9cadf..36248cf 100644
      /// ED-06: Show Markdown Syntax hides the block.
 ```
 
-- [ ] **Step 9: Modify `crates/burrow/src/properties/row.rs`**
+- [x] **Step 9: Modify `crates/burrow/src/properties/row.rs`**
 
 `set_matched` takes `current`.
 
@@ -13721,7 +13721,7 @@ index bd396a2..41be6a7 100644
                  self.slot.remove_css_class(class);
 ```
 
-- [ ] **Step 10: Modify `crates/burrow/src/style.css`**
+- [x] **Step 10: Modify `crates/burrow/src/style.css`**
 
 The current row's orange, light and dark (§6.1 G21: the dark class, not a media query).
 
@@ -13745,7 +13745,7 @@ index 4989966..f93f246 100644
     takes no tint. The tag rows take the tree's tints. */
 ```
 
-- [ ] **Step 11: Modify `crates/burrow/src/app/window/pane.rs`**
+- [x] **Step 11: Modify `crates/burrow/src/app/window/pane.rs`**
 
 The bar above the header; `can_find`, `find`, `find_for`, `find_step`; `set_search` and `set_raw` defer to an open bar; `SearchHits::give_way`; the probe tracks the bar.
 
@@ -13930,7 +13930,7 @@ index 895e348..a510693 100644
  
 ```
 
-- [ ] **Step 12: Modify `crates/burrow/src/app/window/mod.rs`**
+- [x] **Step 12: Modify `crates/burrow/src/app/window/mod.rs`**
 
 `pub mod find_bar`; the three actions and their messages; on in `show_pane` when `can_find`, off in `show_empty`.
 
@@ -14087,7 +14087,7 @@ index 1a6816f..7afce29 100644
      /// window's `view!` shows them.
 ```
 
-- [ ] **Step 13: Modify `crates/burrow/src/app/app.rs`**
+- [x] **Step 13: Modify `crates/burrow/src/app/app.rs`**
 
 Accelerators `<Control>f`, `<Control>g`, `<Control><Shift>g`.
 
@@ -14109,7 +14109,7 @@ index 07aef7f..efbf812 100644
              ("window.close", &["<Control>w"]),
 ```
 
-- [ ] **Step 14: Modify `crates/burrow/src/app/probe.rs`**
+- [x] **Step 14: Modify `crates/burrow/src/app/probe.rs`**
 
 `BURROW_LEAK_PROBE_FIND=word`: find opens in each pane before it is left.
 
@@ -14147,7 +14147,7 @@ index 8652ef4..86bdaaf 100644
              i += 1;
 ```
 
-- [ ] **Step 15: Modify `crates/burrow/src/dev/fidelity.rs`**
+- [x] **Step 15: Modify `crates/burrow/src/dev/fidelity.rs`**
 
 `find_g2_audit` (the audit's Xvfb run) and `find_in_note` (12 checks), wired at the end of `run`.
 
@@ -14634,7 +14634,7 @@ index e7d3bb4..90429d3 100644
  /// row's highlight (drawn in the text only with Show Markdown Syntax), and
 ```
 
-- [ ] **Step 16: Modify `crates/burrow/src/dev/bench.rs`**
+- [x] **Step 16: Modify `crates/burrow/src/dev/bench.rs`**
 
 `find_in_note`: info lines, no target.
 
@@ -14719,7 +14719,7 @@ index e682203..e0fe07a 100644
  }
 ```
 
-- [ ] **Step 17: Modify `docs/editor-notes.md`**
+- [x] **Step 17: Modify `docs/editor-notes.md`**
 
 The audit, the table row, and Ctrl+G / Ctrl+Shift+G in the binding audit's no-clash row.
 
@@ -14842,7 +14842,7 @@ index c1489dd..9a4cb4e 100644
  lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
 ```
 
-- [ ] **Step 18: Modify `po/POTFILES`**
+- [x] **Step 18: Modify `po/POTFILES`**
 
 The new file with strings.
 
@@ -14859,7 +14859,7 @@ index c11ef10..e163ce6 100644
 +crates/burrow/src/app/window/find_bar.rs
 ```
 
-- [ ] **Step 19: Build, test, pot, fidelity, bench**
+- [x] **Step 19: Build, test, pot, fidelity, bench**
 
 ```sh
 cargo fmt --check
@@ -14878,7 +14878,7 @@ Expect:
 - Fidelity: 203 PASS, 0 FAIL, no XFAIL. The find lines: the audit's five `pointer sweep survives (…)`, `no line mixes hidden text and space below (with the search context's tag applied)`, `the view has no colour drop target (G2), which a stock view has`, `G2 audit: the search context finds and steps over hidden text`; then `Ctrl+F opens the bar with its entry focused`, `typing finds case-insensitively and selects the match in **bold**`, `no line mixes hidden text and space below (with find's matches)`, `Enter and Shift+Enter step through the matches, wrapping`, `a match in a hidden wikilink target reveals it`, `a front-matter match steps onto its property row`, `a front-matter key isn't a match while the block shows`, `with Show Markdown Syntax a front-matter match is text`, `an edit moves the matches at once, and is searched again`, `Esc closes the bar, clears the matches and selects the match in the note`, `closed, find no longer owns the matches`, `Ctrl+F starts with a one-line selection, selected`, `"cafe" finds "café", as the vault search does`, `"some BOLD" finds `Some **bold**` across its markers, and reveals them`, `a match across ==highlight== and inline code is one match in pieces`, `typing the markers themselves doesn't match`. The log's only `burrow` warning is `gdk_frame_timings_submitted() called on submitted frame`, among the completion checks.
 - Bench: every target PASS, including `PERF-01 keystroke with find open: median ~7.5 ms, p95 ~8.9 ms (target 16 ms)`; and `info ED-21 find the: 1764 matches, found in ~3.8 ms; matching again ~3.6 ms` ("jellyfin" 323: ~3.6 / 3.4 ms; "restic snapshots" 80: ~3.5 / 3.5 ms; "café" 0: ~3.4 / 3.3 ms).
 
-- [ ] **Step 20: Container runs (keyboard only unless said)**
+- [x] **Step 20: Container runs (keyboard only unless said)**
 
 Make the vaults: `mkdir -p target/t7-r1 && cp target/fixtures/r1.md "target/t7-r1/Home server.md" && cp -r target/fixtures/attachments target/t7-r1/`; `tools/sample-vault.sh target/t7-vault`; and `target/t7-ro` holding `Big log.md` (13.9 MB: 400,000 lines `line {i} restic backup ran fine`) and `Latin note.md` (`# Caf\xe9 notes\n\nThe restic job runs nightly. Restic is fine.\n` in Latin-1). Each run starts `size 1000,1000; wait 1; key ctrl+o; wait 1; type Home; wait 1; key Return; wait 2` (or `type Big` / `type Latin` on `t7-ro`) and runs with `tools/xvfb/app.sh NAME "ACTIONS" VAULT`. There is no mockup for find (ED-21); compare the note around the bar with R1/R2.
 
@@ -14897,7 +14897,7 @@ Make the vaults: `mkdir -p target/t7-r1 && cp target/fixtures/r1.md "target/t7-r
 
 Remove the container: `tools/xvfb/down.sh`.
 
-- [ ] **Step 21: Commit**
+- [x] **Step 21: Commit**
 
 ```sh
 git add -A crates docs po
@@ -14908,10 +14908,10 @@ git commit -m "feat(app): find in note (ED-21)"
 
 ### Task 8: Close out milestone 6
 
-- [ ] **Step 1: Merge.** Merge `m6-draft` into `m6-finding` once Ben has approved this plan.
-- [ ] **Step 2: Verify.** `cargo test --workspace`, clippy and fmt; fidelity r1, spacing, home-server and long-5000 (release) at 0 FAIL; the bench; PERF-05 indexing and search (`cargo run --release -p burrow-core --example index_bench`); the leak probe; the pot.
-- [ ] **Step 3: Final review** of the whole branch on the most capable model; one fix round, one scoped re-review.
-- [ ] **Step 4: As built.** Append an "As built" section to this plan.
+- [x] **Step 1: Merge.** Merge `m6-draft` into `m6-finding` once Ben has approved this plan.
+- [x] **Step 2: Verify.** `cargo test --workspace`, clippy and fmt; fidelity r1, spacing, home-server and long-5000 (release) at 0 FAIL; the bench; PERF-05 indexing and search (`cargo run --release -p burrow-core --example index_bench`); the leak probe; the pot.
+- [x] **Step 3: Final review** of the whole branch on the most capable model; one fix round, one scoped re-review.
+- [x] **Step 4: As built.** Append an "As built" section to this plan.
 - [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist (exit: search a large vault, and use the switcher with only the keyboard):**
@@ -14921,3 +14921,82 @@ git commit -m "feat(app): find in note (ED-21)"
 4. Tags: the Tags section, the tag filter (C3), body tag clicks, property tag chips, nested tags, Back and Esc.
 5. Find in note: Ctrl+F, Enter/Shift+Enter, matches inside bold and link targets, front-matter matches, Esc.
 6. Feel: dark mode across everything new, focus after each close, screen reader names if you use Orca.
+
+## As built
+
+### Commits by task
+| Task | Commits |
+|---|---|
+| 0 Planning decisions, plan | 8651361, 247e0bc (plan), 561ad92 (plan after Ben's rulings) |
+| 1 Search corpus and queries | f48f153, 9bff6ee; controller 9934a40 (§20) |
+| 2 Notes and lines for a tag | 09f56d2 |
+| 3 Search service | 6843f08, 0fb63d2 |
+| 4 Quick switcher | 2b03e58, 1596827, 92397d5 (pot) |
+| 5 Sidebar search, match highlights | 79501f4, 3ffb8c7; controller f346642 (§20) |
+| 6 Tags section, tag filter, tag clicks | fec7624, eb258cd; controller 796a94f (§20) |
+| 7 Find in note | 53b9adb, 6442aa4; controller 3f58165 (§20) |
+| Ben's rulings on the drafted plan | 9f2f249, 42e040d, 8df309f, 6796296 (§20); 93f7e9a, 4c604d1, 2132833, 24e467e |
+| 8 Close out | 8cf3224 (merge), e748fa0, 172f3bc, 62d0ddd, 1100087 (final review) |
+
+### How it differs from the original plan
+- **Drafted from code.** As in milestones 3 to 5, every task was built and reviewed on `m6-draft`, and this plan records that code. Execution was the merge (8cf3224) plus Task 8.
+- **Ben's rulings after the draft (2026-11-26)** changed three things before the merge:
+  - **Memory:** search keeps one copy of the text, not a folded copy beside it. That is 70.1 MB for the 69.3 MB fixture vault, down from 139.2 MB.
+  - **Find:** it uses the same matcher as vault search instead of `GtkSourceSearchContext`. Its text is one phrase, exactly as typed, not trimmed.
+  - **Formatting marks:** search and find match across hidden formatting marks.
+- **GtkSourceView's GdkRGBA drop target is removed** (a live G2 path found in the Task 7 audit). Dropping a colour on the editor does nothing.
+- **The find checks skip long-5000** (e748fa0). They count R1's matches.
+
+### Rulings
+Every ruling is in spec §20 under "Decided while planning milestone 6", with its reason and cost. Ben is most likely to notice:
+- **Results:** up to five lines per note, plus "{n} more in this note".
+- **Front matter:** a match highlights its property row.
+- **Matching:** search words match anywhere in a word. Find text is one phrase.
+- **Highlights:** a search's highlights in other windows clear when that search closes or changes.
+- **Tags:** listed flat in the sidebar, with a root strip between the tree and Tags. A tag filters itself and its nested tags.
+- **Quick switcher:** while indexing, Create opens an existing note of the same name.
+- **Ctrl+F:** works with focus in the sidebar.
+
+### Final review (Task 8 Step 3)
+- **Fixed (Important):** in a note with a non-Latin property key, matches later on that line got wrong byte ranges and lost their property row (172f3bc). The oracle proptest now builds front matter with non-ASCII keys.
+- **Fixed (Minor):**
+  - Highlighting matches re-parsed the whole note on the main thread. It now uses the editor's parsed model: 164 ms down to 6.1 ms on a dense 1 MB note (62d0ddd).
+  - Closing a window now clears the highlights its search put in other windows.
+  - Ctrl+Shift+F is ignored while a dialog is open.
+  - A reveal now applies only to the note it was made for.
+  - "{n} more in this note" goes to the right line with the find bar open (1100087).
+- **Re-review:** approved, with one new minor, which is logged below.
+
+### Known limits
+- **GtkGizmo warning:** "snapshot without allocation" shows in the log when stepping through find matches (logged in `docs/editor-notes.md`). No visible effect found.
+- **Front matter left open:** a match re-run that lands before an edit's idle re-parse can skip closing typed front matter for that edit. The next cursor move or edit corrects it. This is the same pattern as the link and overlay handlers.
+- **Not driven automatically:** these need a live window, so they're on Ben's checklist instead:
+  - closing a window whose search highlighted another window
+  - Ctrl+Shift+F over a dialog
+  - the reveal race
+  - "{n} more" with find open
+- **Orca:** not checked under Xvfb.
+
+### Deferred items
+| Item | Target |
+|---|---|
+| Replace in find | v2 (ED-21) |
+
+### Final verification (1100087)
+- **Checks:** `cargo fmt --check`, clippy `-D warnings` and `cargo test --workspace` (1,028 tests) are clean.
+- **Fidelity:** at e748fa0, r1 203/0, spacing 153/0, home-server 180/0, long-5000 (release) 187/0 (find suite skipped). After the final fixes, r1 203/0.
+- **Bench (release, long-5000):** every check passes, on two runs:
+  - keystroke median 7.15–8.31 ms (p95 under 10 ms)
+  - keystroke with find open median 8.59–8.94 ms
+  - ED-21 "the": 1,764 matches
+  - open, first screen styled: median 23 ms
+
+  The first run failed p95 at 27–31 ms while the reviewer was using the CPU.
+- **PERF-05:**
+  - scan and build: median 222 ms (target 3 s)
+  - corpus fill: 76–94 ms, 70.1 MB held (1.01× the notes)
+  - searches: median 8.8–51.0 ms (target 150 ms)
+  - `matches_in` on 1 MB: 6.4 ms
+  - `match_groups` on a 580 KB line with 40,000 marks: 10.8 ms
+- **Leak probe:** 20 switches, 0 alive (buffer, view, scroller, header, properties, editor, find bar), with search highlights and with find open.
+- **pot:** 211 entries.
