@@ -2128,6 +2128,34 @@ with rabbit ears, in `design/icon/`).
   the editor's right-click menu (libspelling's) switches it, and the choice is
   remembered app-wide. The `spell-check` setting works now; its switch in
   Preferences comes with milestone 8.
+- **Where attachment links go** (controller, Task 5 review). Images go on
+  lines of their own, so they render (ED-11): on a blank line in place (from
+  column 0, unless the line before is a list item), at the start of a line
+  with text before it, anywhere else on a new line after it, as the insert
+  menu does (ED-13). Links to other files are inline Markdown, so they go in
+  at the drop point or the cursor like typed text, and a paste over a
+  selection replaces it in place. Several files go one per line; a set with
+  an image in it is placed as images are. A dropped URI that isn't a local
+  file (a link dragged from a browser) goes in as text.
+- **Copies get Windows-safe names** (controller, Task 5 review). A file copied
+  in from outside keeps its name with `\ / : * ? " < > |` and control
+  characters made `-`, leading dots and trailing dots and spaces removed, and
+  `_` after a reserved stem (`CON`, `nul`, …). Files linked in place are never
+  renamed.
+- **A taken name gets Obsidian's suffix** (controller, Task 5 review):
+  `Pasted image 20261128093000 1.png`, `Photo 1.jpg`.
+- **Image data pastes as an image only when no text is offered**
+  (controller, Task 5 review). A spreadsheet's cells offer both and paste as
+  text; a screenshot pastes as an image. File URIs on the clipboard win over
+  text.
+- **"URL-encoded" in ED-18 is LINK-06's encoding** (controller, Task 5
+  review): spaces, `%()<>[]#?\"|` and control characters are encoded inside
+  `<…>`; other non-ASCII text stays readable.
+- **The sidebar hides only the vault's fixed attachments folder**
+  (controller, Task 5 review): the one the vault preference or Obsidian's
+  setting names, not per-note `./` folders or the vault's top folder. The rule
+  is read when the vault opens. A folder setting naming a hidden folder
+  (`.burrow/…`, `.trash`) is ignored (VLT-02).
 
 ## 21. Revision history
 

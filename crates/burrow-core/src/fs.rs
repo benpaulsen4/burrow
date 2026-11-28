@@ -175,7 +175,7 @@ fn parents_of<'a>(paths: impl Iterator<Item = &'a Path>) -> std::collections::BT
 
 /// `sync_parent` for each folder of `paths`, once (a batch of many files in
 /// few folders costs a few fsyncs, not one per file).
-fn sync_parents<'a>(paths: impl Iterator<Item = &'a Path>) {
+pub(crate) fn sync_parents<'a>(paths: impl Iterator<Item = &'a Path>) {
     for d in parents_of(paths) {
         if let Ok(f) = File::open(&d) {
             let _ = f.sync_all();

@@ -194,15 +194,18 @@ impl TreeStore {
     }
 
     /// Whether a change at `rel` can change what the attachments rule
-    /// shows: it is at, in or above the folder, or the folder is parked.
+    /// shows: it is at, in or above the attachments folder, or the parked
+    /// row's place now (moved with its parent). Only those changes scan the
+    /// index, so a bulk watcher batch elsewhere costs nothing here.
     fn touches_attachments(&self, rel: &Path) -> bool {
-        self.0.parked.borrow().is_some()
+        let related = |a: &Path| a.starts_with(rel) || rel.starts_with(a);
+        self.0.attachments.borrow().as_deref().is_some_and(related)
             || self
                 .0
-                .attachments
+                .parked
                 .borrow()
                 .as_ref()
-                .is_some_and(|a| a.starts_with(rel) || rel.starts_with(a))
+                .is_some_and(|i| related(&i.rel()))
     }
 
     /// Park or unpark the attachments folder's row, as the rule says now.

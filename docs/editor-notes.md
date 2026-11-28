@@ -87,16 +87,22 @@ chooser with the cursor inside `==highlighted==`.
   are covered by the same check. They stay: dragging text within a note
   is worth keeping.
 - File drops are Burrow's: `editor/attach.rs` adds a `GtkDropTarget` for
-  `GdkFileList` in the **capture** phase. It accepts the drop before the
-  text view's bubble-phase string target sees it, and maps the point with
+  `GdkFileList` in the **capture** phase. Its `accept` handler keeps GTK's
+  format and action check (`takes_drop`): overriding `accept` replaces it, and
+  without it this target took dragged text too and dropped nothing. So a
+  drag offering `text/uri-list` (files, or a browser's link) is Burrow's, and
+  dragged text goes on to the text view's bubble-phase string target. It maps
+  the point with
   `LiveView::pos_at`: `gtk_text_view_get_line_at_y` (no x position) picks
   the line, and `get_cursor_locations` of each visible character and the
   line's end picks the column (§6.1 G1). Places inside hidden text don't
   count, so a drop never lands in hidden syntax.
 
 **Run.** The fidelity checks (`tools/xvfb/run.sh --fidelity
-target/fixtures/r1.md`) assert the file drop target is in the capture phase,
-that a point two characters into a plain line maps to that character, and
+target/fixtures/r1.md`) assert the file drop target is in the capture phase
+and refuses `text/plain` while taking `text/uri-list`, that a point two
+characters into a plain line maps to that character, that a point over a
+heading's or a highlight's hidden markers maps to a visible place, and
 emit drops, pastes of image data and of file URIs, and a failed drop
 (`dev/attach.rs`). The process survived; every check passed.
 

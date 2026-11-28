@@ -6,7 +6,7 @@
 
 use super::fidelity::{Report, pump};
 use crate::editor::LiveEditor;
-use crate::editor::attach::AttachTarget;
+use crate::editor::attach::{AttachTarget, takes_drop};
 use crate::editor::view::LiveView;
 use burrow_core::attach;
 use burrow_core::markdown::Pos;
@@ -30,10 +30,16 @@ pub fn file_drop_target(view: &impl IsA<gtk::Widget>) -> Option<gtk::DropTarget>
 /// Emit `drop` on the view's file drop target with `files` at (x, y), in
 /// the view's widget coordinates.
 pub fn emit_drop(view: &impl IsA<gtk::Widget>, files: &[PathBuf], x: f64, y: f64) -> bool {
+    let files: Vec<gio::File> = files.iter().map(gio::File::for_path).collect();
+    emit_drop_files(view, &files, x, y)
+}
+
+/// `emit_drop` for any `GFile`s (a web URI, as a browser drag offers).
+fn emit_drop_files(view: &impl IsA<gtk::Widget>, files: &[gio::File], x: f64, y: f64) -> bool {
     let Some(target) = file_drop_target(view) else {
         return false;
     };
-    let list = file_list(files);
+    let list = gdk::FileList::from_array(files);
     // The signal takes a boxed GValue holding the list.
     let value = glib::BoxedValue(list.to_value());
     target.emit_by_name::<bool>("drop", &[&value, &x, &y])
@@ -98,6 +104,33 @@ fn plain_and_empty_lines(ed: &LiveEditor, original: &str) -> (Option<i32>, Optio
     (plain, empty)
 }
 
+/// Whether the character at `p` is hidden.
+fn hidden_at(view: &LiveView, p: Pos) -> bool {
+    view.iter_at(p)
+        .tags()
+        .iter()
+        .any(|t| t.is_invisible_set() && t.is_invisible())
+}
+
+/// The widget point just left of the character at `p`, mid-line.
+fn point_before(view: &LiveView, p: Pos) -> (f64, f64) {
+    let rect = view.pos_rect(&view.iter_at(p));
+    let (x, y) = view.buffer_to_window_coords(
+        gtk::TextWindowType::Widget,
+        rect.x() - 1,
+        rect.y() + rect.height() / 2,
+    );
+    (x as f64, y as f64)
+}
+
+/// The line of `original` at `line`.
+fn line_of(text: &str, line: i32) -> String {
+    text.split('\n')
+        .nth(line as usize)
+        .unwrap_or("")
+        .to_string()
+}
+
 /// Undo until the text is `original` again (at most a few steps).
 fn undo_to(ed: &LiveEditor, original: &str) -> usize {
     let b = ed.buffer();
@@ -126,6 +159,24 @@ pub fn fidelity(ed: &LiveEditor, original: &str, r: &mut Report) {
             .as_ref()
             .is_some_and(|t| t.propagation_phase() == gtk::PropagationPhase::Capture),
         || format!("{:?}", target.as_ref().map(|t| t.propagation_phase())),
+    );
+    // Finding 1 of the review: GTK's format check is kept in `accept`, so
+    // dragged text still reaches GtkTextView's own string target.
+    let copy_move = gdk::DragAction::COPY | gdk::DragAction::MOVE;
+    let takes = |mimes: &[&str]| {
+        target
+            .as_ref()
+            .and_then(|t| t.formats())
+            .is_some_and(|f| takes_drop(&f, &gdk::ContentFormats::new(mimes), copy_move))
+    };
+    let (text, uris) = (
+        takes(&["text/plain", "text/plain;charset=utf-8"]),
+        takes(&["text/uri-list"]),
+    );
+    r.check(
+        "the file drop target refuses dragged text and takes a URI list (ED-18)",
+        !text && uris,
+        || format!("text accepted {text}, uri-list accepted {uris}"),
     );
     let (Some(plain), Some(empty)) = plain_and_empty_lines(ed, original) else {
         r.skip("attachments", "no plain or empty body line");
@@ -213,6 +264,42 @@ pub fn fidelity(ed: &LiveEditor, original: &str, r: &mut Report) {
     let undos = undo_to(ed, original);
     r.check(
         "one undo takes the dropped links back",
+        undos == 1 && ed.text() == original,
+        || format!("{undos} undos"),
+    );
+
+    // A file that isn't an image is an inline link: at the drop point.
+    let dropped = emit_drop(&view, std::slice::from_ref(&spec), wx as f64, wy as f64);
+    let changed = wait_for(3000, || ed.text() != original);
+    let line = line_of(&ed.text(), plain);
+    let src = line_of(original, plain);
+    let want = format!(
+        "{}[Spec v2.pdf](<../docs/Spec%20v2.pdf>){}",
+        &src[..2],
+        &src[2..]
+    );
+    r.check(
+        "a file that isn't an image is linked at the drop point, inline (§20)",
+        dropped && changed && line == want,
+        || format!("line {line:?}"),
+    );
+    undo_to(ed, original);
+
+    // A web URI dropped (a browser link): its text goes in, no toast.
+    notices.borrow_mut().clear();
+    let web = gio::File::for_uri("https://example.com/a%20b.png");
+    emit_drop_files(&view, std::slice::from_ref(&web), wx as f64, wy as f64);
+    let changed = wait_for(3000, || ed.text() != original);
+    let line = line_of(&ed.text(), plain);
+    let want = format!("{}https://example.com/a%20b.png{}", &src[..2], &src[2..]);
+    r.check(
+        "a dropped web URI goes in as text, with no toast (ED-18)",
+        changed && line == want && notices.borrow().is_empty(),
+        || format!("line {line:?}, notices {:?}", notices.borrow()),
+    );
+    let undos = undo_to(ed, original);
+    r.check(
+        "one undo takes the dropped URI back",
         undos == 1 && ed.text() == original,
         || format!("{undos} undos"),
     );
@@ -327,19 +414,63 @@ pub fn fidelity(ed: &LiveEditor, original: &str, r: &mut Report) {
     };
     crlf.set_attach_target(Box::new(move || Some(t.clone())));
     crlf.buffer()
-        .place_cursor(&crlf.view().iter_at(Pos::new(0, 1)));
+        .place_cursor(&crlf.view().iter_at(Pos::new(0, 3)));
     crlf.attach_files(&[gio::File::for_path(&spec), gio::File::for_path(&spec)]);
     let changed = wait_for(3000, || crlf.text() != "one\r\ntwo\r\n");
     r.check(
         "links in a CRLF note use CRLF (FILE-01)",
         changed
             && crlf.text()
-                == "one\r\n[Spec v2.pdf](<docs/Spec%20v2.pdf>)\r\n[Spec v2.pdf](<docs/Spec%20v2.pdf>)\r\ntwo\r\n",
+                == "one[Spec v2.pdf](<docs/Spec%20v2.pdf>)\r\n[Spec v2.pdf](<docs/Spec%20v2.pdf>)\r\ntwo\r\n",
         || format!("{:?}", crlf.text()),
     );
 
     ed.set_attach_target(Box::new(|| None));
     let _ = std::fs::remove_dir_all(&tmp);
+    pos_at_over_hidden_syntax(ed, original, empty, r);
+}
+
+/// Finding 12 of the review: a point just left of the first visible
+/// character after hidden syntax (a heading's `#`s, `==`) maps to a visible
+/// place on that line, never into the hidden markers.
+fn pos_at_over_hidden_syntax(ed: &LiveEditor, original: &str, away: i32, r: &mut Report) {
+    let view = ed.view().clone();
+    let first = ed.first_body_pos().line as usize;
+    let lines: Vec<&str> = original.split('\n').collect();
+    let heading = (first..lines.len()).find(|&i| lines[i].starts_with("## "));
+    let highlight =
+        (first..lines.len()).find(|&i| lines[i].contains("==") && !lines[i].starts_with('|'));
+    let mut cases = Vec::new();
+    if let Some(h) = heading {
+        let col = lines[h].find(|c: char| c != '#' && c != ' ').unwrap_or(0);
+        cases.push(("heading", h as i32, col));
+    }
+    if let Some(h) = highlight {
+        cases.push(("highlight", h as i32, lines[h].find("==").unwrap_or(0) + 2));
+    }
+    if cases.is_empty() {
+        r.skip("pos_at over hidden syntax", "no heading or highlight");
+        return;
+    }
+    for (what, line, col) in cases {
+        // The cursor elsewhere, so the markers are hidden.
+        ed.place_cursor(Pos::new(away, 0));
+        ed.reparse_now();
+        view.scroll_to_pos(Pos::new(line, 0), 0.3);
+        pump(300);
+        let marker_hidden = hidden_at(&view, Pos::new(line, col as i32 - 1));
+        let (x, y) = point_before(&view, Pos::new(line, col as i32));
+        let hit = view.pos_at(x, y);
+        let line_len = lines[line as usize].len() as i32;
+        r.check(
+            &format!("a point over a {what}'s hidden markers maps to a visible place (ED-18, G2)"),
+            marker_hidden
+                && hit.line == line
+                && (hit.col == line_len || !hidden_at(&view, hit))
+                && hit.col >= col as i32,
+            || format!("markers hidden {marker_hidden}, ({x}, {y}) mapped to {hit:?}, first visible col {col}"),
+        );
+    }
 }
 
 /// The window's mapped `LiveView`, if a note shows.

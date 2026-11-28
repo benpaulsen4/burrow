@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-28 18:49+1000\n"
+"POT-Creation-Date: 2026-11-28 22:17+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -368,7 +368,7 @@ msgstr ""
 msgid "New Folder"
 msgstr ""
 
-#: crates/burrow/src/app/sidebar.rs:1585
+#: crates/burrow/src/app/sidebar.rs:1588
 msgid "No notes yet"
 msgstr ""
 
@@ -970,16 +970,16 @@ msgid_plural "{total} matches"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/burrow/src/editor/attach.rs:215
+#: crates/burrow/src/editor/attach.rs:270
 msgid "Couldn't paste the image"
 msgstr ""
 
-#: crates/burrow/src/editor/attach.rs:263
-#: crates/burrow/src/editor/attach.rs:311
+#: crates/burrow/src/editor/attach.rs:323
+#: crates/burrow/src/editor/attach.rs:368
 #, rust-format
 msgid "Couldn't attach “{name}”"
 msgstr ""
 
-#: crates/burrow/src/editor/attach.rs:309
+#: crates/burrow/src/editor/attach.rs:366
 msgid "Couldn't save the pasted image"
 msgstr ""

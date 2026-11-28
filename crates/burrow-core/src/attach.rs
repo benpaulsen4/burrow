@@ -2,9 +2,9 @@
 //! milestone 7"): where they go, what they are called, the link that points
 //! at them, and storing them without ever leaving half a file.
 
-use crate::fs::create_new;
+use crate::fs::{create_new, sync_parents};
 use crate::links::markdown_url;
-use crate::vault::is_image_path;
+use crate::vault::{is_hidden_name, is_image_path};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -20,12 +20,14 @@ enum Rule {
     NoteDir(PathBuf),
 }
 
-/// A path made only of plain names: no `..`, no root, no `.` (a setting
-/// that would leave the vault is ignored).
+/// A path made only of plain names that the vault shows: no `..`, no root,
+/// no `.`, and no hidden name (`.burrow`, `.trash`, `.obsidian`: the vault
+/// never shows what is in them, and deleting `.burrow/` must never lose user
+/// content, VLT-02). A setting that isn't one is ignored.
 fn plain(p: &str) -> Option<PathBuf> {
     let path = PathBuf::from(p);
     path.components()
-        .all(|c| matches!(c, Component::Normal(_)))
+        .all(|c| matches!(c, Component::Normal(n) if !is_hidden_name(n)))
         .then_some(path)
 }
 
@@ -201,16 +203,56 @@ pub fn link_text(note: &Path, target: &Path) -> String {
     format!("[{text}](<{url}>)")
 }
 
+/// Whether `line` is a list item (`- `, `* `, `+ `, `1. `, `1) `, any
+/// indent), whose continuation lines may be indented.
+fn is_list_item(line: &str) -> bool {
+    let t = line.trim_start();
+    let rest = match t.strip_prefix(['-', '*', '+']) {
+        Some(r) => r,
+        None => {
+            let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 || digits > 9 {
+                return false;
+            }
+            match t[digits..].strip_prefix(['.', ')']) {
+                Some(r) => r,
+                None => return false,
+            }
+        }
+    };
+    rest.is_empty() || rest.starts_with([' ', '\t'])
+}
+
 /// Where on `line` (its text, without the line break) the links go for a
-/// paste or drop at byte `col`, and the text to insert there. Links go on
-/// lines of their own, one per line, so an image renders (ED-11): on an
-/// empty line, in place; at the start of a line with text, before it; else
-/// on a new line after it, as the insert menu does (ED-13). `nl` is the
-/// note's line ending (FILE-01).
-pub fn insertion(line: &str, col: usize, links: &[String], nl: &str) -> (usize, String) {
+/// paste or drop at byte `col`, and the text to insert there. `prev` is the
+/// line before, if any; `nl` is the note's line ending (FILE-01). Several
+/// links go one per line.
+///
+/// - `inline` (no image among them: `[name](<…>)` links are inline
+///   Markdown, §20): at `col`, like typed text.
+/// - Otherwise on lines of their own, so an image renders (ED-11): on a
+///   blank line, in place, from column 0 unless `prev` is a list item (4
+///   spaces of indent would make the link a code block); at the start of a
+///   line with text, before it; else on a new line after it, as the insert
+///   menu does (ED-13).
+pub fn insertion(
+    prev: Option<&str>,
+    line: &str,
+    col: usize,
+    links: &[String],
+    nl: &str,
+    inline: bool,
+) -> (usize, String) {
     let block = links.join(nl);
-    if line.trim().is_empty() {
-        (col.min(line.len()), block)
+    let col = col.min(line.len());
+    if inline {
+        (col, block)
+    } else if line.trim().is_empty() {
+        if prev.is_some_and(is_list_item) {
+            (col, block)
+        } else {
+            (0, block)
+        }
     } else if col == 0 {
         (0, format!("{block}{nl}"))
     } else {
@@ -278,9 +320,22 @@ fn make_folders(dir: &Path, made: &mut Vec<PathBuf>) -> io::Result<()> {
 
 /// Store one job into `stored`.
 fn store_one(job: &Job, stored: &mut Stored) -> io::Result<()> {
-    // An unreadable source fails before any folder is made.
+    // An unreadable source, or one that isn't a regular file (a folder, a
+    // FIFO that would block, `/dev/zero` that would fill the disk), fails
+    // before any folder is made. Checked before opening (opening a FIFO
+    // blocks) and again on what was opened.
+    let not_a_file = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
     let src = match &job.source {
-        Source::Copy(p) => Some(File::open(p)?),
+        Source::Copy(p) => {
+            if !fs::metadata(p)?.is_file() {
+                return Err(not_a_file());
+            }
+            let f = File::open(p)?;
+            if !f.metadata()?.is_file() {
+                return Err(not_a_file());
+            }
+            Some(f)
+        }
         Source::Bytes(_) => None,
     };
     make_folders(&job.dir, &mut stored.folders)?;
@@ -326,6 +381,8 @@ pub fn store_all(jobs: &[Job]) -> Result<Stored, (usize, io::Error)> {
             return Err((i, e));
         }
     }
+    // The folders it made are durable in their parents too.
+    sync_parents(stored.folders.iter().map(PathBuf::as_path));
     Ok(stored)
 }
 
@@ -398,6 +455,22 @@ mod tests {
                 "{json}"
             );
         }
+    }
+
+    #[test]
+    fn a_hidden_folder_setting_is_ignored() {
+        for hidden in [".burrow/att", ".trash", "media/.obsidian", "./.hidden"] {
+            assert_eq!(
+                folder("/v/A/n.md", hidden, None),
+                PathBuf::from("/v/attachments"),
+                "{hidden}"
+            );
+        }
+        let json = r#"{"attachmentFolderPath": ".obsidian/x"}"#;
+        assert_eq!(
+            folder("/v/A/n.md", "img", Some(json)),
+            PathBuf::from("/v/img")
+        );
     }
 
     #[test]
@@ -506,28 +579,71 @@ mod tests {
     }
 
     #[test]
-    fn links_go_on_lines_of_their_own() {
+    fn images_go_on_lines_of_their_own() {
         let links = vec!["![](<a.png>)".to_string(), "![](<b.png>)".to_string()];
         let one = &links[..1];
-        assert_eq!(insertion("", 0, one, "\n"), (0, "![](<a.png>)".into()));
+        let at = |line, col, links: &[String]| insertion(None, line, col, links, "\n", false);
+        assert_eq!(at("", 0, one), (0, "![](<a.png>)".into()));
         assert_eq!(
-            insertion("", 0, &links, "\r\n"),
+            insertion(None, "", 0, &links, "\r\n", false),
             (0, "![](<a.png>)\r\n![](<b.png>)".into())
         );
+        assert_eq!(at("text", 0, one), (0, "![](<a.png>)\n".into()));
+        assert_eq!(at("text", 2, one), (4, "\n![](<a.png>)".into()));
+        assert_eq!(at("text", 4, one), (4, "\n![](<a.png>)".into()));
+    }
+
+    #[test]
+    fn a_blank_line_is_filled_from_column_0_unless_in_a_list() {
+        let one = ["![](<a.png>)".to_string()];
+        // Four spaces or a tab of indent would make the link a code block.
         assert_eq!(
-            insertion("text", 0, one, "\n"),
-            (0, "![](<a.png>)\n".into())
+            insertion(Some("Text."), "    ", 4, &one, "\n", false),
+            (0, "![](<a.png>)".into())
         );
         assert_eq!(
-            insertion("text", 2, one, "\n"),
-            (4, "\n![](<a.png>)".into())
+            insertion(None, "\t", 1, &one, "\n", false),
+            (0, "![](<a.png>)".into())
+        );
+        // Under a list item the indent keeps it in the item.
+        for prev in [
+            "- item",
+            "  * item",
+            "+ x",
+            "1. one",
+            "12) twelve",
+            "- [ ] task",
+            "-",
+        ] {
+            assert_eq!(
+                insertion(Some(prev), "    ", 4, &one, "\n", false),
+                (4, "![](<a.png>)".into()),
+                "{prev}"
+            );
+        }
+        for prev in ["-item", "1.5 litres", "**bold**", ""] {
+            assert_eq!(
+                insertion(Some(prev), "  ", 2, &one, "\n", false),
+                (0, "![](<a.png>)".into()),
+                "{prev}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_files_go_in_at_the_point_like_typed_text() {
+        let links = vec![
+            "[a.pdf](<a.pdf>)".to_string(),
+            "[b.txt](<b.txt>)".to_string(),
+        ];
+        assert_eq!(
+            insertion(None, "See the quote.", 8, &links[..1], "\n", true),
+            (8, "[a.pdf](<a.pdf>)".into())
         );
         assert_eq!(
-            insertion("text", 4, one, "\n"),
-            (4, "\n![](<a.png>)".into())
+            insertion(None, "ab", 9, &links, "\r\n", true),
+            (2, "[a.pdf](<a.pdf>)\r\n[b.txt](<b.txt>)".into())
         );
-        // A blank line is filled where the point is.
-        assert_eq!(insertion("  ", 2, one, "\n"), (2, "![](<a.png>)".into()));
     }
 
     #[test]
@@ -635,7 +751,29 @@ mod tests {
             dir: att.clone(),
             name: "folder".into(),
         }];
-        assert!(store_all(&jobs).is_err());
+        let (_, e) = store_all(&jobs).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
         assert!(!att.exists());
+    }
+
+    #[test]
+    fn a_fifo_or_device_is_refused_without_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let att = dir.path().join("attachments");
+        for src in [fifo, PathBuf::from("/dev/zero")] {
+            let jobs = vec![Job {
+                source: Source::Copy(src.clone()),
+                dir: att.clone(),
+                name: "x".into(),
+            }];
+            // Returns at once: a FIFO is never opened, /dev/zero never read.
+            let (_, e) = store_all(&jobs).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{src:?}");
+            assert!(!att.exists());
+        }
     }
 }

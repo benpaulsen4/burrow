@@ -8,6 +8,9 @@
 //! - **Paste:** Ctrl+V of file URIs acts as a drop at the cursor; image data
 //!   with no text beside it is saved as `Pasted image YYYYMMDDHHMMSS.png`.
 //!   Plain text pastes as before.
+//! - **Placement (§20):** images go on lines of their own (ED-11); links
+//!   to other files are inline Markdown and go in at the point, like typed
+//!   text. A dropped URI that isn't a local file goes in as text.
 //! - **Storing** runs off the main thread, all or nothing; then the links go
 //!   in as one undo step where the drop or paste was (marks follow edits
 //!   made meanwhile). A failure is a toast, and nothing is inserted.
@@ -45,10 +48,39 @@ pub(super) struct Attach {
     notice: RefCell<Option<NoticeFn>>,
 }
 
-/// One thing to link: a file already in the vault, or one to store first.
+/// One thing to put in, in order.
 enum Item {
+    /// A file already in the vault: linked in place.
     InVault(PathBuf),
-    Store(Job),
+    /// The next stored file.
+    Stored,
+    /// A dropped URI that isn't a local file (a web link dragged from a
+    /// browser): inserted as text, as GTK's text drop would have.
+    Text(String),
+}
+
+/// What the worker stores: a job, or pasted image data, encoded there as
+/// PNG (a 4K screenshot takes about 100 ms to encode).
+enum Pending {
+    Job(Job),
+    Png {
+        texture: gdk::Texture,
+        dir: PathBuf,
+        name: String,
+    },
+}
+
+impl Pending {
+    fn into_job(self) -> Job {
+        match self {
+            Pending::Job(j) => j,
+            Pending::Png { texture, dir, name } => Job {
+                source: Source::Bytes(texture.save_to_png_bytes().to_vec()),
+                dir,
+                name,
+            },
+        }
+    }
 }
 
 /// Where the links go: the drop point, or the paste's selection (replaced).
@@ -62,6 +94,21 @@ fn display_name(f: &gio::File) -> String {
     f.basename()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| f.uri().to_string())
+}
+
+/// Whether a file-list drop target with `formats` takes a drag offering
+/// `offered` with `actions` (ED-18): GTK's own check, kept when `accept` is
+/// overridden, so dragged text still reaches GtkTextView's string target.
+/// `offered` gets the types its MIME types deserialize to, as a `GdkDrop`'s
+/// formats already have (`text/uri-list` gives `GdkFileList`; `text/plain`
+/// doesn't).
+pub fn takes_drop(
+    formats: &gdk::ContentFormats,
+    offered: &gdk::ContentFormats,
+    actions: gdk::DragAction,
+) -> bool {
+    formats.match_(&offered.clone().union_deserialize_types())
+        && actions.contains(gdk::DragAction::COPY)
 }
 
 impl LiveEditor {
@@ -143,7 +190,13 @@ impl Inner {
         let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         target.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(self);
-        target.connect_accept(move |_, _| w.upgrade().is_some_and(|i| i.view.is_editable()));
+        // Overriding `accept` replaces GTK's format and action check: keep
+        // it, or this target would take dragged text too and drop nothing.
+        target.connect_accept(move |t, drop| {
+            w.upgrade().is_some_and(|i| i.view.is_editable())
+                && t.formats()
+                    .is_some_and(|f| takes_drop(&f, &drop.formats(), drop.actions()))
+        });
         let w = Rc::downgrade(self);
         target.connect_drop(move |_, value, x, y| {
             let (Some(i), Ok(list)) = (w.upgrade(), value.get::<gdk::FileList>()) else {
@@ -196,6 +249,8 @@ impl Inner {
                 // URI list): paste the text as GTK would have.
                 if files.is_empty() || files.iter().any(|f| f.path().is_none()) {
                     i.drop_spot(&spot);
+                    // Task 4: route this through its paste function, so a URL
+                    // over a selection and the line-ending rule apply here too.
                     i.buffer.paste_clipboard(&cb, None, i.view.is_editable());
                     return;
                 }
@@ -222,7 +277,7 @@ impl Inner {
     }
 
     /// Pasted image data (ED-18): saved as PNG under
-    /// `Pasted image YYYYMMDDHHMMSS.png`.
+    /// `Pasted image YYYYMMDDHHMMSS.png`, encoded off the main thread.
     fn attach_texture(&self, texture: gdk::Texture, spot: Spot) {
         let Some(t) = self.attach_target() else {
             self.drop_spot(&spot);
@@ -232,19 +287,17 @@ impl Inner {
             .and_then(|d| d.format("%Y%m%d%H%M%S"))
             .map(|s| s.to_string())
             .unwrap_or_default();
-        let name = attach::pasted_image_name(&stamp);
-        let bytes = texture.save_to_png_bytes();
-        let job = Job {
-            source: Source::Bytes(bytes.to_vec()),
+        let job = Pending::Png {
+            texture,
             dir: t.folder,
-            name,
+            name: attach::pasted_image_name(&stamp),
         };
-        self.store_and_link(vec![Item::Store(job)], spot, vec![String::new()]);
+        self.store_and_link(vec![Item::Stored], vec![job], vec![String::new()], spot);
     }
 
     /// Attach `files` at `spot` (ED-18, §20): outside the vault, copied into
     /// the attachments folder under a Windows-safe name; inside, linked in
-    /// place.
+    /// place. A URI that isn't a local file goes in as text.
     fn attach_files_at(&self, files: &[gio::File], spot: Spot) {
         if files.is_empty() || !self.view.is_editable() {
             self.drop_spot(&spot);
@@ -255,43 +308,47 @@ impl Inner {
             return;
         };
         let mut items = Vec::with_capacity(files.len());
-        let mut names = Vec::with_capacity(files.len());
+        let (mut jobs, mut names) = (Vec::new(), Vec::new());
         for f in files {
-            let name = display_name(f);
             let Some(path) = f.path() else {
-                self.drop_spot(&spot);
-                self.attach_notice(gettext_f("Couldn't attach “{name}”", &[("name", &name)]));
-                return;
+                items.push(Item::Text(f.uri().to_string()));
+                continue;
             };
-            items.push(match attach::in_vault(&t.vault, &path) {
-                Some(inside) => Item::InVault(inside),
-                None => Item::Store(Job {
-                    source: Source::Copy(path),
-                    dir: t.folder.clone(),
-                    name: attach::safe_file_name(&name),
-                }),
-            });
-            names.push(name);
+            let name = display_name(f);
+            match attach::in_vault(&t.vault, &path) {
+                // A name that isn't UTF-8 can't be written in a link that
+                // finds it again.
+                Some(inside) if inside.to_str().is_none() => {
+                    self.drop_spot(&spot);
+                    self.attach_notice(gettext_f("Couldn't attach “{name}”", &[("name", &name)]));
+                    return;
+                }
+                Some(inside) => items.push(Item::InVault(inside)),
+                None => {
+                    items.push(Item::Stored);
+                    jobs.push(Pending::Job(Job {
+                        source: Source::Copy(path),
+                        dir: t.folder.clone(),
+                        name: attach::safe_file_name(&name),
+                    }));
+                    names.push(name);
+                }
+            }
         }
-        self.store_and_link(items, spot, names);
+        self.store_and_link(items, jobs, names, spot);
     }
 
-    /// Store what needs storing off the main thread, then insert the links.
-    /// `names` are the items' names for messages (empty: a pasted image).
-    fn store_and_link(&self, items: Vec<Item>, spot: Spot, names: Vec<String>) {
-        let (jobs, job_names): (Vec<Job>, Vec<String>) = items
-            .iter()
-            .zip(&names)
-            .filter_map(|(it, n)| match it {
-                Item::Store(j) => Some((j.clone(), n.clone())),
-                Item::InVault(_) => None,
-            })
-            .unzip();
+    /// Store `jobs` off the main thread, then put `items` in. `names` are
+    /// the jobs' names for messages (empty: a pasted image).
+    fn store_and_link(&self, items: Vec<Item>, jobs: Vec<Pending>, names: Vec<String>, spot: Spot) {
         let w = self.weak();
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || attach::store_all(&jobs))
-                .await
-                .unwrap_or_else(|_| Err((0, std::io::Error::other("the copy stopped"))));
+            let result = gio::spawn_blocking(move || {
+                let jobs: Vec<Job> = jobs.into_iter().map(Pending::into_job).collect();
+                attach::store_all(&jobs)
+            })
+            .await
+            .unwrap_or_else(|_| Err((0, std::io::Error::other("the copy stopped"))));
             let Some(i) = w.upgrade() else {
                 // The note went meanwhile: nothing links to the files.
                 if let Ok(stored) = result {
@@ -303,7 +360,7 @@ impl Inner {
                 Ok(stored) => i.link_stored(items, stored, spot),
                 Err((n, e)) => {
                     i.drop_spot(&spot);
-                    let name = job_names.get(n).cloned().unwrap_or_default();
+                    let name = names.get(n).cloned().unwrap_or_default();
                     eprintln!("burrow: can't attach {name:?}: {e}");
                     i.attach_notice(if name.is_empty() {
                         gettext("Couldn't save the pasted image")
@@ -315,7 +372,7 @@ impl Inner {
         });
     }
 
-    /// The files are stored: put one link per item at `spot`.
+    /// The files are stored: put one link (or text) per item at `spot`.
     fn link_stored(&self, items: Vec<Item>, stored: Stored, spot: Spot) {
         let target = self.attach_target().filter(|_| self.view.is_editable());
         let Some(t) = target else {
@@ -324,21 +381,30 @@ impl Inner {
             return;
         };
         let mut files = stored.files.iter();
-        let links: Vec<String> = items
-            .iter()
-            .filter_map(|it| match it {
+        let mut image = false;
+        let mut lines = Vec::with_capacity(items.len());
+        for it in &items {
+            let path = match it {
                 Item::InVault(p) => Some(p),
-                Item::Store(_) => files.next(),
-            })
-            .map(|p| attach::link_text(&t.note, p))
-            .collect();
-        self.insert_links(&spot, &links);
+                Item::Stored => files.next(),
+                Item::Text(uri) => {
+                    lines.push(uri.clone());
+                    None
+                }
+            };
+            if let Some(p) = path {
+                image |= burrow_core::vault::is_image_path(p);
+                lines.push(attach::link_text(&t.note, p));
+            }
+        }
+        self.insert_links(&spot, &lines, !image);
         self.drop_spot(&spot);
     }
 
-    /// Put `links` at `spot`, on lines of their own (`attach::insertion`),
-    /// as one undo step, and the cursor after them.
-    fn insert_links(&self, spot: &Spot, links: &[String]) {
+    /// Put `links` at `spot` (`attach::insertion`: at the point when
+    /// `inline`, else on lines of their own), as one undo step, and the
+    /// cursor after them.
+    fn insert_links(&self, spot: &Spot, links: &[String], inline: bool) {
         let b = &self.buffer;
         b.begin_user_action();
         let (mut s, mut e) = (b.iter_at_mark(&spot.start), b.iter_at_mark(&spot.end));
@@ -352,14 +418,25 @@ impl Inner {
         {
             at = fm.end;
         }
-        let start = self.iter(Pos::new(at.line, 0));
-        let mut end = start;
-        if !end.ends_line() {
-            end.forward_to_line_end();
-        }
-        let line = b.text(&start, &end, true);
+        let line_text = |line: i32| {
+            let start = self.iter(Pos::new(line, 0));
+            let mut end = start;
+            if !end.ends_line() {
+                end.forward_to_line_end();
+            }
+            b.text(&start, &end, true).to_string()
+        };
+        let line = line_text(at.line);
+        let prev = (at.line > 0).then(|| line_text(at.line - 1));
         // "\n": the insert handler converts it to the note's ending (FILE-01).
-        let (col, text) = attach::insertion(&line, at.col.max(0) as usize, links, "\n");
+        let (col, text) = attach::insertion(
+            prev.as_deref(),
+            &line,
+            at.col.max(0) as usize,
+            links,
+            "\n",
+            inline,
+        );
         let mut it = self.iter(Pos::new(at.line, col as i32));
         let after = b.create_mark(None, &it, false);
         b.insert(&mut it, &text);
