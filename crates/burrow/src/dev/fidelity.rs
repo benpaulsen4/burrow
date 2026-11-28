@@ -262,6 +262,12 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
         r.skip(name, "no status: In progress property");
         return;
     }
+    // The checks count R1's matches ("1 of 1"); a note that repeats its
+    // content (long-5000) has more.
+    if original.to_lowercase().matches("bold").count() != 1 {
+        r.skip(name, "the checks count R1's single **bold**");
+        return;
+    }
     let (bold, alias) = (bold as i32, alias as i32);
     let Some(toolbar) = header
         .widget()
