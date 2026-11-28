@@ -115,6 +115,9 @@ pub struct Tags {
     /// code line must not wipe its highlighting, which is applied (and
     /// replaced) block by block, off the keystroke path.
     tokens: Vec<gtk::TextTag>,
+    /// Text spell check skips (ED-22): libspelling looks this tag up by
+    /// its name. No style of its own.
+    pub no_spell: gtk::TextTag,
     all: Vec<gtk::TextTag>,
 }
 
@@ -185,6 +188,7 @@ impl Tags {
             .build());
         let collapse = add(t().size_points(1.0).line_height(0.1).build());
         let hidden = add(t().invisible(true).build());
+        let no_spell = add(t().name(super::spell::NO_SPELL_CHECK).build());
         // Created last, so they win over the code block's own tag. Only
         // colour and weight/slant: the block's size and font stay.
         let tokens = CATS
@@ -231,6 +235,7 @@ impl Tags {
             collapse,
             hidden,
             tokens,
+            no_spell,
             all,
         }
     }

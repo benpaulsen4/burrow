@@ -52,7 +52,7 @@ Built-in bindings to keep, but know about:
 | Clicks in text, drag selection | Safe (the spike), and with ED-04's deferral | Spike, `drive.sh` |
 | Hover providers, gutters, space drawing | Not used | Never enabled |
 | `GtkSourceSearchContext` | **Not used** since 2026-11-27 (find matches with Burrow's matcher, §20). **Safe** (2026-11-26): it walks buffer iterators only; the view's search hooks use `gtk_text_view_get_line_at_y` | Source read and Xvfb run, below (milestone 6, ED-21) |
-| libspelling menu and word-at-pointer | **To audit** before ED-22 | Milestone 7 |
+| libspelling menu and word-at-pointer | **Safe** (2026-11-28): libspelling 0.4.11 calls no `gtk_text_view_*` function; it corrects the word at the cursor. Its sample moves the cursor to a right-click with `get_iter_at_location`; Burrow uses its own hit-test (`LiveView::iter_at_point`) | Source read and Xvfb runs, below (milestone 7, ED-22) |
 | Drop positions (drag and drop) | **Files: Burrow's own** (ED-18, 2026-11-28): a capture-phase `GtkDropTarget` for `GdkFileList` maps the point with `LiveView::pos_at` (`line_at_y`, then `cursor_locations` per character), so a file drop never reaches GTK's target. **Text: safe while G11 holds**: GtkTextView's own `G_TYPE_STRING` drop target and its drop-scroll timeout map the pointer with `gtk_text_layout_get_iter_at_pixel`, the click path | Source read and fidelity checks, below (milestone 7) |
 | GtkSourceView's colour drop (`gtk_source_view_rgba_drop`) | **Removed** (2026-11-26): it maps the drop point with `get_iter_at_location`. `LiveView::new` removes the view's `GdkRGBA` drop target | Source read (`gtksourceview.c:1578`, `4733`); fidelity check "the view has no colour drop target (G2)" (milestone 6) |
 
@@ -183,6 +183,102 @@ it looks like a reveal and a scroll in the same frame. To catch the widget,
 run the app under `gdb --args` inside the container with
 `G_DEBUG=fatal-warnings` (attaching to a running process isn't permitted
 there) and step those matches.
+
+## libspelling audit (ED-22, 2026-11-28)
+
+Spell check (ED-22) uses libspelling's `SpellingTextBufferAdapter`. G2 says
+to audit its suggestion menu and word-at-pointer code first.
+
+**Source (libspelling 0.4.11, `lib/`).**
+- No file in `lib/` calls a `gtk_text_view_*` function or includes a view
+  or layout header. The adapter, the engine (`spelling-engine.c`), the job
+  (`spelling-job.c`, run on a worker thread with `g_task_run_in_thread`)
+  and the cursor helpers work on buffer offsets and iterators, the
+  `no-spell-check` tag's toggles and a `GtkBitset`.
+- The menu (`spelling-menu.c`) is a `GMenuModel`: a suggestions section
+  (`spelling.correct`), Add to Dictionary, Ignore, Check Spelling
+  (`spelling.enabled`) and a Languages submenu (`spelling.language`). The
+  app puts it in the view with `gtk_text_view_set_extra_menu` and inserts
+  the adapter as the `spelling` action group.
+- **Word at pointer:** there is none. Suggestions are for the word at the
+  *insert mark* (`remember_word_under_cursor`, after a cursor move or
+  `spelling_text_buffer_adapter_update_corrections`). The library's own
+  sample (`test/test-spelling.c`) moves the cursor on a right-click with
+  `gtk_text_view_get_iter_at_location`, the aborting API.
+- GTK 4.24's own right-click (`gtk_text_view_click_gesture_pressed`,
+  `gtk_text_view_do_popup`) doesn't move the cursor or map the point to a
+  position: it only places the popover at the pointer.
+
+**What Burrow does.** A capture-phase right-click (button 3, one press,
+spell check on, no selection) moves the cursor with
+`LiveView::iter_at_point` and calls `update_corrections` before GTK opens
+the menu. `iter_at_point` finds the line with `gtk_text_view_get_line_at_y`,
+steps by display lines with `forward_display_line` and
+`forward_display_line_end`, and compares the cursor locations
+(`get_cursor_locations`, G1) of that display line's characters with the
+pointer, skipping hidden ones: the last shown character starting at or left
+of the pointer, else the display line's first. With none, the cursor stays
+and no suggestions are looked up. A read-only note keeps its cursor. In GTK 4.24 these end in
+`gtk_text_layout_get_line_at_y`, `gtk_text_layout_move_iter_to_next_line`,
+`gtk_text_layout_move_iter_to_line_end` and
+`gtk_text_layout_get_cursor_locations`, which map byte indexes to
+positions (`pango_layout_get_cursor_pos`), never a point to an index.
+
+**Runs (Xvfb).**
+- `tools/xvfb/run.sh --fidelity target/fixtures/r1.md`: the spell check
+  checks sweep `iter_at_point` over every 7 px by 2 px of the visible
+  lines in five states (cursor at the start, on a heading, in a table, in
+  a callout, raw mode): it never returns a hidden character. The whole
+  right-click path (cursor move and suggestions) runs every 60 px along
+  each visible line in the same states. Every hidden letter and digit has
+  the no-spell-check tag. All pass; no GTK warning or critical from them.
+- `drive.sh g2spell` on r1.md: real right-clicks on the hidden-marker line
+  (`**bold**`, `~~struck~~`, `==highlighted==`, inline code), the link
+  line, tags, list bullets, tasks, the quote, a callout title and body,
+  the heading line and the note header's title, each followed by Escape;
+  `drive.sh g2table2` (scrolled to line 40): the table's cells and border,
+  the code block and its language label, the image placeholders, the rule,
+  a link and wrapped prose lines. The process survived every one, and
+  `grep -iE 'gtk-(warning|critical)|critical|off the end'` matched only the
+  container's missing portal backend.
+
+**libspelling behaviours to know.**
+- **A word at the end of a checked run isn't checked.** The job's word
+  scan (`find_word_end`) stops one character before each fragment's end,
+  so a word that ends exactly where a skipped range starts is never
+  checked (`**wrod**` with the `**` skipped). Burrow leaves the punctuation
+  a skipped range starts with unskipped (`Inner::spell_skip`), so each run
+  ends in a non-letter.
+- **Every apply or remove of the no-spell-check tag re-checks that text**
+  (`invalidate_tag_region_cb`), so the restyle changes the tag only where
+  it differs (`Inner::sync_spell_skips`).
+- **Any underline makes a tag "size-affecting" in GTK**
+  (`_gtk_text_tag_affects_size` counts `underline_set`), so every tag
+  libspelling applies or clears re-measures those lines.
+  - Its first check of a note lands results across the whole note (about
+    130 to 420 ms after loading the 5,000-line note). The re-measuring kept
+    GTK's validation idle busy for ~90 ms, so a keystroke then failed
+    PERF-01 (p95 ~95 ms in about one bench run in two).
+  - Burrow strips the tag's style (`underline-set` false,
+    `Spell::plain_tag`; this holds because the buffer never has a style
+    scheme). `LiveView` draws the wavy underline in the `AboveText` layer,
+    for the visible lines, in `@error_color` (THEME-01): one stroke for all
+    of them, kept as a render node until a tag change, an edit, a scroll, a
+    width or palette change or GTK re-measuring lines invalidates it. The
+    wave scales with the text's cursor height.
+  - The bench judges a keystroke during that first check (`PERF-01
+    keystroke during the first spell check after a load`) and prints the
+    misspellings on screen during the keystrokes.
+- libspelling's own style is a fixed `#e01b24` single underline, or the
+  style scheme's `def:misspelled-word`; the editor has no scheme.
+- **Table cells aren't checked**: a table's lines are all syntax markers
+  (the grid is a widget), and markers are skipped hidden or shown.
+- **Wikilinks:** an alias is checked; the target is skipped (a marker in
+  `[[target|alias]]`; the whole link in a plain `[[Note]]`). `![[…]]`
+  embeds are skipped, found in the line's text (the model keeps a note
+  embed as plain text).
+- The language list groups dictionaries by language (German, English),
+  each a submenu of regions, radio items on `spelling.language`.
 
 ## GTK behaviours found in milestone 2
 

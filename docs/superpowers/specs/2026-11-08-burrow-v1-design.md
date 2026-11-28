@@ -2161,6 +2161,26 @@ with rabbit ears, in `design/icon/`).
   setting names, not per-note `./` folders or the vault's top folder. The rule
   is read when the vault opens. A folder setting naming a hidden folder
   (`.burrow/…`, `.trash`) is ignored (VLT-02).
+- **What spell check covers, and its menu** (controller's rulings on the Task 6
+  review, ED-22):
+  - **A right-click moves the cursor** to the word under the pointer while
+    checking is on and the note can be edited, so the menu's suggestions are
+    for that word. A selection is left alone. The cursor move's reveal waits
+    for the release (ED-04).
+  - **"Check Spelling" isn't in the menu.** Checking is switched by the
+    `spell-check` setting, whose switch is milestone 8's Preferences.
+  - **Skipped:** code, front matter, syntax markers, bare URLs, tags,
+    wikilink targets (a plain `[[Note]]` shows its target, so it is skipped
+    whole) and `![[…]]` embed targets. **Checked:** a wikilink's alias.
+  - **Table cells aren't checked:** the grid is a widget, and the table's
+    text is all syntax markers.
+  - **PERF-01 holds right after a load too:** typing while spell check's
+    first pass over a note is still landing its results is judged like any
+    other typing (the bench has a line for it).
+  - **Burrow draws the misspelling underline itself** (`LiveView`, in
+    `@error_color`): libspelling's underline is a tag style, and GTK counts
+    any underline as changing line sizes, so each result re-measured the
+    lines it touched and kept GTK busy for ~90 ms after a long note opened.
 
 ## 21. Revision history
 

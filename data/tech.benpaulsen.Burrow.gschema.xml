@@ -34,6 +34,11 @@
       <default>true</default>
       <summary>Spell check</summary>
     </key>
+    <key name="spell-language" type="s">
+      <default>''</default>
+      <summary>Spell check language</summary>
+      <description>A dictionary code such as en_US, chosen from the editor’s right-click menu. Empty for the system language (ED-22).</description>
+    </key>
     <key name="show-markdown-syntax" type="b">
       <default>false</default>
       <summary>Show Markdown syntax in new windows</summary>

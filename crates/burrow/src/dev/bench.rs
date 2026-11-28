@@ -292,11 +292,14 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     }
     let mut stale = 0;
     let (mut parse_us, mut style_us) = (Vec::new(), Vec::new());
+    // ED-22: the misspellings drawn on screen at each keystroke.
+    let mut shown = Vec::new();
     let samples: Vec<u128> = picks
         .iter()
         .map(|l| {
             let (us, styled) = keystroke(ed, *l);
             stale += usize::from(!styled);
+            shown.push(ed.view().misspellings_shown().len());
             let timing = ed.last_timing();
             parse_us.push(timing.parse_us);
             style_us.push(timing.style_us);
@@ -328,6 +331,29 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
             "PERF-01 code block re-highlighted after a pause (idle callback)",
             warm(idles),
             8.0,
+        );
+    }
+    shown.sort_unstable();
+    println!(
+        "info ED-22 misspellings on screen during the keystrokes: median {}, max {}",
+        shown.get(shown.len() / 2).copied().unwrap_or(0),
+        shown.last().copied().unwrap_or(0)
+    );
+    // ED-22: the same keystroke while spell check's first pass over a
+    // freshly loaded note is still landing its results (they start about
+    // 130 ms after the load and run for about 300 ms on this note).
+    if ed.spell_adapter().is_some() {
+        let samples: Vec<u128> = (0..12)
+            .map(|i| {
+                ed.load(original);
+                pump(100 + 25 * i);
+                keystroke(ed, top[i as usize % top.len()]).0
+            })
+            .collect();
+        ok &= verdict(
+            "PERF-01 keystroke during the first spell check after a load",
+            warm(samples),
+            16.0,
         );
     }
     println!(
