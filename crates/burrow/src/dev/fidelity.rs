@@ -2,13 +2,18 @@
 //! Each check prints `PASS name` or `FAIL name: why`; the process exits 1
 //! if any failed. Run it under Xvfb: `tools/xvfb/run.sh --fidelity FILE`.
 
-use crate::app::window::pane::apply_property_edit;
+use crate::app::window::find_bar::FindBar;
+use crate::app::window::pane::{SearchHits, apply_property_edit};
 use crate::editor::LiveEditor;
+use crate::editor::view::rgba_drop_targets;
 use crate::note_header::NoteHeader;
 use crate::properties::PropertiesBlock;
-use burrow_core::frontmatter::{Parsed, PropType};
-use burrow_core::markdown::{ElementKind, Pos, Style};
-use relm4::gtk::{self, prelude::*};
+use burrow_core::frontmatter::{self, Parsed, PropType};
+use burrow_core::markdown::{ElementKind, Pos, Range, Style};
+use burrow_core::search::Query;
+use relm4::adw;
+use relm4::gtk;
+use sourceview5::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -103,6 +108,8 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     links(ed, original, &mut r);
     ed.load(original);
+    tag_clicks(ed, original, &mut r);
+    ed.load(original);
     completion(ed, original, &mut r);
     ed.load(original);
     tables(ed, original, &mut r);
@@ -133,7 +140,523 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     properties_block(ed, header, &mut r);
     ed.load(original);
+    search_matches(ed, header, original, &mut r);
+    ed.load(original);
+    find_g2_audit(ed, &mut r);
+    ed.load(original);
+    find_in_note(ed, header, original, &mut r);
+    ed.load(original);
     r
+}
+
+/// §6.1 G2, ED-21: the audit of `GtkSourceSearchContext` on hidden text.
+/// Its code walks buffer iterators only (docs/editor-notes.md); this
+/// exercises it with GtkSourceView's own highlighting on and off, every
+/// match selected and scrolled to forwards and backwards, and the pointer
+/// swept with its tag applied. The process surviving, with no criticals in
+/// its log, is the result.
+fn find_g2_audit(ed: &LiveEditor, r: &mut Report) {
+    // §6.1 G2: GtkSourceView's colour drop maps the drop point with
+    // `get_iter_at_location`; `LiveView::new` removes it.
+    let rgba = rgba_drop_targets(ed.view()).len();
+    let stock = rgba_drop_targets(&sourceview5::View::new()).len();
+    r.check(
+        "the view has no colour drop target (G2), which a stock view has",
+        rgba == 0 && stock > 0,
+        || format!("{rgba} colour drop targets, {stock} on a stock view"),
+    );
+    let style = sourceview5::StyleSchemeManager::default()
+        .scheme("Adwaita")
+        .and_then(|s| s.style("search-match"));
+    let settings = sourceview5::SearchSettings::new();
+    settings.set_case_sensitive(false);
+    settings.set_wrap_around(true);
+    let mut ctx = sourceview5::SearchContext::builder()
+        .buffer(ed.buffer())
+        .settings(&settings)
+        .highlight(false)
+        .build();
+    if let Some(style) = &style {
+        ctx.set_match_style(Some(style));
+    }
+    let mut stepped = 0;
+    for (i, query) in ["**", "[[", "network notes", "status", "e", "---"]
+        .iter()
+        .enumerate()
+    {
+        // Highlighting on for every other query (with the Adwaita scheme's
+        // match style: the editor has no scheme), off for the rest; hidden
+        // text searched for every other pair.
+        ctx.set_highlight(i % 2 == 0 && style.is_some());
+        settings.set_visible_only(i % 4 < 2);
+        settings.set_search_text(Some(query));
+        pump(300);
+        let count = ctx.occurrences_count();
+        for forward in [true, false] {
+            let b = ed.buffer();
+            let mut it = b.start_iter();
+            for _ in 0..count.max(0) {
+                let found = if forward {
+                    ctx.forward(&it)
+                } else {
+                    ctx.backward(&it)
+                };
+                let Some((start, end, _)) = found else { break };
+                b.select_range(&start, &end);
+                ed.view()
+                    .scroll_to_iter(&mut start.clone(), 0.0, false, 0.0, 0.0);
+                while gtk::glib::MainContext::default().iteration(false) {}
+                it = if forward { end } else { start };
+                stepped += 1;
+            }
+        }
+    }
+    ctx.set_highlight(style.is_some());
+    settings.set_search_text(Some("e"));
+    pump(300);
+    pointer_sweep(ed, r);
+    g11_guard(ed, "with the search context's tag applied", r);
+    drop(ctx);
+    ctx = sourceview5::SearchContext::builder()
+        .buffer(ed.buffer())
+        .highlight(false)
+        .build();
+    drop(ctx);
+    r.check(
+        "G2 audit: the search context finds and steps over hidden text",
+        stepped > 0 && style.is_some(),
+        || format!("{stepped} steps, match style {}", style.is_some()),
+    );
+}
+
+/// Whether keyboard focus is in `w` (in its window, which may not be the
+/// active one under Xvfb).
+fn focused(w: &impl IsA<gtk::Widget>) -> bool {
+    let w = w.as_ref();
+    w.root()
+        .and_then(|r| r.focus())
+        .is_some_and(|f| &f == w || f.is_ancestor(w))
+}
+
+/// Whether the text at `p` is hidden (an invisible tag on it).
+fn hidden_at(ed: &LiveEditor, p: Pos) -> bool {
+    ed.view().iter_at(p).tags().iter().any(|t| t.is_invisible())
+}
+
+/// ED-21, §20: find in note, as the pane wires it: a `FindBar` over the
+/// editor and a properties block.
+fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Report) {
+    let name = "find in note";
+    let Some(bold) = original.lines().position(|l| l.contains("**bold**")) else {
+        r.skip(name, "no **bold** line");
+        return;
+    };
+    let Some(alias) = original
+        .lines()
+        .position(|l| l.contains("[[Network notes|the network notes]]"))
+    else {
+        r.skip(name, "no aliased wikilink");
+        return;
+    };
+    if !original.contains("status: In progress") {
+        r.skip(name, "no status: In progress property");
+        return;
+    }
+    let (bold, alias) = (bold as i32, alias as i32);
+    let Some(toolbar) = header
+        .widget()
+        .parent()
+        .and_then(|w| w.downcast::<adw::ToolbarView>().ok())
+    else {
+        r.skip(name, "no toolbar to put the bar in");
+        return;
+    };
+    let block = PropertiesBlock::new();
+    header.append_row(block.widget());
+    ed.load(original);
+    ed.set_raw(false);
+    block.show(&frontmatter::parse(original), &|_| None);
+    let bar = FindBar::new(ed, &block);
+    toolbar.add_top_bar(bar.widget());
+    ed.place_cursor(ed.first_body_pos());
+    let typed = |text: &str| {
+        bar.entry().set_text(text);
+        // The entry's search delay, then the context's scan.
+        pump(400);
+    };
+
+    // Open and type: the first match after the cursor is selected, which
+    // reveals its element.
+    bar.open();
+    settle();
+    r.check(
+        "Ctrl+F opens the bar with its entry focused",
+        bar.is_open() && focused(bar.entry()),
+        || format!("open {}, focus {}", bar.is_open(), focused(bar.entry())),
+    );
+    typed("BOLD");
+    let cur = bar.finder().current();
+    let sel = ed.buffer().selection_bounds().map(|(a, b)| {
+        (
+            Pos::new(a.line(), a.line_index()),
+            Pos::new(b.line(), b.line_index()),
+        )
+    });
+    let marker = Pos::new(
+        bold,
+        original
+            .lines()
+            .nth(bold as usize)
+            .unwrap()
+            .find("**bold")
+            .unwrap() as i32,
+    );
+    r.check(
+        "typing finds case-insensitively and selects the match in **bold**",
+        bar.count_text() == "1 of 1"
+            && cur.as_ref().is_some_and(|c| {
+                c.range.start.line == bold && Some((c.range.start, c.range.end)) == sel
+            })
+            && !hidden_at(ed, marker),
+        || {
+            format!(
+                "count {:?}, current {cur:?}, selection {sel:?}, ** hidden {}",
+                bar.count_text(),
+                hidden_at(ed, marker)
+            )
+        },
+    );
+    g11_guard(ed, "with find's matches", r);
+
+    // Step forward and back, wrapping; the hidden wikilink target reveals.
+    // The whole text is one phrase (§20, as GNOME Text Editor).
+    typed("network notes");
+    let spots = bar.finder().spots();
+    // The second is the aliased link's target, hidden while the first is
+    // current.
+    let hidden_before = spots.get(1).is_some_and(|s| hidden_at(ed, s.range.start));
+    let mut seen = Vec::new();
+    for _ in 0..spots.len() {
+        seen.push(bar.finder().count().current);
+        bar.step(true);
+    }
+    let wrapped = bar.finder().count().current;
+    bar.step(false);
+    let back = bar.finder().count().current;
+    bar.entry().emit_by_name::<()>("previous-match", &[]);
+    let back2 = bar.finder().count().current;
+    r.check(
+        "Enter and Shift+Enter step through the matches, wrapping",
+        spots.len() == 3
+            && seen == [Some(1), Some(2), Some(3)]
+            && wrapped == Some(1)
+            && back == Some(3)
+            && back2 == Some(2),
+        || {
+            format!(
+                "{} spots, seen {seen:?}, wrapped {wrapped:?}, back {back:?} {back2:?}",
+                spots.len()
+            )
+        },
+    );
+    // The second match is the aliased link's hidden target: selected, it
+    // shows.
+    let second = spots.get(1).map(|s| s.range.start);
+    r.check(
+        "a match in a hidden wikilink target reveals it",
+        hidden_before
+            && second.is_some_and(|p| p.line == alias && !hidden_at(ed, p))
+            && bar.count_text() == "2 of 3",
+        || {
+            format!(
+                "hidden before {hidden_before}, second {second:?}, count {:?}",
+                bar.count_text()
+            )
+        },
+    );
+
+    // A front-matter value's match is its row's: stepping onto it selects
+    // no hidden text and highlights the row.
+    typed("progress");
+    let row_spot = bar.finder().current();
+    let (a, b) = ed
+        .buffer()
+        .selection_bounds()
+        .map_or((0, 0), |(a, b)| (a.line(), b.line()));
+    r.check(
+        "a front-matter match steps onto its property row",
+        row_spot.as_ref().is_some_and(|s| s.row.as_deref() == Some("status"))
+            && block.current_row().as_deref() == Some("status")
+            && block.matched_rows() == ["status".to_string()]
+            && ed.matches().is_empty()
+            && a == b
+            && bar.count_text() == "1 of 1",
+        || format!("current {row_spot:?}, rows {:?} / {:?}, {} drawn, selection lines {a}-{b}, count {:?}",
+            block.current_row(), block.matched_rows(), ed.matches().len(), bar.count_text()),
+    );
+    typed("status");
+    r.check(
+        "a front-matter key isn't a match while the block shows",
+        bar.count_text() == "No matches" && bar.finder().spots().is_empty(),
+        || format!("count {:?}", bar.count_text()),
+    );
+    typed("progress");
+    ed.set_raw(true);
+    bar.refresh();
+    let raw = bar.finder().current();
+    let raw_drawn = ed.matches();
+    ed.set_raw(false);
+    bar.refresh();
+    r.check(
+        "with Show Markdown Syntax a front-matter match is text",
+        raw.as_ref()
+            .is_some_and(|s| s.row.is_none() && s.range.start.line == 1)
+            && raw_drawn.len() == 1
+            && raw_drawn[0].start.line == 1,
+        || format!("current {raw:?}, drawn {raw_drawn:?}"),
+    );
+
+    // Editing while the bar is open keeps the matches on their text.
+    typed("network notes");
+    let before = ed.matches();
+    let b = ed.buffer().clone();
+    b.begin_user_action();
+    b.insert(&mut ed.view().iter_at(Pos::new(alias, 0)), "xx");
+    b.end_user_action();
+    let moved = ed.matches();
+    let shifted = before
+        .iter()
+        .zip(&moved)
+        .all(|(a, m)| (a.start.col + 2 == m.start.col) || a.start.line != alias || *a == *m);
+    b.begin_user_action();
+    b.insert(&mut ed.view().iter_at(Pos::new(bold, 0)), "network notes ");
+    b.end_user_action();
+    pump(300);
+    r.check(
+        "an edit moves the matches at once, and is searched again",
+        before.len() == 3
+            && moved.len() == 3
+            && shifted
+            && ed.matches().len() == 4
+            && bar.count_text().ends_with("of 4") | (bar.count_text() == "4 matches"),
+        || {
+            format!(
+                "before {before:?}, moved {moved:?}, after {:?}, count {:?}",
+                ed.matches(),
+                bar.count_text()
+            )
+        },
+    );
+
+    // Esc: the bar closes, the matches go, the note has focus and the
+    // current match stays selected.
+    bar.step(true);
+    let cur = bar.finder().current().map(|s| s.range);
+    bar.entry().emit_by_name::<()>("stop-search", &[]);
+    settle();
+    let sel = ed.buffer().selection_bounds().map(|(a, b)| {
+        Range::new(
+            Pos::new(a.line(), a.line_index()),
+            Pos::new(b.line(), b.line_index()),
+        )
+    });
+    r.check(
+        "Esc closes the bar, clears the matches and selects the match in the note",
+        !bar.is_open()
+            && ed.matches().is_empty()
+            && ed.view().current_match().is_empty()
+            && focused(ed.view())
+            && cur.is_some()
+            && sel == cur,
+        || {
+            format!(
+                "open {}, {} drawn, focus {}, current {cur:?}, selection {sel:?}",
+                bar.is_open(),
+                ed.matches().len(),
+                focused(ed.view())
+            )
+        },
+    );
+    // Closed, an edit clears matches as before.
+    r.check(
+        "closed, find no longer owns the matches",
+        {
+            ed.set_matches(vec![Range::new(Pos::new(bold, 0), Pos::new(bold, 2))]);
+            b.insert(&mut ed.view().iter_at(Pos::new(bold, 0)), "y");
+            ed.matches().is_empty()
+        },
+        || "an edit kept the matches".into(),
+    );
+
+    // Ctrl+F with a selection on one line starts with it.
+    ed.load(original);
+    let line = original.lines().nth(bold as usize).unwrap();
+    let at = line.find("italic").unwrap() as i32;
+    let buf = ed.buffer();
+    buf.select_range(
+        &ed.view().iter_at(Pos::new(bold, at)),
+        &ed.view().iter_at(Pos::new(bold, at + 6)),
+    );
+    bar.open();
+    pump(400);
+    let (s1, s2) = bar.entry().selection_bounds().unwrap_or((0, 0));
+    r.check(
+        "Ctrl+F starts with a one-line selection, selected",
+        bar.entry().text() == "italic" && bar.count_text() == "1 of 1" && (s1, s2) == (0, 6),
+        || {
+            format!(
+                "entry {:?}, count {:?}, entry selection {s1}-{s2}",
+                bar.entry().text(),
+                bar.count_text()
+            )
+        },
+    );
+
+    // §20: find matches as the vault search does: accent-folded.
+    let b = ed.buffer().clone();
+    b.insert(&mut ed.view().iter_at(Pos::new(bold, 0)), "Café au lait. ");
+    pump(300);
+    typed("cafe");
+    let cafe = bar.finder().current();
+    r.check(
+        "\"cafe\" finds \"café\", as the vault search does",
+        bar.count_text() == "1 of 1"
+            && cafe
+                .as_ref()
+                .is_some_and(|s| s.range == Range::new(Pos::new(bold, 0), Pos::new(bold, 5))),
+        || format!("count {:?}, current {cafe:?}", bar.count_text()),
+    );
+    // §20 "Search and find match across formatting marks": one match, in
+    // visible pieces; selecting it reveals the markers between them. The
+    // line now starts with "Café au lait. " (15 bytes).
+    let line_text = |l: i32| {
+        let b = ed.buffer();
+        let start = ed.view().iter_at(Pos::new(l, 0));
+        let mut end = start;
+        end.forward_to_line_end();
+        b.text(&start, &end, true).to_string()
+    };
+    let col = |l: i32, needle: &str| line_text(l).find(needle).map_or(-1, |c| c as i32);
+    typed("some BOLD");
+    let across = bar.finder().spots();
+    let stars = Pos::new(bold, col(bold, "**bold"));
+    r.check(
+        "\"some BOLD\" finds `Some **bold**` across its markers, and reveals them",
+        across.len() == 1
+            && across[0].pieces.len() == 2
+            && across[0].range.start == Pos::new(bold, col(bold, "Some"))
+            && across[0].range.end == Pos::new(bold, col(bold, "bold**") + 4)
+            && bar.count_text() == "1 of 1"
+            && !hidden_at(ed, stars),
+        || {
+            format!(
+                "spots {across:?}, count {:?}, ** hidden {}",
+                bar.count_text(),
+                hidden_at(ed, stars)
+            )
+        },
+    );
+    typed("highlighted and inline");
+    let across = bar.finder().spots();
+    let marks = Pos::new(bold, col(bold, "==highlighted"));
+    r.check(
+        "a match across ==highlight== and inline code is one match in pieces",
+        across.len() == 1
+            && across[0].pieces.len() >= 2
+            && across[0].range.start == Pos::new(bold, col(bold, "highlighted"))
+            && across[0].range.end == Pos::new(bold, col(bold, "inline code") + 6)
+            && bar.count_text() == "1 of 1"
+            && !hidden_at(ed, marks),
+        || {
+            format!(
+                "spots {across:?}, count {:?}, == hidden {}",
+                bar.count_text(),
+                hidden_at(ed, marks)
+            )
+        },
+    );
+    typed("**bold**");
+    r.check(
+        "typing the markers themselves doesn't match",
+        bar.count_text() == "No matches",
+        || format!("count {:?}", bar.count_text()),
+    );
+    bar.close();
+    toolbar.remove(bar.widget());
+    block.widget().set_visible(false);
+}
+
+/// NAV-05, §20: the search's match layer, as a pane uses it
+/// (`SearchHits`): set from `matches_in`, drawn with a box on a line with
+/// hidden syntax and no G11 break, a front-matter match as its property
+/// row's highlight (drawn in the text only with Show Markdown Syntax), and
+/// cleared by an edit.
+fn search_matches(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Report) {
+    let name = "search matches";
+    let Some(line) = original.lines().position(|l| l.contains("**bold**")) else {
+        r.skip(name, "no **bold** line to search");
+        return;
+    };
+    if !original.contains("status: In progress") {
+        r.skip(name, "no status: In progress property to search");
+        return;
+    }
+    let line = line as i32;
+    let block = PropertiesBlock::new();
+    header.append_row(block.widget());
+    ed.load(original);
+    ed.set_raw(false);
+    block.show(&frontmatter::parse(original), &|_| None);
+    // Wired as the pane wires it: an edit clears the rows through the
+    // pane's own handler.
+    let hits = Rc::new(std::cell::RefCell::new(SearchHits::new(Query::parse(
+        "bold progress",
+    ))));
+    SearchHits::clear_on_change(&hits, ed.buffer(), &block, &Rc::new(Cell::new(true)));
+    hits.borrow_mut().apply(ed, &block);
+    settle();
+    let lines: Vec<i32> = ed.matches().iter().map(|m| m.start.line).collect();
+    r.check(
+        "search matches are drawn in the text, front matter's as its row",
+        lines.contains(&line)
+            && !lines.contains(&1)
+            && block.matched_rows() == ["status".to_string()],
+        || format!("lines {lines:?}, rows {:?}", block.matched_rows()),
+    );
+    let widths = ed.view().match_widths();
+    r.check(
+        "a match beside hidden syntax has its box",
+        ed.hidden_or_styled_chars(line) > 0 && !widths.is_empty() && widths.iter().all(|w| *w > 0),
+        || format!("widths {widths:?}"),
+    );
+    g11_guard(ed, "with search matches", r);
+    ed.set_raw(true);
+    hits.borrow().show(ed, &block);
+    let raw_lines: Vec<i32> = ed.matches().iter().map(|m| m.start.line).collect();
+    ed.set_raw(false);
+    hits.borrow().show(ed, &block);
+    r.check(
+        "with Show Markdown Syntax a front-matter match is drawn in the text",
+        raw_lines.contains(&1) && raw_lines.contains(&line),
+        || format!("lines {raw_lines:?}"),
+    );
+    let b = ed.buffer().clone();
+    b.begin_user_action();
+    b.insert(&mut ed.view().iter_at(Pos::new(line, 0)), "x");
+    b.end_user_action();
+    settle();
+    r.check(
+        "an edit clears the search matches",
+        ed.matches().is_empty() && block.matched_rows().is_empty(),
+        || {
+            format!(
+                "{} matches, rows {:?}",
+                ed.matches().len(),
+                block.matched_rows()
+            )
+        },
+    );
+    block.widget().set_visible(false);
 }
 
 /// The text field inside a property row.
@@ -383,6 +906,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         resolves: Box::new(|_| true),
         values: Box::new(|_| Some(vec![("[[Weekly review]]".to_string(), 1)])),
         follow: Box::new(|_| {}),
+        tag: Box::new(|_| {}),
         names: Box::new(Vec::new),
         stored_type: Box::new(|_| None),
         set_type: Box::new(|_, _| Ok(())),
@@ -420,6 +944,44 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         }
         n
     };
+    // NAV-06 (§20): a tag chip's name is its click target; beside it is
+    // the chip's (which selects it). Its name shows without links.
+    ed.load(start);
+    block.show(&burrow_core::frontmatter::parse(start), &|_| None);
+    settle();
+    let texts: Vec<crate::properties::links::LinkText> = (block.rows_for_checks().into_iter())
+        .filter(|(k, _)| k == "tags")
+        .flat_map(|(_, row)| {
+            let mut out = Vec::new();
+            let mut stack = vec![row.clone()];
+            while let Some(w) = stack.pop() {
+                if let Ok(t) = w.clone().downcast::<crate::properties::links::LinkText>() {
+                    out.push(t);
+                }
+                let mut child = w.first_child();
+                while let Some(c) = child {
+                    child = c.next_sibling();
+                    stack.push(c);
+                }
+            }
+            out
+        })
+        .collect();
+    let on_text = texts.first().map(|t| {
+        let (w, h) = (f64::from(t.width()), f64::from(t.height()));
+        (
+            t.label().label(),
+            t.text_at(w / 2.0, h / 2.0),
+            t.text_at(-4.0, h / 2.0),
+        )
+    });
+    r.check(
+        "a tag chip's name takes the tag click, beside it doesn't",
+        on_text
+            .as_ref()
+            .is_some_and(|(l, mid, beside)| l == "a" && *mid && !*beside),
+        || format!("{on_text:?}"),
+    );
     for (key, opens) in [("see", true), ("tags", false)] {
         ed.load(start);
         block.show(&burrow_core::frontmatter::parse(start), &|_| None);
@@ -3048,6 +3610,189 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
     }
     ed.connect_follow(|_| {});
     ed.set_link_resolver(Box::new(|_| LinkState::Resolved));
+}
+
+/// ED-10, NAV-06: tags in the text are hit-tested on their pills (G1/G2:
+/// `pill_segments`, the pill's padding included), and a click routes as a
+/// link's does: an inactive tag opens the filter, an active one (or any in
+/// Show Markdown Syntax mode) just takes the cursor, and Ctrl+click and a
+/// middle click open the filter too (a tag has no new window). Alt+Enter
+/// and Ctrl+Alt+Enter open it from the cursor. A tag in a table cell has
+/// no pill and takes no click, as a link there.
+fn tag_clicks(ed: &LiveEditor, original: &str, r: &mut Report) {
+    use burrow_core::markdown::TagRef;
+    use gtk::gdk::ModifierType as Mods;
+    use std::cell::RefCell;
+
+    let tags: Vec<TagRef> = ed.with_model(|m| m.tags.clone());
+    let Some(t) = tags.first().cloned() else {
+        r.skip("tag clicks", "no tags in this note");
+        return;
+    };
+    let shown: Rc<RefCell<Vec<String>>> = Rc::default();
+    let sink = shown.clone();
+    ed.connect_tag(move |name| sink.borrow_mut().push(name));
+    // A link's handler too: a tag must never follow as a link.
+    let followed = Rc::new(Cell::new(0));
+    let f = followed.clone();
+    ed.connect_follow(move |_| f.set(f.get() + 1));
+    ed.view().scroll_to_pos(t.range.start, 0.3);
+    settle();
+    let away = Pos::new(
+        if t.range.start.line > 4 {
+            0
+        } else {
+            t.range.start.line + 12
+        },
+        0,
+    );
+    ed.place_cursor(away);
+    settle();
+    let pieces = ed.tag_pieces();
+    let all_hit = pieces
+        .iter()
+        .all(|(tag, (a, b, y))| ed.tag_at((a + b) / 2.0, *y).map(|h| h.range) == Some(tag.range));
+    r.check(
+        "every visible tag is hit at its own centre",
+        !pieces.is_empty() && all_hit,
+        || format!("{} tags on screen", pieces.len()),
+    );
+    let Some((left, right, y)) = pieces
+        .iter()
+        .find(|(tag, _)| tag.range == t.range)
+        .map(|(_, p)| *p)
+    else {
+        r.check("the first tag is on screen", false, || {
+            "tag_pieces lacks it".into()
+        });
+        return;
+    };
+    let hit = |x: f64, y: f64| ed.tag_at(x, y).map(|h| h.range) == Some(t.range);
+    r.check(
+        "a tag's pill padding counts as the tag, and beyond it doesn't",
+        hit(left - 4.0, y) && hit(right + 4.0, y) && !hit(right + 14.0, y),
+        || {
+            format!(
+                "at -4 {}, +4 {}, +14 {}",
+                hit(left - 4.0, y),
+                hit(right + 4.0, y),
+                hit(right + 14.0, y)
+            )
+        },
+    );
+    let (x, none) = ((left + right) / 2.0, Mods::empty());
+    let click = |button: u32, mods: Mods, x: f64, y: f64| {
+        shown.borrow_mut().clear();
+        let claimed = ed.press_at(button, mods, x, y);
+        ed.release(button);
+        let got = shown.borrow().clone();
+        (claimed, got)
+    };
+    let name = vec![t.name.clone()];
+    let (claimed, got) = click(1, none, x, y);
+    r.check(
+        "a click on a tag that isn't active opens its filter",
+        !claimed && got == name,
+        || format!("claimed {claimed}, shown {got:?}"),
+    );
+    let (claimed, got) = click(1, none, left - 4.0, y);
+    r.check(
+        "a click on a tag's pill padding opens its filter",
+        !claimed && got == name,
+        || format!("claimed {claimed}, shown {got:?}"),
+    );
+    let (c1, ctrl) = click(1, Mods::CONTROL_MASK, x, y);
+    let (c2, middle) = click(2, none, x, y);
+    r.check(
+        "Ctrl+click and a middle click on a tag open its filter (claimed)",
+        c1 && c2 && ctrl == name && middle == name,
+        || format!("ctrl {c1} {ctrl:?}, middle {c2} {middle:?}"),
+    );
+    let (_, got) = click(3, none, x, y);
+    r.check(
+        "a right click on a tag opens nothing",
+        got.is_empty(),
+        || format!("{got:?}"),
+    );
+    // ED-10: a click on an active tag just places the cursor.
+    ed.place_cursor(Pos::new(t.range.start.line, t.range.start.col + 2));
+    settle();
+    let at = ed
+        .tag_pieces()
+        .into_iter()
+        .find(|(tag, _)| tag.range == t.range)
+        .map_or((x, y), |(_, (a, b, y))| ((a + b) / 2.0, y));
+    let (_, plain) = click(1, none, at.0, at.1);
+    let (_, ctrl) = click(1, Mods::CONTROL_MASK, at.0, at.1);
+    r.check(
+        "a click on an active tag places the cursor; Ctrl+click still opens the filter",
+        plain.is_empty() && ctrl == name,
+        || format!("plain {plain:?}, ctrl {ctrl:?}"),
+    );
+    // ED-06: in Show Markdown Syntax mode a plain click places the cursor.
+    ed.place_cursor(away);
+    ed.set_raw(true);
+    settle();
+    let at = ed
+        .tag_pieces()
+        .into_iter()
+        .find(|(tag, _)| tag.range == t.range)
+        .map_or((x, y), |(_, (a, b, y))| ((a + b) / 2.0, y));
+    let (_, plain) = click(1, none, at.0, at.1);
+    ed.set_raw(false);
+    settle();
+    r.check(
+        "in Show Markdown Syntax mode a plain click on a tag places the cursor",
+        plain.is_empty(),
+        || format!("{plain:?}"),
+    );
+    // ED-10: Alt+Enter and Ctrl+Alt+Enter, at either end of the tag too.
+    shown.borrow_mut().clear();
+    let mut keyed = Vec::new();
+    for (col, new_window) in [
+        (t.range.start.col + 1, false),
+        (t.range.end.col, true),
+        (t.range.start.col, false),
+    ] {
+        ed.place_cursor(Pos::new(t.range.start.line, col));
+        keyed.push(ed.follow_at_cursor(new_window));
+    }
+    ed.place_cursor(away);
+    let outside = ed.follow_at_cursor(false);
+    let got = shown.borrow().clone();
+    r.check(
+        "Alt+Enter and Ctrl+Alt+Enter in a tag open its filter",
+        keyed == [true, true, true]
+            && !outside
+            && got == [t.name.clone(), t.name.clone(), t.name.clone()],
+        || format!("{keyed:?}, outside {outside}: {got:?}"),
+    );
+    r.check("no tag click followed a link", followed.get() == 0, || {
+        format!("{} follows", followed.get())
+    });
+    // LINK-04: a tag in a table cell has no pill, so no click and no
+    // Alt+Enter; the same tag outside the table has both.
+    ed.load("| a | b |\n|---|---|\n| #cell | x |\n\nAfter #free here\n");
+    settle();
+    shown.borrow_mut().clear();
+    let names: Vec<String> = ed.tag_pieces().into_iter().map(|(t, _)| t.name).collect();
+    ed.place_cursor(Pos::new(2, 4));
+    let in_cell = ed.follow_at_cursor(false);
+    ed.place_cursor(Pos::new(4, 8));
+    let free = ed.follow_at_cursor(false);
+    r.check(
+        "a tag in a table cell takes no click or Alt+Enter",
+        names == ["free"] && !in_cell && free && *shown.borrow() == ["free"],
+        || {
+            format!(
+                "pills {names:?}, cell {in_cell}, free {free}: {:?}",
+                shown.borrow()
+            )
+        },
+    );
+    ed.load(original);
+    ed.connect_tag(|_| {});
+    ed.connect_follow(|_| {});
 }
 
 /// FILE-01, VLT-08: what autosave writes is `text()`, hidden syntax and

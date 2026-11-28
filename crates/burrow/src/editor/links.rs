@@ -1,19 +1,23 @@
 //! Links in the editor (spec ED-07, ED-10, ED-11, LINK-01): which wikilinks
-//! don't resolve, what a click or Alt+Enter on a link asks for, and where
-//! `#Heading` is.
+//! don't resolve, what a click or Alt+Enter on a link or a tag asks for,
+//! and where `#Heading` is.
 //!
 //! The editor stays testable without the app: it asks a resolver callback
 //! whether a wikilink resolves and where an image is, and reports a followed
 //! link through a handler. The window pane supplies all three from the
 //! vault's index (`app/window/pane.rs`).
 //!
-//! Clicks are hit-tested against the links' own display rectangles
-//! (`LiveView::pill_segments`, which uses cursor locations), never with
-//! `get_iter_at_location` (§6.1 G1, G2).
+//! Clicks are hit-tested against the links' and tags' own display rectangles
+//! (`LiveView::pill_segments`, which uses cursor locations; a tag's pill
+//! padding counts as the tag), never with `get_iter_at_location` (§6.1 G1,
+//! G2).
 
 use super::images::{self, Located};
+use super::view::{pill_pad_x, pill_pad_y};
 use super::{Inner, LiveEditor, to_pos};
-use burrow_core::markdown::{Cursor, ImageSource, LineSpan, LinkKind, LinkRef, Pos, merge_spans};
+use burrow_core::markdown::{
+    Cursor, ImageSource, LineSpan, LinkKind, LinkRef, PillKind, Pos, Range, TagRef, merge_spans,
+};
 use relm4::gtk::{self, gdk, prelude::*};
 use std::rc::Rc;
 
@@ -45,9 +49,21 @@ pub struct Follow {
 
 pub type FollowHandler = Rc<dyn Fn(Follow)>;
 
-/// A press on a link that a release will follow.
+/// ED-10, NAV-06: a tag was clicked, or Alt+Entered: its name, without the
+/// `#` (`TagRef::name`). The tag filter opens in this window; a tag has no
+/// new-window meaning.
+pub type TagHandler = Rc<dyn Fn(String)>;
+
+/// What a press went down on.
+#[derive(Clone, Debug)]
+enum Target {
+    Link(LinkRef),
+    Tag(TagRef),
+}
+
+/// A press on a link or tag that a release will follow.
 pub(super) struct Press {
-    link: LinkRef,
+    target: Target,
     button: u32,
     new_window: bool,
 }
@@ -219,12 +235,38 @@ impl Inner {
         None
     }
 
-    /// ED-03: the link is active when the caret touches it or the selection
-    /// overlaps it.
-    fn link_active(&self, l: &LinkRef) -> bool {
+    /// The pill tag drawn at (x, y), in the view's widget coordinates: its
+    /// text or the pill's padding around it (ED-07's pill, as `draw_decos`
+    /// draws it from the same segments).
+    pub(super) fn tag_at(&self, x: f64, y: f64) -> Option<TagRef> {
+        self.reparse_if_stale();
+        let (bx, by) =
+            self.view
+                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let (bx, by) = (bx as f32, by as f32);
+        let (padx, pady) = (pill_pad_x(PillKind::Tag), pill_pad_y(PillKind::Tag));
+        let (first, last) = self.view.visible_lines();
+        let st = self.state.borrow();
+        for i in st.index.tags(&st.model, first, last) {
+            let t = &st.model.tags[i];
+            for (a, x2, starts, ends) in self.view.pill_segments(t.range) {
+                let x1 = a.x() as f32 - if starts { padx } else { 0.0 };
+                let x2 = x2 as f32 + if ends { padx } else { 0.0 };
+                let (top, bottom) = (a.y() as f32 + pady, (a.y() + a.height()) as f32 - pady);
+                if by >= top && by < bottom && bx >= x1 && bx < x2 {
+                    return Some(t.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// ED-03: a link or tag is active when the caret touches it or the
+    /// selection overlaps it.
+    fn is_active(&self, r: Range) -> bool {
         match self.cursor() {
-            Cursor::Caret(c) => l.range.touches(c),
-            Cursor::Selection(a, b) => l.range.overlaps(a, b),
+            Cursor::Caret(c) => r.touches(c),
+            Cursor::Selection(a, b) => r.overlaps(a, b),
         }
     }
 
@@ -237,6 +279,10 @@ impl Inner {
     /// on an active one just places the cursor. ED-06: in Show Markdown
     /// Syntax mode a plain click always places the cursor. Ctrl+click and
     /// middle-click open in a new window (WIN-01) wherever the cursor is.
+    ///
+    /// A tag is the same, except that it opens the tag filter (NAV-06) in
+    /// this window, so Ctrl+click and a middle click open the filter too,
+    /// active or not, rather than paste or toggle the selection.
     pub(super) fn link_pressed(
         &self,
         button: u32,
@@ -248,15 +294,23 @@ impl Inner {
         if !matches!(button, 1 | 2) || mods.contains(gdk::ModifierType::SHIFT_MASK) {
             return false;
         }
-        let Some(link) = self.link_at(x, y) else {
-            return false;
+        let target = match self.link_at(x, y) {
+            Some(link) => Target::Link(link),
+            None => match self.tag_at(x, y) {
+                Some(tag) => Target::Tag(tag),
+                None => return false,
+            },
+        };
+        let range = match &target {
+            Target::Link(l) => l.range,
+            Target::Tag(t) => t.range,
         };
         let new_window = button == 2 || mods.contains(gdk::ModifierType::CONTROL_MASK);
-        if !new_window && (self.state.borrow().raw || self.link_active(&link)) {
+        if !new_window && (self.state.borrow().raw || self.is_active(range)) {
             return false;
         }
         *self.press.borrow_mut() = Some(Press {
-            link,
+            target,
             button,
             new_window,
         });
@@ -282,7 +336,10 @@ impl Inner {
         {
             return;
         }
-        self.follow(press.link, press.new_window);
+        match press.target {
+            Target::Link(link) => self.follow(link, press.new_window),
+            Target::Tag(tag) => self.show_tag(tag.name),
+        };
     }
 
     /// Report `link` as followed. False if nobody listens.
@@ -297,9 +354,22 @@ impl Inner {
         }
     }
 
+    /// NAV-06: report `name` as a tag to filter by. False if nobody listens.
+    fn show_tag(&self, name: String) -> bool {
+        let handler = self.on_tag.borrow().clone();
+        match handler {
+            Some(f) => {
+                f(name);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// ED-10: Alt+Enter (and Ctrl+Alt+Enter, `new_window`) follows the link
-    /// under the cursor. False when the cursor isn't in one, and the key
-    /// goes on.
+    /// under the cursor, or opens the filter for the tag there (both keys:
+    /// a tag has no new-window meaning). False when the cursor is in
+    /// neither, and the key goes on.
     pub(super) fn follow_at_cursor(&self, new_window: bool) -> bool {
         self.reparse_if_stale();
         let at = to_pos(&self.buffer.iter_at_mark(&self.buffer.get_insert()));
@@ -318,10 +388,18 @@ impl Inner {
                 })
                 .cloned()
         };
-        match link {
-            Some(l) => self.follow(l, new_window),
-            None => false,
+        if let Some(l) = link {
+            return self.follow(l, new_window);
         }
+        let tag = {
+            let st = self.state.borrow();
+            st.index
+                .tags(&st.model, at.line, at.line)
+                .map(|i| &st.model.tags[i])
+                .find(|t| t.range.contains_inclusive(at))
+                .map(|t| t.name.clone())
+        };
+        tag.is_some_and(|name| self.show_tag(name))
     }
 
     /// LINK-01: put the cursor on the heading `wanted` names and scroll to
@@ -383,6 +461,12 @@ impl LiveEditor {
         *self.inner.on_follow.borrow_mut() = Some(Rc::new(f));
     }
 
+    /// ED-10, NAV-06: called with a tag's name (no `#`) when the user clicks
+    /// it or presses Alt+Enter in it.
+    pub fn connect_tag(&self, f: impl Fn(String) + 'static) {
+        *self.inner.on_tag.borrow_mut() = Some(Rc::new(f));
+    }
+
     /// LINK-01: scroll to the heading `wanted` and put the cursor on it.
     pub fn go_to_heading(&self, wanted: &str) -> bool {
         self.inner.go_to_heading(wanted)
@@ -434,6 +518,38 @@ impl LiveEditor {
                     a.y() + a.height() / 2,
                 );
                 Some((l.clone(), (x as f64, y as f64)))
+            })
+            .collect()
+    }
+
+    /// For tests: the pill tag drawn at (x, y) in widget coordinates.
+    pub fn tag_at(&self, x: f64, y: f64) -> Option<TagRef> {
+        self.inner.tag_at(x, y)
+    }
+
+    /// For tests: each visible pill tag, with its first display piece in
+    /// widget coordinates: (left, right, centre y), the pill's padding
+    /// left out.
+    pub fn tag_pieces(&self) -> Vec<(TagRef, (f64, f64, f64))> {
+        let inner = &self.inner;
+        inner.reparse_if_stale();
+        let (first, last) = inner.view.visible_lines();
+        let st = inner.state.borrow();
+        st.index
+            .tags(&st.model, first, last)
+            .map(|i| &st.model.tags[i])
+            .filter_map(|t| {
+                let (a, x2, ..) = inner.view.pill_segments(t.range).into_iter().next()?;
+                let y = a.y() + a.height() / 2;
+                let (left, y) =
+                    inner
+                        .view
+                        .buffer_to_window_coords(gtk::TextWindowType::Widget, a.x(), y);
+                let (right, _) =
+                    inner
+                        .view
+                        .buffer_to_window_coords(gtk::TextWindowType::Widget, x2, 0);
+                Some((t.clone(), (left as f64, right as f64, y as f64)))
             })
             .collect()
     }

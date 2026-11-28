@@ -12,6 +12,7 @@
 //! panics once the window has shut down.
 
 use super::dialogs::{UnsavedChoice, unsaved_changes};
+use super::search_service::{Found, Job, Reply, SearchService};
 use super::sidebar::{Sidebar, TreeStore};
 use super::vault_index::{self as vix, IndexOp, IndexState, MAIN_THREAD_READS, Status};
 use super::window::pane::{Pane, PaneSlot};
@@ -262,6 +263,9 @@ struct Inner {
     index_tx: Option<relm4::Sender<IndexMsg>>,
     /// When the build in flight began, for the trace.
     index_started: Instant,
+    /// NAV-05, NAV-06: the vault's text on its worker; set by
+    /// `start_indexing`, dropped (the worker ends) when the vault closes.
+    search: Option<SearchService>,
     /// Notes `apply` found new or changed, read at its end.
     index_reads: BTreeSet<PathBuf>,
     /// Orders changes against re-reads in flight on a worker.
@@ -270,6 +274,10 @@ struct Inner {
     reads_in_flight: usize,
     /// Bumped whenever what links resolve against changes (LINK-05).
     catalog_gen: u64,
+    /// NAV-01: the Tags section's list (`Vault::tags`), and each note's
+    /// tags when it was made, to tell whether a change touched any.
+    tags_list: Option<Rc<Vec<(String, usize)>>>,
+    tags_seen: HashMap<PathBuf, Vec<String>>,
     /// A restyle is already scheduled.
     restyle_pending: bool,
     /// An `IndexChanged` is already scheduled (LINK-03).
@@ -310,6 +318,9 @@ struct Inner {
     /// Tests: every message `send` was asked to deliver, as `Debug` text.
     #[cfg(test)]
     sent: Vec<(WinId, String)>,
+    /// Tests: every `WinMsg::Found` `send` was asked to deliver.
+    #[cfg(test)]
+    found: Vec<(WinId, Found)>,
 }
 
 impl Inner {
@@ -373,10 +384,13 @@ impl Vault {
             index: IndexState::default(),
             index_tx: None,
             index_started: Instant::now(),
+            search: None,
             index_reads: BTreeSet::new(),
             clock: vix::Clock::default(),
             reads_in_flight: 0,
             catalog_gen: 0,
+            tags_list: None,
+            tags_seen: HashMap::new(),
             restyle_pending: false,
             index_pending: false,
             index_touched: BTreeSet::new(),
@@ -396,6 +410,8 @@ impl Vault {
             test_bases: HashMap::new(),
             #[cfg(test)]
             sent: Vec::new(),
+            #[cfg(test)]
+            found: Vec::new(),
         }))))
     }
 
@@ -482,6 +498,21 @@ impl Vault {
                 b.claims.owner(p).is_some() || b.is_hidden(p) || !b.root.join(p).is_file()
             })
             .map(Path::to_path_buf)
+    }
+
+    /// The recently viewed notes, newest first, that can still be opened:
+    /// on disk and not waiting to be trashed (NAV-04's empty query).
+    pub fn recent(&self) -> Vec<PathBuf> {
+        // One borrow for the list, then the disk without it.
+        let (root, listed): (PathBuf, Vec<PathBuf>) = {
+            let b = self.0.borrow();
+            let shown = b.state.recent.iter().filter(|p| !b.is_hidden(p));
+            (b.root.clone(), shown.cloned().collect())
+        };
+        listed
+            .into_iter()
+            .filter(|p| root.join(p).is_file())
+            .collect()
     }
 
     /// VLT-04: the windows of the last session, from `state.json`; or one
@@ -606,7 +637,13 @@ impl Vault {
     /// Message a window.
     pub fn send(&self, win: WinId, msg: WinMsg) {
         #[cfg(test)]
-        self.0.borrow_mut().sent.push((win, format!("{msg:?}")));
+        {
+            let mut b = self.0.borrow_mut();
+            b.sent.push((win, format!("{msg:?}")));
+            if let WinMsg::Found(f) = &msg {
+                b.found.push((win, f.clone()));
+            }
+        }
         if let Some(e) = self.0.borrow().windows.get(&win) {
             e.ctl.sender().send(msg).ok();
         }
@@ -620,6 +657,14 @@ impl Vault {
         }
     }
 
+    /// The leak probe: how many search matches window `win`'s note holds
+    /// (NAV-05).
+    pub fn shown_search_hits(&self, win: WinId) -> usize {
+        let slot = self.0.borrow().windows.get(&win).map(|w| w.slot.clone());
+        slot.and_then(|s| s.borrow().as_ref().map(Pane::search_hit_count))
+            .unwrap_or(0)
+    }
+
     /// The window has been destroyed: forget it. Its controller is dropped
     /// from an idle, because this runs inside that component's own `update`.
     pub fn window_closed(&self, win: WinId) {
@@ -627,6 +672,9 @@ impl Vault {
             let mut b = self.0.borrow_mut();
             let note = b.claims.0.get(&win).cloned();
             b.claims.release(win);
+            if let Some(s) = b.search.as_mut() {
+                s.forget(win);
+            }
             let sidebar = b.sidebars.remove(&win);
             let Some(e) = b.windows.remove(&win) else {
                 return;
@@ -676,6 +724,8 @@ impl Vault {
             // over): stop indexing, so it can't write stale state.
             b.index_tx = None;
             b.index.retire();
+            // The search worker ends with its queue.
+            b.search = None;
             b.windows.keys().copied().collect()
         };
         for id in ids {
@@ -723,7 +773,209 @@ impl Vault {
                 Vault(inner).index_msg(msg);
             }
         });
+        let (tx, rx) = relm4::channel::<Reply>();
+        self.0.borrow_mut().search = SearchService::start(tx);
+        let weak = Rc::downgrade(&self.0);
+        relm4::spawn_local(async move {
+            while let Some(reply) = rx.recv().await {
+                let Some(inner) = weak.upgrade() else { break };
+                Vault(inner).search_reply(reply);
+            }
+        });
+        self.begin_fill();
         self.begin_build();
+    }
+
+    /// NAV-05: the search worker reads the vault's notes afresh (at open,
+    /// and on a rescan, since events were lost). Changes after this queue
+    /// behind the read and apply on top of it.
+    fn begin_fill(&self) {
+        let mut b = self.0.borrow_mut();
+        let notes: Vec<PathBuf> = b
+            .entries
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
+            .map(|e| e.path.clone())
+            .collect();
+        let root = b.root.clone();
+        if let Some(s) = b.search.as_mut() {
+            s.fill(root, notes);
+        }
+    }
+
+    /// NAV-05: run `query` over the vault's text on the search worker
+    /// (PERF-05). The answer goes to `win` as `WinMsg::Found(Found::Search)`;
+    /// before the text is read, `Found::Indexing` goes at once and the
+    /// answer follows. A newer search from the same window makes older
+    /// answers stale: they are never sent. A window should use one counter
+    /// for `generation` across `search` and `tagged`, so `Indexing { generation }` names
+    /// the question it is about.
+    /// If the worker couldn't start, an empty answer goes at once; a closed
+    /// vault sends nothing.
+    #[allow(dead_code)] // Task 5 calls it
+    pub fn search(&self, win: WinId, generation: u64, query: &str) {
+        let filled = {
+            let mut b = self.0.borrow_mut();
+            // A closed vault (`close_all`) answers nothing.
+            if b.quitting {
+                return;
+            }
+            b.search.as_mut().map(|s| {
+                s.ask(Job::Search {
+                    win,
+                    generation,
+                    query: query.to_string(),
+                })
+            })
+        };
+        let Some(filled) = filled else {
+            // No worker (it couldn't start): nothing is found, said at once
+            // so the window doesn't wait.
+            let results = Default::default();
+            let query = query.to_string();
+            let found = Found::Search {
+                generation,
+                query,
+                results,
+            };
+            self.send(win, WinMsg::Found(found));
+            return;
+        };
+        if !filled {
+            self.send(win, WinMsg::Found(Found::Indexing { generation }));
+        }
+    }
+
+    /// NAV-06: the notes using `tag` (or a tag nested under it), in path
+    /// order, with their titles and lines, as `WinMsg::Found(Found::Tagged)`.
+    /// Which notes is the index's answer (`Index::notes_with_tag`, here);
+    /// their lines are found on the search worker. While the index builds
+    /// or the text is being read, `Found::Indexing` goes at once and the
+    /// answer follows. Staleness is as `search`'s, per kind.
+    #[allow(dead_code)] // Task 6 calls it
+    pub fn tagged(&self, win: WinId, generation: u64, tag: &str) {
+        let waits = {
+            let mut b = self.0.borrow_mut();
+            if b.quitting {
+                return;
+            }
+            let building = b.index.status() == Status::Building;
+            match b.search.as_mut() {
+                Some(s) if building => s.wait_for_index(win, generation, tag),
+                Some(_) => {}
+                None => {
+                    drop(b);
+                    // No worker (see `search`): no notes, at once.
+                    let found = Found::Tagged {
+                        generation,
+                        tag: tag.to_string(),
+                        notes: Vec::new().into(),
+                    };
+                    self.send(win, WinMsg::Found(found));
+                    return;
+                }
+            }
+            building
+        };
+        let filled = if waits {
+            false
+        } else {
+            self.ask_tagged(win, generation, tag)
+        };
+        if !filled {
+            self.send(win, WinMsg::Found(Found::Indexing { generation }));
+        }
+    }
+
+    /// Send a tag question to the worker, with the index's notes for it
+    /// (none if the index failed: the worker then reads every note). True if
+    /// the text is filled.
+    fn ask_tagged(&self, win: WinId, generation: u64, tag: &str) -> bool {
+        let mut b = self.0.borrow_mut();
+        let notes = b.index.index().map(|ix| {
+            ix.notes_with_tag(tag)
+                .into_iter()
+                .map(|p| {
+                    let title = ix.note(&p).map(|n| n.title.clone()).unwrap_or_default();
+                    (p, title)
+                })
+                .collect()
+        });
+        let Some(s) = b.search.as_mut() else {
+            return true;
+        };
+        s.ask(Job::Tagged {
+            win,
+            generation,
+            tag: tag.to_string(),
+            notes,
+        })
+    }
+
+    /// The index is built (or failed): the tag questions that waited for
+    /// it are asked now. Their `Indexing` was already sent.
+    fn ask_waiting_tags(&self) {
+        let waiting = match self.0.borrow_mut().search.as_mut() {
+            Some(s) => s.take_waiting(),
+            None => return,
+        };
+        for (win, generation, tag) in waiting {
+            self.ask_tagged(win, generation, &tag);
+        }
+    }
+
+    /// The search worker's reply, on the main loop. An answer goes to its
+    /// window only if it is the newest that window asked of its kind.
+    fn search_reply(&self, reply: Reply) {
+        if self.0.borrow().quitting {
+            return;
+        }
+        match reply {
+            Reply::Filled {
+                fill,
+                notes,
+                bytes,
+                took,
+                ok,
+            } => {
+                // A current fill also has the worker read again where
+                // renames put notes meanwhile (`SearchService::filled`).
+                let Some(since) = self
+                    .0
+                    .borrow_mut()
+                    .search
+                    .as_mut()
+                    .and_then(|s| s.filled(fill))
+                else {
+                    return;
+                };
+                if trace_index() {
+                    eprintln!(
+                        "burrow: search: {notes} notes read in {:.0} ms, {:.1} MB held (ready {:.0} ms after start{})",
+                        took.as_secs_f64() * 1000.0,
+                        bytes as f64 / 1e6,
+                        since.as_secs_f64() * 1000.0,
+                        if ok { "" } else { "; it panicked" },
+                    );
+                }
+            }
+            Reply::Found(win, kind, found) => {
+                let generation = match &found {
+                    Found::Search { generation, .. }
+                    | Found::Tagged { generation, .. }
+                    | Found::Indexing { generation } => *generation,
+                };
+                let current = self
+                    .0
+                    .borrow()
+                    .search
+                    .as_ref()
+                    .is_some_and(|s| s.is_current(win, kind, generation));
+                if current {
+                    self.send(win, WinMsg::Found(found));
+                }
+            }
+        }
     }
 
     /// Start a build from the scan in `entries`. A worker that can't start
@@ -809,6 +1061,39 @@ impl Vault {
         self.0.borrow().index.index().map(f)
     }
 
+    /// NAV-01: the vault's tags with how many notes carry each
+    /// (`Index::tags`), or `None` while there is no index. The list is made
+    /// again only when a note's tags changed: `changed` names the notes an
+    /// index change touched (`None`: anything may have, after a build).
+    /// Every window shares it, so an autosave that touches no tag costs a
+    /// lookup per changed note, not a walk over the vault's tags.
+    pub fn tags(&self, changed: Option<&[PathBuf]>) -> Option<Rc<Vec<(String, usize)>>> {
+        let mut b = self.0.borrow_mut();
+        let b = &mut *b;
+        let Some(ix) = b.index.index() else {
+            b.tags_list = None;
+            b.tags_seen.clear();
+            return None;
+        };
+        let now = |p: &Path| ix.note(p).map_or(&[][..], |n| &n.tags[..]);
+        let stale = match (changed, &b.tags_list) {
+            (Some(paths), Some(_)) => paths
+                .iter()
+                .any(|p| b.tags_seen.get(p).map_or(&[][..], |v| &v[..]) != now(p)),
+            _ => true,
+        };
+        if stale {
+            b.tags_seen = ix
+                .catalog()
+                .notes()
+                .filter(|p| !now(p).is_empty())
+                .map(|p| (p.to_path_buf(), now(p).to_vec()))
+                .collect();
+            b.tags_list = Some(Rc::new(ix.tags()));
+        }
+        b.tags_list.clone()
+    }
+
     /// Bumped whenever what links resolve against changes: a file came, went
     /// or moved, a note's aliases or headings changed, or the index just
     /// became ready (LINK-05).
@@ -839,6 +1124,7 @@ impl Vault {
                 let Some((ix, fixes, took)) = result.map(|r| *r) else {
                     if self.0.borrow_mut().index.fail(build) {
                         eprintln!("burrow: the index worker panicked; links won't be flagged");
+                        self.ask_waiting_tags();
                         self.send_all(|| WinMsg::IndexReady);
                     }
                     return;
@@ -871,6 +1157,7 @@ impl Vault {
                 }
                 self.flush_index_reads(&[]);
                 self.catalog_changed();
+                self.ask_waiting_tags();
                 self.send_all(|| WinMsg::IndexReady);
             }
             IndexMsg::Texts { build, stamp, ops } => {
@@ -931,6 +1218,12 @@ impl Vault {
                     IndexOp::Update(p, _) => b.clock.updated(p),
                     IndexOp::Rename(from, to) => b.clock.renamed(from, to),
                     _ => {}
+                }
+                // NAV-05: the search worker gets every change too, queued
+                // before any later question, so a window that re-runs its
+                // query on `IndexChanged` (sent later) sees it.
+                if let Some(s) = b.search.as_mut() {
+                    s.op(op);
                 }
                 changed |= b.index.push(op.clone());
             }
@@ -1251,6 +1544,7 @@ impl Vault {
         // that are new or changed.
         if rescan {
             self.0.borrow_mut().index_reads.clear();
+            self.begin_fill();
             self.begin_build();
         } else {
             self.flush_index_reads(&present_files);
@@ -2168,6 +2462,91 @@ mod tests_support {
     pub(super) fn backlinked(v: &Vault, rel: &str) -> bool {
         v.with_index(|ix| ix.has_backlinks(Path::new(rel))).unwrap()
     }
+
+    /// Stands in for the search worker's thread: the jobs wait in `jobs`
+    /// until `pump` runs them through a real `Worker`.
+    pub(super) struct Searcher {
+        jobs: std::sync::mpsc::Receiver<Job>,
+        worker: crate::app::search_service::Worker,
+    }
+
+    impl Searcher {
+        /// Run everything queued as one batch; the replies are not given
+        /// to the vault yet.
+        pub(super) fn run(&mut self) -> Vec<Reply> {
+            let batch: Vec<Job> = self.jobs.try_iter().collect();
+            if batch.is_empty() {
+                return Vec::new();
+            }
+            self.worker.run(batch)
+        }
+
+        /// Run everything queued and hand the replies to the vault, until
+        /// nothing more is queued (a fill's replies can queue reads).
+        pub(super) fn pump(&mut self, v: &Vault) {
+            loop {
+                let replies = self.run();
+                if replies.is_empty() && self.jobs.try_iter().next().is_none() {
+                    return;
+                }
+                for r in replies {
+                    v.search_reply(r);
+                }
+            }
+        }
+    }
+
+    /// `start_indexing`'s search half, with no thread: the fill is queued.
+    pub(super) fn start_search(v: &Vault) -> Searcher {
+        let (s, jobs) = SearchService::detached();
+        v.0.borrow_mut().search = Some(s);
+        v.begin_fill();
+        Searcher {
+            jobs,
+            worker: Default::default(),
+        }
+    }
+
+    /// The `Found` messages sent since the last call: `(window, what)`,
+    /// where what is `"indexing <gen>"`, `"search <gen>: <paths>"` or
+    /// `"tagged <gen>: <path:title:lines>"`.
+    pub(super) fn found(v: &Vault) -> Vec<(u32, String)> {
+        let found = std::mem::take(&mut v.0.borrow_mut().found);
+        found
+            .into_iter()
+            .map(|(w, f)| {
+                let what = match f {
+                    Found::Indexing { generation } => format!("indexing {generation}"),
+                    Found::Search {
+                        generation,
+                        results,
+                        ..
+                    } => {
+                        let paths: Vec<String> = results
+                            .notes
+                            .iter()
+                            .map(|n| n.path.to_string_lossy().into_owned())
+                            .collect();
+                        format!("search {generation}: {}", paths.join(" "))
+                    }
+                    Found::Tagged {
+                        generation, notes, ..
+                    } => {
+                        let notes: Vec<String> = notes
+                            .iter()
+                            .map(|(p, t, lines)| {
+                                let lines: Vec<String> =
+                                    lines.iter().map(|l| l.line.to_string()).collect();
+                                format!("{}:{t}:{}", p.display(), lines.join(","))
+                            })
+                            .collect();
+                        format!("tagged {generation}: {}", notes.join(" "))
+                    }
+                };
+                (w.0, what)
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -2244,6 +2623,26 @@ mod tests {
         assert_eq!(v.recent_unopened(), None);
         v.release(WinId(1));
         assert_eq!(v.recent_unopened(), Some(PathBuf::from("c.md")));
+    }
+
+    #[test]
+    fn recent_lists_the_viewed_notes_that_still_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in ["a.md", "b.md", "c.md"] {
+            std::fs::write(dir.path().join(n), n).unwrap();
+        }
+        let v = vault_in(dir.path());
+        assert!(v.recent().is_empty());
+        for n in ["a.md", "gone.md", "b.md", "c.md", "a.md"] {
+            v.note_viewed(Path::new(n));
+        }
+        // Newest first; a note open in a window still counts (the switcher
+        // leaves out only its own window's note).
+        v.claim(WinId(1), Path::new("c.md")).unwrap();
+        assert_eq!(
+            v.recent(),
+            [PathBuf::from("a.md"), "c.md".into(), "b.md".into()]
+        );
     }
 
     #[test]
@@ -3114,5 +3513,300 @@ mod tests {
         let mut names = v.entry_names(Path::new("F")).unwrap();
         names.sort();
         assert_eq!(names, ["Sub", "a.md", "pic.png"]);
+    }
+
+    fn found_one(v: &Vault, win: u32, what: &str) {
+        assert_eq!(found(v), [(win, what.to_string())]);
+    }
+
+    #[test]
+    fn a_search_after_the_fill_is_answered_from_the_vaults_text() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "an apple a day");
+        write(dir.path(), "F/b.md", "pear");
+        write(dir.path(), "pic.png", "apple");
+        let v = vault_in(dir.path());
+        let mut s = start_search(&v);
+        s.pump(&v);
+        v.search(WinId(1), 1, "apple");
+        assert!(found(&v).is_empty(), "nothing until the worker answers");
+        s.pump(&v);
+        found_one(&v, 1, "search 1: a.md");
+        v.search(WinId(1), 2, "PEAR");
+        s.pump(&v);
+        found_one(&v, 1, "search 2: F/b.md");
+        // FILE-01: search never writes.
+        assert!(!dir.path().join(".burrow/state.json").exists());
+    }
+
+    #[test]
+    fn a_search_before_the_fill_says_indexing_then_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        let v = vault_in(dir.path());
+        let mut s = start_search(&v);
+        v.search(WinId(1), 1, "apple");
+        v.search(WinId(2), 1, "apple");
+        v.search(WinId(1), 2, "apple");
+        assert_eq!(
+            found(&v),
+            [
+                (1, "indexing 1".to_string()),
+                (2, "indexing 1".to_string()),
+                (1, "indexing 2".to_string())
+            ]
+        );
+        s.pump(&v);
+        // Window 1's first question is stale: only its newest is answered.
+        let mut answers = found(&v);
+        answers.sort();
+        assert_eq!(
+            answers,
+            [
+                (1, "search 2: a.md".to_string()),
+                (2, "search 1: a.md".to_string())
+            ]
+        );
+        v.search(WinId(1), 3, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 3: a.md");
+    }
+
+    #[test]
+    fn a_stale_answer_is_never_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        let v = vault_in(dir.path());
+        let mut s = start_search(&v);
+        s.pump(&v);
+        v.search(WinId(1), 1, "apple");
+        let replies = s.run();
+        // The window asked again before the first answer reached it.
+        v.search(WinId(1), 2, "apple pie");
+        for r in replies {
+            v.search_reply(r);
+        }
+        assert!(found(&v).is_empty());
+        s.pump(&v);
+        found_one(&v, 1, "search 2: ");
+    }
+
+    #[test]
+    fn saves_and_outside_changes_reach_the_search_before_the_next_question() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        write(dir.path(), "b.md", "pear");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let mut s = start_search(&v);
+        s.pump(&v);
+        v.note_saved(Path::new("b.md"), "apple too");
+        v.search(WinId(1), 1, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 1: a.md b.md");
+        // An outside edit and a new note.
+        write(dir.path(), "a.md", "plum");
+        write(dir.path(), "c.md", "apple");
+        v.apply(vec![present("a.md", false), present("c.md", false)]);
+        v.search(WinId(1), 2, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 2: b.md c.md");
+    }
+
+    #[test]
+    fn the_search_follows_a_rename_and_a_folder_move() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        write(dir.path(), "F/n.md", "apple");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let mut s = start_search(&v);
+        s.pump(&v);
+        v.rename_note(Path::new("a.md"), "Kiwi").unwrap();
+        v.search(WinId(1), 1, "kiwi");
+        s.pump(&v);
+        found_one(&v, 1, "search 1: Kiwi.md");
+        std::fs::rename(dir.path().join("F"), dir.path().join("G")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "F".into(),
+            to: "G".into(),
+        }]);
+        v.search(WinId(1), 2, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 2: G/n.md Kiwi.md");
+    }
+
+    #[test]
+    fn a_rename_during_the_fill_is_read_again_at_its_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        write(dir.path(), "F/n.md", "apple");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        // The fill's list is taken; both move before the worker reads them.
+        let mut s = start_search(&v);
+        v.rename_note(Path::new("a.md"), "b").unwrap();
+        std::fs::rename(dir.path().join("F"), dir.path().join("G")).unwrap();
+        v.apply(vec![Change::Renamed {
+            from: "F".into(),
+            to: "G".into(),
+        }]);
+        s.pump(&v);
+        v.search(WinId(1), 1, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 1: G/n.md b.md");
+    }
+
+    #[test]
+    fn a_rescan_rereads_a_renamed_note_burrow_saved_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let mut s = start_search(&v);
+        s.pump(&v);
+        // Burrow saved it earlier in the session: an own write.
+        write(dir.path(), "a.md", "kiwi apple");
+        v.note_written(Path::new("a.md"), content_hash(b"kiwi apple"));
+        v.note_saved(Path::new("a.md"), "kiwi apple");
+        s.pump(&v);
+        // A rescan's fill, and a rename before the worker reads the note.
+        v.begin_fill();
+        v.rename_note(Path::new("a.md"), "b").unwrap();
+        s.pump(&v);
+        v.search(WinId(1), 1, "kiwi");
+        s.pump(&v);
+        found_one(&v, 1, "search 1: b.md");
+    }
+
+    #[test]
+    fn without_a_worker_a_question_is_answered_with_nothing_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple #proj");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        // No `start_search`: the service never started.
+        v.search(WinId(1), 1, "apple");
+        v.tagged(WinId(1), 2, "proj");
+        assert_eq!(
+            found(&v),
+            [(1, "search 1: ".to_string()), (1, "tagged 2: ".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_note_waiting_for_the_trash_is_never_found_and_comes_back_on_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        write(dir.path(), "F/b.md", "apple");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let mut s = start_search(&v);
+        s.pump(&v);
+        // One at a time: a second deletion would commit the first.
+        let note = v.trash_item(WinId(1), Path::new("a.md")).unwrap();
+        v.search(WinId(1), 1, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 1: F/b.md");
+        // A save that raced the delete doesn't bring it back.
+        v.note_saved(Path::new("a.md"), "apple");
+        v.search(WinId(1), 2, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 2: F/b.md");
+        v.undo_trash(note).unwrap();
+        v.search(WinId(1), 3, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 3: F/b.md a.md");
+        // A folder goes with what is in it, and comes back whole.
+        let folder = v.trash_item(WinId(1), Path::new("F")).unwrap();
+        v.search(WinId(1), 4, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 4: a.md");
+        v.undo_trash(folder).unwrap();
+        v.search(WinId(1), 5, "apple");
+        s.pump(&v);
+        found_one(&v, 1, "search 5: F/b.md a.md");
+    }
+
+    #[test]
+    fn tagged_lists_the_index_notes_with_their_lines_and_waits_for_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "---\ntags: [proj]\n---\nbody #proj/x\n");
+        write(dir.path(), "b.md", "no tags\n#projects is another tag");
+        write(dir.path(), "c.md", "#proj");
+        let v = vault_in(dir.path());
+        let mut s = start_search(&v);
+        s.pump(&v);
+        // The index is still building: the question waits for it.
+        v.tagged(WinId(1), 1, "#proj");
+        found_one(&v, 1, "indexing 1");
+        s.pump(&v);
+        assert!(found(&v).is_empty());
+        finish_build(&v);
+        s.pump(&v);
+        found_one(&v, 1, "tagged 1: a.md:a:1,3 c.md:c:0");
+        // A search doesn't make a tag question stale, nor the reverse.
+        v.tagged(WinId(1), 2, "proj/x");
+        v.search(WinId(1), 3, "body");
+        s.pump(&v);
+        let mut answers = found(&v);
+        answers.sort();
+        assert_eq!(
+            answers,
+            [
+                (1, "search 3: a.md".to_string()),
+                (1, "tagged 2: a.md:a:3".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tag_list_is_made_again_only_when_a_change_touched_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "#proj");
+        write(dir.path(), "b.md", "plain");
+        let v = vault_in(dir.path());
+        // No index yet: no list.
+        assert!(v.tags(None).is_none());
+        finish_build(&v);
+        let first = v.tags(None).unwrap();
+        assert_eq!(*first, [("proj".to_string(), 1)]);
+        // A save that touched no tag: the same list, not made again.
+        v.note_saved(Path::new("b.md"), "still plain");
+        let same = v.tags(Some(&[PathBuf::from("b.md")])).unwrap();
+        assert!(Rc::ptr_eq(&first, &same));
+        // A save that added one: a new list.
+        v.note_saved(Path::new("b.md"), "now #proj and #new");
+        let next = v.tags(Some(&[PathBuf::from("b.md")])).unwrap();
+        assert_eq!(*next, [("new".to_string(), 1), ("proj".to_string(), 2)]);
+        // Another window asking about the same change shares it.
+        let shared = v.tags(Some(&[PathBuf::from("b.md")])).unwrap();
+        assert!(Rc::ptr_eq(&next, &shared));
+    }
+
+    #[test]
+    fn a_rescan_reads_the_text_again_and_a_closed_vault_answers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.md", "apple");
+        let v = vault_in(dir.path());
+        finish_build(&v);
+        let mut s = start_search(&v);
+        s.pump(&v);
+        // Events were lost: an outside edit the watcher never reported.
+        write(dir.path(), "a.md", "plum");
+        v.begin_fill();
+        v.search(WinId(1), 1, "plum");
+        found_one(&v, 1, "indexing 1");
+        s.pump(&v);
+        found_one(&v, 1, "search 1: a.md");
+        v.search(WinId(1), 2, "plum");
+        let replies = s.run();
+        v.close_all();
+        for r in replies {
+            v.search_reply(r);
+        }
+        v.search(WinId(1), 3, "plum");
+        v.tagged(WinId(1), 4, "plum");
+        assert!(found(&v).is_empty());
     }
 }

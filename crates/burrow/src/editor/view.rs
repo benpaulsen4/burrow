@@ -86,6 +86,11 @@ mod imp {
         /// Single-line unresolved wikilinks, which get a dashed underline
         /// (ED-07).
         pub unresolved: RefCell<Vec<Range>>,
+        /// Search matches (NAV-05), each on one line, drawn under the text.
+        pub matches: RefCell<Vec<Range>>,
+        /// Find in note's current match (ED-21), drawn stronger than the
+        /// rest.
+        pub current: RefCell<Vec<Range>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
@@ -165,6 +170,13 @@ impl LiveView {
         // R1 lines are one height, wrapped or not: the body line height alone sets it.
         view.set_pixels_inside_wrap(0);
         view.add_css_class("burrow-editor");
+        // §6.1 G2: GtkSourceView adds a drop target for colours
+        // (`gtk_source_view_rgba_drop`) that maps the drop point with
+        // `gtk_text_view_get_iter_at_location`, which aborts over hidden
+        // text. Burrow has no use for a dropped colour: remove it.
+        for c in rgba_drop_targets(&view) {
+            view.remove_controller(&c);
+        }
         view
     }
 
@@ -187,6 +199,51 @@ impl LiveView {
             *self.imp().unresolved.borrow_mut() = ranges;
             self.queue_draw();
         }
+    }
+
+    /// NAV-05: the search's matches in this note, drawn as C2's yellow
+    /// under the text. Each range is on one line (a multi-line one is
+    /// skipped). Drawn here, not with a tag or GtkSourceView's search
+    /// highlighting: the editor has no style scheme, and a tag's background
+    /// can't round its corners or reach past hidden text (§6.1 G1, G2).
+    pub fn set_matches(&self, ranges: Vec<Range>) {
+        if *self.imp().matches.borrow() != ranges {
+            *self.imp().matches.borrow_mut() = ranges;
+            self.queue_draw();
+        }
+    }
+
+    /// The matches drawn now.
+    pub fn matches(&self) -> Vec<Range> {
+        self.imp().matches.borrow().clone()
+    }
+
+    /// ED-21: find in note's current match (its pieces, several when it
+    /// spans formatting marks), drawn in a stronger tint than the other
+    /// matches (THEME-01); empty draws none.
+    pub fn set_current_match(&self, pieces: Vec<Range>) {
+        if *self.imp().current.borrow() != pieces {
+            *self.imp().current.borrow_mut() = pieces;
+            self.queue_draw();
+        }
+    }
+
+    /// The current match's pieces drawn now.
+    pub fn current_match(&self) -> Vec<Range> {
+        self.imp().current.borrow().clone()
+    }
+
+    /// The drawn width of each match, in px, summed over its display-line
+    /// pieces (the fidelity checks: a match beside hidden syntax still has
+    /// its box).
+    pub fn match_widths(&self) -> Vec<i32> {
+        (self.imp().matches.borrow().iter())
+            .map(|r| {
+                (self.pill_segments(*r).iter())
+                    .map(|(a, x2, ..)| x2 - a.x())
+                    .sum()
+            })
+            .collect()
     }
 
     pub fn set_palette(&self, palette: Palette) {
@@ -368,6 +425,21 @@ impl LiveView {
         self.scroll_to_mark(&mark, 0.0, true, 0.0, yalign);
     }
 
+    /// Scroll as little as brings `p` into view, a margin from the edges
+    /// (ED-21's stepping). §6.1 G10, as `scroll_to_pos`.
+    pub fn scroll_into_view(&self, p: Pos) {
+        let b = self.buffer();
+        let it = self.iter_at(p);
+        let mark = match b.mark("burrow-scroll") {
+            Some(m) => {
+                b.move_mark(&m, &it);
+                m
+            }
+            None => b.create_mark(Some("burrow-scroll"), &it, true),
+        };
+        self.scroll_to_mark(&mark, 0.15, false, 0.0, 0.0);
+    }
+
     fn line_top(&self, line: i32) -> (i32, i32) {
         self.line_yrange(&self.iter_at(Pos::new(line, 0)))
     }
@@ -504,6 +576,31 @@ impl LiveView {
                 }
             }
         }
+        // After the pills, so a match inside one shows on top of its tint.
+        let current = self.imp().current.borrow();
+        for range in self.imp().matches.borrow().iter() {
+            if range.start.line != range.end.line
+                || range.start.line < first
+                || range.start.line > last
+            {
+                continue;
+            }
+            for (a, x2, starts, ends) in self.pill_segments(*range) {
+                let x1 = a.x() as f32 - if starts { MATCH_PAD } else { 0.0 };
+                let x2 = x2 as f32 + if ends { MATCH_PAD } else { 0.0 };
+                // Hidden text has no width: nothing to draw.
+                if x2 - x1 <= 2.0 * MATCH_PAD && starts && ends {
+                    continue;
+                }
+                let rect = graphene::Rect::new(x1, a.y() as f32, x2 - x1, a.height() as f32);
+                let color = if current.contains(range) {
+                    &pal.hit_current_bg
+                } else {
+                    &pal.hit_bg
+                };
+                rounded(snapshot, rect, MATCH_RADIUS, color);
+            }
+        }
         for (at, kind) in self.imp().icons.borrow().iter() {
             if at.line < first || at.line > last {
                 continue;
@@ -521,11 +618,28 @@ impl LiveView {
     }
 }
 
+/// GtkSourceView's colour drop targets on `w` (§6.1 G2): none on a
+/// `LiveView` once `new` has run (the fidelity checks).
+pub fn rgba_drop_targets(w: &impl IsA<gtk::Widget>) -> Vec<gtk::DropTarget> {
+    let controllers = w.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i).and_downcast::<gtk::DropTarget>())
+        .filter(|d| {
+            d.formats()
+                .is_some_and(|f| f.contains_type(gdk::RGBA::static_type()))
+        })
+        .collect()
+}
+
 /// Dashed underline of an unresolved wikilink (R1: 1 px dashes).
 const DASH: f32 = 3.0;
 const DASH_GAP: f32 = 2.0;
 /// How far above a line's bottom the dashes sit, in px.
 const UNDERLINE_RISE: f32 = 2.0;
+
+/// A search match's box: C2's `.hit` has 1 px of padding and 3 px corners.
+const MATCH_PAD: f32 = 1.0;
+const MATCH_RADIUS: f32 = 3.0;
 
 /// Gap between two pills, or between a pill and the text beside it, in px.
 /// R1 shows about 4 px between its tag pills.

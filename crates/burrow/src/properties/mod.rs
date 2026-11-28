@@ -9,7 +9,7 @@ mod dates;
 pub mod display;
 mod editors;
 mod link_entry;
-mod links;
+pub(crate) mod links;
 mod rename;
 mod row;
 mod suggest;
@@ -172,6 +172,9 @@ pub struct Lookup {
     pub values: ValuesFn,
     /// ED-10: the user followed a link in a value.
     pub follow: Box<dyn Fn(Follow)>,
+    /// NAV-06 (§20): the user clicked a tag chip's name, or pressed Enter
+    /// on a focused tag chip: the tag (no `#`) to filter by.
+    pub tag: Box<dyn Fn(String)>,
     /// PROP-04: the property names the vault uses, for Add property's
     /// suggestions. Empty until the index is built.
     pub names: Box<dyn Fn() -> Vec<PropertyName>>,
@@ -209,6 +212,10 @@ struct Inner {
     parsed: RefCell<Parsed>,
     /// Show Markdown Syntax is on (ED-06).
     raw: Cell<bool>,
+    /// NAV-05: the keys whose values hold a search match (§20).
+    matches: RefCell<Vec<String>>,
+    /// ED-21: the key whose value holds find in note's current match.
+    current_match: RefCell<Option<String>>,
     /// False on a note Burrow won't change: values have no editors.
     editable: Cell<bool>,
     on_edit: RefCell<Option<EditHandler>>,
@@ -338,6 +345,14 @@ impl Host {
     /// The vault's values for `key`; `None` before the index is ready.
     pub(crate) fn values(&self, key: &str) -> Option<Vec<(String, usize)>> {
         self.lookup().and_then(|l| (l.values)(key))
+    }
+
+    /// NAV-06: open the tag filter for `tag`, as a click on a tag in the
+    /// body does.
+    pub(crate) fn tag(&self, tag: &str) {
+        if let Some(lookup) = self.lookup() {
+            (lookup.tag)(tag.to_string());
+        }
     }
 
     /// ED-10: follow a link in a value, as a click in the body does.
@@ -482,6 +497,8 @@ impl PropertiesBlock {
             add_open: Cell::new(false),
             parsed: RefCell::new(Parsed::None),
             raw: Cell::new(false),
+            matches: RefCell::default(),
+            current_match: RefCell::default(),
             editable: Cell::new(true),
             on_edit: RefCell::default(),
             on_notice: RefCell::default(),
@@ -506,6 +523,7 @@ impl PropertiesBlock {
             let h = sm.connect_notify_local(Some(prop), move |_, _| {
                 if let Some(b) = weak.upgrade() {
                     b.links_changed();
+                    b.show_matches();
                 }
             });
             block.0.style_handlers.borrow_mut().push(h);
@@ -848,6 +866,55 @@ impl PropertiesBlock {
         self.update(types);
     }
 
+    /// NAV-05: highlight the values of these keys' rows (a search match is
+    /// in them, §20); empty clears. Rows made later follow it.
+    pub fn set_matches(&self, keys: &[String]) {
+        *self.0.matches.borrow_mut() = keys.to_vec();
+        self.show_matches();
+    }
+
+    /// ED-21: the row whose value holds find in note's current match (§20)
+    /// is highlighted more strongly than the other matched rows; `None`
+    /// for none.
+    pub fn set_current_match(&self, key: Option<&str>) {
+        *self.0.current_match.borrow_mut() = key.map(str::to_string);
+        self.show_matches();
+    }
+
+    /// The row holding the current match now (the fidelity checks).
+    pub(crate) fn current_row(&self) -> Option<String> {
+        let current = self.0.current_match.borrow();
+        (self.0.rows.borrow().iter())
+            .map(|r| r.model().key.clone())
+            .find(|k| current.as_ref() == Some(k))
+    }
+
+    /// The widget of the row for `key` (find in note scrolls it into view).
+    pub fn row_widget(&self, key: &str) -> Option<gtk::Widget> {
+        (self.0.rows.borrow().iter())
+            .find(|r| r.model().key == key)
+            .map(|r| r.widget().clone().upcast())
+    }
+
+    /// The keys highlighted now (the fidelity checks).
+    pub(crate) fn matched_rows(&self) -> Vec<String> {
+        let keys = self.0.matches.borrow();
+        (self.0.rows.borrow().iter())
+            .map(|r| r.model().key.clone())
+            .filter(|k| keys.contains(k))
+            .collect()
+    }
+
+    fn show_matches(&self) {
+        let keys = self.0.matches.borrow();
+        let current = self.0.current_match.borrow();
+        let dark = adw::StyleManager::default().is_dark();
+        for row in self.0.rows.borrow().iter() {
+            let key = &row.model().key;
+            row.set_matched(keys.contains(key), current.as_ref() == Some(key), dark);
+        }
+    }
+
     /// ED-06: Show Markdown Syntax hides the block.
     pub fn set_hidden_for_raw(&self, raw: bool) {
         self.0.raw.set(raw);
@@ -898,6 +965,7 @@ impl PropertiesBlock {
             list.remove(row.widget());
         }
         *self.0.rows.borrow_mut() = rows;
+        self.show_matches();
         if let Some(index) = refocus {
             self.0.focus_near(index);
         }

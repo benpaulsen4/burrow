@@ -1,6 +1,7 @@
 //! What the wikilink autocomplete offers (ED-16): the vault's notes, ranked
 //! against what is typed. Pure: the editor's popover asks for this through
-//! `editor::complete::Source` (`app/window/pane.rs`).
+//! `editor::complete::Source` (`app/window/pane.rs`). The quick switcher
+//! (NAV-04, `quick_switcher.rs`) ranks with the same `rank`.
 
 use super::follow::{self, Plan};
 use crate::editor::complete::{MAX_RESULTS, Notes, Suggestion};
@@ -12,9 +13,50 @@ use std::path::Path;
 /// The notes (titles and aliases) that match `query`, best first, as seen
 /// from the note `from`, and whether to offer "Create note “…”". `vault` is
 /// what a note at the vault root shows as its folder.
-pub fn notes<'a>(ix: &'a Index, from: &Path, query: &str, vault: &str) -> Notes {
+pub fn notes(ix: &Index, from: &Path, query: &str, vault: &str) -> Notes {
+    let cat = ix.catalog();
+    let items = rank(ix, query, vault, MAX_RESULTS, false)
+        .into_iter()
+        .map(|r| Suggestion {
+            insert: cat.wiki_text(from, r.path),
+            alias: r.alias.then(|| r.label.clone()),
+            label: r.label,
+            positions: r.positions,
+            detail: r.detail,
+        })
+        .collect();
+    Notes {
+        items,
+        create: creatable(ix, from, query),
+    }
+}
+
+/// One ranked match: a note's title, or one of its aliases.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ranked<'a> {
+    pub path: &'a Path,
+    /// The title or the alias; `positions` (character indices) matched.
+    pub label: String,
+    pub positions: Vec<usize>,
+    /// The folder (the vault's name at the root); for an alias, "Title ·
+    /// folder".
+    pub detail: String,
+    pub alias: bool,
+}
+
+/// The best `limit` titles and aliases for `query` (ED-16, NAV-04): best
+/// score, a title before an alias, shallower paths, then by path. With
+/// `one_per_note`, a note shows once, by its best match (the quick
+/// switcher: two rows that open the same note are noise).
+pub fn rank<'a>(
+    ix: &'a Index,
+    query: &str,
+    vault: &str,
+    limit: usize,
+    one_per_note: bool,
+) -> Vec<Ranked<'a>> {
     // A hit, before anything is built for it: results are ranked first and
-    // only the few that show get their link text (`wiki_text` costs).
+    // only the few that show get their text.
     struct Hit<'a> {
         score: i32,
         alias: bool,
@@ -24,8 +66,18 @@ pub fn notes<'a>(ix: &'a Index, from: &Path, query: &str, vault: &str) -> Notes 
         title: &'a str,
         positions: Vec<usize>,
     }
+    // Best score; a title before an alias; shallower paths; then by path.
+    let order = |a: &Hit, b: &Hit| {
+        (std::cmp::Reverse(a.score), a.alias, a.depth, a.path).cmp(&(
+            std::cmp::Reverse(b.score),
+            b.alias,
+            b.depth,
+            b.path,
+        ))
+    };
     let mut hits: Vec<Hit> = Vec::new();
     for (path, title) in ix.titles() {
+        let first = hits.len();
         let mut offer = |label: &'a str, alias: bool| {
             if let Some(m) = fuzzy_match(query, label) {
                 hits.push(Hit {
@@ -47,27 +99,24 @@ pub fn notes<'a>(ix: &'a Index, from: &Path, query: &str, vault: &str) -> Notes 
                 }
             }
         }
+        if one_per_note && hits.len() > first + 1 {
+            let best = (first..hits.len())
+                .min_by(|&i, &j| order(&hits[i], &hits[j]))
+                .unwrap_or(first);
+            hits.swap(first, best);
+            hits.truncate(first + 1);
+        }
     }
-    // Best score; a title before an alias; shallower paths; then by path.
-    let order = |a: &Hit, b: &Hit| {
-        (std::cmp::Reverse(a.score), a.alias, a.depth, a.path).cmp(&(
-            std::cmp::Reverse(b.score),
-            b.alias,
-            b.depth,
-            b.path,
-        ))
-    };
-    if hits.len() > MAX_RESULTS {
-        hits.select_nth_unstable_by(MAX_RESULTS, order);
-        hits.truncate(MAX_RESULTS);
+    if hits.len() > limit {
+        hits.select_nth_unstable_by(limit, order);
+        hits.truncate(limit);
     }
     hits.sort_by(order);
-    let cat = ix.catalog();
-    let items = hits
-        .into_iter()
+    hits.into_iter()
         .map(|h| {
             let folder = folder_of(h.path, vault);
-            Suggestion {
+            Ranked {
+                path: h.path,
                 label: h.label.to_string(),
                 positions: h.positions,
                 detail: if h.alias {
@@ -75,19 +124,14 @@ pub fn notes<'a>(ix: &'a Index, from: &Path, query: &str, vault: &str) -> Notes 
                 } else {
                     folder
                 },
-                insert: cat.wiki_text(from, h.path),
-                alias: h.alias.then(|| h.label.to_string()),
+                alias: h.alias,
             }
         })
-        .collect();
-    Notes {
-        items,
-        create: creatable(ix, from, query),
-    }
+        .collect()
 }
 
 /// The folder a result shows: its path, or the vault's name at the root.
-fn folder_of(path: &Path, vault: &str) -> String {
+pub fn folder_of(path: &Path, vault: &str) -> String {
     match path.parent().filter(|p| !p.as_os_str().is_empty()) {
         Some(p) => p.to_string_lossy().into_owned(),
         None => vault.to_string(),
@@ -185,6 +229,28 @@ mod tests {
         assert_eq!(n.items[0].alias, None);
         assert_eq!(n.items[1].alias.as_deref(), Some("Pad"));
         assert_eq!(n.items[1].insert, "Zed");
+    }
+
+    #[test]
+    fn one_per_note_keeps_a_notes_best_match() {
+        let mut ix = Index::default();
+        ix.update(
+            Path::new("Garden plan.md"),
+            "---\naliases: [GP, Garden]\n---\n",
+        );
+        ix.update(Path::new("Gift ideas.md"), "x\n");
+        // "g" matches the title and both aliases of one note.
+        let all = rank(&ix, "g", "Notes", 8, false);
+        assert_eq!(all.len(), 4);
+        let one = rank(&ix, "g", "Notes", 8, true);
+        let paths: Vec<&Path> = one.iter().map(|r| r.path).collect();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.contains(&Path::new("Garden plan.md")));
+        // The alias that matches best is the row, named as an alias.
+        let gp = rank(&ix, "gp", "Notes", 8, true);
+        assert_eq!(gp[0].label, "GP");
+        assert!(gp[0].alias);
+        assert_eq!(gp[0].detail, "Garden plan · Notes");
     }
 
     #[test]

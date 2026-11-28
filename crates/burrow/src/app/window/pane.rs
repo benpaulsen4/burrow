@@ -9,6 +9,7 @@
 //! takes a few. Until the load, the pane is "not loaded": it holds no text
 //! of the note's, so it never saves.
 
+use super::find_bar::FindBar;
 use super::notice::{DiskNotice, NoticeAction, NoticeKind};
 use crate::app::probe;
 use crate::app::vault::{Vault, WeakVault};
@@ -26,7 +27,8 @@ use burrow_core::frontmatter::types::TypesError;
 use burrow_core::frontmatter::{self, PropType};
 use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
 use burrow_core::links::ImageTarget;
-use burrow_core::markdown::Pos;
+use burrow_core::markdown::{Pos, Range};
+use burrow_core::search::{self, Query};
 use burrow_core::title::is_empty_note;
 use relm4::adw;
 use relm4::gtk::{self, gdk, glib, prelude::*};
@@ -139,24 +141,176 @@ impl LoadHooks {
     }
 }
 
-/// Where a followed link or a backlink leads inside a note.
+/// Where a followed link, a backlink or a search result leads inside a note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Goto {
     /// LINK-01: a `#Heading`.
     Heading(String),
-    /// LINK-03: the line and column of a link.
+    /// LINK-03: the line and column of a link; NAV-05: of a match.
     Pos(Pos),
+    /// NAV-05: the top of the note (a result that matched only its title).
+    Top,
+    /// NAV-05: a match in a front-matter value (§20): the top, where the
+    /// properties block shows its row, or the match itself when the block
+    /// is hidden (Show Markdown Syntax).
+    Front(Pos),
+    /// NAV-05: "{n} more in this note": the first match on a line after
+    /// this one (the result's last listed line).
+    After(i32),
+}
+
+/// One search match in the note: its line, its bytes in the line, and the
+/// property key when it is in a front-matter value (`search::matches_in`).
+pub type Hit = (i32, std::ops::Range<usize>, Option<String>);
+
+/// NAV-05: the search whose matches this pane shows, and the matches it
+/// found in the text it has. Edits and reloads clear the matches.
+#[derive(Default)]
+pub struct SearchHits {
+    query: Option<Query>,
+    hits: Vec<Hit>,
+}
+
+impl SearchHits {
+    /// The matches of `query`, not found yet (the fidelity checks).
+    pub(crate) fn new(query: Query) -> Self {
+        SearchHits {
+            query: Some(query),
+            hits: Vec::new(),
+        }
+    }
+
+    /// Find the query's matches in `e`'s text, and show them: in the text,
+    /// and as highlighted rows in `block` (§20). With the block showing
+    /// (`raw` off), a front-matter match is the row's, not drawn in the
+    /// (hidden) text.
+    pub(crate) fn apply(&mut self, e: &LiveEditor, block: &PropertiesBlock) {
+        self.hits = match &self.query {
+            Some(q) => search::matches_in(&e.text(), q),
+            None => Vec::new(),
+        };
+        self.show(e, block);
+    }
+
+    /// Show the matches found (again: Show Markdown Syntax was switched).
+    pub(crate) fn show(&self, e: &LiveEditor, block: &PropertiesBlock) {
+        let raw = e.raw();
+        let ranges = (self.hits.iter())
+            .filter(|(.., key)| raw || key.is_none())
+            .map(|(line, r, _)| {
+                Range::new(
+                    Pos::new(*line, r.start as i32),
+                    Pos::new(*line, r.end as i32),
+                )
+            })
+            .collect();
+        e.set_matches(ranges);
+        let mut keys: Vec<String> = self.hits.iter().filter_map(|(.., k)| k.clone()).collect();
+        keys.dedup();
+        block.set_matches(&keys);
+    }
+
+    /// NAV-05: an edit clears the search's matches: the editor clears its
+    /// own, and this handler the block's rows, once `loaded` (the load's
+    /// own text isn't an edit). Weak: the buffer holds the handler, and the
+    /// block lives in the header.
+    pub(crate) fn clear_on_change(
+        hits: &Rc<RefCell<SearchHits>>,
+        buffer: &sourceview5::Buffer,
+        block: &PropertiesBlock,
+        loaded: &Rc<Cell<bool>>,
+    ) {
+        let (hits, block, l) = (hits.clone(), block.downgrade(), loaded.clone());
+        buffer.connect_changed(move |_| {
+            if l.get()
+                && let Some(block) = block.upgrade()
+                && let Ok(mut hits) = hits.try_borrow_mut()
+            {
+                hits.forget(&block);
+            }
+        });
+    }
+
+    /// ED-21: the find bar opened, and its matches replace the search's in
+    /// this note. They don't come back when it closes.
+    pub(crate) fn give_way(&mut self, e: &LiveEditor, block: &PropertiesBlock) {
+        self.query = None;
+        self.hits.clear();
+        e.set_matches(Vec::new());
+        block.set_matches(&[]);
+    }
+
+    /// The text changed: the matches no longer fit it. The editor clears
+    /// its own.
+    pub(crate) fn forget(&mut self, block: &PropertiesBlock) {
+        if !self.hits.is_empty() {
+            self.hits.clear();
+            block.set_matches(&[]);
+        }
+    }
 }
 
 impl Goto {
-    fn go(&self, e: &LiveEditor) {
+    fn go(&self, e: &LiveEditor, hits: &[Hit]) {
         match self {
             Goto::Heading(h) => {
                 e.go_to_heading(h);
             }
             Goto::Pos(p) => e.go_to_pos(*p),
+            Goto::Front(p) if e.raw() => e.go_to_pos(*p),
+            Goto::Top | Goto::Front(_) => go_to_top(e),
+            Goto::After(line) => e.go_to_pos(first_after(hits, *line)),
         }
     }
+}
+
+/// "{n} more in this note" (NAV-05): the first match on a line after
+/// `line`, in the text the pane has now; without one (the note changed),
+/// the start of the line after.
+fn first_after(hits: &[Hit], line: i32) -> Pos {
+    (hits.iter())
+        .find(|(l, ..)| *l > line)
+        .map_or(Pos::new(line + 1, 0), |(l, r, _)| {
+            Pos::new(*l, r.start as i32)
+        })
+}
+
+/// The note's top, with its title and properties block in view (NAV-05);
+/// the cursor goes where a load puts it.
+fn go_to_top(e: &LiveEditor) {
+    e.place_cursor(e.first_body_pos());
+    if let Some(adj) = e.view().vadjustment() {
+        adj.set_value(0.0);
+    }
+}
+
+/// VLT-01: a plain, read-only note has no hidden text, so its own iterator
+/// is safe; the column is clamped as `LiveView::iter_at` clamps (§6.1 G3).
+fn plain_go(v: &gtk::TextView, to: &Goto) {
+    let b = v.buffer();
+    let at = match to {
+        Goto::Pos(p) | Goto::Front(p) => *p,
+        Goto::After(line) => Pos::new(line + 1, 0),
+        Goto::Heading(_) | Goto::Top => Pos::new(0, 0),
+    };
+    let mut it = b
+        .iter_at_line(at.line.max(0))
+        .unwrap_or_else(|| b.end_iter());
+    let mut end = it;
+    if !end.ends_line() {
+        end.forward_to_line_end();
+    }
+    let len = b.text(&it, &end, true).len() as i32;
+    let mut col = at.col.clamp(0, len);
+    let line = b.text(&it, &end, true);
+    while !line.is_char_boundary(col as usize) {
+        col -= 1;
+    }
+    it.set_line_index(col);
+    b.place_cursor(&it);
+    let mark = b.create_mark(None, &it, true);
+    v.scroll_to_mark(&mark, 0.0, true, 0.0, 0.3);
+    b.delete_mark(&mark);
 }
 
 pub struct Pane {
@@ -166,6 +320,10 @@ pub struct Pane {
     link_from: Rc<RefCell<PathBuf>>,
     /// Where to scroll to once the note has loaded (LINK-01, LINK-03).
     heading: Rc<RefCell<Option<Goto>>>,
+    /// NAV-05: the search matches shown in the note.
+    search: Rc<RefCell<SearchHits>>,
+    /// ED-21: the find bar; none for a plain, too-large note (§20).
+    find: Option<FindBar>,
     full: PathBuf,
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
@@ -201,9 +359,13 @@ pub struct Pane {
     /// Where a link followed in a property value goes (ED-10): the window's
     /// handler, once `connect_follow` gives it.
     follow: FollowSlot,
+    /// Where a tag clicked in a property value goes (NAV-06): the window's
+    /// handler, once `connect_tag` gives it.
+    tag: TagSlot,
 }
 
 type FollowSlot = Rc<RefCell<Option<Rc<dyn Fn(Follow)>>>>;
+type TagSlot = Rc<RefCell<Option<Rc<dyn Fn(String)>>>>;
 
 impl Drop for Pane {
     fn drop(&mut self) {
@@ -323,12 +485,14 @@ fn install_property_lookup(
     vault: &Vault,
     from: &Rc<RefCell<PathBuf>>,
     follow: &FollowSlot,
+    tag: &TagSlot,
     folder: &NoteFolder,
 ) {
     let (w1, n1) = (vault.downgrade(), from.clone());
     let w2 = vault.downgrade();
     let (w3, w4, w5) = (vault.downgrade(), vault.downgrade(), vault.downgrade());
     let slot = follow.clone();
+    let tag_slot = tag.clone();
     block.set_lookup(Lookup {
         resolves: Box::new(move |target| {
             let Some(vault) = w1.upgrade() else {
@@ -350,6 +514,12 @@ fn install_property_lookup(
             let handler = slot.borrow().clone();
             if let Some(h) = handler {
                 h(f);
+            }
+        }),
+        tag: Box::new(move |name| {
+            let handler = tag_slot.borrow().clone();
+            if let Some(h) = handler {
+                h(name);
             }
         }),
         names: Box::new(move || {
@@ -443,6 +613,9 @@ impl Pane {
         let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
         let note_folder = NoteFolder::default();
         let follow = FollowSlot::default();
+        let tag = TagSlot::default();
+        let search = Rc::new(RefCell::new(SearchHits::default()));
+        let mut find = None;
 
         // The text area. A fresh editor, empty until the first paint.
         let (body, view): (Body, gtk::TextView) = match opened.read_only {
@@ -501,7 +674,7 @@ impl Pane {
                 margin.sync_top_margin_for(parsed);
             });
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
-            install_property_lookup(&properties, vault, &link_from, &follow, &note_folder);
+            install_property_lookup(&properties, vault, &link_from, &follow, &tag, &note_folder);
             properties.set_title_widget(header.title());
             // Weak: the header holds this handler, and the block lives in it.
             let block = properties.downgrade();
@@ -511,6 +684,10 @@ impl Pane {
                 }
             });
             properties.set_editable(opened.read_only.is_none());
+            // ED-21: find works in a read-only note that shows live, not in
+            // a plain one (§20).
+            find = Some(FindBar::new(editor, &properties));
+            SearchHits::clear_on_change(&search, editor.buffer(), &properties, &loaded);
             let toast = on_toast.clone();
             properties.connect_notice(move |text| toast(text));
             // Weak: the editor's handler above holds the block.
@@ -552,6 +729,10 @@ impl Pane {
                 let w = e.downgrade();
                 items.push(("editor", Box::new(move || w.upgrade().is_some())));
             }
+            if let Some(f) = &find {
+                let w = f.widget().downgrade();
+                items.push(("find bar", Box::new(move || w.upgrade().is_some())));
+            }
             probe::track(items);
         }
 
@@ -563,12 +744,18 @@ impl Pane {
             .build();
         root.append(&banner);
         root.append(notice.widget());
+        // ED-21: above the title and the text, as in GNOME Text Editor.
+        if let Some(f) = &find {
+            root.append(f.widget());
+        }
         root.append(header.widget());
 
         let pane = Pane {
             rel: rel.to_path_buf(),
             link_from,
             heading: Rc::default(),
+            search,
+            find,
             full,
             doc,
             body,
@@ -587,6 +774,7 @@ impl Pane {
             hooks: Rc::new(RefCell::new(LoadHooks::default())),
             note_folder,
             follow,
+            tag,
         };
         pane.defer_load(opened, t0);
         Ok(pane)
@@ -606,6 +794,8 @@ impl Pane {
             loaded: self.loaded.clone(),
             raw: self.raw.clone(),
             heading: self.heading.clone(),
+            search: self.search.clone(),
+            block: self.properties.downgrade(),
             rel: self.rel.clone(),
             header: self.header.widget().downgrade(),
             t0,
@@ -660,6 +850,17 @@ impl Pane {
         }
     }
 
+    /// NAV-06: `f` runs with a tag's name when the user clicks a tag in the
+    /// note's text or a tag chip, or presses Alt+Enter in a tag (ED-10,
+    /// §20).
+    pub fn connect_tag(&self, f: impl Fn(String) + 'static) {
+        let f: Rc<dyn Fn(String)> = Rc::new(f);
+        *self.tag.borrow_mut() = Some(f.clone());
+        if let Body::Live(e) = &self.body {
+            e.connect_tag(move |name| f(name));
+        }
+    }
+
     /// NOTE-02: `f` says where a note made from the autocomplete goes.
     pub fn set_note_folder(&self, f: impl Fn() -> PathBuf + 'static) {
         *self.note_folder.borrow_mut() = Some(Box::new(f));
@@ -678,8 +879,72 @@ impl Pane {
     /// note has loaded.
     pub fn go_to(&self, to: Goto) {
         match &self.body {
-            Body::Live(e) if self.loaded.get() => to.go(e),
+            Body::Live(e) if self.loaded.get() => to.go(e, &self.search.borrow().hits),
+            Body::Plain(v) if self.loaded.get() => plain_go(v, &to),
             _ => *self.heading.borrow_mut() = Some(to),
+        }
+    }
+
+    /// How many search matches the note holds (the leak probe).
+    pub fn search_hit_count(&self) -> usize {
+        self.search.borrow().hits.len()
+    }
+
+    /// NAV-05: show this search's matches in the note (and its rows in the
+    /// properties block, §20) until the text changes, or none. Applied now,
+    /// or once the note has loaded. A plain, too-large note shows none.
+    pub fn set_search(&self, query: Option<&Query>) {
+        let mut hits = self.search.borrow_mut();
+        hits.query = query.cloned();
+        if self.find_open() {
+            // ED-21: the find bar's matches show while it is open.
+            hits.hits.clear();
+            return;
+        }
+        match &self.body {
+            Body::Live(e) if self.loaded.get() => hits.apply(e, &self.properties),
+            _ => hits.hits.clear(),
+        }
+    }
+
+    /// ED-21: whether find in note works here: not in a note opened
+    /// read-only as plain text (§20).
+    pub fn can_find(&self) -> bool {
+        self.find.is_some()
+    }
+
+    fn find_open(&self) -> bool {
+        self.find.as_ref().is_some_and(FindBar::is_open)
+    }
+
+    /// ED-21: Ctrl+F: open the find bar (its matches replace the search's
+    /// in this note), or focus it again. Once the note has loaded.
+    pub fn find(&self) {
+        let (Some(f), Body::Live(e)) = (&self.find, &self.body) else {
+            return;
+        };
+        if !self.loaded.get() {
+            return;
+        }
+        if !f.is_open() {
+            self.search.borrow_mut().give_way(e, &self.properties);
+        }
+        f.open();
+    }
+
+    /// Open the find bar with `text` in it (the leak probe).
+    pub fn find_for(&self, text: &str) {
+        self.find();
+        if let Some(f) = self.find.as_ref().filter(|f| f.is_open()) {
+            f.entry().set_text(text);
+        }
+    }
+
+    /// ED-21: Ctrl+G and Ctrl+Shift+G: the next or previous match, while
+    /// the find bar is open.
+    pub fn find_step(&self, forward: bool) {
+        if let Some(f) = &self.find {
+            f.step(forward);
         }
     }
 
@@ -774,6 +1039,12 @@ impl Pane {
             && let Body::Live(e) = &self.body
         {
             e.set_raw(raw);
+            // NAV-05, ED-21: front-matter matches move between the text
+            // and the block's rows.
+            match &self.find {
+                Some(f) if f.is_open() => f.refresh(),
+                _ => self.search.borrow().show(e, &self.properties),
+            }
         }
         self.header.sync_top_margin_after_raw_switch();
     }
@@ -832,6 +1103,9 @@ impl Pane {
 
     fn reload_with(&mut self, opened: Opened, how: Reload) {
         self.loaded.set(false);
+        // NAV-05: a reload clears the search's matches, like an edit.
+        *self.search.borrow_mut() = SearchHits::default();
+        self.properties.set_matches(&[]);
         match &self.body {
             Body::Live(e) => {
                 match how {
@@ -1127,6 +1401,8 @@ struct LoadJob {
     loaded: Rc<Cell<bool>>,
     raw: Rc<Cell<bool>>,
     heading: Rc<RefCell<Option<Goto>>>,
+    search: Rc<RefCell<SearchHits>>,
+    block: properties::WeakBlock,
     rel: PathBuf,
     /// The header's overlay, for the trace's clearance check.
     header: glib::WeakRef<gtk::Overlay>,
@@ -1176,6 +1452,10 @@ impl LoadJob {
                 if self.raw.get() {
                     e.set_raw(true);
                 }
+                // NAV-05: the search's matches, in the text as loaded.
+                if let Some(block) = self.block.upgrade() {
+                    self.search.borrow_mut().apply(&e, &block);
+                }
                 // LINK-01: a followed `#Heading` link scrolls to it once the
                 // text is in.
                 // The note header sets the top margin from an idle after the
@@ -1183,14 +1463,15 @@ impl LoadJob {
                 // so the scroll waits for the next frame.
                 if let Some(to) = self.heading.take() {
                     let weak = e.downgrade();
+                    let hits = Rc::downgrade(&self.search);
                     let id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
                     let id2 = id.clone();
                     let handler = clock.connect_after_paint(move |c| {
                         if let Some(h) = id2.take() {
                             c.disconnect(h);
                         }
-                        if let Some(e) = weak.upgrade() {
-                            to.go(&e);
+                        if let (Some(e), Some(hits)) = (weak.upgrade(), hits.upgrade()) {
+                            to.go(&e, &hits.borrow().hits);
                         }
                     });
                     id.set(Some(handler));
@@ -1199,6 +1480,22 @@ impl LoadJob {
             WeakBody::Plain(v) => {
                 let Some(v) = v.upgrade() else { return };
                 v.buffer().set_text(&self.text);
+                // NAV-05: a search result opens at its line (there are no
+                // highlights: no live editor), once the text is laid out.
+                if let Some(to) = self.heading.take() {
+                    let weak = v.downgrade();
+                    let id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
+                    let id2 = id.clone();
+                    let handler = clock.connect_after_paint(move |c| {
+                        if let Some(h) = id2.take() {
+                            c.disconnect(h);
+                        }
+                        if let Some(v) = weak.upgrade() {
+                            plain_go(&v, &to);
+                        }
+                    });
+                    id.set(Some(handler));
+                }
             }
         }
         self.loaded.set(true);
@@ -1245,6 +1542,20 @@ mod tests {
         assert_ne!(disk_hash(&f).unwrap(), a);
         // A folder where a file should be is an error, not "gone".
         assert!(disk_hash(dir.path()).is_err());
+    }
+
+    #[test]
+    fn more_in_this_note_opens_at_the_next_matching_line() {
+        let hits: Vec<Hit> = vec![
+            (2, 0..3, None),
+            (9, 4..7, None),
+            (9, 9..12, None),
+            (14, 1..4, None),
+        ];
+        assert_eq!(first_after(&hits, 2), Pos::new(9, 4));
+        assert_eq!(first_after(&hits, 9), Pos::new(14, 1));
+        // None after it (the note changed): the next line.
+        assert_eq!(first_after(&hits, 14), Pos::new(15, 0));
     }
 
     #[test]

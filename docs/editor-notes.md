@@ -20,6 +20,8 @@ GtkSourceView 5.22.0, is at the end of this file. Against Burrow's shortcuts:
 | Ctrl+Enter (toggle task) | none | Handled by the editor in the capture phase (Task 14) | 2 |
 | Tab / Shift+Tab (tables, list indent) | Tab inserts a tab; Ctrl+Tab and Ctrl+Shift+Tab move focus | Capture-phase handling in tables and list items (ED-14, ED-17) | 7 |
 | Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K, Ctrl+M, Ctrl+F, Ctrl+N, Ctrl+O, Ctrl+Shift+B, Ctrl+Shift+F, Ctrl+Shift+H, Alt+Enter, F2, F9 | none | No clash | — |
+| Ctrl+G / Ctrl+Shift+G (find next / previous, ED-21) | none on the view; every `GtkSearchEntry`'s own `next-match` / `previous-match` (the find bar's, and Move To…'s folder list steps with them) | A bubble-phase `GtkShortcutController` on the window, as F2: a focused search entry handles them first (§6.1 G16) | 6 |
+| Ctrl+F (find in note) while a dialog is open (quick switcher, Move To…, Unsaved Changes) | none | The window ignores `win.find`, `win.find-next` and `win.find-previous` while a dialog shows | 6 |
 | Ctrl+Z, Ctrl+Shift+Z | `text.undo`, `text.redo` (also Ctrl+Y) | The same meaning; keep them | — |
 
 Built-in bindings to keep, but know about:
@@ -49,9 +51,10 @@ Built-in bindings to keep, but know about:
 | Completion (Ctrl+Space) | Inert (no providers); process survived | Binding list; `drive.sh`; Burrow uses its own popovers |
 | Clicks in text, drag selection | Safe (the spike), and with ED-04's deferral | Spike, `drive.sh` |
 | Hover providers, gutters, space drawing | Not used | Never enabled |
-| `GtkSourceSearchContext` | **To audit** before ED-21 | Milestone 6 |
+| `GtkSourceSearchContext` | **Not used** since 2026-11-27 (find matches with Burrow's matcher, §20). **Safe** (2026-11-26): it walks buffer iterators only; the view's search hooks use `gtk_text_view_get_line_at_y` | Source read and Xvfb run, below (milestone 6, ED-21) |
 | libspelling menu and word-at-pointer | **To audit** before ED-22 | Milestone 7 |
 | Drop positions (drag and drop) | **To audit**; use Burrow's own hit-testing (ED-18) | Milestone 7 |
+| GtkSourceView's colour drop (`gtk_source_view_rgba_drop`) | **Removed** (2026-11-26): it maps the drop point with `get_iter_at_location`. `LiveView::new` removes the view's `GdkRGBA` drop target | Source read (`gtksourceview.c:1578`, `4733`); fidelity check "the view has no colour drop target (G2)" (milestone 6) |
 
 Probe run, in the container (`tools/xvfb/drive.sh g2 "rclick 300,366; wait 1;
 shot g2-menu; key Escape; click 300,366; key shift+F10; wait 1; key Escape;
@@ -64,6 +67,84 @@ Could not connect: No such file or directory`, the container's missing
 portal backend. The screenshots show the context menu (Cut, Copy, Paste,
 Delete, Undo, Redo, Select All, Insert Emoji, Change Case) and the emoji
 chooser with the cursor inside `==highlighted==`.
+
+## `GtkSourceSearchContext` audit (ED-21, 2026-11-26)
+
+**Update (2026-11-27): find in note no longer uses `GtkSourceSearchContext`.**
+Ben ruled that it matches as the vault search does (spec §20, ED-21), so it
+uses Burrow's own matcher (`burrow_core::search`) on the buffer's text and
+draws with the match layer. The audit below stays true and is kept for
+reference; the fidelity check `find_g2_audit` still exercises the context
+and checks that the view has no colour drop target.
+
+Find in note (ED-21) uses `GtkSourceSearchContext`. G2 says to audit it
+for paths to `gtk_text_view_get_iter_at_location` and
+`gtk_text_layout_get_iter_at_position` first.
+
+**Source (GtkSourceView 5.22.0, `gtksourcesearchcontext.c`, 3,902 lines).**
+- The file includes no view or layout header and calls no `gtk_text_view_*`
+  function. Finding, scanning and stepping go through
+  `gtk_text_iter_forward_search` and `gtk_text_iter_backward_search`, tag
+  toggles on its own "found" tag, and `GtkSourceRegion`, all on buffer
+  iterators.
+- Its scan runs in a `g_idle_add` (default idle priority), 100 lines per
+  batch, and notifies `occurrences-count` when the whole buffer is done.
+- The view's part (`gtksourceview.c`) is `search_start_cb` and
+  `gtk_source_view_ensure_redrawn_rect_is_highlighted`. Both find the
+  visible lines with `gtk_text_view_get_line_at_y`, which walks line heights
+  and never maps a point to a character. The second returns at once unless
+  syntax or search highlighting is on, and runs from `size_allocate` and
+  from `snapshot_layer` (which `LiveView` doesn't chain up to anyway).
+- Elsewhere in GtkSourceView, `gtk_text_view_get_iter_at_location` is
+  called by features Burrow doesn't use or reach:
+  - `gtksourcemap.c`, `gtksourceannotations.c`, `gtksourcehover.c`,
+    `gtksourcegutter.c` and `gtksourcegutterrenderermarks.c`,
+    `gtksourcespacedrawer.c`, and `vim/` (the map, annotations, hover
+    providers, gutters, space drawing and Vim emulation): never enabled.
+  - `gtksourceview.c:2746`, the background grid pattern: drawn from
+    `snapshot_layer`, which `LiveView` doesn't chain up to.
+  - `gtksourceview.c:4733`, `gtk_source_view_rgba_drop`: **live** until
+    this milestone. The view adds a `GdkRGBA` `GtkDropTarget` in its init
+    (`gtksourceview.c:1578`), so a colour dropped from a colour picker onto
+    a note was mapped through it, a G2 path over hidden text. `LiveView::new`
+    now removes that drop target (§6.1 G2), and a fidelity check asserts
+    the view has none while a stock `GtkSourceView` does.
+
+**Two settings matter.**
+- `visible-only` defaults to **true** (since 5.12): invisible text isn't
+  searched, so a hidden wikilink target or front-matter value is never
+  found, and what is found would depend on where the cursor is (ED-03).
+  Burrow sets it false.
+- `highlight` defaults to true. With no style scheme (the editor has none,
+  THEME-01) and no match style, the context warns "No match style defined
+  nor 'search-match' style available". Burrow builds the context with
+  `highlight` false (a construct property, so the warning never fires) and
+  draws the matches itself (`LiveView::set_matches`).
+
+**Run.** The fidelity check `find_g2_audit` (`tools/xvfb/run.sh --fidelity
+target/fixtures/r1.md`) builds a context on r1.md with the Adwaita
+scheme's `search-match` style and:
+- searches `**`, `[[`, `network notes`, `status`, `e` and `---`, with
+  highlighting on and off and `visible-only` on and off in turn;
+- selects and scrolls to every match, forwards then backwards;
+- sweeps every pixel of the visible lines through `iter_at_location`
+  with the context's tag applied (five cursor states) and checks G11.
+
+Result: the process survived, `PASS G2 audit: the search context finds and
+steps over hidden text`, and its log has no GTK critical or warning from
+the search. The log's only warning, `gdk_frame_timings_submitted() called on
+submitted frame`, appears among the completion checks, which run before
+the find checks; it isn't confirmed to come from them.
+
+**Intermittent, not settled:** stepping through matches into a callout or
+a code block (r1, "restic" or "jellyfin") logged `Trying to snapshot
+GtkGizmo … without a current allocation` in about 2 runs of 8, half a
+second after a step. It is the warning Ben saw in milestone 2 without find
+(m2 checklist fixes, item 3, not reproduced then): find adds no widget, so
+it looks like a reveal and a scroll in the same frame. To catch the widget,
+run the app under `gdb --args` inside the container with
+`G_DEBUG=fatal-warnings` (attaching to a running process isn't permitted
+there) and step those matches.
 
 ## GTK behaviours found in milestone 2
 

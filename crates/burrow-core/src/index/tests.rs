@@ -734,3 +734,33 @@ fn build_reads_properties_from_disk() {
     let ix = Index::build(dir.path(), &[p("A.md")]);
     assert_eq!(name_of(&ix, "k").unwrap().ty, PropType::Number);
 }
+
+#[test]
+fn notes_with_tag_nests_folds_and_follows_edits() {
+    let mut ix = index(&[
+        ("a.md", "---\ntags: [Work/Deep]\n---\n"),
+        ("b.md", "#work and #ab\n`#work`\n"),
+        ("c.md", "#worker #other\n"),
+        ("d/e.md", "#WORK/x\n"),
+    ]);
+    assert_eq!(
+        ix.notes_with_tag("work"),
+        [p("a.md"), p("b.md"), p("d/e.md")]
+    );
+    assert_eq!(ix.notes_with_tag("#Work"), ix.notes_with_tag("work"));
+    assert_eq!(ix.notes_with_tag("work/deep"), [p("a.md")]);
+    assert_eq!(ix.notes_with_tag("a"), Vec::<PathBuf>::new());
+    assert_eq!(ix.notes_with_tag("ab"), [p("b.md")]);
+    assert!(ix.notes_with_tag("").is_empty());
+
+    ix.update(Path::new("c.md"), "#work\n");
+    assert_eq!(
+        ix.notes_with_tag("work"),
+        [p("a.md"), p("b.md"), p("c.md"), p("d/e.md")]
+    );
+    ix.update(Path::new("a.md"), "no tags\n");
+    ix.remove(Path::new("b.md"));
+    assert_eq!(ix.notes_with_tag("work"), [p("c.md"), p("d/e.md")]);
+    ix.rename(Path::new("d/e.md"), Path::new("f.md"));
+    assert_eq!(ix.notes_with_tag("work"), [p("c.md"), p("f.md")]);
+}

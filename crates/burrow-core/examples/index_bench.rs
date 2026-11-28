@@ -1,18 +1,25 @@
-//! PERF-05 (indexing): `cargo run --release -p burrow-core --example index_bench [-- DIR]`.
+//! PERF-05 (indexing and search): `cargo run --release -p burrow-core --example index_bench [-- DIR]`.
 //!
 //! Writes the 5,000-note fixture vault into DIR (default `target/perf05-vault`,
 //! kept between runs), then times `vault::scan` plus `Index::build` five times
 //! and prints the median and p95 against the 3 s target. Also prints the first,
 //! cold run, the single-threaded build, one 3 KB `update`, and the query times.
+//! Then fills the search corpus five times (median and p95, and its size),
+//! times six kinds of search against the 150 ms target, `matches_in` on the
+//! largest note against 16 ms, and `match_groups` and search on one 566 KB
+//! line holding 40,000 marks.
 
 use burrow_core::fixture::write_fixture_vault;
 use burrow_core::index::Index;
+use burrow_core::search::{Corpus, Query, match_groups, matches_in};
 use burrow_core::vault::{self, EntryKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const TARGET: Duration = Duration::from_secs(3);
+const SEARCH_TARGET: Duration = Duration::from_millis(150);
 const RUNS: usize = 5;
+const SEARCH_RUNS: usize = 21;
 
 fn files(dir: &Path) -> Vec<PathBuf> {
     vault::scan(dir)
@@ -138,4 +145,114 @@ fn main() {
     time(&format!("property_values ({key})"), &mut || {
         ix.property_values(&key).len()
     });
+
+    drop(ix);
+
+    // PERF-05 (search): one call on this thread, as the worker makes it.
+    // The fill reads and parses every note (formatting marks, §20), on as
+    // many threads as `Index::build`.
+    let mut fills = Vec::new();
+    for _ in 0..RUNS {
+        let t = Instant::now();
+        drop(Corpus::build(&dir, &list));
+        fills.push(t.elapsed());
+    }
+    let (fill, fill_p95) = stats(fills);
+    let corpus = Corpus::build(&dir, &list);
+    println!(
+        "search corpus fill: median {:.0} ms, p95 {:.0} ms, {:.1} MB held ({:.2}x the notes' bytes)",
+        ms(fill),
+        ms(fill_p95),
+        corpus.heap_size() as f64 / 1e6,
+        corpus.heap_size() as f64 / bytes as f64,
+    );
+    // `server` is one of the fixture's filler words (`fixture::WORDS`), so
+    // nearly every note matches; `podman` is only a tag.
+    for (label, input) in [
+        ("rare word", "podman"),
+        ("common word", "server"),
+        ("two words", "garden budget"),
+        ("quoted phrase", "\"backup snapshot\""),
+        ("no hit", "zyzzyva"),
+        // A heading's `## ` is a mark: this phrase is matched across it.
+        ("heading phrase", "\"section 3\""),
+    ] {
+        let query = Query::parse(input);
+        let mut runs = Vec::new();
+        let mut found = (0, 0);
+        for _ in 0..SEARCH_RUNS {
+            let t = Instant::now();
+            let r = corpus.search(&query);
+            runs.push(t.elapsed());
+            found = (r.total, r.notes.len());
+        }
+        let (median, p95) = stats(runs);
+        let verdict = if median < SEARCH_TARGET && p95 < SEARCH_TARGET.mul_f64(1.5) {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        println!(
+            "PERF-05 search, {label} ({input}): median {:.1} ms, p95 {:.1} ms, {} results in {} notes (target {} ms median, p95 within 1.5x): {verdict}",
+            ms(median),
+            ms(p95),
+            found.0,
+            found.1,
+            ms(SEARCH_TARGET),
+        );
+    }
+
+    let largest = list
+        .iter()
+        .max_by_key(|p| std::fs::metadata(dir.join(p)).map_or(0, |m| m.len()))
+        .unwrap();
+    let text = std::fs::read_to_string(dir.join(largest)).unwrap();
+    let query = Query::parse("server");
+    let mut each = Vec::new();
+    let mut n = 0;
+    for _ in 0..SEARCH_RUNS {
+        let t = Instant::now();
+        n = matches_in(&text, &query).len();
+        each.push(t.elapsed());
+    }
+    let (median, worst) = stats(each);
+    println!(
+        "matches_in on a {} byte note: median {:.2} ms, p95 {:.2} ms, {n} matches (budget 16 ms)",
+        text.len(),
+        ms(median),
+        ms(worst),
+    );
+
+    // One long unwrapped paragraph full of marks (the review's case): find
+    // runs `match_groups` on the main thread per keystroke, 16 ms budget.
+    let long = "word **bold** more text here ".repeat(20_000);
+    let query = Query::parse("bold");
+    let mut each = Vec::new();
+    for _ in 0..SEARCH_RUNS {
+        let t = Instant::now();
+        n = match_groups(&long, &query).len();
+        each.push(t.elapsed());
+    }
+    let (median, worst) = stats(each);
+    println!(
+        "match_groups on one {} KB line with {} marks: median {:.2} ms, p95 {:.2} ms, {n} matches (budget 16 ms)",
+        long.len() / 1000,
+        2 * n,
+        ms(median),
+        ms(worst),
+    );
+    let mut one = Corpus::default();
+    one.update(Path::new("long.md"), &long);
+    let mut each = Vec::new();
+    for _ in 0..SEARCH_RUNS {
+        let t = Instant::now();
+        n = one.search(&query).total;
+        each.push(t.elapsed());
+    }
+    let (median, worst) = stats(each);
+    println!(
+        "search of that one note: median {:.2} ms, p95 {:.2} ms, {n} results",
+        ms(median),
+        ms(worst),
+    );
 }

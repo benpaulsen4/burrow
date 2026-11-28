@@ -3,6 +3,10 @@
 //! keeps a weak reference to each pane's editor, buffer, view and header, and
 //! prints whether every pane but the one on show was freed (spike findings
 //! §6: a leaked pane is a whole editor per note switch).
+//! `BURROW_LEAK_PROBE_QUERY=word` opens the search with that query first,
+//! so every pane switched to holds search highlights (NAV-05).
+//! `BURROW_LEAK_PROBE_FIND=word` opens find in note with that text in each
+//! pane before it is left (ED-21).
 
 use super::vault::{Vault, WinId};
 use super::window::WinMsg;
@@ -56,9 +60,16 @@ pub fn run(vault: &Vault, switches: u32) {
         return;
     }
     let vault = vault.clone();
+    if let Ok(q) = std::env::var("BURROW_LEAK_PROBE_QUERY") {
+        vault.send(WinId(1), WinMsg::SearchFor(q));
+    }
+    let find = std::env::var("BURROW_LEAK_PROBE_FIND").ok();
     let mut i = 0u32;
     glib::timeout_add_local(Duration::from_millis(60), move || {
         if i < switches {
+            if let Some(text) = &find {
+                vault.send(WinId(1), WinMsg::FindFor(text.clone()));
+            }
             // The first note is already open; each step opens the next.
             let note = notes[(i as usize + 1) % notes.len()].clone();
             vault.send(WinId(1), WinMsg::Open(note));
@@ -71,7 +82,8 @@ pub fn run(vault: &Vault, switches: u32) {
             let (old, counts) = alive_in_old_panes();
             let leaked: usize = counts.iter().map(|(_, n)| n).sum();
             eprintln!(
-                "LEAK PROBE: {switches} switches, {old} old panes, alive: {counts:?} -> {}",
+                "LEAK PROBE: {switches} switches, {old} old panes, alive: {counts:?}, search matches in the shown note: {} -> {}",
+                vault.shown_search_hits(WinId(1)),
                 if leaked == 0 { "PASS" } else { "FAIL" }
             );
             vault.close_all();

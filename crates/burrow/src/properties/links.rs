@@ -228,12 +228,9 @@ impl LinkText {
         !self.imp().links.borrow().is_empty()
     }
 
-    /// The link drawn at `x`, `y` (this widget's coordinates).
-    pub fn link_at(&self, x: f64, y: f64) -> Option<ValueLink> {
-        let imp = self.imp();
-        if imp.links.borrow().is_empty() {
-            return None;
-        }
+    /// The byte of the label's text drawn at `x`, `y` (this widget's
+    /// coordinates), if a character is drawn there.
+    fn index_at(&self, x: f64, y: f64) -> Option<usize> {
         let label = self.label();
         let p = self.compute_point(&label, &graphene::Point::new(x as f32, y as f32))?;
         let (ox, oy) = label.layout_offsets();
@@ -242,7 +239,21 @@ impl LinkText {
             ((p.x() - ox as f32) * scale) as i32,
             ((p.y() - oy as f32) * scale) as i32,
         );
-        let index = usize::try_from(index).ok().filter(|_| inside)?;
+        usize::try_from(index).ok().filter(|_| inside)
+    }
+
+    /// Whether `x`, `y` (this widget's coordinates) is on the text itself.
+    pub fn text_at(&self, x: f64, y: f64) -> bool {
+        self.index_at(x, y).is_some()
+    }
+
+    /// The link drawn at `x`, `y` (this widget's coordinates).
+    pub fn link_at(&self, x: f64, y: f64) -> Option<ValueLink> {
+        let imp = self.imp();
+        if imp.links.borrow().is_empty() {
+            return None;
+        }
+        let index = self.index_at(x, y)?;
         imp.links
             .borrow()
             .iter()
@@ -301,6 +312,56 @@ impl LinkText {
             if let Some(me) = m.widget().and_downcast::<LinkText>() {
                 let over = me.link_at(x, y).is_some();
                 me.set_cursor_from_name(over.then_some("pointer"));
+            }
+        });
+        motion.connect_leave(|m| {
+            if let Some(w) = m.widget() {
+                w.set_cursor_from_name(None);
+            }
+        });
+        self.add_controller(motion);
+    }
+
+    /// NAV-06 (§20): a click on the text itself (a tag chip's name) runs
+    /// `on_click`, with any button that would follow a link: a tag has no
+    /// new-window meaning. A press beside the text goes on to the widgets
+    /// underneath (the chip, which takes focus).
+    pub fn connect_text_click(&self, on_click: impl Fn() + 'static) {
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let down: std::rc::Rc<std::cell::Cell<Option<(f64, f64)>>> = Default::default();
+        let d = down.clone();
+        click.connect_pressed(move |g, _, x, y| {
+            let Some(me) = g.widget().and_downcast::<LinkText>() else {
+                return;
+            };
+            let button = g.current_button();
+            let ours = matches!(button, gdk::BUTTON_PRIMARY | gdk::BUTTON_MIDDLE);
+            if ours && me.text_at(x, y) {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                d.set(Some((x, y)));
+            } else {
+                d.set(None);
+            }
+        });
+        let d = down.clone();
+        click.connect_released(move |g, n_press, x, y| {
+            let Some(me) = g.widget().and_downcast::<LinkText>() else {
+                return;
+            };
+            let Some((px, py)) = d.take() else { return };
+            // The second click of a double click opens nothing more.
+            if n_press == 1 && (x - px).hypot(y - py) <= CLICK_SLOP && me.text_at(x, y) {
+                on_click();
+            }
+        });
+        click.connect_cancel(move |_, _| down.set(None));
+        self.add_controller(click);
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(|m, x, y| {
+            if let Some(me) = m.widget().and_downcast::<LinkText>() {
+                me.set_cursor_from_name(me.text_at(x, y).then_some("pointer"));
             }
         });
         motion.connect_leave(|m| {

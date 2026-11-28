@@ -4,6 +4,7 @@
 //! syntax hides with an invisible tag unless its element is active (ED-03).
 
 pub mod complete;
+pub mod find;
 pub mod images;
 pub mod links;
 mod overlays;
@@ -151,6 +152,8 @@ struct Inner {
     image_located: RefCell<HashMap<burrow_core::markdown::ImageSource, images::Located>>,
     /// ED-10: called when a link is followed.
     on_follow: RefCell<Option<links::FollowHandler>>,
+    /// NAV-06: where a clicked tag goes (`LiveEditor::connect_tag`).
+    on_tag: RefCell<Option<links::TagHandler>>,
     /// A press on a link that its release will follow (ED-10).
     press: RefCell<Option<links::Press>>,
     /// Where the last button went down, on the surface, to tell a click
@@ -165,6 +168,9 @@ struct Inner {
     front_warning: gtk::Image,
     /// Where the warning was last moved to.
     front_warning_at: Cell<Option<(i32, i32)>>,
+    /// ED-21: find in note owns the matches drawn: it moves them with the
+    /// edits and finds them again, so an edit doesn't clear them.
+    find_active: Cell<bool>,
 }
 
 impl Inner {
@@ -247,12 +253,14 @@ impl LiveEditor {
             link_states: RefCell::default(),
             image_located: RefCell::default(),
             on_follow: RefCell::default(),
+            on_tag: RefCell::default(),
             press: RefCell::default(),
             press_at: Cell::new(None),
             complete,
             on_front_matter: RefCell::new(None),
             front_warning,
             front_warning_at: Cell::new(None),
+            find_active: Cell::new(false),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
@@ -387,6 +395,12 @@ impl LiveEditor {
         let w = Rc::downgrade(&inner);
         inner.buffer.connect_changed(move |_| {
             if let Some(i) = w.upgrade() {
+                // NAV-05: search matches were found in the text as it was;
+                // any change (an edit, a load, a reload) clears them. Find
+                // in note's follow the edit instead (ED-21, `find`).
+                if !i.find_active.get() {
+                    i.view.set_matches(Vec::new());
+                }
                 Inner::schedule(&i);
             }
         });
@@ -594,6 +608,31 @@ impl LiveEditor {
             *self.inner.base_dir.borrow_mut() = dir;
             self.inner.links_changed();
         }
+    }
+
+    /// NAV-05: highlight these search matches (byte ranges, each on one
+    /// line) until the text changes, which clears them. Set them after a
+    /// load: loading changes the text.
+    pub fn set_matches(&self, ranges: Vec<Range>) {
+        self.inner.view.set_matches(ranges);
+    }
+
+    /// ED-21: find in note owns the drawn matches while it is open: an
+    /// edit no longer clears them (`find::Finder` moves them along).
+    pub fn set_find_active(&self, on: bool) {
+        self.inner.find_active.set(on);
+    }
+
+    /// ED-05: the front matter's range while it is hidden (the properties
+    /// block shows it instead), or `None`: Show Markdown Syntax is on, the
+    /// block is open for typing or isn't valid, or there is none.
+    pub fn hidden_front_matter(&self) -> Option<Range> {
+        self.inner.hidden_front_matter()
+    }
+
+    /// The search matches drawn now (the fidelity checks).
+    pub fn matches(&self) -> Vec<Range> {
+        self.inner.view.matches()
     }
 
     /// Replace the text (not undoable), style it, and put the cursor at the

@@ -872,3 +872,36 @@ fn year_zero_is_not_a_date() {
     }
     assert!(fits(&Value::Text("0001-01-01".into()), PropType::Date));
 }
+
+/// What each of `p`'s scalar spans covers in `text`.
+fn scalars<'a>(text: &'a str, p: &Prop) -> Vec<&'a str> {
+    p.scalar_spans.iter().map(|r| &text[r.clone()]).collect()
+}
+
+#[test]
+fn scalar_spans_are_the_values_leaves() {
+    let t = note("a: plain # note\n");
+    assert_eq!(scalars(&t, &one(&t)), vec!["plain"]);
+    let t = note("a: \"quoted\"\n");
+    assert_eq!(scalars(&t, &one(&t)), vec!["\"quoted\""]);
+    let t = note("a:\n");
+    assert!(one(&t).scalar_spans.is_empty());
+    let t = note("a: [x, 'y'] # note\n");
+    assert_eq!(scalars(&t, &one(&t)), vec!["x", "'y'"]);
+    // A comment inside a block list: read-only, but its items are leaves.
+    let t = note("a:\n  - x\n  # secret\n  - y\n");
+    let p = one(&t);
+    assert_eq!(p.read_only, Some(ReadOnly::CommentInList));
+    assert_eq!(scalars(&t, &p), vec!["x", "y"]);
+    // A nested map: its values, never its keys or comments.
+    let t = note("a:\n  inner: val # c\n  # hidden\n  list:\n    - deep\n    - [z]\n");
+    assert_eq!(scalars(&t, &one(&t)), vec!["val", "deep", "z"]);
+    // A block scalar: its text, not its header.
+    let t = note("a: | # header\n  first\n  second\n");
+    assert_eq!(scalars(&t, &one(&t)), vec!["first\n  second"]);
+    // Anchors and tags aren't text; an alias has none.
+    let t = note("a: &anchor !!str tagged\nb: *anchor\n");
+    let b = block(&t);
+    assert_eq!(scalars(&t, &b.props[0]), vec!["tagged"]);
+    assert!(b.props[1].scalar_spans.is_empty());
+}

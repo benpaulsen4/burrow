@@ -2,7 +2,8 @@
 # Writes a small, realistic Obsidian-style vault for hand testing (Ben's
 # milestone checklists): folders, aliases, headings, block refs, every link
 # form, web and PDF links, local, missing, remote and wide images, front
-# matter, and links inside code that must stay plain. The vault is a git repo
+# matter, tags (in the text, nested, and in front matter only), and links
+# inside code that must stay plain. The vault is a git repo
 # with one commit, so `git diff` shows exactly what a rename rewrote.
 #
 # Usage: tools/sample-vault.sh DIR   (DIR must not exist yet; needs ImageMagick)
@@ -68,7 +69,7 @@ related: "[[Weekly review]]"
 Beds go along the north fence. See [[Images]] for the photo.
 
 ## Spring
-Sow peas and broad beans. Ask about compost in [[Journal/2026-11-16]].
+Sow peas and broad beans. Ask about compost in [[Journal/2026-11-16]]. #todo/garden
 
 ## Summer
 Tomatoes, basil, zucchini. Water every morning.
@@ -82,10 +83,12 @@ cat > "Projects/Home server.md" <<'EOF'
 Runs on the old ThinkPad. Manual: [PDF](../attachments/router-manual.pdf).
 
 ## Services
-- Jellyfin, Syncthing, a Burrow vault backup.
+- Jellyfin, Syncthing, a Burrow vault backup. #homelab
 
 ## Backups
 Nightly snapshots, weekly offsite. Reviewed in [[Weekly review]].
+
+- [ ] Configure restic backups #todo
 
 ## Network
 See [[Home]] and the [[Garden plan#Summer|summer plan]] for the sprinkler timer.
@@ -94,7 +97,7 @@ EOF
 cat > "Weekly review.md" <<'EOF'
 # Weekly review
 
-- Check [[Garden plan]]
+- Check [[Garden plan]] #todo
 - Check [[Home server#Backups]]
 - Plan meals from [[Sourdough]] and [[Pancakes]]
 EOF
@@ -112,7 +115,7 @@ Mix, stretch and fold, shape, cold proof overnight, bake at 250 °C.
 
 ![[sourdough.jpg]]
 
-Part of the [[Weekly review]].
+Part of the [[Weekly review]]. #recipes #baking
 EOF
 
 cat > Recipes/Pancakes.md <<'EOF'
@@ -121,6 +124,8 @@ cat > Recipes/Pancakes.md <<'EOF'
 Flour, milk, eggs, a pinch of salt. Leftover starter from [[Sourdough]] works too.
 
 On the menu in [[Weekly review]].
+
+#recipes
 EOF
 
 cat > "Recipes/Pizza dough.md" <<'EOF'
@@ -134,6 +139,7 @@ cat > "Travel/Packing list.md" <<'EOF'
 
 - Passport, chargers, [[Japan 2027|itinerary]]
 - Snacks from [[Recipes/Pancakes]]
+- [ ] Buy a rail pass #todo #travel
 EOF
 
 cat > "Travel/Japan 2027.md" <<'EOF'
@@ -141,7 +147,7 @@ cat > "Travel/Japan 2027.md" <<'EOF'
 
 Tokyo, Kyoto, maybe [[Travel/Ideas/Hokkaido]]. Pack with the [[Packing list]].
 
-Flagged in the [[Weekly review]].
+Flagged in the [[Weekly review]]. #travel
 EOF
 
 cat > Journal/2026-11-16.md <<'EOF'
