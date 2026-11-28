@@ -14912,7 +14912,7 @@ git commit -m "feat(app): find in note (ED-21)"
 - [x] **Step 2: Verify.** `cargo test --workspace`, clippy and fmt; fidelity r1, spacing, home-server and long-5000 (release) at 0 FAIL; the bench; PERF-05 indexing and search (`cargo run --release -p burrow-core --example index_bench`); the leak probe; the pot.
 - [x] **Step 3: Final review** of the whole branch on the most capable model; one fix round, one scoped re-review.
 - [x] **Step 4: As built.** Append an "As built" section to this plan.
-- [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
+- [x] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist (exit: search a large vault, and use the switcher with only the keyboard):**
 1. Quick switcher: Ctrl+O, recents on an empty query, fuzzy titles and aliases, Enter, Shift+Enter, Ctrl+Enter to create, Esc; keyboard only; compare with C1, light and dark.
@@ -15000,3 +15000,6 @@ Every ruling is in spec §20 under "Decided while planning milestone 6", with it
   - `match_groups` on a 580 KB line with 40,000 marks: 10.8 ms
 - **Leak probe:** 20 switches, 0 alive (buffer, view, scroller, header, properties, editor, find bar), with search highlights and with find open.
 - **pot:** 211 entries.
+
+### Ben's checklist (2026-11-28)
+Ben went through the checklist and reported no problems.
