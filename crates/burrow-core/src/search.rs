@@ -75,7 +75,7 @@ pub const MAX_LINES: usize = 5;
 
 const SNIPPET_MAX: usize = 300;
 const SNIPPET_CONTEXT: usize = 100;
-/// What a front matter character that isn't a value's folds to.
+/// What each byte of a front matter character that isn't a value's folds to.
 const MASK: char = '\0';
 
 /// A parsed query: words and "quoted phrases", folded. Empty when the input
@@ -1014,7 +1014,11 @@ fn fold_visible(
         }
         let before = out.len();
         if front.is_some_and(|f| f.masked(base + i)) {
-            out.push(MASK);
+            // One mask byte per byte of the character: in-place matching
+            // relies on front matter folding byte for byte.
+            for _ in 0..c.len_utf8() {
+                out.push(MASK);
+            }
         } else {
             fold_char(c, out);
         }

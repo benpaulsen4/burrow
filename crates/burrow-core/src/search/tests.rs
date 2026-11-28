@@ -161,6 +161,29 @@ fn front_matter_keys_are_not_searched() {
 }
 
 #[test]
+fn non_ascii_keys_and_comments_keep_value_offsets() {
+    // Masked characters that fold to themselves keep the note on the
+    // in-place path; each must still take its full width in bytes.
+    for (text, line, range, key) in [
+        ("---\n日本: rest\n---\nbody\n", 1, 8..12, "日本"),
+        ("---\nтеги: rest\n---\n", 1, 10..14, "теги"),
+        ("---\nk: [x, rest] # 🦀 rest\n---\n", 1, 7..11, "k"),
+        ("---\n# 🦀\nk: rest\n---\n", 2, 3..7, "k"),
+    ] {
+        let q = Query::parse("rest");
+        let want = vec![MatchGroup {
+            line,
+            ranges: vec![range.clone()],
+            property: Some(key.into()),
+        }];
+        assert_eq!(match_groups(text, &q), want, "{text:?}");
+        assert_eq!(match_groups_folded(text, &q), want, "{text:?}");
+        let r = search(&corpus(&[("n.md", text)]), "rest");
+        assert_eq!(lines_of(&r), vec![(line, vec![range], Some(key.into()))]);
+    }
+}
+
+#[test]
 fn comments_and_fences_are_not_searched() {
     let c = corpus(&[(
         "n.md",
@@ -820,12 +843,28 @@ mod oracle_props {
         ];
         let plain = prop::collection::vec(prop::sample::select(ASCII.to_vec()), 0..40);
         let mut mixed = ASCII.to_vec();
-        // ß and → fold to themselves and CRLF is plain (the text is still
+        // ß, →, 日, ж and 🦀 fold to themselves and CRLF is plain (the text is still
         // matched in place); é, 한, a lone CR and a combining mark need the
         // folded copy.
         mixed.extend(["é", "ß", "→", "한", "\r", "\u{301}"]);
+        // Non-ASCII keys and comments that fold to themselves: masked, yet
+        // still on the in-place path.
+        mixed.extend(["日: ", "ж: ", "# 🦀 "]);
         let mixed = prop::collection::vec(prop::sample::select(mixed), 0..40);
-        prop_oneof![plain, mixed].prop_map(|v| v.concat())
+        // A valid block more often than chance gives one: lines that open
+        // with a key or comment, ASCII or not, then values.
+        let key = prop::sample::select(vec!["k: ", "日: ", "ж: ", "# 🦀 ", "# ", "  - "]);
+        let value = prop::sample::select(vec!["a", "b", "ab ", " ", "\"", "*", "→", "日", "# "]);
+        let line = (key, prop::collection::vec(value, 0..6))
+            .prop_map(|(k, v)| format!("{k}{}\n", v.concat()));
+        let body = prop::collection::vec(prop::sample::select(ASCII.to_vec()), 0..10);
+        let front = (prop::collection::vec(line, 1..4), body)
+            .prop_map(|(lines, body)| format!("---\n{}---\n{}", lines.concat(), body.concat()));
+        prop_oneof![
+            plain.prop_map(|v| v.concat()),
+            mixed.prop_map(|v| v.concat()),
+            front
+        ]
     }
 
     fn query() -> impl Strategy<Value = String> {
