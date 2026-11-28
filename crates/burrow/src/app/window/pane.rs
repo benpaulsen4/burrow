@@ -15,12 +15,14 @@ use crate::app::probe;
 use crate::app::vault::{Vault, WeakVault};
 use crate::app::{follow, suggest};
 use crate::editor::LiveEditor;
+use crate::editor::attach::AttachTarget;
 use crate::editor::complete::Source;
 use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
 use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal};
+use burrow_core::attach;
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::frontmatter::edit::EditError;
 use burrow_core::frontmatter::types::TypesError;
@@ -31,7 +33,7 @@ use burrow_core::markdown::{Pos, Range};
 use burrow_core::search::{self, Query};
 use burrow_core::title::is_empty_note;
 use relm4::adw;
-use relm4::gtk::{self, gdk, glib, prelude::*};
+use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -422,6 +424,34 @@ fn install_resolvers(editor: &LiveEditor, vault: &Vault, from: &Rc<RefCell<PathB
     }));
 }
 
+/// ED-18: the editor asks where a pasted or dropped attachment goes, at
+/// each paste or drop: the vault preference, or `.obsidian/app.json`'s
+/// setting, read then so a change made in Obsidian counts. The vault is
+/// held weakly (see `install_resolvers`); failures go to the window's toast.
+fn install_attach(
+    editor: &LiveEditor,
+    vault: &Vault,
+    from: &Rc<RefCell<PathBuf>>,
+    on_toast: &Rc<dyn Fn(String)>,
+) {
+    let (weak, note) = (vault.downgrade(), from.clone());
+    editor.set_attach_target(Box::new(move || {
+        let vault = weak.upgrade()?;
+        let root = vault.root();
+        let note = root.join(&*note.borrow());
+        let app_json = std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok();
+        let setting = vault.settings().attachment_folder;
+        let folder = attach::folder_for(&root, &note, &setting, app_json.as_deref());
+        Some(AttachTarget {
+            vault: root,
+            note,
+            folder,
+        })
+    }));
+    let toast = on_toast.clone();
+    editor.connect_attach_notice(move |text| toast(text));
+}
+
 /// NOTE-02: asks the window where a new note goes. Set after the pane is
 /// made; until then (and if the window is gone) the vault root.
 type NoteFolder = Rc<RefCell<Option<Box<dyn Fn() -> PathBuf>>>>;
@@ -688,6 +718,7 @@ impl Pane {
                 margin.sync_top_margin_for(parsed);
             });
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
+            install_attach(editor, vault, &link_from, &on_toast);
             install_property_lookup(&properties, vault, &link_from, &follow, &tag, &note_folder);
             properties.set_title_widget(header.title());
             // Weak: the header holds this handler, and the block lives in it.
@@ -992,6 +1023,15 @@ impl Pane {
             Body::Plain(v) => {
                 v.grab_focus();
             }
+        }
+    }
+
+    /// ED-18: attach `files` to the note at the cursor (the insert menu's
+    /// Image…). A plain, too-large note takes none.
+    #[allow(dead_code, reason = "the insert menu's Image… (Task 1) calls it")]
+    pub fn attach_files(&self, files: &[gio::File]) {
+        if let Body::Live(e) = &self.body {
+            e.attach_files(files);
         }
     }
 

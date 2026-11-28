@@ -2,6 +2,7 @@
 //! replaces `--dev-open` with the vault UI; the others stay as test tools.
 
 pub mod args;
+pub mod attach;
 pub mod bench;
 pub mod bindings;
 pub mod fidelity;

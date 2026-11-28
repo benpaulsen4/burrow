@@ -362,9 +362,17 @@ impl Vault {
     pub fn open(root: PathBuf, settings: gio::Settings) -> io::Result<Vault> {
         let entries = vault::scan(&root)?;
         let tree = TreeStore::new(&entries);
+        let vault_settings = state::load_settings(&root);
+        // ED-18, §20: the attachments folder stays out of the tree while it
+        // holds no notes.
+        let app_json = std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok();
+        tree.set_attachments(burrow_core::attach::shared_folder(
+            &vault_settings.attachment_folder,
+            app_json.as_deref(),
+        ));
         let types = properties::read_types(&root);
         Ok(Vault(Rc::new(RefCell::new(Inner {
-            settings: state::load_settings(&root),
+            settings: vault_settings,
             state: state::load_state(&root),
             root,
             app_settings: settings,

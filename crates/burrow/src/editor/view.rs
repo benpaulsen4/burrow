@@ -327,6 +327,72 @@ impl LiveView {
         self.cursor_locations(Some(it)).0
     }
 
+    /// The position a pointer at (x, y), in the view's widget coordinates,
+    /// points at (ED-18's drop position), found with Burrow's own
+    /// hit-testing (§6.1 G1, G2): `line_at_y` takes no x position, display
+    /// lines are stepped with `forward_display_line`, and each character's
+    /// place comes from `cursor_locations`. GTK's `get_iter_at_location` is
+    /// never called. The display line of the buffer line nearest in y is
+    /// found first, so a long wrapped paragraph costs one walk of one display
+    /// line; of its places (each visible character's start, and its end) the
+    /// nearest in x wins. Places inside hidden text don't count, so a drop
+    /// never lands in hidden syntax.
+    pub fn pos_at(&self, x: f64, y: f64) -> Pos {
+        let (bx, by) =
+            self.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let (mut it, _) = self.line_at_y(by);
+        it.set_line_offset(0);
+        let line = it.line();
+        let dy = |r: gdk::Rectangle| {
+            if by < r.y() {
+                r.y() - by
+            } else {
+                (by - (r.y() + r.height())).max(0)
+            }
+        };
+        // The display line nearest in y: its start.
+        let mut row = it;
+        let mut best_dy = dy(self.pos_rect(&it));
+        loop {
+            let mut next = it;
+            if !self.forward_display_line(&mut next) || next.line() != line || next <= it {
+                break;
+            }
+            it = next;
+            let d = dy(self.pos_rect(&it));
+            if d < best_dy {
+                (best_dy, row) = (d, it);
+            }
+            if d > best_dy {
+                break; // past the pointer: rows only get further away
+            }
+        }
+        let mut row_end = row;
+        if !row_end.ends_line() {
+            self.forward_display_line_end(&mut row_end);
+        }
+        let hidden = |it: &gtk::TextIter| {
+            it.tags()
+                .iter()
+                .any(|t| t.is_invisible_set() && t.is_invisible())
+        };
+        let mut best: Option<(i32, Pos)> = None;
+        let mut it = row;
+        loop {
+            let at_end = it >= row_end || it.ends_line();
+            if at_end || !hidden(&it) {
+                let d = (bx - self.pos_rect(&it).x()).abs();
+                if best.is_none_or(|(k, _)| d < k) {
+                    best = Some((d, Pos::new(line, it.line_index())));
+                }
+            }
+            if at_end || !it.forward_char() || it.line() != line {
+                break;
+            }
+        }
+        best.map_or(Pos::new(line, 0), |(_, p)| p)
+    }
+
     /// The display-line pieces of a single-line `range`: the start rect of
     /// each piece, its right edge, and whether it holds the range's start or
     /// end. A pill's ends can differ in y without a wrap, because the pill's

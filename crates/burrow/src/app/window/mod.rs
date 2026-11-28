@@ -872,6 +872,8 @@ impl Component for NoteWindow {
         // Ctrl+Shift+B (LINK-03): an application accelerator, like the other
         // window actions: no widget in the window uses the key (§6.1 G16).
         action("backlinks", || WinMsg::ShowBacklinks);
+        // ED-18: the Xvfb runs' paste and drop hooks (BURROW_DEV_HOOKS=1).
+        crate::dev::attach::install_hooks(&root);
         let new_window = gio::SimpleAction::new("new-window", None);
         let v = init.vault.clone();
         new_window.connect_activate(move |_, _| {
