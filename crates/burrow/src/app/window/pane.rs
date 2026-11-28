@@ -264,6 +264,20 @@ impl Goto {
     }
 }
 
+/// Go to `to` in `e`. "{n} more in this note" goes by the search's
+/// matches; with the find bar open the pane holds none (ED-21, its matches
+/// show instead), so they are found here.
+fn go_by_search(e: &LiveEditor, search: &RefCell<SearchHits>, to: &Goto) {
+    let (query, none) = {
+        let s = search.borrow();
+        (s.query.clone(), s.hits.is_empty())
+    };
+    match (to, query) {
+        (Goto::After(_), Some(q)) if none => to.go(e, &search::match_pieces(e.match_groups(&q))),
+        _ => to.go(e, &search.borrow().hits),
+    }
+}
+
 /// "{n} more in this note" (NAV-05): the first match on a line after
 /// `line`, in the text the pane has now; without one (the note changed),
 /// the start of the line after.
@@ -879,7 +893,7 @@ impl Pane {
     /// note has loaded.
     pub fn go_to(&self, to: Goto) {
         match &self.body {
-            Body::Live(e) if self.loaded.get() => to.go(e, &self.search.borrow().hits),
+            Body::Live(e) if self.loaded.get() => go_by_search(e, &self.search, &to),
             Body::Plain(v) if self.loaded.get() => plain_go(v, &to),
             _ => *self.heading.borrow_mut() = Some(to),
         }
@@ -1471,7 +1485,7 @@ impl LoadJob {
                             c.disconnect(h);
                         }
                         if let (Some(e), Some(hits)) = (weak.upgrade(), hits.upgrade()) {
-                            to.go(&e, &hits.borrow().hits);
+                            go_by_search(&e, &hits, &to);
                         }
                     });
                     id.set(Some(handler));

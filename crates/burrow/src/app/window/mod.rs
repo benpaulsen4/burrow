@@ -227,11 +227,13 @@ pub enum WinMsg {
     SearchFor(String),
     /// NAV-05: a search result was chosen: open the note there.
     OpenResult(search_view::Open),
-    /// NAV-05: another window chose a result in the note this window shows
-    /// (or opened it here, in a new window): go there and show `query`'s
+    /// NAV-05: another window chose a result in note `path`, which this
+    /// window shows (or opened it here, in a new window): if it still
+    /// shows it, go there and show `query`'s
     /// matches until the note is edited or replaced, or `from`'s search
     /// (that window, at that search generation) closes or changes.
     Reveal {
+        path: PathBuf,
         to: Goto,
         query: Option<String>,
         from: (WinId, u64),
@@ -1126,6 +1128,10 @@ impl Component for NoteWindow {
                 self.refresh_tags(Some(&paths));
             }
             WinMsg::Found(found) => self.found(found),
+            // NAV-05: not behind a dialog either, as Find (the toggle goes
+            // back off: it follows `side`).
+            WinMsg::Search | WinMsg::SearchToggled(true) | WinMsg::SearchFor(_)
+                if self.quick.is_some() || root.visible_dialog().is_some() => {}
             WinMsg::Search => self.open_search(root),
             WinMsg::SearchToggled(true) => self.open_search(root),
             WinMsg::SearchToggled(false) => self.close_search(),
@@ -1138,8 +1144,15 @@ impl Component for NoteWindow {
                 self.open_search(root);
                 self.search.sender().send(SearchMsg::SetText(text)).ok();
             }
-            WinMsg::Reveal { to, query, from } => {
-                if let Some(p) = self.shown.borrow().as_ref() {
+            WinMsg::Reveal {
+                path,
+                to,
+                query,
+                from,
+            } => {
+                // Only for the note it was meant for: an `Open` queued
+                // before it may have replaced it.
+                if let Some(p) = self.shown.borrow().as_ref().filter(|p| p.rel() == path) {
                     if let Some(q) = query {
                         p.set_search(Some(&Query::parse(&q)));
                         self.revealed_by = Some(from);
@@ -1260,7 +1273,10 @@ impl Component for NoteWindow {
                     return;
                 }
                 self.closed = true;
-                // NAV-05: this window's search closes with it.
+                // NAV-05: this window's search closes with it, so the
+                // matches it put in other windows go: a generation past
+                // every one they were put at.
+                self.search_gen = self.next_generation();
                 self.forget_reveals();
                 // NOTE-03: an empty note doesn't outlive its window.
                 let blank = self.blank_current();
@@ -1559,10 +1575,12 @@ impl NoteWindow {
         } = o;
         let query = (!self.search_query.is_empty()).then(|| self.search_query.clone());
         let from = (self.id, self.search_gen);
+        let target = path.clone();
         let reveal = |vault: &Vault, id: WinId| {
             vault.send(
                 id,
                 WinMsg::Reveal {
+                    path: target.clone(),
                     to: to.clone(),
                     query: query.clone(),
                     from,
@@ -3142,6 +3160,9 @@ mod tests {
         // Another window's search, or none: they stay.
         assert!(!reveal_forgotten(Some((b, 3)), a, 4));
         assert!(!reveal_forgotten(None, a, 4));
+        // Window 1 closed at generation 4: closing takes the next one, so
+        // even what its current search put goes.
+        assert!(reveal_forgotten(Some((a, 4)), a, 5));
     }
 
     #[test]
