@@ -110,6 +110,9 @@ pub struct Tags {
     pub collapse: gtk::TextTag,
     /// Hidden syntax (ED-01).
     pub hidden: gtk::TextTag,
+    /// Text spell check skips (ED-22): libspelling looks this tag up by
+    /// its name. No style of its own.
+    pub no_spell: gtk::TextTag,
     all: Vec<gtk::TextTag>,
 }
 
@@ -180,6 +183,7 @@ impl Tags {
             .build());
         let collapse = add(t().size_points(1.0).line_height(0.1).build());
         let hidden = add(t().invisible(true).build());
+        let no_spell = add(t().name(super::spell::NO_SPELL_CHECK).build());
         Self {
             body,
             blank,
@@ -210,6 +214,7 @@ impl Tags {
             ghost,
             collapse,
             hidden,
+            no_spell,
             all,
         }
     }

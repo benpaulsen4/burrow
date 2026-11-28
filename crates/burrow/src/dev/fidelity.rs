@@ -146,6 +146,8 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     find_in_note(ed, header, original, &mut r);
     ed.load(original);
+    super::spell::run(ed, original, &mut r);
+    ed.load(original);
     r
 }
 

@@ -10,6 +10,7 @@ pub mod links;
 mod overlays;
 pub mod palette;
 mod restyle;
+pub mod spell;
 pub mod tags;
 pub mod view;
 
@@ -172,6 +173,8 @@ struct Inner {
     /// ED-21: find in note owns the matches drawn: it moves them with the
     /// edits and finds them again, so an edit doesn't clear them.
     find_active: Cell<bool>,
+    /// ED-22: spell check, once the app turns it on for this editor.
+    spell: RefCell<Option<spell::Spell>>,
 }
 
 impl Inner {
@@ -262,6 +265,7 @@ impl LiveEditor {
             front_warning,
             front_warning_at: Cell::new(None),
             find_active: Cell::new(false),
+            spell: RefCell::default(),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
@@ -277,6 +281,11 @@ impl LiveEditor {
         click.connect_pressed(move |g, n_press, x, y| {
             let Some(i) = w.upgrade() else { return };
             let button = g.current_button();
+            // ED-22: a right-click puts the cursor on the word under the
+            // pointer first, so the menu's suggestions are for that word.
+            if button == gtk::gdk::BUTTON_SECONDARY && n_press == 1 {
+                i.spell_at_point(x, y);
+            }
             // A second click of a double click selects a word, as before.
             let claimed = if button == 1 {
                 i.click_overlay(x, y)
@@ -974,6 +983,9 @@ impl LiveEditor {
     /// restyling matches a full one.
     pub fn style_snapshot(&self) -> Vec<u64> {
         let tags = self.inner.tags.all();
+        // ED-22: misspellings are libspelling's, found asynchronously, not
+        // the restyle's.
+        let spelling = self.spell_adapter().and_then(|a| a.tag());
         let b = &self.inner.buffer;
         let mut out = Vec::with_capacity(b.char_count() as usize);
         let mut it = b.start_iter();
@@ -989,7 +1001,7 @@ impl LiveEditor {
                 }
             }
             for t in &on {
-                if !tags.contains(t) {
+                if !tags.contains(t) && spelling.as_ref() != Some(t) {
                     mix(1 << 32 | t.pixels_above_lines() as u64);
                     mix(2 << 32 | t.pixels_below_lines() as u64);
                 }
@@ -1074,6 +1086,30 @@ impl LiveEditor {
     /// cursor's line has no task.
     pub fn ctrl_enter(&self) -> bool {
         self.inner.toggle_task_at_cursor()
+    }
+
+    /// ED-22: check spelling while the `spell-check` setting is on, in the
+    /// app's language (`spell-language`). The app calls this once per
+    /// editor; a plain, too-large note has no editor and no checking.
+    pub fn enable_spell_check(&self, settings: &gtk::gio::Settings) {
+        if self.inner.spell.borrow().is_some() {
+            return;
+        }
+        let view: &gtk::TextView = self.inner.view.upcast_ref();
+        let s = spell::Spell::new(&self.inner.buffer, view, settings);
+        s.style(&palette::current());
+        *self.inner.spell.borrow_mut() = Some(s);
+    }
+
+    /// For tests: the spell check adapter, once checking is set up.
+    pub fn spell_adapter(&self) -> Option<libspelling::TextBufferAdapter> {
+        self.inner.spell.borrow().as_ref().map(|s| s.adapter())
+    }
+
+    /// For tests: what a right-click at (x, y) in the view's widget
+    /// coordinates does before the menu opens (ED-22).
+    pub fn spell_right_click(&self, x: f64, y: f64) {
+        self.inner.spell_at_point(x, y);
     }
 
     /// For tests: a pointer press at (x, y) in the view's widget
@@ -1216,6 +1252,61 @@ impl Inner {
             .apply_tag(tag, &self.iter(r.start), &self.iter(r.end));
     }
 
+    /// ED-22: the part of `r` spell check skips, as buffer offsets: all of
+    /// it except the punctuation it starts with. libspelling 0.4.11 never
+    /// checks a word that ends exactly where a skipped range starts (its
+    /// word scan stops one character short of each checked run), so the
+    /// run must end in a character that isn't a letter: `**wrod**` still
+    /// has its "wrod" checked. Punctuation holds no words, so leaving it in
+    /// is harmless.
+    fn spell_skip(&self, r: Range) -> Option<(i32, i32)> {
+        let (mut s, e) = (self.iter(r.start), self.iter(r.end));
+        while s < e && !s.char().is_alphanumeric() {
+            s.forward_char();
+        }
+        (s < e).then(|| (s.offset(), e.offset()))
+    }
+
+    /// ED-22: make the no-spell-check tag cover exactly `want` (offsets)
+    /// between `s` and `e`, touching the buffer only if it differs. Every
+    /// apply or remove of the tag makes libspelling clear and re-check that
+    /// text, and a restyle redoes unchanged lines (a reveal, an idle
+    /// chunk, a whole-note restyle), which mustn't re-check them.
+    fn sync_spell_skips(&self, s: &gtk::TextIter, e: &gtk::TextIter, mut want: Vec<(i32, i32)>) {
+        want.sort_unstable();
+        let mut merged: Vec<(i32, i32)> = Vec::with_capacity(want.len());
+        for (a, b) in want {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        let tag = &self.tags.no_spell;
+        let end = e.offset();
+        let mut have = Vec::new();
+        let mut it = *s;
+        if !it.has_tag(tag) {
+            it.forward_to_tag_toggle(Some(tag));
+        }
+        while it.offset() < end {
+            let mut stop = it;
+            stop.forward_to_tag_toggle(Some(tag));
+            have.push((it.offset(), stop.offset().min(end)));
+            it = stop;
+            if it.offset() >= end || !it.forward_to_tag_toggle(Some(tag)) {
+                break;
+            }
+        }
+        if have == merged {
+            return;
+        }
+        self.buffer.remove_tag(tag, s, e);
+        for (a, b) in merged {
+            let (a, b) = (self.buffer.iter_at_offset(a), self.buffer.iter_at_offset(b));
+            self.buffer.apply_tag(tag, &a, &b);
+        }
+    }
+
     fn unapply(&self, tag: &gtk::TextTag, r: Range) {
         self.buffer
             .remove_tag(tag, &self.iter(r.start), &self.iter(r.end));
@@ -1224,6 +1315,9 @@ impl Inner {
     fn apply_palette(&self) {
         let p = palette::current();
         self.tags.apply_palette(&p);
+        if let Some(s) = self.spell.borrow().as_ref() {
+            s.style(&p);
+        }
         self.view.set_palette(p);
     }
 
@@ -1679,10 +1773,14 @@ impl Inner {
         };
         let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));
         let (s, e) = (self.iter(span.start), self.iter(span.end));
+        // The no-spell-check tag is synced at the end instead (ED-22).
         for t in self.tags.all().iter().chain(&self.space_tags()) {
-            self.buffer.remove_tag(t, &s, &e);
+            if t != &self.tags.no_spell {
+                self.buffer.remove_tag(t, &s, &e);
+            }
         }
         self.buffer.apply_tag(&self.tags.body, &s, &e);
+        let mut skips = Vec::new();
         let mut it = s;
         while it < e {
             if it.ends_line() && !it.is_end() {
@@ -1702,10 +1800,13 @@ impl Inner {
         };
         for si in st.index.styles(&st.model, first, last + 1) {
             let (style, r) = &st.model.styles[si];
-            if let Some(r) = clip(r)
-                && let Some(tag) = self.tags.for_style(*style)
-            {
-                self.apply(tag, r);
+            if let Some(r) = clip(r) {
+                if let Some(tag) = self.tags.for_style(*style) {
+                    self.apply(tag, r);
+                }
+                if spell::unchecked_style(*style) {
+                    skips.extend(self.spell_skip(r));
+                }
             }
         }
         // ED-07: wikilinks that don't resolve are dimmed (and drawn with a
@@ -1717,6 +1818,13 @@ impl Inner {
             {
                 self.apply(&self.tags.unresolved, r);
             }
+            // ED-22: a bare URL isn't prose. A Markdown link's URL is a
+            // marker, and a wikilink is skipped whole by its style.
+            if l.kind == burrow_core::markdown::LinkKind::Auto
+                && let Some(r) = clip(&l.range)
+            {
+                skips.extend(self.spell_skip(r));
+            }
         }
         for i in st.index.elements(&st.model, first, last + 1) {
             let el = &st.model.elements[i];
@@ -1726,6 +1834,8 @@ impl Inner {
             let hide = !Self::shown(&st, i);
             for (k, m) in el.markers.iter().enumerate() {
                 let Some(m) = clip(m) else { continue };
+                // ED-22: syntax is never spell-checked, hidden or shown.
+                skips.extend(self.spell_skip(m));
                 // A revealed table is body-coloured monospace (Ben, R1), not
                 // dim syntax, so it doesn't get the marker tag.
                 if (hide || el.kind != ElementKind::Table) && Self::dimmed(el, k, hide) {
@@ -1741,6 +1851,7 @@ impl Inner {
                 }
             }
         }
+        self.sync_spell_skips(&s, &e, skips);
         self.restyle_pills(&st, first, last);
         // The tags above were cleared with every space tag, so only the
         // non-zero totals need applying.
@@ -1872,6 +1983,33 @@ impl Inner {
         let w = if w >= 1.0 { w } else { view::SPACE_WIDTH };
         *self.space_width.borrow_mut() = Some((key, w));
         w
+    }
+
+    /// ED-22: before the right-click menu opens, put the cursor on the
+    /// character under the pointer (Burrow's own hit-test, §6.1 G2) and
+    /// have libspelling look up that word's suggestions. A selection is
+    /// left alone, for the menu's Cut and Copy; so is everything while
+    /// checking is off.
+    fn spell_at_point(&self, x: f64, y: f64) {
+        let Some(adapter) = self
+            .spell
+            .borrow()
+            .as_ref()
+            .filter(|s| s.enabled())
+            .map(|s| s.adapter())
+        else {
+            return;
+        };
+        if self.buffer.has_selection() {
+            return;
+        }
+        let (bx, by) =
+            self.view
+                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        if let Some(it) = self.view.iter_at_point(bx, by) {
+            self.buffer.place_cursor(&it);
+        }
+        adapter.update_corrections();
     }
 
     fn set_pointer_down(&self, down: bool) {

@@ -6,4 +6,5 @@ pub mod bench;
 pub mod bindings;
 pub mod fidelity;
 pub mod nav;
+pub mod spell;
 pub mod window;

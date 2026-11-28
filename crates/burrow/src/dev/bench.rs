@@ -55,10 +55,49 @@ fn settle(ed: &LiveEditor) {
     let end = Instant::now() + std::time::Duration::from_secs(10);
     loop {
         pump(10);
-        if (!ed.work_pending() && !ctx.pending()) || Instant::now() > end {
+        if (!ed.work_pending() && !ctx.pending() && spell_quiet()) || Instant::now() > end {
             break;
         }
     }
+}
+
+thread_local! {
+    /// When libspelling last changed its misspelling tag (ED-22).
+    static SPELL_CHANGED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// How long spell check must leave its tag alone to count as settled. Its
+/// checking runs on a worker thread, out of sight of `ctx.pending()`; a
+/// whole-note check after a load lands its results a few hundred ms later.
+const SPELL_QUIET_MS: u128 = 400;
+
+fn spell_quiet() -> bool {
+    SPELL_CHANGED.with(|c| {
+        c.get()
+            .is_none_or(|t| t.elapsed().as_millis() >= SPELL_QUIET_MS)
+    })
+}
+
+/// ED-22: note every change libspelling makes to its tag, so `settle`
+/// also waits out spell check's background work, as it waits out GTK's
+/// own. The keystroke samples measure typing, not the first check of a
+/// freshly loaded note (reported on its own below).
+fn watch_spelling(ed: &LiveEditor) {
+    let Some(tag) = ed.spell_adapter().and_then(|a| a.tag()) else {
+        return;
+    };
+    let b = ed.buffer();
+    let t = tag.clone();
+    b.connect_apply_tag(move |_, tg, _, _| {
+        if tg == &t {
+            SPELL_CHANGED.with(|c| c.set(Some(Instant::now())));
+        }
+    });
+    b.connect_remove_tag(move |_, tg, _, _| {
+        if tg == &tag {
+            SPELL_CHANGED.with(|c| c.set(Some(Instant::now())));
+        }
+    });
 }
 
 /// A line's text ends in `=` or `-` underline characters only.
@@ -150,6 +189,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     let large = original.len() > LARGE_NOTE;
     let lines = ed.buffer().line_count();
     println!("== {} lines, {} bytes", lines, original.len());
+    watch_spelling(ed);
     // The window opened the note at start-up, in a fresh editor.
     println!(
         "info open at start-up, fresh editor: {:.2} ms",
@@ -203,6 +243,18 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         t.elapsed().as_micros() as f64 / 1000.0
     );
     settle(ed);
+    if ed.spell_adapter().is_some() {
+        // ED-22: how long after a load spell check's last result lands.
+        // Reported, not judged: the work is idle-priority and in slices.
+        ed.load(original);
+        let t = Instant::now();
+        settle(ed);
+        let quiet = SPELL_CHANGED.with(|c| c.get()).map(|c| c.duration_since(t));
+        println!(
+            "info ED-22 first spell check after a load: last result {:.0} ms after it",
+            quiet.map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+        );
+    }
     if large {
         // Ben (Task 18): typing in a 1 MB note may stay around 50 ms in v1
         // (the whole note is re-parsed per keystroke). Measured, not judged.

@@ -360,6 +360,43 @@ impl LiveView {
         out
     }
 
+    /// The character under (x, y), in buffer coordinates, for a right-click
+    /// (ED-22): the last one on that display line whose box starts at or
+    /// left of x. Hit-tested against cursor locations on the line that
+    /// `line_at_y` finds, stepping by display lines (§6.1 G1, G2: never
+    /// `get_iter_at_location`, which aborts over hidden text). A hidden
+    /// character is never returned; `None` when no shown character is there.
+    pub fn iter_at_point(&self, x: i32, y: i32) -> Option<gtk::TextIter> {
+        let (mut it, _) = self.line_at_y(y);
+        let line = it.line();
+        // The display line holding y: the last one that starts above it.
+        loop {
+            let mut next = it;
+            if !self.forward_display_line(&mut next) || next.line() != line {
+                break;
+            }
+            if self.pos_rect(&next).y() > y || next <= it {
+                break;
+            }
+            it = next;
+        }
+        let mut end = it;
+        if !end.ends_line() {
+            self.forward_display_line_end(&mut end);
+        }
+        let mut best = None;
+        loop {
+            let r = self.pos_rect(&it);
+            if !is_hidden(&it) && y >= r.y() && y < r.y() + r.height().max(1) && r.x() <= x {
+                best = Some(it);
+            }
+            if it >= end || !it.forward_char() {
+                break;
+            }
+        }
+        best
+    }
+
     /// The first and last buffer lines that are at least partly visible.
     /// `line_at_y` takes no x position, so it's safe on lines with hidden
     /// text (§6.1 G2).
@@ -620,6 +657,11 @@ impl LiveView {
 
 /// GtkSourceView's colour drop targets on `w` (§6.1 G2): none on a
 /// `LiveView` once `new` has run (the fidelity checks).
+/// Whether the character at `it` is hidden (an invisible tag is on it).
+fn is_hidden(it: &gtk::TextIter) -> bool {
+    it.tags().iter().any(|t| t.is_invisible())
+}
+
 pub fn rgba_drop_targets(w: &impl IsA<gtk::Widget>) -> Vec<gtk::DropTarget> {
     let controllers = w.observe_controllers();
     (0..controllers.n_items())

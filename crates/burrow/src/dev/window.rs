@@ -51,6 +51,8 @@ impl SimpleComponent for DevWindow {
 
         let base_dir = args.file.parent().map(PathBuf::from).unwrap_or_default();
         let editor = LiveEditor::new(base_dir);
+        // ED-22: on, as in the app, with settings that never reach dconf.
+        editor.enable_spell_check(&crate::settings::in_memory());
         editor.load(&text);
         if args.raw {
             editor.set_raw(true);

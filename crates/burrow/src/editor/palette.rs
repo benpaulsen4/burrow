@@ -68,6 +68,8 @@ pub struct Palette {
     /// Find in note's current match (ED-21): GNOME's orange, stronger than
     /// the other matches' yellow.
     pub hit_current_bg: RGBA,
+    /// A misspelled word's underline (ED-22): libadwaita's `@error_color`.
+    pub misspelled: RGBA,
     callouts: [CalloutColors; 4],
 }
 
@@ -106,6 +108,8 @@ impl Palette {
                 hit_bg: rgba(0xf6d32d, 0.45),
                 // GNOME's orange 3 (`@orange_3`) at 55%.
                 hit_current_bg: rgba(0xff7800, 0.55),
+                // `@error_color` in the dark style.
+                misspelled: rgb(0xff7b63),
                 callouts: [
                     CalloutColors {
                         bg: rgba(0x3584e4, 0.17),
@@ -145,6 +149,8 @@ impl Palette {
                 hit_bg: rgba(0xf8e45c, 0.75),
                 // GNOME's orange 2 (`@orange_2`) at 85%.
                 hit_current_bg: rgba(0xffa348, 0.85),
+                // `@error_color` in the light style.
+                misspelled: rgb(0xc01c28),
                 callouts: [
                     CalloutColors {
                         bg: rgb(0xe6effb),
@@ -216,6 +222,7 @@ mod tests {
         // C2's search match (`--hit`).
         assert_eq!(p.hit_bg, rgba(0xf8e45c, 0.75));
         assert_eq!(p.hit_current_bg, rgba(0xffa348, 0.85));
+        assert_eq!(p.misspelled, rgb(0xc01c28));
     }
 
     #[test]
@@ -228,6 +235,7 @@ mod tests {
         assert_eq!(p.highlight_bg, rgb(0x625723));
         assert_eq!(p.hit_bg, rgba(0xf6d32d, 0.45));
         assert_eq!(p.hit_current_bg, rgba(0xff7800, 0.55));
+        assert_eq!(p.misspelled, rgb(0xff7b63));
     }
 
     #[test]
