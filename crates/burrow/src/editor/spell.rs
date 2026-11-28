@@ -198,6 +198,8 @@ impl Spell {
     /// style scheme change, which the editor (no scheme) never has.
     pub fn plain_tag(&self) -> Option<gtk::TextTag> {
         let tag = self.adapter.tag()?;
+        // Stays stripped only because the buffer never has a style scheme
+        // (THEME-01, §20): libspelling restyles the tag on a scheme change.
         tag.set_property("underline-set", false);
         tag.set_property("underline-rgba-set", false);
         Some(tag)

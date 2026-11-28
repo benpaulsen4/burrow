@@ -216,16 +216,21 @@ positions (`pango_layout_get_cursor_pos`), never a point to an index.
   it differs (`Inner::sync_spell_skips`).
 - **Any underline makes a tag "size-affecting" in GTK**
   (`_gtk_text_tag_affects_size` counts `underline_set`), so every tag
-  libspelling applies or clears re-measures those lines. Its first check of
-  a note lands results across the whole note (about 130 to 420 ms after
-  loading the 5,000-line note), and the re-measuring kept GTK's validation
-  idle busy for ~90 ms, so a keystroke then failed PERF-01 (p95 ~95 ms in
-  about one bench run in two). Burrow strips the tag's style
-  (`underline-set` false, `Spell::plain_tag`) and `LiveView` draws the wavy
-  underline itself, for the visible lines, in `@error_color` (THEME-01); a
-  change to the tag queues a redraw. The bench judges a keystroke during
-  that first check (`PERF-01 keystroke during the first spell check after a
-  load`).
+  libspelling applies or clears re-measures those lines.
+  - Its first check of a note lands results across the whole note (about
+    130 to 420 ms after loading the 5,000-line note). The re-measuring kept
+    GTK's validation idle busy for ~90 ms, so a keystroke then failed
+    PERF-01 (p95 ~95 ms in about one bench run in two).
+  - Burrow strips the tag's style (`underline-set` false,
+    `Spell::plain_tag`; this holds because the buffer never has a style
+    scheme). `LiveView` draws the wavy underline in the `AboveText` layer,
+    for the visible lines, in `@error_color` (THEME-01): one stroke for all
+    of them, kept as a render node until a tag change, an edit, a scroll, a
+    width or palette change or GTK re-measuring lines invalidates it. The
+    wave scales with the text's cursor height.
+  - The bench judges a keystroke during that first check (`PERF-01
+    keystroke during the first spell check after a load`) and prints the
+    misspellings on screen during the keystrokes.
 - libspelling's own style is a fixed `#e01b24` single underline, or the
   style scheme's `def:misspelled-word`; the editor has no scheme.
 - **Table cells aren't checked**: a table's lines are all syntax markers

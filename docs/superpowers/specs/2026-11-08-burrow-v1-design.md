@@ -2141,6 +2141,13 @@ with rabbit ears, in `design/icon/`).
     whole) and `![[…]]` embed targets. **Checked:** a wikilink's alias.
   - **Table cells aren't checked:** the grid is a widget, and the table's
     text is all syntax markers.
+  - **PERF-01 holds right after a load too:** typing while spell check's
+    first pass over a note is still landing its results is judged like any
+    other typing (the bench has a line for it).
+  - **Burrow draws the misspelling underline itself** (`LiveView`, in
+    `@error_color`): libspelling's underline is a tag style, and GTK counts
+    any underline as changing line sizes, so each result re-measured the
+    lines it touched and kept GTK busy for ~90 ms after a long note opened.
 
 ## 21. Revision history
 

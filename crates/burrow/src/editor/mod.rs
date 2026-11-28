@@ -1098,28 +1098,35 @@ impl LiveEditor {
         let view: &gtk::TextView = self.inner.view.upcast_ref();
         let s = spell::Spell::new(&self.inner.buffer, view, settings);
         let tag = s.plain_tag();
-        // A change to the misspelling tag redraws (the view draws it).
-        if let Some(t) = &tag {
-            for remove in [false, true] {
-                let (t, v) = (t.clone(), self.inner.view.downgrade());
-                let redraw = move |tg: &gtk::TextTag| {
-                    if tg == &t
-                        && let Some(v) = v.upgrade()
-                    {
+        // The view draws the misspellings and keeps them between frames: a
+        // change to its tag redraws, and any tag change or edit (which can
+        // move text) makes it draw them afresh.
+        for remove in [false, true] {
+            let (t, v) = (tag.clone(), self.inner.view.downgrade());
+            let changed = move |tg: &gtk::TextTag| {
+                if let Some(v) = v.upgrade() {
+                    v.spell_changed();
+                    if t.as_ref() == Some(tg) {
                         v.queue_draw();
                     }
-                };
-                if remove {
-                    self.inner
-                        .buffer
-                        .connect_remove_tag(move |_, tg, _, _| redraw(tg));
-                } else {
-                    self.inner
-                        .buffer
-                        .connect_apply_tag(move |_, tg, _, _| redraw(tg));
                 }
+            };
+            if remove {
+                self.inner
+                    .buffer
+                    .connect_remove_tag(move |_, tg, _, _| changed(tg));
+            } else {
+                self.inner
+                    .buffer
+                    .connect_apply_tag(move |_, tg, _, _| changed(tg));
             }
         }
+        let v = self.inner.view.downgrade();
+        self.inner.buffer.connect_changed(move |_| {
+            if let Some(v) = v.upgrade() {
+                v.spell_changed();
+            }
+        });
         self.inner.view.set_spell_tag(tag);
         *self.inner.spell.borrow_mut() = Some(s);
     }

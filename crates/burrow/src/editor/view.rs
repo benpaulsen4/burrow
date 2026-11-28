@@ -94,6 +94,12 @@ mod imp {
         /// libspelling's misspelling tag (ED-22): the view draws its wavy
         /// underline, so the tag itself has no style.
         pub spell_tag: RefCell<Option<gtk::TextTag>>,
+        /// Bumped by anything that can move or change a drawn misspelling:
+        /// a tag applied or removed, an edit, a palette change.
+        pub spell_gen: Cell<u64>,
+        /// The misspellings' render node, kept while nothing in its key
+        /// changed, so a blink or a repaint re-appends it (PERF-01).
+        pub spell_node: RefCell<Option<(SpellKey, Option<gsk::RenderNode>)>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
@@ -105,6 +111,11 @@ mod imp {
         /// The icon theme the cache was filled from; a different one empties it.
         pub icon_theme: RefCell<String>,
     }
+
+    /// What the drawn misspellings depend on: the change counter, the
+    /// visible rectangle, the view's width and the text's total height
+    /// (GTK measuring lines above the view moves the ones in it).
+    pub type SpellKey = (u64, [i32; 5], u64);
 
     #[glib::object_subclass]
     impl ObjectSubclass for LiveView {
@@ -152,10 +163,10 @@ mod imp {
             // calls gtk_text_view_get_iter_at_location, which aborts the
             // process on lines with invisible text (§6.1 G2). We lose only
             // its current-line highlight and background pattern.
-            if layer == gtk::TextViewLayer::BelowText {
-                self.obj().draw_decos(&snapshot);
-            } else {
-                self.obj().draw_misspellings(&snapshot);
+            match layer {
+                gtk::TextViewLayer::BelowText => self.obj().draw_decos(&snapshot),
+                gtk::TextViewLayer::AboveText => self.obj().draw_misspellings(&snapshot),
+                _ => {}
             }
         }
     }
@@ -259,7 +270,14 @@ impl LiveView {
     /// drawn here, for the visible lines only, and a change to it redraws.
     pub fn set_spell_tag(&self, tag: Option<gtk::TextTag>) {
         *self.imp().spell_tag.borrow_mut() = tag;
-        self.queue_draw();
+        self.spell_changed();
+    }
+
+    /// Something that can move or change a drawn misspelling happened (a
+    /// tag applied or removed, an edit): draw them afresh next time.
+    pub fn spell_changed(&self) {
+        let imp = self.imp();
+        imp.spell_gen.set(imp.spell_gen.get().wrapping_add(1));
     }
 
     /// For tests: the misspelled runs drawn on the visible lines.
@@ -289,11 +307,39 @@ impl LiveView {
         out
     }
 
+    /// The misspellings on the visible lines, as one stroke: one path for
+    /// every wave, kept as a render node until its key changes. The wave
+    /// grows with the text (a heading's, or a zoomed font's): its sizes are
+    /// for a body line's cursor height and scale with each segment's.
     fn draw_misspellings(&self, snapshot: &gtk::Snapshot) {
-        let palette = self.imp().palette.borrow();
-        let Some(pal) = palette.as_ref() else {
+        let imp = self.imp();
+        let vr = self.visible_rect();
+        let upper = self.vadjustment().map_or(0.0, |a| a.upper());
+        let key = (
+            imp.spell_gen.get(),
+            [vr.x(), vr.y(), vr.width(), vr.height(), self.width()],
+            upper.to_bits(),
+        );
+        if let Some((k, node)) = imp.spell_node.borrow().as_ref()
+            && *k == key
+        {
+            if let Some(node) = node {
+                snapshot.append_node(node);
+            }
             return;
-        };
+        }
+        let node = self.misspelling_node();
+        if let Some(node) = &node {
+            snapshot.append_node(node);
+        }
+        *imp.spell_node.borrow_mut() = Some((key, node));
+    }
+
+    fn misspelling_node(&self) -> Option<gsk::RenderNode> {
+        let palette = self.imp().palette.borrow();
+        let pal = palette.as_ref()?;
+        let path = gsk::PathBuilder::new();
+        let mut width: Option<f32> = None;
         for range in self.misspellings_shown() {
             if range.start.line != range.end.line {
                 continue;
@@ -303,25 +349,31 @@ impl LiveView {
                 if x2 - x1 < 1.0 {
                     continue;
                 }
-                let y = (a.y() + a.height()) as f32 - WAVE_RISE;
-                let path = gsk::PathBuilder::new();
+                let k = (a.height() as f32 / WAVE_LINE_HEIGHT).max(1.0);
+                width = Some(width.map_or(k, |w| w.min(k)));
+                let (period, height) = (WAVE_PERIOD * k, WAVE_HEIGHT * k);
+                let y = (a.y() + a.height()) as f32 - WAVE_RISE * k;
                 path.move_to(x1, y);
                 let mut x = x1;
                 let mut up = true;
                 while x < x2 {
-                    let step = (WAVE_PERIOD / 2.0).min(x2 - x);
-                    let dy = if up { -WAVE_HEIGHT } else { WAVE_HEIGHT };
+                    let step = (period / 2.0).min(x2 - x);
+                    let dy = if up { -height } else { height };
                     path.quad_to(x + step / 2.0, y + dy, x + step, y);
                     x += step;
                     up = !up;
                 }
-                snapshot.append_stroke(&path.to_path(), &gsk::Stroke::new(1.0), &pal.misspelled);
             }
         }
+        let width = width?;
+        let snap = gtk::Snapshot::new();
+        snap.append_stroke(&path.to_path(), &gsk::Stroke::new(width), &pal.misspelled);
+        snap.to_node()
     }
 
     pub fn set_palette(&self, palette: Palette) {
         *self.imp().palette.borrow_mut() = Some(palette);
+        self.spell_changed();
         self.queue_draw();
     }
 
@@ -751,9 +803,11 @@ pub fn rgba_drop_targets(w: &impl IsA<gtk::Widget>) -> Vec<gtk::DropTarget> {
         .collect()
 }
 
-/// A misspelling's wavy underline (ED-22): one wave per `WAVE_PERIOD` px,
-/// `WAVE_HEIGHT` px above and below a line `WAVE_RISE` px above the line's
-/// bottom.
+/// A misspelling's wavy underline (ED-22), for a line whose cursor is
+/// `WAVE_LINE_HEIGHT` px tall (the body text): one wave per `WAVE_PERIOD`
+/// px, `WAVE_HEIGHT` px above and below a line `WAVE_RISE` px above the
+/// line's bottom, 1 px wide. Taller text scales all four.
+const WAVE_LINE_HEIGHT: f32 = 20.0;
 const WAVE_PERIOD: f32 = 4.0;
 const WAVE_HEIGHT: f32 = 1.0;
 const WAVE_RISE: f32 = 2.0;
