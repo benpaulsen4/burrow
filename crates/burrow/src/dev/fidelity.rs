@@ -153,6 +153,8 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     super::spell::run(ed, original, &mut r);
     ed.load(original);
+    super::writing::run(ed, &mut r);
+    ed.load(original);
     r
 }
 

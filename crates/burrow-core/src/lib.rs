@@ -2,6 +2,7 @@
 
 pub mod attach;
 pub mod doc;
+pub mod edit;
 pub mod fixture;
 pub mod frontmatter;
 pub mod fs;

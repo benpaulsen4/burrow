@@ -7,7 +7,7 @@
 //!   `LiveView::pos_at` (§6.1 G2), never `get_iter_at_location`.
 //! - **Paste:** Ctrl+V of file URIs acts as a drop at the cursor; image data
 //!   with no text beside it is saved as `Pasted image YYYYMMDDHHMMSS.png`.
-//!   Plain text pastes as before.
+//!   Text pastes as text (`writing`: a URL over a selection makes a link).
 //! - **Placement (§20):** images go on lines of their own (ED-11); links
 //!   to other files are inline Markdown and go in at the point, like typed
 //!   text. A dropped URI that isn't a local file goes in as text.
@@ -84,9 +84,9 @@ impl Pending {
 }
 
 /// Where the links go: the drop point, or the paste's selection (replaced).
-struct Spot {
-    start: gtk::TextMark,
-    end: gtk::TextMark,
+pub(super) struct Spot {
+    pub(super) start: gtk::TextMark,
+    pub(super) end: gtk::TextMark,
 }
 
 /// The name a file is called in messages.
@@ -134,7 +134,7 @@ impl LiveEditor {
 }
 
 impl Inner {
-    fn weak(&self) -> Weak<Inner> {
+    pub(super) fn weak(&self) -> Weak<Inner> {
         self.me.borrow().clone()
     }
 
@@ -160,7 +160,7 @@ impl Inner {
     }
 
     /// The cursor, or with `selection` the selection a paste replaces.
-    fn cursor_spot(&self, selection: bool) -> Spot {
+    pub(super) fn cursor_spot(&self, selection: bool) -> Spot {
         let b = &self.buffer;
         let (s, e) = match b.selection_bounds() {
             Some((s, e)) if selection => (s, e),
@@ -175,7 +175,7 @@ impl Inner {
         }
     }
 
-    fn drop_spot(&self, spot: &Spot) {
+    pub(super) fn drop_spot(&self, spot: &Spot) {
         self.buffer.delete_mark(&spot.start);
         self.buffer.delete_mark(&spot.end);
     }
@@ -211,8 +211,9 @@ impl Inner {
 
         let w = Rc::downgrade(self);
         self.view.connect_paste_clipboard(move |v| {
+            // ED-17: then a URL over selected text makes a link.
             if let Some(i) = w.upgrade()
-                && i.paste_attachment()
+                && (i.paste_attachment() || i.paste_over_selection())
             {
                 v.stop_signal_emission_by_name("paste-clipboard");
             }
@@ -246,12 +247,10 @@ impl Inner {
                     .map(|l| l.files())
                     .unwrap_or_default();
                 // URIs that aren't local files (a web address copied as a
-                // URI list): paste the text as GTK would have.
+                // URI list): paste the text, so a URL over selected text
+                // makes a link here too (ED-17).
                 if files.is_empty() || files.iter().any(|f| f.path().is_none()) {
-                    i.drop_spot(&spot);
-                    // Task 4: route this through its paste function, so a URL
-                    // over a selection and the line-ending rule apply here too.
-                    i.buffer.paste_clipboard(&cb, None, i.view.is_editable());
+                    i.paste_text_at(cb, spot);
                     return;
                 }
                 i.attach_files_at(&files, spot);

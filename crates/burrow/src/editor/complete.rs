@@ -587,6 +587,11 @@ impl Completion {
         self.shown.borrow_mut().key = None;
     }
 
+    /// An input method is composing: its keys are its own (ED-16, ED-17).
+    pub(super) fn composing(&self) -> bool {
+        self.preedit.get()
+    }
+
     /// The popover is on screen.
     fn is_open(&self) -> bool {
         self.popover.is_visible()
@@ -1143,7 +1148,7 @@ impl Inner {
 
     /// Is `p` inside inline code or a code block? (ED-16: no auto-brackets
     /// there.)
-    fn in_code(&self, p: Pos) -> bool {
+    pub(super) fn in_code(&self, p: Pos) -> bool {
         self.reparse_if_stale();
         self.state
             .borrow()

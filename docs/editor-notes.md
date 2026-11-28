@@ -15,11 +15,12 @@ GtkSourceView 5.22.0, is at the end of this file. Against Burrow's shortcuts:
 | Burrow shortcut (§14) | Built-in binding on the view | Resolution | Milestone |
 |---|---|---|---|
 | Ctrl+/ (insert menu) | `select-all` (also Ctrl+KP_Divide) | Override in the capture phase, as ED-13 says; Ctrl+A still selects all | 7 |
-| Ctrl+Shift+X (strikethrough) | GtkSourceView `change-number` (−1) | Override in the capture phase | 7 |
+| Ctrl+Shift+X (strikethrough) | GtkSourceView `change-number` (−1) | Overridden in the capture phase (`editor/writing.rs`); always taken, even when it changes nothing, so `change-number` never runs. Fidelity check "Ctrl+Shift+X never reaches GtkSourceView's change-number" | 7 |
 | Alt+Left / Alt+Right (back / forward, NAV-07) | GtkSourceView `move-words` (−1 / +1) | The view handles the key before a window shortcut sees it. Claim Alt+Left/Right in a capture-phase controller on the window | 3 |
 | Ctrl+Enter (toggle task) | none | Handled by the editor in the capture phase (Task 14) | 2 |
-| Tab / Shift+Tab (tables, list indent) | Tab inserts a tab; Ctrl+Tab and Ctrl+Shift+Tab move focus | Capture-phase handling in tables and list items (ED-14, ED-17) | 7 |
-| Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K, Ctrl+M, Ctrl+F, Ctrl+N, Ctrl+O, Ctrl+Shift+B, Ctrl+Shift+F, Ctrl+Shift+H, Alt+Enter, F2, F9 | none | No clash | — |
+| Tab / Shift+Tab (tables, list indent) | Tab inserts a tab; Shift+Tab is GtkSourceView's unindent; Ctrl+Tab and Ctrl+Shift+Tab move focus | Capture phase (`editor/writing.rs`): taken on a list item's line only (ED-17), so Tab elsewhere still inserts a tab, Shift+Tab still unindents, and Ctrl+Shift+Tab still moves to the header (§20). Table lines are left for ED-14 | 7 |
+| Enter, Shift+Enter (list and quote continuation) | none (the view commits a line break) | Capture phase: Enter on a list item or quote line only (ED-17, §20); Shift+Enter is always a plain line break | 7 |
+| Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K, Ctrl+M, Ctrl+F, Ctrl+N, Ctrl+O, Ctrl+Shift+B, Ctrl+Shift+F, Ctrl+Shift+H, Alt+Enter, F2, F9 | none | No clash (rechecked in milestone 7: no window accelerator uses Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K or Ctrl+Shift+H either) | — |
 | Ctrl+G / Ctrl+Shift+G (find next / previous, ED-21) | none on the view; every `GtkSearchEntry`'s own `next-match` / `previous-match` (the find bar's, and Move To…'s folder list steps with them) | A bubble-phase `GtkShortcutController` on the window, as F2: a focused search entry handles them first (§6.1 G16) | 6 |
 | Ctrl+F (find in note) while a dialog is open (quick switcher, Move To…, Unsaved Changes) | none | The window ignores `win.find`, `win.find-next` and `win.find-previous` while a dialog shows | 6 |
 | Ctrl+Z, Ctrl+Shift+Z | `text.undo`, `text.redo` (also Ctrl+Y) | The same meaning; keep them | — |

@@ -1,0 +1,478 @@
+//! The writing helpers' fidelity checks (spec ED-17, §20 "Decided while
+//! planning milestone 7"), run by `--fidelity` after the others. Keys go
+//! through `LiveEditor::writing_key`, what the editor's capture-phase key
+//! controller calls; pastes through the real clipboard and `paste-clipboard`.
+//!
+//! - Enter continues bullets, numbers (`9.` → `10.`), tasks (as `- [ ] `),
+//!   quotes and callouts (nesting kept), ends an empty item or `>` line, and
+//!   is plain in code, front matter, on a rule, with Shift held, and while
+//!   an input method composes. Line breaks take the note's ending.
+//! - Tab and Shift+Tab indent and outdent list items with their sub-items;
+//!   off a list (and Ctrl+Shift+Tab) they go on to GTK.
+//! - Each formatting key wraps a selection, inserts markers at a cursor,
+//!   and toggles off; Ctrl+K makes `[text]()`; Ctrl+Shift+X never reaches
+//!   GtkSourceView's `change-number`.
+//! - A URL pasted over selected text makes `[text](url)`, from text or a
+//!   URI list; other text pastes as it is, with the note's line endings.
+//! - Every helper is one undo step back to the exact text.
+
+use super::fidelity::{Report, pump};
+use crate::editor::LiveEditor;
+use burrow_core::markdown::Pos;
+use relm4::gtk::gdk::{Key, ModifierType as Mods};
+use relm4::gtk::{gdk, gio, prelude::*};
+
+/// Pump the main loop until `done` or `ms` pass.
+fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
+    for _ in 0..ms / 20 {
+        if done() {
+            return true;
+        }
+        pump(20);
+    }
+    done()
+}
+
+/// Load `note` with the selection from `a` to `b` (a cursor when equal).
+fn fresh(ed: &LiveEditor, note: &str, a: Pos, b: Pos) {
+    ed.load(note);
+    let v = ed.view();
+    ed.buffer().select_range(&v.iter_at(b), &v.iter_at(a));
+    ed.reparse_now();
+}
+
+/// The selection as (start, end) positions.
+fn selection(ed: &LiveEditor) -> (Pos, Pos) {
+    let b = ed.buffer();
+    let (s, e) = b.selection_bounds().unwrap_or_else(|| {
+        (
+            b.iter_at_mark(&b.get_insert()),
+            b.iter_at_mark(&b.get_insert()),
+        )
+    });
+    (
+        Pos::new(s.line(), s.line_index()),
+        Pos::new(e.line(), e.line_index()),
+    )
+}
+
+/// One undo, then whether the text is `note` again.
+fn one_undo(ed: &LiveEditor, note: &str) -> bool {
+    ed.buffer().undo();
+    ed.reparse_now();
+    ed.text() == note
+}
+
+/// A key's outcome: taken, the text after, the cursor after, and whether
+/// one undo restores the note.
+struct Outcome {
+    taken: bool,
+    text: String,
+    cursor: Pos,
+    undone: bool,
+}
+
+fn press(ed: &LiveEditor, note: &str, at: Pos, key: Key, mods: Mods) -> Outcome {
+    fresh(ed, note, at, at);
+    let taken = ed.writing_key(key, mods);
+    let text = ed.text();
+    let cursor = selection(ed).1;
+    let undone = text == note || one_undo(ed, note);
+    Outcome {
+        taken,
+        text,
+        cursor,
+        undone,
+    }
+}
+
+pub fn run(ed: &LiveEditor, r: &mut Report) {
+    enter(ed, r);
+    tabs(ed, r);
+    formatting(ed, r);
+    paste(ed, r);
+}
+
+fn enter(ed: &LiveEditor, r: &mut Report) {
+    let end = |l: i32| Pos::new(l, i32::MAX);
+    let ret = |note: &str, at: Pos| press(ed, note, at, Key::Return, Mods::empty());
+
+    // Every list form, at the end of its item.
+    let cases = [
+        ("- a\n", "- a\n- \n"),
+        ("* a\n", "* a\n* \n"),
+        ("9. a\n", "9. a\n10. \n"),
+        ("1) a\n", "1) a\n2) \n"),
+        ("- [x] a\n", "- [x] a\n- [ ] \n"),
+        ("- a\n  - b\n", "- a\n  - b\n  - \n"),
+    ];
+    let mut bad = Vec::new();
+    for (note, want) in cases {
+        let last = note.lines().count() as i32 - 1;
+        let o = ret(note, end(last));
+        let at = Pos::new(
+            last + 1,
+            want.lines().nth(last as usize + 1).unwrap().len() as i32,
+        );
+        if !(o.taken && o.text == want && o.cursor == at && o.undone) {
+            bad.push(format!("{note:?} gave {:?} at {:?}", o.text, o.cursor));
+        }
+    }
+    r.check(
+        "Enter continues a bullet, a number (9. → 10., 1) → 2)), a task as - [ ] and a nested item, one undo each (ED-17)",
+        bad.is_empty(),
+        || bad.join("; "),
+    );
+
+    // Quotes and callouts keep their markers and nesting (§20).
+    let cases = [
+        ("> a\n", "> a\n> \n"),
+        ("> > a\n", "> > a\n> > \n"),
+        ("> [!note] Title\n> body\n", "> [!note] Title\n> body\n> \n"),
+        ("> - a\n", "> - a\n> - \n"),
+    ];
+    let mut bad = Vec::new();
+    for (note, want) in cases {
+        let last = note.lines().count() as i32 - 1;
+        let o = ret(note, end(last));
+        if !(o.taken && o.text == want && o.undone) {
+            bad.push(format!("{note:?} gave {:?}", o.text));
+        }
+    }
+    let callout_title = ret("> [!tip] Title\n> body\n", end(0));
+    r.check(
+        "Enter continues a quote and a callout with the same > markers, nesting kept (§20)",
+        bad.is_empty() && callout_title.text == "> [!tip] Title\n> \n> body\n",
+        || {
+            format!(
+                "{}; title line gave {:?}",
+                bad.join("; "),
+                callout_title.text
+            )
+        },
+    );
+
+    // An empty item or > line ends it: nothing is added.
+    let item = ret("- a\n- \n", end(1));
+    let nested = ret("> - a\n> - \n", end(1));
+    let quote = ret("> a\n> \n", end(1));
+    r.check(
+        "Enter on an empty item ends the list, and on an empty > line ends the quote (ED-17, §20)",
+        item.text == "- a\n\n"
+            && item.cursor == Pos::new(1, 0)
+            && nested.text == "> - a\n> \n"
+            && quote.text == "> a\n\n"
+            && item.undone
+            && nested.undone
+            && quote.undone,
+        || format!("{:?}, {:?}, {:?}", item.text, nested.text, quote.text),
+    );
+
+    // Splitting an item moves the rest of the line to the new item.
+    let split = ret("- foo bar\n", Pos::new(0, 5));
+    r.check(
+        "Enter in the middle of an item splits it into two items",
+        split.text == "- foo\n- bar\n" && split.cursor == Pos::new(1, 2),
+        || format!("{:?} at {:?}", split.text, split.cursor),
+    );
+
+    // Plain: code, front matter, a rule, Shift+Enter, the marker itself.
+    let code = ret("```\n- a\n```\n", end(1));
+    let indented = ret("Text\n\n    - a\n", end(2));
+    let rule = ret("- - -\n", end(0));
+    let shift = press(ed, "- a\n", end(0), Key::Return, Mods::SHIFT_MASK);
+    let marker = ret("- a\n", Pos::new(0, 1));
+    let paragraph = ret("plain\n", end(0));
+    ed.set_raw(true);
+    let front = ret("---\ntags:\n- a\n---\nBody\n", end(2));
+    ed.set_raw(false);
+    let plain = [&code, &indented, &rule, &shift, &marker, &paragraph, &front];
+    r.check(
+        "Enter is a plain line break in code, front matter, on a rule, with Shift, in the marker and on plain text",
+        plain.iter().all(|o| !o.taken),
+        || {
+            plain
+                .iter()
+                .map(|o| format!("{}:{:?}", o.taken, o.text))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+    );
+
+    // An input method composing owns Enter.
+    fresh(ed, "- a\n", end(0), end(0));
+    ed.test_preedit("か");
+    let composing = ed.writing_key(Key::Return, Mods::empty());
+    ed.test_preedit("");
+    r.check(
+        "Enter is left to an input method that is composing",
+        !composing && ed.text() == "- a\n",
+        || format!("taken {composing}"),
+    );
+
+    // FILE-01: the new line break is the note's.
+    fresh(ed, "- a\r\n- b\r\n", end(1), end(1));
+    ed.set_newline("\r\n");
+    let taken = ed.writing_key(Key::Return, Mods::empty());
+    let crlf = ed.text();
+    let undone = one_undo(ed, "- a\r\n- b\r\n");
+    r.check(
+        "Enter's new item takes a CRLF note's line ending (FILE-01)",
+        taken && crlf == "- a\r\n- b\r\n- \r\n" && undone,
+        || format!("{crlf:?}, undone {undone}"),
+    );
+
+    // Edits just before the key: the model is re-parsed first.
+    fresh(ed, "plain\n", end(0), end(0));
+    let b = ed.buffer();
+    b.select_range(
+        &ed.view().iter_at(Pos::new(0, 0)),
+        &ed.view().iter_at(end(0)),
+    );
+    b.begin_user_action();
+    b.delete_selection(true, true);
+    b.insert_at_cursor("- typed");
+    b.end_user_action();
+    let pending = ed.restyle_pending();
+    let taken = ed.writing_key(Key::Return, Mods::empty());
+    r.check(
+        "Enter right after typing a list marker continues it (the model is re-parsed first)",
+        pending && taken && ed.text() == "- typed\n- \n",
+        || format!("pending {pending}, taken {taken}, {:?}", ed.text()),
+    );
+}
+
+fn tabs(ed: &LiveEditor, r: &mut Report) {
+    let tab = |note: &str, at: Pos, mods: Mods| {
+        let key = if mods.contains(Mods::SHIFT_MASK) {
+            Key::ISO_Left_Tab
+        } else {
+            Key::Tab
+        };
+        press(ed, note, at, key, mods)
+    };
+    let a = tab("- a\n- b\n", Pos::new(1, 3), Mods::empty());
+    let o = tab("1. a\n- b\n", Pos::new(1, 1), Mods::empty());
+    let kids = tab("- a\n- b\n  - c\n- d\n", Pos::new(1, 0), Mods::empty());
+    let task = tab("- [ ] a\n- [x] b\n", Pos::new(1, 7), Mods::empty());
+    r.check(
+        "Tab indents a list item under the one above, with its sub-items, as one undo step (ED-17)",
+        a.taken
+            && a.text == "- a\n  - b\n"
+            && a.cursor == Pos::new(1, 5)
+            && o.text == "1. a\n   - b\n"
+            && kids.text == "- a\n  - b\n    - c\n- d\n"
+            && task.text == "- [ ] a\n  - [x] b\n"
+            && a.undone
+            && kids.undone,
+        || {
+            format!(
+                "{:?} at {:?}, {:?}, {:?}, {:?}",
+                a.text, a.cursor, o.text, kids.text, task.text
+            )
+        },
+    );
+
+    let out = tab("- a\n  - b\n    - c\n", Pos::new(1, 4), Mods::SHIFT_MASK);
+    let top = tab("- a\n- b\n", Pos::new(1, 3), Mods::SHIFT_MASK);
+    r.check(
+        "Shift+Tab outdents a list item with its sub-items; at the top level it changes nothing (ED-17)",
+        out.taken
+            && out.text == "- a\n- b\n  - c\n"
+            && out.cursor == Pos::new(1, 2)
+            && out.undone
+            && top.taken
+            && top.text == "- a\n- b\n",
+        || format!("{:?} at {:?}; top {}:{:?}", out.text, out.cursor, top.taken, top.text),
+    );
+
+    // A selection over two items moves both.
+    fresh(ed, "- a\n- b\n- c\n", Pos::new(1, 2), Pos::new(2, 3));
+    let taken = ed.writing_key(Key::Tab, Mods::empty());
+    let both = ed.text();
+    r.check(
+        "Tab with a selection over several items indents them all",
+        taken && both == "- a\n  - b\n  - c\n" && one_undo(ed, "- a\n- b\n- c\n"),
+        || format!("{both:?}"),
+    );
+
+    // Off a list, and Ctrl+Shift+Tab (to the header, §20): GTK's.
+    let plain = tab("plain\n", Pos::new(0, 2), Mods::empty());
+    let plain_back = tab("  plain\n", Pos::new(0, 4), Mods::SHIFT_MASK);
+    let header = tab(
+        "- a\n  - b\n",
+        Pos::new(1, 4),
+        Mods::CONTROL_MASK | Mods::SHIFT_MASK,
+    );
+    let ctrl = tab("- a\n- b\n", Pos::new(1, 4), Mods::CONTROL_MASK);
+    let code = tab("```\n- a\n- b\n```\n", Pos::new(2, 3), Mods::empty());
+    let table = tab(
+        "| a | b |\n|---|---|\n| c | d |\n",
+        Pos::new(2, 2),
+        Mods::empty(),
+    );
+    let all = [&plain, &plain_back, &header, &ctrl, &code, &table];
+    r.check(
+        "Tab and Shift+Tab off a list item, in code and in a table, Ctrl+Tab and Ctrl+Shift+Tab go on to GTK",
+        all.iter().all(|o| !o.taken),
+        || {
+            all.iter()
+                .map(|o| o.taken.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+    );
+}
+
+fn formatting(ed: &LiveEditor, r: &mut Report) {
+    use gdk::Key as K;
+    let ctrl = Mods::CONTROL_MASK;
+    let cs = Mods::CONTROL_MASK | Mods::SHIFT_MASK;
+    let keys = [
+        (K::b, ctrl, "**", "**"),
+        (K::i, ctrl, "*", "*"),
+        (K::e, ctrl, "`", "`"),
+        (K::X, cs, "~~", "~~"),
+        (K::H, cs, "==", "=="),
+    ];
+    let note = "a word b\n";
+    let mut bad = Vec::new();
+    for (key, mods, open, close) in keys {
+        // With a selection: wrapped, the word still selected.
+        fresh(ed, note, Pos::new(0, 2), Pos::new(0, 6));
+        let taken = ed.writing_key(key, mods);
+        let wrapped = ed.text();
+        let sel = selection(ed);
+        let want_sel = (
+            Pos::new(0, 2 + open.len() as i32),
+            Pos::new(0, 6 + open.len() as i32),
+        );
+        // Again: toggled off, back to the note.
+        ed.writing_key(key, mods);
+        let toggled = ed.text() == note;
+        ed.buffer().undo();
+        ed.reparse_now();
+        let undone = one_undo(ed, note);
+        if !(taken
+            && wrapped == format!("a {open}word{close} b\n")
+            && sel == want_sel
+            && toggled
+            && undone)
+        {
+            bad.push(format!(
+                "{key:?}: {wrapped:?} sel {sel:?}, toggled {toggled}, undone {undone}"
+            ));
+        }
+        // With a cursor: the markers, the cursor between.
+        let o = press(ed, "ab\n", Pos::new(0, 1), key, mods);
+        if !(o.taken
+            && o.text == format!("a{open}{close}b\n")
+            && o.cursor == Pos::new(0, 1 + open.len() as i32)
+            && o.undone)
+        {
+            bad.push(format!(
+                "{key:?} at a cursor: {:?} at {:?}",
+                o.text, o.cursor
+            ));
+        }
+    }
+    r.check(
+        "Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+Shift+X and Ctrl+Shift+H wrap a selection, insert markers at a cursor, toggle off, one undo each (ED-17)",
+        bad.is_empty(),
+        || bad.join("; "),
+    );
+
+    fresh(ed, "see docs now\n", Pos::new(0, 4), Pos::new(0, 8));
+    let taken = ed.writing_key(K::k, ctrl);
+    let link = (ed.text(), selection(ed));
+    let undone = one_undo(ed, "see docs now\n");
+    let empty = press(ed, "see \n", Pos::new(0, 4), K::k, ctrl);
+    r.check(
+        "Ctrl+K wraps the selection as [text]() with the cursor in the parentheses, or inserts []() with it in the brackets (§20)",
+        taken
+            && link.0 == "see [docs]() now\n"
+            && link.1 == (Pos::new(0, 11), Pos::new(0, 11))
+            && undone
+            && empty.text == "see []()\n"
+            && empty.cursor == Pos::new(0, 5)
+            && empty.undone,
+        || format!("{link:?}, empty {:?} at {:?}", empty.text, empty.cursor),
+    );
+
+    // Ctrl+Shift+X is GtkSourceView's change-number (−1): never reached.
+    let num = press(ed, "n 5\n", Pos::new(0, 3), K::X, cs);
+    // Over several lines: taken, nothing changes.
+    fresh(ed, "a\nb\n", Pos::new(0, 0), Pos::new(1, 1));
+    let multi = ed.writing_key(K::b, ctrl);
+    r.check(
+        "Ctrl+Shift+X never reaches GtkSourceView's change-number, and a selection over lines is left alone",
+        num.text == "n 5~~~~\n" && multi && ed.text() == "a\nb\n",
+        || format!("{:?}, multi {multi} {:?}", num.text, ed.text()),
+    );
+}
+
+fn paste(ed: &LiveEditor, r: &mut Report) {
+    let view = ed.view().clone();
+    let cb = view.clipboard();
+    let paste_over = |note: &str, a: Pos, b: Pos| {
+        fresh(ed, note, a, b);
+        view.emit_paste_clipboard();
+        wait_for(2000, || ed.text() != note);
+        let text = ed.text();
+        let cursor = selection(ed).1;
+        let undone = text == note || one_undo(ed, note);
+        (text, cursor, undone)
+    };
+    let note = "see docs now\n";
+    let (s, e) = (Pos::new(0, 4), Pos::new(0, 8));
+
+    cb.set_text("https://example.com/a");
+    let url = paste_over(note, s, e);
+    r.check(
+        "a URL pasted over selected text makes [text](url), as one undo step (ED-17)",
+        url.0 == "see [docs](https://example.com/a) now\n" && url.1 == Pos::new(0, 33) && url.2,
+        || format!("{url:?}"),
+    );
+
+    cb.set_text("plain words");
+    let plain = paste_over(note, s, e);
+    cb.set_text("https://example.com/a");
+    let bare = paste_over(note, s, s);
+    let code = paste_over("see `docs` now\n", Pos::new(0, 5), Pos::new(0, 9));
+    r.check(
+        "other text replaces the selection; a URL with nothing selected, or over code, goes in as it is",
+        plain.0 == "see plain words now\n"
+            && bare.0 == "see https://example.com/adocs now\n"
+            && code.0 == "see `https://example.com/a` now\n"
+            && plain.2
+            && bare.2
+            && code.2,
+        || format!("{plain:?}, {bare:?}, {code:?}"),
+    );
+
+    // A web address copied as a URI list (Task 5's fallback).
+    let web = gio::File::for_uri("https://example.com/b");
+    let list = gdk::FileList::from_array(&[web]);
+    cb.set_content(Some(&gdk::ContentProvider::for_value(&list.to_value())))
+        .ok();
+    let uri = paste_over(note, s, e);
+    r.check(
+        "a URL copied as a URI list, pasted over selected text, makes a link too",
+        uri.0 == "see [docs](https://example.com/b) now\n" && uri.2,
+        || format!("{uri:?}"),
+    );
+
+    // FILE-01: pasted line breaks become the note's.
+    fresh(ed, "a b\r\n", Pos::new(0, 2), Pos::new(0, 3));
+    ed.set_newline("\r\n");
+    cb.set_text("x\ny");
+    view.emit_paste_clipboard();
+    wait_for(2000, || ed.text() != "a b\r\n");
+    let crlf = ed.text();
+    r.check(
+        "text pasted over a selection takes a CRLF note's line endings (FILE-01)",
+        crlf == "a x\r\ny\r\n" && one_undo(ed, "a b\r\n"),
+        || format!("{crlf:?}"),
+    );
+    cb.set_text("");
+}

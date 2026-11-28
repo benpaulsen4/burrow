@@ -15,6 +15,7 @@ mod restyle;
 pub mod spell;
 pub mod tags;
 pub mod view;
+mod writing;
 
 use burrow_core::frontmatter::{self, Parsed};
 use burrow_core::fs::{LineEnding, normalize_line_endings};
@@ -318,7 +319,9 @@ impl LiveEditor {
             }
         });
         inner.view.add_controller(click);
-        // ED-23: Ctrl+Enter toggles the task on the cursor's line.
+        // ED-23: Ctrl+Enter toggles the task on the cursor's line. The link
+        // popup's controller (`install_completion`) was added first, so it
+        // sees keys before this one.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(&inner);
@@ -345,6 +348,8 @@ impl LiveEditor {
                 Some(i) if follow.is_some_and(|nw| i.follow_at_cursor(nw)) => {
                     glib::Propagation::Stop
                 }
+                // ED-17: lists, quotes and the formatting keys.
+                Some(i) if i.writing_key(key, mods) => glib::Propagation::Stop,
                 _ => glib::Propagation::Proceed,
             }
         });
