@@ -130,6 +130,7 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     code_block_boxes(ed, &mut r);
     ed.load(original);
     code_highlighting(ed, &mut r);
+    code_highlighting_after_edits(ed, &mut r);
     ed.load(original);
     typing_on_the_empty_last_line(ed, original, &mut r);
     ed.load(original);
@@ -1303,9 +1304,69 @@ fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
     ed.place_cursor(off);
 }
 
-/// §6.1 G14: typing on the empty last line (or removing it) changes where
-/// the space after a block goes, so the line before it restyles too: each
-/// incremental restyle matches a full one.
+/// ED-20: through the real debounce (no draining by hand), highlighting
+/// follows edits that move or reshape blocks: a line inserted above shifts
+/// the block's tokens along with its text, and a closing fence that is
+/// removed leaves the block highlighted to the end of the note.
+fn code_highlighting_after_edits(ed: &LiveEditor, r: &mut Report) {
+    use crate::editor::highlight::Cat;
+    let note = "# T\n\n```python\ndef f(x):\n    return \"a\"  # c\n```\n\nafter\n";
+    ed.load(note);
+    pump(400);
+    let at = |l, c| ed.token_at(Pos::new(l, c));
+    r.check(
+        "a block is highlighted after a load, with no help",
+        at(3, 0) == Some(Cat::Keyword) && !ed.work_pending(),
+        || format!("{:?}", at(3, 0)),
+    );
+    // Two lines above the block, then a pause longer than the debounce.
+    ed.place_cursor(Pos::new(0, 0));
+    type_text(ed, "one\ntwo\n");
+    pump(500);
+    r.check(
+        "lines inserted above a block move its tokens with its text",
+        at(5, 0) == Some(Cat::Keyword)
+            && at(6, 11) == Some(Cat::Str)
+            && at(3, 0).is_none()
+            && at(4, 0).is_none(),
+        || {
+            format!(
+                "{:?} {:?} {:?} {:?}",
+                at(5, 0),
+                at(6, 11),
+                at(3, 0),
+                at(4, 0)
+            )
+        },
+    );
+    // Typing in the block, then more lines above before the pause ends.
+    ed.place_cursor(Pos::new(5, 0));
+    type_text(ed, "#");
+    ed.place_cursor(Pos::new(0, 0));
+    type_text(ed, "x\n");
+    pump(500);
+    r.check(
+        "an edit in a block and another above it, inside one pause, both land",
+        at(6, 2) == Some(Cat::Comment) && at(7, 11) == Some(Cat::Str),
+        || format!("{:?} {:?}", at(6, 2), at(7, 11)),
+    );
+    // The closing fence goes: the block runs on to the end of the note.
+    let b = ed.buffer().clone();
+    let (mut s, mut e) = (
+        b.iter_at_line_offset(8, 0).unwrap_or(b.start_iter()),
+        b.iter_at_line_offset(9, 0).unwrap_or(b.start_iter()),
+    );
+    b.begin_user_action();
+    b.delete(&mut s, &mut e);
+    b.end_user_action();
+    pump(500);
+    r.check(
+        "removing the closing fence keeps the block highlighted",
+        at(7, 11) == Some(Cat::Str) && ed.text().ends_with("# c\n\nafter\n"),
+        || format!("{:?}", at(7, 11)),
+    );
+}
+
 /// ED-20: fenced code is highlighted in the info string's language through
 /// Burrow's own tags: the buffer's text is never touched, an unknown or
 /// missing language stays plain, an edit re-highlights its block (and an
@@ -1426,6 +1487,9 @@ fn code_highlighting(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
+/// §6.1 G14: typing on the empty last line (or removing it) changes where
+/// the space after a block goes, so the line before it restyles too: each
+/// incremental restyle matches a full one.
 fn typing_on_the_empty_last_line(ed: &LiveEditor, original: &str, r: &mut Report) {
     let b = ed.buffer().clone();
     if !original.ends_with('\n') {

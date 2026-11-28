@@ -2128,6 +2128,11 @@ with rabbit ears, in `design/icon/`).
   the editor's right-click menu (libspelling's) switches it, and the choice is
   remembered app-wide. The `spell-check` setting works now; its switch in
   Preferences comes with milestone 8.
+- **Code blocks over 150 lines stay monospace-only** (ED-20, controller). A
+  block is highlighted in one idle callback, and a dense 300-line block costs
+  about 14 ms to re-highlight, over PERF-01's 8 ms idle chunk; 150 lines
+  keeps it within. A block that grows past 150 lines loses its colours.
+  v1.x may lift the cap by highlighting in slices.
 
 ## 21. Revision history
 

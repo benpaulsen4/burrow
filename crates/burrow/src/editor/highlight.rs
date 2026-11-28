@@ -108,10 +108,24 @@ fn scheme_xml() -> String {
     x
 }
 
-/// Load the category scheme (written to a temporary folder, then removed).
+/// Load the category scheme. It's written to a folder made for this
+/// purpose (mode 0700, a name that can't be predicted, in the user's runtime
+/// directory), and removed again: GtkSourceView reads schemes only from
+/// folders.
 fn token_scheme() -> Option<sv::StyleScheme> {
-    let dir = std::env::temp_dir().join(format!("burrow-hl-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
+    use std::os::unix::fs::DirBuilderExt;
+    let base = glib::user_runtime_dir();
+    let base = if base.is_dir() {
+        base
+    } else {
+        std::env::temp_dir()
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let dir = base.join(format!("burrow-hl-{}-{nanos:08x}", std::process::id()));
+    // `create` fails if the name exists, so the folder is ours.
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
     let written = std::fs::write(dir.join("burrow-tokens.xml"), scheme_xml());
     let manager = sv::StyleSchemeManager::new();
     manager.append_search_path(dir.to_str()?);
@@ -124,10 +138,8 @@ fn token_scheme() -> Option<sv::StyleScheme> {
 const ALIASES: &[(&str, &str)] = &[
     ("py", "python3"),
     ("python", "python3"),
-    ("js", "js"),
     ("javascript", "js"),
     ("ts", "typescript"),
-    ("sh", "sh"),
     ("bash", "sh"),
     ("zsh", "sh"),
     ("shell", "sh"),
@@ -138,11 +150,9 @@ const ALIASES: &[(&str, &str)] = &[
     ("cs", "c-sharp"),
     ("csharp", "c-sharp"),
     ("md", "markdown"),
-    ("html", "html"),
     ("tex", "latex"),
     ("rb", "ruby"),
     ("golang", "go"),
-    ("dockerfile", "dockerfile"),
     ("kt", "kotlin"),
     ("ps1", "powershell"),
 ];
@@ -158,6 +168,8 @@ pub struct Highlighter {
 impl Highlighter {
     pub fn new() -> Self {
         let buffer = sv::Buffer::new(None::<&gtk::TextTagTable>);
+        // Every block replaces the text: no history to keep.
+        buffer.set_enable_undo(false);
         buffer.set_highlight_syntax(true);
         buffer.set_highlight_matching_brackets(false);
         match token_scheme() {
@@ -253,6 +265,14 @@ pub(super) struct Block {
 
 /// The fenced code blocks of `m`, in order.
 pub(super) fn blocks(m: &Model) -> Vec<Block> {
+    let langs: HashMap<i32, &String> = m
+        .decos
+        .iter()
+        .filter_map(|d| match d {
+            Deco::CodeLang { fence, lang, .. } => Some((*fence, lang)),
+            _ => None,
+        })
+        .collect();
     m.elements
         .iter()
         .filter(|e| e.kind.is_code_block() && !e.markers.is_empty())
@@ -263,10 +283,7 @@ pub(super) fn blocks(m: &Model) -> Vec<Block> {
                 fence,
                 first: fence + 1,
                 last: e.range.end.line - i32::from(closed),
-                lang: m.decos.iter().find_map(|d| match d {
-                    Deco::CodeLang { fence: f, lang, .. } if *f == fence => Some(lang.clone()),
-                    _ => None,
-                }),
+                lang: langs.get(&fence).map(|l| (*l).clone()),
             }
         })
         .collect()

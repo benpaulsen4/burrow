@@ -161,9 +161,10 @@ impl Palette {
                 // GNOME's orange 2 (`@orange_2`) at 85%.
                 hit_current_bg: rgba(0xffa348, 0.85),
                 tokens: [
-                    rgb(0x77767b),
+                    // GNOME's dark 3 (`@dark_3`): 4.5:1 on the code background.
+                    rgb(0x5e5c64),
                     rgb(0x1b6b42),
-                    rgb(0xc64600),
+                    rgb(0xb04200),
                     accent_text,
                     rgb(0x1c7084),
                     rgb(0xa347ba),
@@ -268,6 +269,33 @@ mod tests {
         let dark = Palette::new(true, BLUE, rgb(0x81d0ff));
         assert_eq!(dark.token(Cat::Keyword), rgb(0x81d0ff));
         assert_eq!(dark.token(Cat::Function), rgb(0xdc8add));
+    }
+
+    /// WCAG contrast ratio of two opaque colours.
+    fn contrast(a: RGBA, b: RGBA) -> f32 {
+        let lin = |c: f32| {
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let l = |c: RGBA| 0.2126 * lin(c.red()) + 0.7152 * lin(c.green()) + 0.0722 * lin(c.blue());
+        let (x, y) = (l(a) + 0.05, l(b) + 0.05);
+        x.max(y) / x.min(y)
+    }
+
+    #[test]
+    fn light_code_tokens_are_readable_on_the_code_background() {
+        let p = Palette::new(false, BLUE, BLUE_TEXT);
+        for c in crate::editor::highlight::CATS {
+            // The function colour is the mockup's `.f` (#a347ba), 4.4:1.
+            if c == Cat::Function {
+                continue;
+            }
+            let ratio = contrast(p.token(c), p.code_bg);
+            assert!(ratio >= 4.5, "{c:?}: {ratio:.2}:1");
+        }
     }
 
     #[test]
