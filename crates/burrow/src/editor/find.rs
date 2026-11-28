@@ -19,7 +19,7 @@
 
 use super::{LiveEditor, WeakEditor, to_pos};
 use burrow_core::markdown::{Pos, Range};
-use burrow_core::search::{MatchGroup, Query, match_groups};
+use burrow_core::search::{MatchGroup, Query};
 use relm4::gtk::{glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -335,7 +335,7 @@ impl Finder {
         let groups = if query.is_empty() {
             Vec::new()
         } else {
-            match_groups(&ed.text(), &query)
+            ed.match_groups(&query)
         };
         let spots = spots(groups, ed.hidden_front_matter());
         let current = was.and_then(|r| spots.iter().position(|s| s.range == r));

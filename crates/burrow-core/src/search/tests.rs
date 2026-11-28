@@ -882,6 +882,9 @@ mod oracle_props {
             let query = Query::parse(&q);
             let (count, want) = oracle(&text, &query);
             prop_assert_eq!(&match_groups(&text, &query), &want);
+            // From the editor's parsed model too.
+            let model = crate::markdown::parse(&text);
+            prop_assert_eq!(&match_groups_with(&text, &model, &query), &want);
             // The forced folded copy agrees too.
             prop_assert_eq!(&match_groups_folded(&text, &query), &want);
             let flat: Vec<(i32, Range<usize>, Option<String>)> = want
@@ -889,6 +892,7 @@ mod oracle_props {
                 .flat_map(|g| g.ranges.iter().map(|r| (g.line, r.clone(), g.property.clone())))
                 .collect();
             prop_assert_eq!(&matches_in(&text, &query), &flat);
+            prop_assert_eq!(&match_pieces(match_groups_with(&text, &model, &query)), &flat);
             // A title that never matches, so the body decides.
             let c = corpus(&[("~.md", &text)]);
             let r = c.search(&query);

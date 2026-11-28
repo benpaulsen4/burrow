@@ -186,7 +186,7 @@ impl SearchHits {
     /// (hidden) text.
     pub(crate) fn apply(&mut self, e: &LiveEditor, block: &PropertiesBlock) {
         self.hits = match &self.query {
-            Some(q) => search::matches_in(&e.text(), q),
+            Some(q) => search::match_pieces(e.match_groups(q)),
             None => Vec::new(),
         };
         self.show(e, block);

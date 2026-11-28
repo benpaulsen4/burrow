@@ -6,12 +6,14 @@
 //! cold run, the single-threaded build, one 3 KB `update`, and the query times.
 //! Then fills the search corpus five times (median and p95, and its size),
 //! times six kinds of search against the 150 ms target, `matches_in` on the
-//! largest note against 16 ms, and `match_groups` and search on one 566 KB
-//! line holding 40,000 marks.
+//! largest note against 16 ms, `match_groups` and search on one 566 KB
+//! line holding 40,000 marks, and `match_groups` on 1 MB of markup-dense
+//! notes, parsing it and with the editor's model (`match_groups_with`).
 
 use burrow_core::fixture::write_fixture_vault;
 use burrow_core::index::Index;
-use burrow_core::search::{Corpus, Query, match_groups, matches_in};
+use burrow_core::markdown;
+use burrow_core::search::{Corpus, Query, match_groups, match_groups_with, matches_in};
 use burrow_core::vault::{self, EntryKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -241,6 +243,32 @@ fn main() {
         ms(median),
         ms(worst),
     );
+    // 1 MB of markup-dense Markdown: `match_groups` parses it, the editor
+    // passes its model (find and highlighting run on the main thread).
+    let dense = "## Heading **bold** and *it*\n- [[link|alias]] `code` ~~gone~~ ==mark== [web](u) #tag\n> quote with **more** _marks_ and a match\n\n"
+        .repeat(8_000);
+    let model = markdown::parse(&dense);
+    let query = Query::parse("match");
+    for (label, with) in [("parsing it", false), ("with the model", true)] {
+        let mut each = Vec::new();
+        for _ in 0..SEARCH_RUNS {
+            let t = Instant::now();
+            n = if with {
+                match_groups_with(&dense, &model, &query).len()
+            } else {
+                match_groups(&dense, &query).len()
+            };
+            each.push(t.elapsed());
+        }
+        let (median, worst) = stats(each);
+        println!(
+            "match_groups on {} KB of dense markup, {label}: median {:.2} ms, p95 {:.2} ms, {n} matches",
+            dense.len() / 1000,
+            ms(median),
+            ms(worst),
+        );
+    }
+    let query = Query::parse("bold");
     let mut one = Corpus::default();
     one.update(Path::new("long.md"), &long);
     let mut each = Vec::new();

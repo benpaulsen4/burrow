@@ -19,6 +19,7 @@ use burrow_core::markdown::{
     BlockKind, Caret, Cursor, Deco, Edit, ElementKind, LineSpan, Model, PillKind, Pos, Range,
     Style, Widget, active_elements,
 };
+use burrow_core::search::{self, MatchGroup, Query};
 use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
 use sourceview5::prelude::*;
@@ -628,6 +629,17 @@ impl LiveEditor {
     /// block is open for typing or isn't valid, or there is none.
     pub fn hidden_front_matter(&self) -> Option<Range> {
         self.inner.hidden_front_matter()
+    }
+
+    /// `search::match_groups` of the text, its marks from the model the
+    /// editor already holds (re-parsed first if an edit left it stale), so
+    /// find and match highlighting don't parse the note again (NAV-05,
+    /// ED-21).
+    pub fn match_groups(&self, query: &Query) -> Vec<MatchGroup> {
+        self.inner.reparse_if_stale();
+        let text = self.text();
+        let st = self.inner.state.borrow();
+        search::match_groups_with(&text, &st.model, query)
     }
 
     /// The search matches drawn now (the fidelity checks).

@@ -60,7 +60,7 @@
 mod tests;
 
 use crate::frontmatter::{self, Parsed};
-use crate::markdown::{self, ElementKind, Pos, Src};
+use crate::markdown::{self, ElementKind, Model, Pos, Src};
 use crate::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
 use memchr::memmem::Finder;
 use std::borrow::Cow;
@@ -272,8 +272,13 @@ struct Body<'a> {
 impl<'a> Body<'a> {
     /// `fold` keeps a folded copy whatever the text (the tests' second way).
     fn new(text: Cow<'a, str>, fold: bool) -> Body<'a> {
+        let marks = marks_of(&markdown::parse(&text), &text);
+        Body::with_marks(text, marks, fold)
+    }
+
+    /// `marks` are `marks_of` the text.
+    fn with_marks(text: Cow<'a, str>, marks: Vec<Range<u32>>, fold: bool) -> Body<'a> {
         let front = Front::of(&text);
-        let marks = marks_of(&text);
         let mut body = Body {
             folded: None,
             marks,
@@ -627,11 +632,21 @@ impl Corpus {
 }
 
 /// Every match of `query` in one note's text, one entry per match, for find
-/// in note (ED-21) and for highlighting the open note (NAV-05). Runs on the
-/// main thread on one note, so it must be fast on a 1 MB note (well under
-/// 16 ms).
+/// in note (ED-21) and for highlighting the open note (NAV-05). It parses
+/// the text for its marks, nearly all of its time on markup-dense text:
+/// about 180 ms for 1 MB of it (`index_bench`, release), 10 ms for 1 MB of
+/// prose. The editor, which holds the note parsed, calls
+/// [`match_groups_with`] (about 6 ms for the same 1 MB).
 pub fn match_groups(text: &str, query: &Query) -> Vec<MatchGroup> {
     groups_in(&Body::new(Cow::Borrowed(text), false), query)
+}
+
+/// [`match_groups`] with `model`, `markdown::parse(text)` (only its
+/// `Heading` and `Inline` elements are read), so the text isn't parsed
+/// again. Runs on the main thread on the open note.
+pub fn match_groups_with(text: &str, model: &Model, query: &Query) -> Vec<MatchGroup> {
+    let marks = marks_of(model, text);
+    groups_in(&Body::with_marks(Cow::Borrowed(text), marks, false), query)
 }
 
 /// [`match_groups`] from a folded copy, whatever the text.
@@ -663,7 +678,12 @@ fn groups_in(body: &Body, query: &Query) -> Vec<MatchGroup> {
 /// property key if in a front-matter value), one entry per visible piece
 /// of each [`match_groups`] match.
 pub fn matches_in(text: &str, query: &Query) -> Vec<(i32, Range<usize>, Option<String>)> {
-    match_groups(text, query)
+    match_pieces(match_groups(text, query))
+}
+
+/// [`matches_in`] from groups already found (`match_groups_with`).
+pub fn match_pieces(groups: Vec<MatchGroup>) -> Vec<(i32, Range<usize>, Option<String>)> {
+    groups
         .into_iter()
         .flat_map(|g| {
             let (line, property) = (g.line, g.property);
@@ -1042,9 +1062,8 @@ fn fold_visible(
 
 /// The formatting marks matching skips (§20): the markers of `Heading` and
 /// `Inline` elements as the editor hides them, cut at line ends, as bytes
-/// of `text`, ascending and apart.
-fn marks_of(text: &str) -> Vec<Range<u32>> {
-    let model = markdown::parse(text);
+/// of `text`, ascending and apart. `model` is `markdown::parse(text)`.
+fn marks_of(model: &Model, text: &str) -> Vec<Range<u32>> {
     let src = Src::new(text);
     let mut out: Vec<Range<u32>> = Vec::new();
     let elements = (model.elements.iter())
