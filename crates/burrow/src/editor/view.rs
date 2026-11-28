@@ -327,6 +327,47 @@ impl LiveView {
         self.cursor_locations(Some(it)).0
     }
 
+    /// The position a pointer at (x, y), in the view's widget coordinates,
+    /// points at (ED-18's drop position), found with Burrow's own
+    /// hit-testing (§6.1 G1, G2): `line_at_y` takes no x position, and each
+    /// character's place comes from `cursor_locations`. GTK's
+    /// `get_iter_at_location` is never called. Of the line's places (each
+    /// visible character's start, and the line's end) the nearest wins: the
+    /// display line nearest in y first, then the nearest in x. Places inside
+    /// hidden text don't count, so a drop never lands in hidden syntax.
+    pub fn pos_at(&self, x: f64, y: f64) -> Pos {
+        let (bx, by) =
+            self.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let (mut it, _) = self.line_at_y(by);
+        it.set_line_offset(0);
+        let line = it.line();
+        let hidden = |it: &gtk::TextIter| {
+            it.tags()
+                .iter()
+                .any(|t| t.is_invisible_set() && t.is_invisible())
+        };
+        let mut best: Option<((i32, i32), Pos)> = None;
+        loop {
+            let at_end = it.ends_line();
+            if at_end || !hidden(&it) {
+                let r = self.pos_rect(&it);
+                let dy = if by < r.y() {
+                    r.y() - by
+                } else {
+                    (by - (r.y() + r.height())).max(0)
+                };
+                let key = (dy, (bx - r.x()).abs());
+                if best.is_none_or(|(k, _)| key < k) {
+                    best = Some((key, Pos::new(line, it.line_index())));
+                }
+            }
+            if at_end || !it.forward_char() || it.line() != line {
+                break;
+            }
+        }
+        best.map_or(Pos::new(line, 0), |(_, p)| p)
+    }
+
     /// The display-line pieces of a single-line `range`: the start rect of
     /// each piece, its right edge, and whether it holds the range's start or
     /// end. A pill's ends can differ in y without a wrap, because the pill's

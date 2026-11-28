@@ -3,6 +3,7 @@
 //! The buffer always holds exactly the file's text (ED-01). Styling is tags;
 //! syntax hides with an invisible tag unless its element is active (ED-03).
 
+pub mod attach;
 pub mod complete;
 pub mod find;
 pub mod images;
@@ -172,6 +173,8 @@ struct Inner {
     /// ED-21: find in note owns the matches drawn: it moves them with the
     /// edits and finds them again, so an edit doesn't clear them.
     find_active: Cell<bool>,
+    /// ED-18: pasted and dropped attachments.
+    attach: attach::Attach,
 }
 
 impl Inner {
@@ -262,9 +265,11 @@ impl LiveEditor {
             front_warning,
             front_warning_at: Cell::new(None),
             find_active: Cell::new(false),
+            attach: attach::Attach::default(),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
+        inner.install_attach();
         inner.apply_palette();
 
         // §6.1 G5: overlays never get clicks, so hit-test them here, before

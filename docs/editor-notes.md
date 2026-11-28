@@ -53,7 +53,7 @@ Built-in bindings to keep, but know about:
 | Hover providers, gutters, space drawing | Not used | Never enabled |
 | `GtkSourceSearchContext` | **Not used** since 2026-11-27 (find matches with Burrow's matcher, §20). **Safe** (2026-11-26): it walks buffer iterators only; the view's search hooks use `gtk_text_view_get_line_at_y` | Source read and Xvfb run, below (milestone 6, ED-21) |
 | libspelling menu and word-at-pointer | **To audit** before ED-22 | Milestone 7 |
-| Drop positions (drag and drop) | **To audit**; use Burrow's own hit-testing (ED-18) | Milestone 7 |
+| Drop positions (drag and drop) | **Files: Burrow's own** (ED-18, 2026-11-28): a capture-phase `GtkDropTarget` for `GdkFileList` maps the point with `LiveView::pos_at` (`line_at_y`, then `cursor_locations` per character), so a file drop never reaches GTK's target. **Text: safe while G11 holds**: GtkTextView's own `G_TYPE_STRING` drop target and its drop-scroll timeout map the pointer with `gtk_text_layout_get_iter_at_pixel`, the click path | Source read and fidelity checks, below (milestone 7) |
 | GtkSourceView's colour drop (`gtk_source_view_rgba_drop`) | **Removed** (2026-11-26): it maps the drop point with `get_iter_at_location`. `LiveView::new` removes the view's `GdkRGBA` drop target | Source read (`gtksourceview.c:1578`, `4733`); fidelity check "the view has no colour drop target (G2)" (milestone 6) |
 
 Probe run, in the container (`tools/xvfb/drive.sh g2 "rclick 300,366; wait 1;
@@ -67,6 +67,38 @@ Could not connect: No such file or directory`, the container's missing
 portal backend. The screenshots show the context menu (Cut, Copy, Paste,
 Delete, Undo, Redo, Select All, Insert Emoji, Change Case) and the emoji
 chooser with the cursor inside `==highlighted==`.
+
+## Drop audit (ED-18, 2026-11-28)
+
+**Source (GTK 4.24, `gtktextview.c`).**
+- `gtk_text_view_init` adds one drop target, `gtk_drop_target_new
+  (G_TYPE_STRING, COPY | MOVE)`: dragged text. Its `enter` and `motion`
+  handler (`gtk_text_view_drag_motion`) converts the point to buffer
+  coordinates and calls `gtk_text_layout_get_iter_at_pixel` to move its
+  `dnd_mark`; `drop` inserts at that mark. A `GtkDropControllerMotion`
+  (`gtk_text_view_drop_scroll_motion`) starts a 100 ms timeout,
+  `gtk_text_view_drop_motion_scroll_timeout`, which calls the same function
+  for any drag over the view, files included, to scroll near the edges.
+- `gtk_text_layout_get_iter_at_pixel` is what `get_iter_at_location` calls:
+  it ends in `gtk_text_layout_get_iter_at_position`, so it is safe exactly
+  while G11 holds (no bottom margin on a line with hidden text), like a
+  click or a drag selection. The fidelity runner's pointer sweep maps every
+  pixel of the visible lines through it in every reveal state, so these two
+  are covered by the same check. They stay: dragging text within a note
+  is worth keeping.
+- File drops are Burrow's: `editor/attach.rs` adds a `GtkDropTarget` for
+  `GdkFileList` in the **capture** phase. It accepts the drop before the
+  text view's bubble-phase string target sees it, and maps the point with
+  `LiveView::pos_at`: `gtk_text_view_get_line_at_y` (no x position) picks
+  the line, and `get_cursor_locations` of each visible character and the
+  line's end picks the column (§6.1 G1). Places inside hidden text don't
+  count, so a drop never lands in hidden syntax.
+
+**Run.** The fidelity checks (`tools/xvfb/run.sh --fidelity
+target/fixtures/r1.md`) assert the file drop target is in the capture phase,
+that a point two characters into a plain line maps to that character, and
+emit drops, pastes of image data and of file URIs, and a failed drop
+(`dev/attach.rs`). The process survived; every check passed.
 
 ## `GtkSourceSearchContext` audit (ED-21, 2026-11-26)
 

@@ -193,6 +193,30 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Make a new file at `path` holding what `fill` writes (ED-18): a temporary
+/// file beside it, fsync, then a rename that never replaces anything
+/// (`ErrorKind::AlreadyExists` if `path` is taken). On any error nothing is
+/// left behind, so a full disk never leaves half a file.
+pub fn create_new(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let tmp = temp_path_for(path);
+    let result = (|| {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        fill(&mut f)?;
+        f.sync_all()?;
+        rename_no_replace(&tmp, path)
+    })();
+    match result {
+        Ok(()) => {
+            sync_parent(path);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// A hash of a file's bytes, used to tell whether it changed (FILE-03,
 /// FILE-04). `DefaultHasher` is not stable across Rust releases, so these
 /// values are only ever compared within one process; never store them.

@@ -29,3 +29,4 @@ crates/burrow/src/properties/chips.rs
 crates/burrow/src/properties/date.rs
 crates/burrow/src/properties/suggest.rs
 crates/burrow/src/app/window/find_bar.rs
+crates/burrow/src/editor/attach.rs
