@@ -145,6 +145,54 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
     )
 }
 
+/// The fenced blocks of `text` as (info string, code).
+fn fenced_blocks(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(String, String)> = None;
+    for line in text.lines() {
+        match &mut cur {
+            None => {
+                if let Some(info) = line.strip_prefix("```") {
+                    cur = Some((info.trim().to_string(), String::new()));
+                }
+            }
+            Some((_, code)) => {
+                if line.starts_with("```") {
+                    out.extend(cur.take());
+                } else {
+                    code.push_str(line);
+                    code.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// ED-20: what highlighting every code block costs (reported, not judged).
+fn highlight_info(text: &str) {
+    use crate::editor::highlight::Highlighter;
+    let blocks = fenced_blocks(text);
+    if blocks.is_empty() {
+        return;
+    }
+    let mut h = Highlighter::new();
+    let mut tokens = 0;
+    let mut per_block = Vec::new();
+    let t0 = Instant::now();
+    for (info, code) in &blocks {
+        let t = Instant::now();
+        tokens += h.tokens(info, code).len();
+        per_block.push(t.elapsed().as_micros());
+    }
+    let (median, p95) = stats(per_block);
+    println!(
+        "info ED-20 highlight {} blocks: {tokens} tokens, total {:.2} ms, per block median {median:.2} ms, p95 {p95:.2} ms",
+        blocks.len(),
+        t0.elapsed().as_micros() as f64 / 1000.0
+    );
+}
+
 pub fn run(ed: &LiveEditor, original: &str) -> bool {
     let mut ok = true;
     let large = original.len() > LARGE_NOTE;
@@ -165,6 +213,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         .collect();
     let (parse_ms, _) = stats(warm(samples));
     println!("info parse: median {parse_ms:.2} ms (PERF-01 re-parses per block above 8 ms)");
+
+    highlight_info(original);
 
     // PERF-03: open a note; the first screen is styled when load returns.
     // The 1 MB note takes too long to repeat, so it gets one sample and no
@@ -254,6 +304,32 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         })
         .collect();
     ok &= verdict("PERF-01 keystroke", warm(samples), 16.0);
+    // ED-20: a keystroke on a code line, which doesn't highlight the block
+    // (that waits for a pause), then the block's highlighting after the
+    // pause, which runs in one idle callback.
+    let code_lines: Vec<i32> = ed.with_model(|m| {
+        m.decos
+            .iter()
+            .filter_map(|d| match d {
+                burrow_core::markdown::Deco::CodeLang { line, .. } => Some(*line),
+                _ => None,
+            })
+            .collect()
+    });
+    if !code_lines.is_empty() {
+        let step = (code_lines.len() / 20).max(1);
+        let (mut keys, mut idles) = (Vec::new(), Vec::new());
+        for l in code_lines.iter().step_by(step).take(20) {
+            keys.push(keystroke(ed, *l).0);
+            idles.extend(ed.drain_highlights());
+        }
+        ok &= verdict("PERF-01 keystroke in a code block", warm(keys), 16.0);
+        ok &= verdict(
+            "PERF-01 code block re-highlighted after a pause (idle callback)",
+            warm(idles),
+            8.0,
+        );
+    }
     println!(
         "info keystroke split: parse median {:.2} ms, restyle median {:.2} ms",
         stats(parse_us).0,
