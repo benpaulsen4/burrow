@@ -1097,7 +1097,30 @@ impl LiveEditor {
         }
         let view: &gtk::TextView = self.inner.view.upcast_ref();
         let s = spell::Spell::new(&self.inner.buffer, view, settings);
-        s.style(&palette::current());
+        let tag = s.plain_tag();
+        // A change to the misspelling tag redraws (the view draws it).
+        if let Some(t) = &tag {
+            for remove in [false, true] {
+                let (t, v) = (t.clone(), self.inner.view.downgrade());
+                let redraw = move |tg: &gtk::TextTag| {
+                    if tg == &t
+                        && let Some(v) = v.upgrade()
+                    {
+                        v.queue_draw();
+                    }
+                };
+                if remove {
+                    self.inner
+                        .buffer
+                        .connect_remove_tag(move |_, tg, _, _| redraw(tg));
+                } else {
+                    self.inner
+                        .buffer
+                        .connect_apply_tag(move |_, tg, _, _| redraw(tg));
+                }
+            }
+        }
+        self.inner.view.set_spell_tag(tag);
         *self.inner.spell.borrow_mut() = Some(s);
     }
 
@@ -1315,9 +1338,6 @@ impl Inner {
     fn apply_palette(&self) {
         let p = palette::current();
         self.tags.apply_palette(&p);
-        if let Some(s) = self.spell.borrow().as_ref() {
-            s.style(&p);
-        }
         self.view.set_palette(p);
     }
 
@@ -1818,9 +1838,12 @@ impl Inner {
             {
                 self.apply(&self.tags.unresolved, r);
             }
-            // ED-22: a bare URL isn't prose. A Markdown link's URL is a
-            // marker, and a wikilink is skipped whole by its style.
-            if l.kind == burrow_core::markdown::LinkKind::Auto
+            // ED-22: a bare URL isn't prose, nor is a wikilink's target. A
+            // Markdown link's URL and an aliased wikilink's `[[target|` are
+            // markers; a plain `[[Note]]` shows its target, so it is skipped
+            // whole. An alias is prose, and checked (§20).
+            let target_shows = l.kind == burrow_core::markdown::LinkKind::Wiki && l.alias.is_none();
+            if (l.kind == burrow_core::markdown::LinkKind::Auto || target_shows)
                 && let Some(r) = clip(&l.range)
             {
                 skips.extend(self.spell_skip(r));
@@ -1849,6 +1872,16 @@ impl Inner {
                 if wanted && let Some(r) = clip(&r) {
                     self.apply(&tag, r);
                 }
+            }
+        }
+        // ED-22: `![[…]]` embeds name files and notes; the model keeps a
+        // note embed as plain text, so find them in the lines' text.
+        for l in first..=last.min(self.buffer.line_count() - 1) {
+            let (a, b) = (self.iter(Pos::new(l, 0)), self.iter(Pos::new(l + 1, 0)));
+            let text = self.buffer.text(&a, &b, true);
+            for (from, to) in spell::embeds(&text) {
+                let r = Range::new(Pos::new(l, from as i32), Pos::new(l, to as i32));
+                skips.extend(self.spell_skip(r));
             }
         }
         self.sync_spell_skips(&s, &e, skips);
@@ -1989,7 +2022,10 @@ impl Inner {
     /// character under the pointer (Burrow's own hit-test, §6.1 G2) and
     /// have libspelling look up that word's suggestions. A selection is
     /// left alone, for the menu's Cut and Copy; so is everything while
-    /// checking is off.
+    /// checking is off or the note can't be edited (there's no spelling
+    /// menu then). The press holds back the reveal the cursor move causes
+    /// until its release (ED-04), whatever order GTK runs the press
+    /// controllers in.
     fn spell_at_point(&self, x: f64, y: f64) {
         let Some(adapter) = self
             .spell
@@ -2000,15 +2036,21 @@ impl Inner {
         else {
             return;
         };
-        if self.buffer.has_selection() {
+        if self.buffer.has_selection() || !self.view.is_editable() {
             return;
         }
         let (bx, by) =
             self.view
                 .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-        if let Some(it) = self.view.iter_at_point(bx, by) {
-            self.buffer.place_cursor(&it);
+        // No shown character there: the old cursor's suggestions would be
+        // for a word elsewhere, so look none up.
+        let Some(it) = self.view.iter_at_point(bx, by) else {
+            return;
+        };
+        if !self.state.borrow().pointer_down {
+            self.set_pointer_down(true);
         }
+        self.buffer.place_cursor(&it);
         adapter.update_corrections();
     }
 

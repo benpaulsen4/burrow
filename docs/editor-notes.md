@@ -178,7 +178,9 @@ the menu. `iter_at_point` finds the line with `gtk_text_view_get_line_at_y`,
 steps by display lines with `forward_display_line` and
 `forward_display_line_end`, and compares the cursor locations
 (`get_cursor_locations`, G1) of that display line's characters with the
-pointer, skipping hidden ones. In GTK 4.24 these end in
+pointer, skipping hidden ones: the last shown character starting at or left
+of the pointer, else the display line's first. With none, the cursor stays
+and no suggestions are looked up. A read-only note keeps its cursor. In GTK 4.24 these end in
 `gtk_text_layout_get_line_at_y`, `gtk_text_layout_move_iter_to_next_line`,
 `gtk_text_layout_move_iter_to_line_end` and
 `gtk_text_layout_get_cursor_locations`, which map byte indexes to
@@ -212,14 +214,26 @@ positions (`pango_layout_get_cursor_pos`), never a point to an index.
 - **Every apply or remove of the no-spell-check tag re-checks that text**
   (`invalidate_tag_region_cb`), so the restyle changes the tag only where
   it differs (`Inner::sync_spell_skips`).
-- **The first check after a load is one job over the whole note** (the
-  watermark only splits between runs). On the 5,000-line note its results
-  land about 290 ms after the load, as idle-priority work in slices of
-  6 ms or less; the bench waits it out before timing keystrokes and reports
-  it (`info ED-22 first spell check after a load`).
-- The misspelling style is a fixed `#e01b24` single underline, or the style
-  scheme's `def:misspelled-word`; the editor has no scheme, so Burrow sets
-  the tag to Pango's error underline in `@error_color` (THEME-01).
+- **Any underline makes a tag "size-affecting" in GTK**
+  (`_gtk_text_tag_affects_size` counts `underline_set`), so every tag
+  libspelling applies or clears re-measures those lines. Its first check of
+  a note lands results across the whole note (about 130 to 420 ms after
+  loading the 5,000-line note), and the re-measuring kept GTK's validation
+  idle busy for ~90 ms, so a keystroke then failed PERF-01 (p95 ~95 ms in
+  about one bench run in two). Burrow strips the tag's style
+  (`underline-set` false, `Spell::plain_tag`) and `LiveView` draws the wavy
+  underline itself, for the visible lines, in `@error_color` (THEME-01); a
+  change to the tag queues a redraw. The bench judges a keystroke during
+  that first check (`PERF-01 keystroke during the first spell check after a
+  load`).
+- libspelling's own style is a fixed `#e01b24` single underline, or the
+  style scheme's `def:misspelled-word`; the editor has no scheme.
+- **Table cells aren't checked**: a table's lines are all syntax markers
+  (the grid is a widget), and markers are skipped hidden or shown.
+- **Wikilinks:** an alias is checked; the target is skipped (a marker in
+  `[[target|alias]]`; the whole link in a plain `[[Note]]`). `![[…]]`
+  embeds are skipped, found in the line's text (the model keeps a note
+  embed as plain text).
 - The language list groups dictionaries by language (German, English),
   each a submenu of regions, radio items on `spelling.language`.
 

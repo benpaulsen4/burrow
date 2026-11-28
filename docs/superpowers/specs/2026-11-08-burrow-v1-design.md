@@ -2128,6 +2128,19 @@ with rabbit ears, in `design/icon/`).
   the editor's right-click menu (libspelling's) switches it, and the choice is
   remembered app-wide. The `spell-check` setting works now; its switch in
   Preferences comes with milestone 8.
+- **What spell check covers, and its menu** (controller's rulings on the Task 6
+  review, ED-22):
+  - **A right-click moves the cursor** to the word under the pointer while
+    checking is on and the note can be edited, so the menu's suggestions are
+    for that word. A selection is left alone. The cursor move's reveal waits
+    for the release (ED-04).
+  - **"Check Spelling" isn't in the menu.** Checking is switched by the
+    `spell-check` setting, whose switch is milestone 8's Preferences.
+  - **Skipped:** code, front matter, syntax markers, bare URLs, tags,
+    wikilink targets (a plain `[[Note]]` shows its target, so it is skipped
+    whole) and `![[…]]` embed targets. **Checked:** a wikilink's alias.
+  - **Table cells aren't checked:** the grid is a widget, and the table's
+    text is all syntax markers.
 
 ## 21. Revision history
 

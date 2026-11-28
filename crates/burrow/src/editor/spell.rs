@@ -7,9 +7,13 @@
 //!   the cursor to a right-click with `gtk_text_view_get_iter_at_location`,
 //!   the aborting API (§6.1 G2), so Burrow moves it with its own hit-test
 //!   instead (`LiveView::iter_at_point`).
-//! - **What is checked:** prose. Code, URLs, wikilinks, tags, front matter
-//!   and every syntax marker, hidden or shown, carry the tag libspelling
-//!   skips (`Tags::no_spell`, applied by the restyle).
+//! - **What is checked:** prose, including a wikilink's alias. Code,
+//!   URLs, wikilink targets, `![[…]]` embeds, tags, front matter and every
+//!   syntax marker, hidden or shown, carry the tag libspelling skips
+//!   (`Tags::no_spell`, applied by the restyle; §20).
+//! - **The underline** is drawn by `LiveView`: libspelling's tag is left
+//!   without a style, because an underline would make GTK re-measure every
+//!   line a result touches (PERF-01).
 //! - **Language** (§20, "Decided while planning milestone 7"): one checker
 //!   for the whole app, so the language chosen in any note's menu is used by
 //!   every note and window. It starts in the system language and the choice
@@ -18,11 +22,10 @@
 //!   Preferences switch is milestone 8, so libspelling's own "Check
 //!   Spelling" item is left out of the menu.
 
-use super::palette::Palette;
 use crate::settings;
 use burrow_core::markdown::Style;
 use libspelling::prelude::*;
-use relm4::gtk::{self, gio, glib, pango};
+use relm4::gtk::{self, gio, glib};
 use std::cell::RefCell;
 
 /// The tag name libspelling skips (`NO_SPELL_CHECK_TAG` in its adapter).
@@ -52,14 +55,31 @@ pub fn keeps_item(action: Option<&str>) -> bool {
     action != Some(ENABLED_ACTION)
 }
 
-/// Whether text in `style` is skipped (ED-22): code, front matter,
-/// wikilinks (their targets are note names) and tags. Bare URLs and syntax
-/// markers are skipped by the restyle too.
+/// Whether text in `style` is skipped (ED-22): code, front matter and tags.
+/// The restyle also skips syntax markers, bare URLs, a plain `[[Note]]`'s
+/// target and `![[…]]` embeds; a wikilink's alias is checked (§20).
 pub fn unchecked_style(style: Style) -> bool {
     matches!(
         style,
-        Style::InlineCode | Style::CodeBlock | Style::FrontMatter | Style::WikiLink | Style::Tag
+        Style::InlineCode | Style::CodeBlock | Style::FrontMatter | Style::Tag
     )
+}
+
+/// The `![[…]]` embeds on one line, as byte ranges (ED-22): their targets
+/// are file and note names. An unclosed `![[` is not an embed.
+pub fn embeds(line: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = line[from..].find("![[") {
+        let start = from + i;
+        let Some(j) = line[start + 3..].find("]]") else {
+            break;
+        };
+        let end = start + 3 + j + 2;
+        out.push((start, end));
+        from = end;
+    }
+    out
 }
 
 /// The shared checker. The first call sets its language from `settings`,
@@ -171,14 +191,16 @@ impl Spell {
         self.adapter.clone()
     }
 
-    /// Misspellings are underlined in the theme's error colour (THEME-01),
-    /// with Pango's error (wavy) underline. libspelling's own style is a
-    /// fixed red, or the style scheme's, and the editor has no scheme.
-    pub fn style(&self, p: &Palette) {
-        if let Some(tag) = self.adapter.tag() {
-            tag.set_underline(pango::Underline::Error);
-            tag.set_underline_rgba(Some(&p.misspelled));
-        }
+    /// libspelling's misspelling tag, stripped of its style (ED-22): its
+    /// underline would make GTK re-measure every line a result touches, so
+    /// `LiveView` draws the underline instead, in the theme's error colour
+    /// (THEME-01). libspelling sets the style at creation and again on a
+    /// style scheme change, which the editor (no scheme) never has.
+    pub fn plain_tag(&self) -> Option<gtk::TextTag> {
+        let tag = self.adapter.tag()?;
+        tag.set_property("underline-set", false);
+        tag.set_property("underline-rgba-set", false);
+        Some(tag)
     }
 }
 
@@ -203,17 +225,18 @@ mod tests {
     }
 
     #[test]
-    fn code_links_tags_and_front_matter_are_unchecked() {
+    fn code_tags_and_front_matter_are_unchecked() {
         for s in [
             Style::InlineCode,
             Style::CodeBlock,
             Style::FrontMatter,
-            Style::WikiLink,
             Style::Tag,
         ] {
             assert!(unchecked_style(s), "{s:?}");
         }
         for s in [
+            // An alias is prose; the restyle skips a plain link's target.
+            Style::WikiLink,
             Style::Heading(1),
             Style::Strong,
             Style::Emph,
@@ -223,6 +246,17 @@ mod tests {
         ] {
             assert!(!unchecked_style(s), "{s:?}");
         }
+    }
+
+    #[test]
+    fn finds_embeds_on_a_line() {
+        assert_eq!(
+            embeds("see ![[Note]] and ![[a.png|200]]."),
+            [(4, 13), (18, 32)]
+        );
+        assert_eq!(embeds("[[Note]] is a link, not an embed"), []);
+        assert_eq!(embeds("an unclosed ![[Note"), []);
+        assert_eq!(embeds("café ![[Ünï]]"), [(6, 16)]);
     }
 
     #[test]

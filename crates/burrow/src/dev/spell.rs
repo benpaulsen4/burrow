@@ -31,7 +31,9 @@ Prose with a mispelt wrod in it, and **wrod** in bold.
 Some `mispelt wrod` code, and a [mispelt link](https://example.com/wrodd) and
 https://example.com/mispelt as a bare URL.
 
-A wikilink to [[Mispelt Wrod]] and a tag #mispelt.
+A wikilink to [[Mispelt Wrod]], one with [[Mispelt Wrod|a mispelt alias]] and a tag #mispelt.
+
+Embeds ![[Mispelt Wrod]] and ![[wrodd.png]] here.
 
 ```
 mispelt wrod in a code block
@@ -143,9 +145,18 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         ("in a Markdown link's text", "mispelt", 3, true),
         ("in a Markdown link's URL", "wrodd", 0, false),
         ("in a bare URL", "mispelt", 4, false),
-        ("in a wikilink target", "Mispelt", 0, false),
-        ("in a tag", "mispelt", 5, false),
-        ("in a code block", "mispelt", 6, false),
+        (
+            "in a plain wikilink (its target shows)",
+            "Mispelt",
+            0,
+            false,
+        ),
+        ("in an aliased wikilink's target", "Mispelt", 1, false),
+        ("in a wikilink's alias", "mispelt", 5, true),
+        ("in a tag", "mispelt", 6, false),
+        ("in a note embed", "Mispelt", 2, false),
+        ("in an image embed", "wrodd", 1, false),
+        ("in a code block", "mispelt", 7, false),
     ];
     for (place, needle, n, want) in expect {
         let got = underlined(ed, &tag, needle, n);
@@ -156,6 +167,17 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
             || format!("{needle} #{n}: {got:?}"),
         );
     }
+    // The view draws the underline; the tag has no style of its own, so
+    // its changes never make GTK re-measure lines (PERF-01).
+    ed.view().scroll_to_pos(Pos::new(0, 0), 0.0);
+    pump(300);
+    let drawn = ed.view().misspellings_shown().len();
+    let plain: bool = tag.property("underline-set");
+    r.check(
+        "misspellings are drawn by the view, and the tag has no underline",
+        drawn > 0 && !plain,
+        || format!("{drawn} drawn, underline-set {plain}"),
+    );
     right_click_suggests(ed, &adapter, r);
     menu(ed, &adapter, r);
     language(ed, &adapter, &tag, r);
@@ -183,7 +205,6 @@ fn right_click_suggests(ed: &LiveEditor, adapter: &libspelling::TextBufferAdapte
         rect.x() + 1,
         rect.y() + rect.height() / 2,
     );
-    ed.set_pointer_down(true);
     ed.spell_right_click(x as f64, y as f64);
     ed.set_pointer_down(false);
     let at = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
@@ -207,6 +228,64 @@ fn right_click_suggests(ed: &LiveEditor, adapter: &libspelling::TextBufferAdapte
     r.check("the menu offers suggestions for it", n > 0, || {
         "no suggestions".into()
     });
+    // ED-04: the press holds back the reveal its cursor move causes: a
+    // right-click into bold text leaves the `**` hidden until the release.
+    if let Some(bold) = find(ed, "wrod", 2) {
+        ed.place_cursor(ed.first_body_pos());
+        ed.drain_restyle();
+        let mut mid = bold;
+        mid.forward_chars(2);
+        let rect = ed.view().pos_rect(&mid);
+        let (x, y) = ed.view().buffer_to_window_coords(
+            gtk::TextWindowType::Widget,
+            rect.x() + 1,
+            rect.y() + rect.height() / 2,
+        );
+        let star = |ed: &LiveEditor| {
+            let mut it = find(ed, "**wrod", 0).expect("bold");
+            it.forward_char();
+            it.tags().iter().any(|t| t.is_invisible())
+        };
+        ed.spell_right_click(x as f64, y as f64);
+        ed.drain_restyle();
+        let held = star(ed);
+        ed.set_pointer_down(false);
+        ed.drain_restyle();
+        let shown = !star(ed);
+        r.check(
+            "a right-click's reveal waits for the release (ED-04)",
+            held && shown,
+            || format!("hidden while held {held}, shown after release {shown}"),
+        );
+    }
+    // Left of the text, the line's first word is taken, not the old cursor's.
+    ed.place_cursor(ed.first_body_pos());
+    let (_, ly) = ed.view().buffer_to_window_coords(
+        gtk::TextWindowType::Widget,
+        0,
+        rect.y() + rect.height() / 2,
+    );
+    ed.spell_right_click(1.0, ly as f64);
+    ed.set_pointer_down(false);
+    let at = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
+    r.check(
+        "a right-click left of the text takes the line's first character",
+        at.line() == word.line() && at.line_offset() == 0,
+        || format!("cursor at {}:{}", at.line(), at.line_offset()),
+    );
+    // A note that can't be edited keeps its cursor (it has no menu).
+    ed.place_cursor(ed.first_body_pos());
+    let before = ed.buffer().iter_at_mark(&ed.buffer().get_insert()).offset();
+    ed.view().set_editable(false);
+    ed.spell_right_click(x as f64, y as f64);
+    ed.set_pointer_down(false);
+    ed.view().set_editable(true);
+    let after = ed.buffer().iter_at_mark(&ed.buffer().get_insert()).offset();
+    r.check(
+        "a right-click in a note that can't be edited keeps the cursor",
+        before == after,
+        || format!("cursor moved from {before} to {after}"),
+    );
     // A selection is left for the menu's Cut and Copy.
     let mut end = word;
     end.forward_chars(4);
@@ -317,7 +396,7 @@ fn hidden_is_unchecked(ed: &LiveEditor, r: &mut Report) {
     let mut it = ed.buffer().start_iter();
     while !it.is_end() {
         // Hidden punctuation that starts a skipped range is left to the
-        // checker (it holds no words; see `Inner::skip_spelling`).
+        // checker (it holds no words; see `Inner::spell_skip`).
         if it.char().is_alphanumeric() && it.tags().iter().any(|t| t.is_invisible()) {
             hidden += 1;
             if !it.has_tag(&no_spell) && bad.len() < 5 {
