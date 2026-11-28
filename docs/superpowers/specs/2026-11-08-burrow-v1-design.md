@@ -2113,6 +2113,22 @@ with rabbit ears, in `design/icon/`).
   a folded copy. Results are unchanged. This replaces keeping a folded copy
   of every note.
 
+**Decided while planning milestone 7 (2026-11-28):**
+- **Ctrl+K makes a Markdown link** (Ben). It wraps the selection as
+  `[text]()` with the cursor between the parentheses; with nothing selected
+  it inserts `[]()` with the cursor between the brackets. Notes are still
+  linked by typing `[[` (ED-16).
+- **Enter continues a quote or callout** (Ben). A new line starts with the
+  same `>` prefix, nesting kept, and Enter on an empty `>` line ends the
+  quote, as lists do (ED-17).
+- **Files that aren't images are attached too** (Ben). Dropped or pasted, they
+  follow ED-18's folder rules (copied from outside the vault, linked in place
+  inside it) and are linked as `[name](<path>)`, not `![](…)`.
+- **Spell check starts in the system language** (Ben). The language list in
+  the editor's right-click menu (libspelling's) switches it, and the choice is
+  remembered app-wide. The `spell-check` setting works now; its switch in
+  Preferences comes with milestone 8.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
