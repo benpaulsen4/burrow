@@ -146,6 +146,27 @@ pub fn long_note(lines: usize) -> String {
     s
 }
 
+/// A note of `blocks` python code blocks of `block_lines` dense lines each
+/// (3 lines repeat: a def with a type, a comment, a return with a string
+/// and a number), with headings and filler between them. The code
+/// highlighting stress case (ED-20): `code_note(60, 138)` is about 11,000
+/// lines.
+pub fn code_note(blocks: usize, block_lines: usize) -> String {
+    let unit = "def total(xs: list[int]) -> int:\n    # sum them\n    return sum(x * 2 for x in xs) + 12  # done\n";
+    let mut out = String::new();
+    for i in 0..blocks {
+        out.push_str(&format!(
+            "## Part {i}\n\nSome text about part {i} with **bold** text.\n\n```python\n"
+        ));
+        for _ in 0..block_lines / 3 {
+            out.push_str(unit);
+        }
+        out.push_str("```\n\n");
+        out.push_str(&"Filler paragraph.\n\n".repeat(20));
+    }
+    out
+}
+
 /// A note of at least `bytes` bytes, built the same way (PERF-03's 1 MB
 /// fixture).
 pub fn sized_note(bytes: usize) -> String {

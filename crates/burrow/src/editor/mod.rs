@@ -5,6 +5,7 @@
 
 pub mod complete;
 pub mod find;
+pub mod highlight;
 pub mod images;
 pub mod links;
 mod overlays;
@@ -77,6 +78,10 @@ struct State {
     queue: Vec<LineSpan>,
     /// Restyle everything at the next re-parse (load, raw mode switched).
     full_restyle: bool,
+    /// Code blocks to highlight again, in the last model's lines (ED-20).
+    hl_pending: Vec<LineSpan>,
+    /// Every block needs highlighting (the text was replaced).
+    highlight_all: bool,
     /// How long the last `load` took, in µs (PERF-03).
     load_us: u128,
     /// The front matter's text at the last re-parse, through its closing
@@ -128,6 +133,13 @@ struct Inner {
     position_pending: Cell<bool>,
     /// An idle restyle-chunk handler is queued.
     chunks_pending: Cell<bool>,
+    /// An idle code-highlighting handler is queued (ED-20).
+    highlight_idle: Cell<bool>,
+    /// Generation of the timer that waits for typing to pause before that
+    /// (0: none).
+    highlight_wait: Cell<u32>,
+    /// The hidden buffer that highlights code blocks; made on first use.
+    highlighter: RefCell<Option<highlight::Highlighter>>,
     /// Overlays moved or newly placed so far (bench: PERF-02).
     moved: Cell<usize>,
     me: RefCell<Weak<Inner>>,
@@ -244,6 +256,9 @@ impl LiveEditor {
             space_width: RefCell::new(None),
             position_pending: Cell::new(false),
             chunks_pending: Cell::new(false),
+            highlight_idle: Cell::new(false),
+            highlight_wait: Cell::new(0),
+            highlighter: RefCell::new(None),
             moved: Cell::new(0),
             me: RefCell::default(),
             style_handlers: RefCell::default(),
@@ -658,6 +673,7 @@ impl LiveEditor {
         {
             let mut st = self.inner.state.borrow_mut();
             st.full_restyle = true;
+            st.highlight_all = true;
             st.front_open = false;
         }
         // §6.1 G8: replacing tagged text is pathologically slow in GTK (17 s
@@ -774,6 +790,7 @@ impl LiveEditor {
         {
             let mut st = self.inner.state.borrow_mut();
             st.full_restyle = true;
+            st.highlight_all = true;
             st.front_open = false;
         }
         // §6.1 G8: replacing tagged text is slow, so clear the tags first.
@@ -852,6 +869,7 @@ impl LiveEditor {
             let mut st = self.inner.state.borrow_mut();
             st.raw = raw;
             st.full_restyle = true;
+            st.highlight_all = true;
             st.front_open = false;
         }
         self.inner.reparse_now();
@@ -947,13 +965,29 @@ impl LiveEditor {
     /// Run any restyling still queued for idle time to completion, and
     /// return how long each idle chunk took, in µs (PERF-01).
     pub fn drain_restyle(&self) -> Vec<u128> {
-        std::iter::from_fn(|| self.inner.restyle_chunk()).collect()
+        let chunks = std::iter::from_fn(|| self.inner.restyle_chunk()).collect();
+        self.drain_highlights();
+        chunks
+    }
+
+    /// Highlight every queued code block now (ED-20; for checks). Returns
+    /// each block's time in µs.
+    pub fn drain_highlights(&self) -> Vec<u128> {
+        std::iter::from_fn(|| self.inner.highlight_one()).collect()
     }
 
     /// Run one idle restyle chunk now; its time in µs, or None if nothing
     /// was queued (PERF-01; for fidelity checks).
     pub fn one_chunk(&self) -> Option<u128> {
         self.inner.restyle_chunk()
+    }
+
+    /// For tests: the code token category tagged at `p` (ED-20).
+    pub fn token_at(&self, p: Pos) -> Option<highlight::Cat> {
+        let it = self.inner.iter(p);
+        highlight::CATS
+            .into_iter()
+            .find(|c| it.has_tag(self.inner.tags.token(*c)))
     }
 
     /// For tests: every overlay showing now, with the model widget it's
@@ -989,7 +1023,7 @@ impl LiveEditor {
                 }
             }
             for t in &on {
-                if !tags.contains(t) {
+                if !tags.contains(t) && !self.inner.tags.token_tags().contains(t) {
                     mix(1 << 32 | t.pixels_above_lines() as u64);
                     mix(2 << 32 | t.pixels_below_lines() as u64);
                 }
@@ -1006,6 +1040,8 @@ impl LiveEditor {
         self.restyle_pending()
             || self.inner.position_pending.get()
             || self.inner.chunks_pending.get()
+            || self.inner.highlight_idle.get()
+            || self.inner.highlight_wait.get() != 0
     }
 
     /// A re-parse or restyle is still queued (PERF-01).
