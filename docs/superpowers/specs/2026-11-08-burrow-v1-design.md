@@ -2293,6 +2293,46 @@ with rabbit ears, in `design/icon/`).
   ED-13): a block whose first line is a dash rule (`---`, the divider) gets a
   blank line before it on the note's first line, or it would open front
   matter. A table or callout can start the note.
+- **Callout insertion and the type picker** (controller, Task 3 review,
+  ED-15, ED-23):
+  - **The title follows the type** only while it is the old type's default
+    title in the user's language ("Note" → "Warning"), or reads as the
+    written type, ignoring case (`[!info] Info` → `[!tip] Tip`). Any other
+    title is kept, an empty one stays empty, and a fold marker (`[!tip]-`)
+    and the spacing stay.
+  - **A callout's current type** is the kind its written type is a name or
+    alias of (`[!success]` is a tip), so choosing it changes nothing
+    (FILE-03). A type that isn't one of the four (`[!abstract]`, `[!todo]`)
+    renders as a note: the picker selects Note, its Esc hint reads "Close",
+    and any row chosen rewrites the type, Note included.
+  - **Undo:** the insertion and a choice in the picker are an undo step each.
+  - **The keyboard way in** is Ctrl+Enter on a callout's first line, as
+    Ctrl+Enter toggles a task; it is tried after the task toggle. Elsewhere
+    Ctrl+Enter is still ignored.
+  - **Keys:** while the picker shows, Up and Down (wrapping), Enter and Esc
+    are its own. Modifier keys leave it open. Any other key closes it,
+    changing nothing, and goes on, so typing after an insert replaces the
+    selected "Note". A cursor move, a click elsewhere, an edit that isn't
+    Burrow's, a load or reload, and focus leaving close it the same way.
+    While its line is scrolled out of view it hides, and a key closes it.
+  - **The Esc hint names the callout's type** when the picker is reopened
+    ("Keep Tip"): one string, "Keep {type}", of which B7's "Keep Note" is the
+    Note case.
+  - **After a choice,** a callout just inserted keeps its new title
+    selected; a reopened one leaves the cursor where it was. A click on the
+    icon gives the editor the focus, so the keys reach the picker, and closes
+    the link popup and the table hint bar.
+  - **Where the picker points:** at the title after an insert (B7), at the
+    icon after a click, and at the `[!type]` text after Ctrl+Enter.
+  - **The icon's click area** is the 16 px icon and 3 px around it, less than
+    the 8 px gap to the title, so a press on the title is the text's.
+  - **Colours:** the picker's icons use libadwaita's colours (THEME-01): the
+    standalone form of `--accent-blue` for Note, and `--success-color`,
+    `--warning-color` and `--error-color`.
+  - **Danger keeps the editor's existing icon**, the filled
+    `dialog-error-symbolic`, in the picker as in the text (ED-07), not B7's
+    outlined "!".
+  - **Read-only views** insert no callout and open no picker.
 
 ## 21. Revision history
 

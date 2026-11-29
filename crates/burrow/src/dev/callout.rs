@@ -112,6 +112,7 @@ fn click_icon(ed: &LiveEditor, line: i32) -> bool {
 
 pub fn run(ed: &LiveEditor, r: &mut Report) {
     insert(ed, r);
+    at_the_bottom(ed, r);
     picker_keys(ed, r);
     reopen(ed, r);
     keyboard_and_limits(ed, r);
@@ -158,6 +159,35 @@ fn insert(ed: &LiveEditor, r: &mut Report) {
             && warn_picker.is_none()
             && warn_undone,
         || format!("{crlf:?}; {warn:?} {warn_sel:?} {warn_picker:?} undone {warn_undone}"),
+    );
+}
+
+/// Inserted on the last line in view of a scrolled note, the picker still
+/// shows: the position pass may run before GTK applies the scroll to the
+/// new lines, and it hides the picker then rather than closing it. Scrolled
+/// out of view it hides, and a key then closes it and goes on.
+fn at_the_bottom(ed: &LiveEditor, r: &mut Report) {
+    let note: String = (0..300).map(|n| format!("Paragraph {n}.\n\n")).collect();
+    ed.load(&note);
+    ed.reparse_now();
+    ed.view().scroll_to_pos(Pos::new(200, 0), 0.0);
+    pump(300);
+    let last = ed.view().visible_lines().1;
+    ed.place_cursor(Pos::new(last, 0));
+    pump(60);
+    ed.insert_callout(None);
+    pump(400);
+    let open = ed.callout_picker();
+    let shown = ed.callout_picker_shown();
+    ed.view().scroll_to_pos(Pos::new(0, 0), 0.0);
+    pump(300);
+    let hidden = !ed.callout_picker_shown() && ed.callout_picker().is_some();
+    let taken = ed.key_press(Key::Down, Mods::empty());
+    let closed = ed.callout_picker().is_none();
+    r.check(
+        "inserted on the last line in view of a scrolled note, the picker shows; scrolled away it hides, and a key then closes it and goes on (ED-15)",
+        open == Some(CalloutKind::Note) && shown && hidden && !taken && closed,
+        || format!("line {last}: {open:?} shown {shown}; hidden {hidden}, key taken {taken}, closed {closed}"),
     );
 }
 
@@ -342,6 +372,7 @@ fn keyboard_and_limits(ed: &LiveEditor, r: &mut Report) {
     // type.
     fresh(ed, "> [!warning] W\n> body\n", Pos::new(0, 14));
     let first = ed.key_press(Key::Return, Mods::CONTROL_MASK);
+    pump(60);
     let open = ed.callout_picker();
     key(ed, Key::Escape);
     ed.place_cursor(Pos::new(1, 3));
@@ -349,6 +380,7 @@ fn keyboard_and_limits(ed: &LiveEditor, r: &mut Report) {
     let body_open = ed.callout_picker();
     fresh(ed, "- > [!note] x\n", Pos::new(0, 13));
     let nested = ed.key_press(Key::Return, Mods::CONTROL_MASK);
+    pump(60);
     key(ed, Key::Down);
     key(ed, Key::Return);
     let text = ed.text();

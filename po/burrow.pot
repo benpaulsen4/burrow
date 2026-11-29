@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 18:08+1000\n"
+"POT-Creation-Date: 2026-11-29 21:27+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -19,7 +19,7 @@ msgstr ""
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
 #: crates/burrow/src/app/app.rs:232 crates/burrow/src/app/quick_switcher.rs:303
-#: crates/burrow/src/editor/callout.rs:387
+#: crates/burrow/src/editor/callout.rs:412
 msgid "Close"
 msgstr ""
 
@@ -1059,7 +1059,7 @@ msgstr ""
 
 #. Translators: the Esc key's hint in the Callout Type picker:
 #. it keeps the callout's type ("Keep Note").
-#: crates/burrow/src/editor/callout.rs:385
+#: crates/burrow/src/editor/callout.rs:410
 #, rust-format
 msgid "Keep {type}"
 msgstr ""

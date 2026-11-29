@@ -307,6 +307,27 @@ impl Inner {
                 );
             }
         });
+        // Accessibility (ED-23), as the link popup does: the view says
+        // which lists it controls (the link popup's set this first, so
+        // both are named here), and that one is open while the picker
+        // shows.
+        self.view
+            .update_relation(&[gtk::accessible::Relation::Controls(&[
+                self.complete_list().upcast_ref(),
+                self.callouts.list.upcast_ref(),
+            ])]);
+        let w = self.view.downgrade();
+        self.callouts.picker.connect_map(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.update_state(&[gtk::accessible::State::Expanded(Some(true))]);
+            }
+        });
+        let w = self.view.downgrade();
+        self.callouts.picker.connect_unmap(move |_| {
+            if let Some(v) = w.upgrade() {
+                v.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+            }
+        });
         // An edit or a cursor move that isn't Burrow's own closes the
         // picker, changing nothing (FILE-03).
         let w = std::rc::Rc::downgrade(self);
@@ -370,6 +391,10 @@ impl Inner {
         let current = CalloutKind::known(&text[h.ty]);
         let c = &self.callouts;
         c.close();
+        // One popover at a time: an icon click doesn't move the cursor, so
+        // the link popup (ED-16) and the table hint bar (ED-14) would stay.
+        self.complete.close();
+        self.end_table_hint();
         let b = &self.buffer;
         let mark = b.create_mark(None, &self.iter(Pos::new(line, 0)), true);
         *c.target.borrow_mut() = Some(Target {
@@ -393,7 +418,9 @@ impl Inner {
     }
 
     /// Point the picker at its callout (§6.1 G1: the cursor's own
-    /// locations), and show it. It closes when its line scrolls away.
+    /// locations), and show it. It hides while its line is out of view and
+    /// shows again when the line comes back (a scroll brings the next
+    /// pass); keys meanwhile close it (`callout_key`).
     pub(super) fn place_callout_picker(&self) {
         let b = &self.buffer;
         let (line, col, anchor) = match self.callouts.target.borrow().as_ref() {
@@ -433,7 +460,10 @@ impl Inner {
             .view
             .buffer_to_window_coords(gtk::TextWindowType::Widget, r.x(), r.y());
         if y + r.height() < 0 || y > self.view.height() {
-            self.callouts.close();
+            // Not closed: right after an insert at the bottom of the view,
+            // this pass can run before GTK applies the scroll to the new
+            // lines, and the next one shows it.
+            p.popdown();
             return;
         }
         p.set_pointing_to(Some(&gdk::Rectangle::new(x, y, r.width(), r.height())));
@@ -450,6 +480,14 @@ impl Inner {
     pub(super) fn callout_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         let c = &self.callouts;
         if !c.is_open() || self.complete.composing() {
+            return false;
+        }
+        // Open but not on screen (its line is out of view, or it isn't
+        // placed yet): no key goes to a picker that can't be seen.
+        if !c.picker.is_visible() {
+            if !is_modifier(key) {
+                c.close();
+            }
             return false;
         }
         use gdk::Key as K;
@@ -497,18 +535,20 @@ impl Inner {
         };
         c.busy.set(true);
         b.begin_user_action();
-        // Back to front, so earlier columns stay valid.
-        for sp in r.splices.iter().rev() {
+        // Back to front, so earlier columns stay valid. Each splice puts
+        // its text in after the old text and then deletes the old text, so
+        // a selection over the old title is never empty on the way.
+        // Measured under Xvfb: deleting the selected title and then
+        // selecting the new one left the selection empty a moment later
+        // (GTK gives up the PRIMARY selection when it empties and claims it
+        // again, the likely cause).
+        for (k, sp) in r.splices.iter().enumerate().rev() {
             let (s, e) = (sp.range.start as i32, sp.range.end as i32);
             let mut at = self.iter(Pos::new(line, e));
             b.insert(&mut at, &sp.text);
-            if t.inserted && sp.range.start == r.title.start {
-                // The new title is selected before the old one goes, so
-                // the selection is never empty on the way. Measured under
-                // Xvfb: deleting the selected title and then selecting the
-                // new one left the selection empty a moment later (GTK
-                // gives up the PRIMARY selection when it empties and claims
-                // it again, the likely cause).
+            // `retype`'s second splice is the title's: a callout just
+            // inserted selects the new title before the old one goes.
+            if t.inserted && k == 1 {
                 let n = sp.text.len() as i32;
                 b.select_range(
                     &self.iter(Pos::new(line, e + n)),
@@ -608,8 +648,8 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: the picker is open (it takes keys), and its selected
-    /// type.
+    /// For tests: the picker is open (it takes keys once it shows), and
+    /// its selected type.
     pub fn callout_picker(&self) -> Option<CalloutKind> {
         let c = &self.inner.callouts;
         c.is_open().then(|| c.selected())
