@@ -1106,9 +1106,6 @@ impl Inner {
             .collect()
     }
 
-    /// For tests and the bench: every image widget's display size and
-    /// whether a picture (not a placeholder) shows, in model order, bound
-    /// or not.
     /// For tests: the image slots' placeholder icons (the bench counts
     /// their `icon-name` changes during keystrokes).
     pub(super) fn image_slot_icons(&self) -> Vec<gtk::Image> {
@@ -1120,6 +1117,9 @@ impl Inner {
             .collect()
     }
 
+    /// For tests and the bench: every image widget's display size and
+    /// whether a picture (not a placeholder) shows, in model order, bound
+    /// or not.
     pub(super) fn image_states(&self) -> Vec<ImageState> {
         let st = self.state.borrow();
         st.model

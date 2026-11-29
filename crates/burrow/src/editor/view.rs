@@ -633,19 +633,29 @@ impl LiveView {
             let w = self.downgrade();
             let id = theme.connect_changed(move |_| {
                 if let Some(v) = w.upgrade() {
-                    v.imp().icon_cache.borrow_mut().clear();
+                    // Re-entrancy-safe: should GTK ever emit `changed` from
+                    // inside a look-up, the cache isn't borrowed there
+                    // (the look-up below runs without it), and a busy
+                    // cache is left to the redraw this queues.
+                    if let Ok(mut c) = v.imp().icon_cache.try_borrow_mut() {
+                        c.clear();
+                    }
                     v.queue_draw();
                 }
             });
             *self.imp().theme_handler.borrow_mut() = Some((theme.downgrade(), id));
         }
-        let mut cache = self.imp().icon_cache.borrow_mut();
-        if let Some((.., p)) = cache
+        let cached = self
+            .imp()
+            .icon_cache
+            .borrow()
             .iter()
             .find(|(k, sc, sz, _)| *k == kind && *sc == scale && *sz == size)
-        {
-            return p.clone();
+            .map(|(.., p)| p.clone());
+        if let Some(p) = cached {
+            return p;
         }
+        // No borrow held while GTK looks the icon up (its signals may run).
         let p = theme.lookup_icon(
             callout_icon(kind),
             &[],
@@ -654,7 +664,10 @@ impl LiveView {
             gtk::TextDirection::None,
             gtk::IconLookupFlags::empty(),
         );
-        cache.push((kind, scale, size, p.clone()));
+        self.imp()
+            .icon_cache
+            .borrow_mut()
+            .push((kind, scale, size, p.clone()));
         p
     }
 

@@ -23,13 +23,18 @@ thread_local! {
     static TIMING: Cell<bool> = const { Cell::new(false) };
     /// Image placeholder icons set while a keystroke was timed.
     static ICON_SETS: Cell<usize> = const { Cell::new(0) };
+    /// How many image slots have a watcher (slots are only ever added).
+    static WATCHED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Count the image placeholders' `icon-name` changes while a keystroke is
 /// timed. Setting an icon name makes GTK look the icon up again (with a
 /// rescan of the theme's folders), so a keystroke must set none.
+/// Slots made since the last call get a watcher too.
 fn watch_image_icons(ed: &LiveEditor) {
-    for icon in ed.image_slot_icons() {
+    let icons = ed.image_slot_icons();
+    let from = WATCHED.with(|w| w.replace(icons.len()));
+    for icon in icons.into_iter().skip(from) {
         icon.connect_notify_local(Some("icon-name"), |_, _| {
             if TIMING.with(Cell::get) {
                 ICON_SETS.with(|n| n.set(n.get() + 1));
@@ -145,6 +150,8 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
     settle(ed);
     let b = ed.buffer();
     let done = Rc::new(Cell::new(false));
+    watch_image_icons(ed);
+    let slots = ed.image_slot_icons().len();
     TIMING.with(|t| t.set(true));
     let t = Instant::now();
     b.begin_user_action();
@@ -161,6 +168,14 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
     }
     let us = t.elapsed().as_micros();
     TIMING.with(|t| t.set(false));
+    // A slot made during the keystroke was filled before it could be
+    // watched: an icon on it is a set too.
+    let made = ed.image_slot_icons();
+    let new_sets = made[slots.min(made.len())..]
+        .iter()
+        .filter(|i| i.icon_name().is_some())
+        .count();
+    ICON_SETS.with(|n| n.set(n.get() + new_sets));
     (
         us,
         !ed.restyle_pending() && ed.visible_style_mismatches() == 0,
@@ -313,7 +328,9 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         picks.extend(mid.get(i).copied());
     }
     // Every slot the keystrokes will use exists once each pick has been
-    // scrolled to.
+    // scrolled to. This also lets GTK measure those lines first, so the
+    // timed keystrokes (from Task 1's review fixes on) run over a warmed
+    // layout: their figures aren't strictly comparable with earlier runs'.
     for l in &picks {
         ed.place_cursor(Pos::new(*l, 0));
         let mut it = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
@@ -322,6 +339,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     }
     watch_image_icons(ed);
     ICON_SETS.with(|n| n.set(0));
+    println!("info PERF-01 keystrokes follow a pre-scroll over their lines (layout warmed)");
     let mut stale = 0;
     let (mut parse_us, mut style_us) = (Vec::new(), Vec::new());
     // ED-22: the misspellings drawn on screen at each keystroke.
