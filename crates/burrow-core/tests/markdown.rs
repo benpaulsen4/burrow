@@ -1148,4 +1148,6 @@ fn a_table_knows_its_start_column_after_a_list_marker_or_quote() {
     assert_eq!(col("1. | a | b |\n   |---|---|\n"), 3);
     assert_eq!(col("> | a | b |\n> |---|---|\n"), 2);
     assert_eq!(col("> - | a | b |\n>   |---|---|\n"), 4);
+    // A tab after the marker: the column is a byte column, at the pipe.
+    assert_eq!(col("-\t| a | b |\n\t|---|---|\n"), 2);
 }

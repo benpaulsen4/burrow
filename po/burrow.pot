@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 17:28+1000\n"
+"POT-Creation-Date: 2026-11-29 17:40+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -491,7 +491,7 @@ msgid "Done"
 msgstr ""
 
 #. Translators: the header of a new table's nth column.
-#: crates/burrow/src/editor/tables.rs:480
+#: crates/burrow/src/editor/tables.rs:489
 #, rust-format
 msgid "Column {n}"
 msgstr ""

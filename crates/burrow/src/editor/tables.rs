@@ -409,7 +409,7 @@ impl Inner {
             _ => return,
         };
         // The scroll is made once, the first time the bar is placed with
-        // the lines measured (§6.1 G9: until then the new rows count 0 px).
+        // the table's rows measured.
         let fitted = || {
             if let Some(v) = self.tables.visit.borrow_mut().as_mut() {
                 v.fit = false;
@@ -420,6 +420,15 @@ impl Inner {
             p.popdown();
             return;
         };
+        // §6.1 G9: until GTK has measured the new rows they count 0 px, and
+        // the table's place is wrong; the adjustment's `changed` signal
+        // brings the next pass, once they are.
+        let unmeasured = (first..=last)
+            .any(|l| self.view.line_yrange(&self.view.iter_at(Pos::new(l, 0))).1 <= 0);
+        if unmeasured {
+            p.popdown();
+            return;
+        }
         let text = self.line_text(last);
         let lead = if last == first {
             col

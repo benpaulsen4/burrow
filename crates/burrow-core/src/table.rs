@@ -150,9 +150,15 @@ fn starts(lines: &[&str], first_col: usize) -> Vec<usize> {
             if r > 0 {
                 return row_start(l);
             }
-            let mut at = first_col.min(l.len()).max(row_start(l));
+            let lead = row_start(l);
+            let mut at = first_col.min(l.len()).max(lead);
             while !l.is_char_boundary(at) {
                 at -= 1;
+            }
+            // Never past the row's first pipe (a column counted with a tab
+            // expanded would be).
+            if let Some(p) = l[lead..at].find('|') {
+                at = lead + p;
             }
             at + l[at..]
                 .bytes()
@@ -742,5 +748,9 @@ mod tests {
         let q = ["> - | a | b |", ">   |---|---|"];
         assert_eq!(sel(&step(&q, 4, 0, 6, Key::Next).unwrap()), (0, 10..11));
         assert!(align(&["> | a   | b   |", "> |-----|-----|"], 2).is_empty());
+        // A tab after the marker: a column past the pipe comes back to it.
+        let t = ["-\t| a | b |", "\t|---|---|"];
+        assert_eq!(sel(&step(&t, 5, 0, 4, Key::Next).unwrap()), (0, 8..9));
+        assert!(align(&["-\t| a   | b   |", "\t|-----|-----|"], 5).is_empty());
     }
 }

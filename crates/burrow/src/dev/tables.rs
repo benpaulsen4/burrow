@@ -5,7 +5,8 @@
 //!
 //! - Inserting puts an aligned three-column table on a blank line, or after
 //!   a line with text, with blank lines around it, "Column 1" selected and
-//!   the hint bar showing; one undo takes it out.
+//!   the hint bar showing; one undo takes it out. Inserted at the bottom of
+//!   the view, the view scrolls to make room for the bar.
 //! - Tab, Shift+Tab and Enter move between cells (an escaped pipe stays in
 //!   its cell; a pipe in code divides, as GFM says) and change nothing,
 //!   in a table in a list item or a quote too; Tab on the last cell and
@@ -109,6 +110,7 @@ fn undo(ed: &LiveEditor) -> String {
 
 pub fn run(ed: &LiveEditor, r: &mut Report) {
     insert(ed, r);
+    hint_near_the_bottom(ed, r);
     moves(ed, r);
     adds(ed, r);
     leaving(ed, r);
@@ -163,6 +165,33 @@ fn insert(ed: &LiveEditor, r: &mut Report) {
         "the hint bar shows while the new table is edited and goes when the cursor leaves it (B6)",
         shown && !ed.table_hint_shown() && !ed.in_table_visit() && ed.text() == inserted,
         || format!("shown {shown}, still {}", ed.table_hint_shown()),
+    );
+}
+
+/// After an insert on the last line in view, the view makes room under the
+/// new table and the hint bar shows there (it never flips over the table).
+fn hint_near_the_bottom(ed: &LiveEditor, r: &mut Report) {
+    let note: String = (0..200).map(|k| format!("Paragraph {k}.\n\n")).collect();
+    ed.load(&note);
+    pump(200);
+    let v = ed.view().clone();
+    // The last blank line in view.
+    let bottom = v.visible_lines().1;
+    let line = bottom - bottom % 2 - 1;
+    ed.place_cursor(Pos::new(line.max(1), 0));
+    ed.insert_table();
+    pump(600);
+    let shown = ed.table_hint_shown();
+    // The table's last line: the row after "Column 1"'s two.
+    let last = selection(ed).0 + 2;
+    // Measured as the bar is placed: from the bottom of the line's text.
+    let rect = v.pos_rect(&v.iter_at(Pos::new(last, i32::MAX)));
+    let (_, wy) = v.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, rect.y());
+    let room = v.height() - (wy + rect.height());
+    r.check(
+        "after an insert at the bottom of the view the view makes room and the hint bar shows under the table (B6)",
+        shown && room >= 64,
+        || format!("shown {shown}, {room} px under the table (line {last})"),
     );
 }
 
