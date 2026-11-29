@@ -6,11 +6,14 @@
 //! - Enter continues bullets, numbers (`9.` → `10.`), tasks (as `- [ ] `),
 //!   quotes and callouts (nesting kept), ends an empty item or `>` line, and
 //!   is plain in code, front matter, on a rule, with Shift held, and while
-//!   an input method composes. Line breaks take the note's ending.
+//!   an input method composes. Line breaks take the note's ending. An empty
+//!   nested item outdents one level and shows as an item (§20); a table
+//!   line's Enter is the table's.
 //! - Tab and Shift+Tab indent and outdent list items with their sub-items;
 //!   off a list (and Ctrl+Shift+Tab) they go on to GTK.
-//! - Each formatting key wraps a selection, inserts markers at a cursor,
-//!   and toggles off; Ctrl+K makes `[text]()`; Ctrl+Shift+X never reaches
+//! - Each formatting key wraps a selection, inserts markers at a cursor
+//!   (its own undo step even straight after typing), works by key position
+//!   on a non-Latin layout, and toggles off; Ctrl+K makes `[text]()`; Ctrl+Shift+X never reaches
 //!   GtkSourceView's `change-number`.
 //! - A URL pasted over selected text makes `[text](url)`, from text or a
 //!   URI list; other text pastes as it is, with the note's line endings.
@@ -168,6 +171,65 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
         || format!("{:?}, {:?}, {:?}", item.text, nested.text, quote.text),
     );
 
+    // Ben, 2026-11-29: an empty nested item outdents one level, made the
+    // usual way (Enter, Tab), and shows as an item, not a heading.
+    fresh(ed, "- a\n", end(0), end(0));
+    let key = |k: Key, m: Mods| ed.writing_key(k, m);
+    let steps = [
+        key(Key::Return, Mods::empty()),
+        key(Key::Tab, Mods::empty()),
+    ];
+    let tabbed = ed.text();
+    ed.reparse_now();
+    let heading = ed.with_model(|m| {
+        m.elements
+            .iter()
+            .any(|e| e.kind == burrow_core::markdown::ElementKind::Heading)
+    });
+    let out = key(Key::Return, Mods::empty());
+    let outdented = ed.text();
+    let ended = key(Key::Return, Mods::empty());
+    let done = ed.text();
+    r.check(
+        "Enter, Tab, Enter, Enter: the empty nested item shows as an item, outdents one level, then ends the list (§20)",
+        steps == [true, true]
+            && tabbed == "- a\n  - \n"
+            && !heading
+            && out
+            && outdented == "- a\n- \n"
+            && ended
+            && done == "- a\n\n",
+        || format!("{steps:?} {tabbed:?} heading {heading}, {outdented:?}, {done:?}"),
+    );
+    fresh(ed, "- a\n", end(0), end(0));
+    let back = [
+        key(Key::Return, Mods::empty()),
+        key(Key::Tab, Mods::empty()),
+        key(Key::ISO_Left_Tab, Mods::SHIFT_MASK),
+    ];
+    let shifted = ed.text();
+    let deep = ret("> > a\n> > \n", end(1));
+    let deeper = ret("- a\n  - b\n    - \n", end(2));
+    r.check(
+        "Enter, Tab, Shift+Tab gives back - ; an empty nested item and > > line drop one level, one undo each (§20)",
+        back == [true, true, true]
+            && shifted == "- a\n- \n"
+            && deep.text == "> > a\n> \n"
+            && deep.undone
+            && deeper.text == "- a\n  - b\n  - \n"
+            && deeper.undone,
+        || format!("{back:?} {shifted:?}, {:?}, {:?}", deep.text, deeper.text),
+    );
+
+    // ISO_Enter is Enter too; a table line's Enter is the table's (ED-14).
+    let iso = press(ed, "- a\n", end(0), Key::ISO_Enter, Mods::empty());
+    let table = ret("| a | b |\n|---|---|\n| c | d |\n", end(2));
+    r.check(
+        "ISO_Enter continues a list; Enter on a table line goes on to GTK",
+        iso.taken && iso.text == "- a\n- \n" && !table.taken,
+        || format!("{:?}, table taken {}", iso.text, table.taken),
+    );
+
     // Splitting an item moves the rest of the line to the new item.
     let split = ret("- foo bar\n", Pos::new(0, 5));
     r.check(
@@ -253,22 +315,31 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
     };
     let a = tab("- a\n- b\n", Pos::new(1, 3), Mods::empty());
     let o = tab("1. a\n- b\n", Pos::new(1, 1), Mods::empty());
+    // An ordered item that becomes the first at its level starts at 1, or
+    // CommonMark reads it as the parent's text.
+    let num = tab("1. a\n2. b\n", Pos::new(1, 4), Mods::empty());
+    // The first item has nothing to nest under: taken, no change.
+    let first = tab("1. a\n", Pos::new(0, 4), Mods::empty());
     let kids = tab("- a\n- b\n  - c\n- d\n", Pos::new(1, 0), Mods::empty());
     let task = tab("- [ ] a\n- [x] b\n", Pos::new(1, 7), Mods::empty());
     r.check(
-        "Tab indents a list item under the one above, with its sub-items, as one undo step (ED-17)",
+        "Tab indents a list item under the one above, with its sub-items, renumbering a first ordered item to 1, as one undo step; the first item stays (ED-17)",
         a.taken
             && a.text == "- a\n  - b\n"
             && a.cursor == Pos::new(1, 5)
             && o.text == "1. a\n   - b\n"
             && kids.text == "- a\n  - b\n    - c\n- d\n"
             && task.text == "- [ ] a\n  - [x] b\n"
+            && num.text == "1. a\n   1. b\n"
+            && num.undone
+            && first.taken
+            && first.text == "1. a\n"
             && a.undone
             && kids.undone,
         || {
             format!(
-                "{:?} at {:?}, {:?}, {:?}, {:?}",
-                a.text, a.cursor, o.text, kids.text, task.text
+                "{:?} at {:?}, {:?}, {:?}, {:?}, {:?}, first {}:{:?}",
+                a.text, a.cursor, o.text, kids.text, task.text, num.text, first.taken, first.text
             )
         },
     );
@@ -397,6 +468,39 @@ fn formatting(ed: &LiveEditor, r: &mut Report) {
             && empty.cursor == Pos::new(0, 5)
             && empty.undone,
         || format!("{link:?}, empty {:?} at {:?}", empty.text, empty.cursor),
+    );
+
+    // Each key is its own undo step even straight after typing: GTK's
+    // history would merge one insert with the typed word.
+    let mut bad = Vec::new();
+    for (key, mods) in [(K::b, ctrl), (K::k, ctrl), (K::e, ctrl), (K::X, cs)] {
+        fresh(ed, "see\n", Pos::new(0, 3), Pos::new(0, 3));
+        let b = ed.buffer();
+        b.begin_user_action();
+        b.insert_at_cursor(" x");
+        b.end_user_action();
+        ed.writing_key(key, mods);
+        let after = ed.text();
+        let undone = one_undo(ed, "see x\n");
+        if !undone {
+            bad.push(format!("{key:?}: {after:?} → {:?}", ed.text()));
+        }
+    }
+    r.check(
+        "a format key at the cursor straight after typing is its own undo step",
+        bad.is_empty(),
+        || bad.join("; "),
+    );
+
+    // A non-Latin layout: Ctrl+B is the key in B's place (the X keycode
+    // 56 under Xvfb), as GTK's accelerators do.
+    fresh(ed, "a word b\n", Pos::new(0, 2), Pos::new(0, 6));
+    let cyrillic = ed.writing_key_code(K::Cyrillic_i, 56, ctrl);
+    let bold = ed.text();
+    r.check(
+        "Ctrl+B on a Cyrillic layout (the key in B's place) makes bold",
+        cyrillic && bold == "a **word** b\n",
+        || format!("taken {cyrillic}, {bold:?}"),
     );
 
     // Ctrl+Shift+X is GtkSourceView's change-number (−1): never reached.

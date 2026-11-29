@@ -204,6 +204,9 @@ fn next_marker(kind: ItemKind) -> String {
 ///   markers, nesting kept. **An empty `>` line** ends the quote: the line
 ///   is left empty.
 /// - With the cursor in the markers or the indentation, Enter is plain.
+///
+/// This is the line on its own; [`on_enter_in`] adds the nesting rules
+/// (an empty nested item outdents first), which need the lines above.
 pub fn on_enter(line: &str, cursor_col: usize) -> Option<EnterEdit> {
     let col = cursor_col.min(line.len());
     let p = prefix(line);
@@ -240,6 +243,61 @@ pub fn on_enter(line: &str, cursor_col: usize) -> Option<EnterEdit> {
         col..rest_start(col),
         format!("\n{}", &line[..p.quote]),
     ))
+}
+
+/// Byte where the first `depth` quote markers of `line` (with the spaces
+/// around them) end.
+fn quote_end(line: &str, depth: usize) -> usize {
+    if depth == 0 {
+        return 0;
+    }
+    let b = line.as_bytes();
+    let (mut at, mut seen) = (0, 0);
+    while at < b.len() && seen < depth {
+        if b[at] == b'>' {
+            seen += 1;
+            at += 1;
+            if at < b.len() && is_blank(b[at]) {
+                at += 1;
+            }
+        } else {
+            at += 1;
+        }
+    }
+    at
+}
+
+/// Enter at byte `cursor_col` of line `line` of `lines` (ED-17, §20, Ben's
+/// ruling of 2026-11-29), as line splices; the cursor ends after the text
+/// they insert (or where they deleted). `None`: a plain line break.
+///
+/// As [`on_enter`], except for nesting: **an empty nested item outdents one
+/// level** (as Shift+Tab, [`outdent`]), and only an empty top-level item
+/// ends the list. Likewise **an empty `>` line in a nested quote** drops one
+/// `>` (`> > ` → `> `), and only an empty `>` line at the first level ends
+/// the quote. Only the nested-item case reads the lines above (for the
+/// item's parent); otherwise `lines` may hold just the cursor's line.
+pub fn on_enter_in(lines: &[&str], line: usize, cursor_col: usize) -> Option<Vec<LineSplice>> {
+    let text = *lines.get(line)?;
+    let e = on_enter(text, cursor_col)?;
+    let p = prefix(text);
+    let one = |range: Range<usize>, t: String| {
+        Some(vec![LineSplice {
+            line,
+            range,
+            text: t,
+        }])
+    };
+    match p.item {
+        Some(it) if text[it.content..].trim().is_empty() && it.marker > p.quote => {
+            outdent(lines, line, line)
+        }
+        None if p.depth > 1 && text[p.quote..].trim().is_empty() => one(
+            0..text.len(),
+            text[..quote_end(text, p.depth - 1)].to_string(),
+        ),
+        _ => one(e.range, e.text),
+    }
 }
 
 /// Columns of leading whitespace in `ws` (a tab moves to the next multiple
@@ -337,6 +395,29 @@ fn above(leads: &[Lead], first: usize, parent: bool) -> (Option<usize>, bool) {
     (None, tabbed)
 }
 
+/// The splice that makes an ordered item number 1, keeping its delimiter
+/// and, when written with leading zeros, its width (`03.` → `01.`); `None`
+/// for a bullet or an item already numbered 1. CommonMark only lets an
+/// ordered list interrupt a paragraph (the parent item's text) when it
+/// starts at 1, so an item that becomes the first at a new level must be
+/// renumbered or it reads as text (`1. a` / `   2. b` is `a 2. b`).
+fn renumber_first(lines: &[&str], leads: &[Lead], k: usize) -> Option<LineSplice> {
+    let it = leads[k].item?;
+    let ItemKind::Ordered { number, digits, .. } = it.kind else {
+        return None;
+    };
+    if number == 1 {
+        return None;
+    }
+    let written = &lines[k][it.marker..it.marker_end - 1];
+    let width = if written.starts_with('0') { digits } else { 0 };
+    Some(LineSplice {
+        line: k,
+        range: it.marker..it.marker_end - 1,
+        text: format!("{:0width$}", 1),
+    })
+}
+
 /// Tab on a list item (ED-17): lines `first..=last` of `lines` (the
 /// cursor's line, or the selection's), with the sub-items below the last,
 /// move one level in. `None` when `first` isn't a list item (the key isn't
@@ -345,35 +426,52 @@ fn above(leads: &[Lead], first: usize, parent: bool) -> (Option<usize>, bool) {
 /// The indent unit follows the list: a tab when its items are indented with
 /// tabs, else the width of the item above's marker and the space after it
 /// (`- ` is two columns, `1. ` three, `10. ` four), which is what nests the
-/// item under it in CommonMark. The first item of a list has none above:
-/// it moves by its own marker's width. Blank lines are left alone.
+/// item under it in CommonMark. The first item of a list has nothing above
+/// to nest under: the key is taken and nothing changes (an empty list), as
+/// Shift+Tab at the top level. An ordered item that becomes the first item
+/// at its new level is renumbered to 1 ([`renumber_first`]). Blank lines
+/// are left alone.
 pub fn indent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSplice>> {
     let leads: Vec<Lead> = lines.iter().map(|l| lead(l)).collect();
     let me = leads.get(first)?;
-    let it = me.item?;
+    me.item?;
     let last = last.clamp(first, lines.len() - 1);
     let (sibling, tabbed) = above(&leads, first, false);
+    let (Some(sk), Some(s)) = (sibling, sibling.and_then(|k| leads[k].item)) else {
+        return Some(Vec::new());
+    };
     let own_tab = lines[first][me.quote..me.ws_end].contains('\t');
     let unit = if own_tab || tabbed {
         "\t".to_string()
     } else {
-        let width = match sibling.and_then(|k| leads[k].item) {
-            Some(s) => s.after_marker - s.marker,
-            None => it.after_marker - it.marker,
-        };
-        " ".repeat(width.max(1))
+        " ".repeat((s.after_marker - s.marker).max(1))
     };
+    let ws = &lines[first][me.quote..me.ws_end];
+    let new_cols = columns(&format!("{unit}{ws}"));
+    // The sibling's own sub-items already at the new level: then the moved
+    // item isn't the first there.
+    let joins = (sk + 1..first).any(|k| {
+        !leads[k].blank
+            && leads[k].depth == me.depth
+            && leads[k].item.is_some()
+            && leads[k].cols == new_cols
+    });
     let (_, end) = block(lines, &leads, first, last);
-    Some(
-        (first..=end)
-            .filter(|&k| !leads[k].blank && leads[k].depth == me.depth)
-            .map(|k| LineSplice {
-                line: k,
-                range: leads[k].quote..leads[k].quote,
-                text: unit.clone(),
-            })
-            .collect(),
-    )
+    let mut out = Vec::new();
+    for k in (first..=end).filter(|&k| !leads[k].blank && leads[k].depth == me.depth) {
+        out.push(LineSplice {
+            line: k,
+            range: leads[k].quote..leads[k].quote,
+            text: unit.clone(),
+        });
+        if k == first
+            && !joins
+            && let Some(r) = renumber_first(lines, &leads, k)
+        {
+            out.push(r);
+        }
+    }
+    Some(out)
 }
 
 /// Shift+Tab on a list item (ED-17): lines `first..=last`, with the
@@ -392,28 +490,39 @@ pub fn outdent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSpli
     }
     let target = above(&leads, first, true).0.map_or(0, |k| leads[k].cols);
     let delta = me.cols.saturating_sub(target).min(base);
-    Some(
-        (first..=end)
-            .filter(|&k| !leads[k].blank && leads[k].depth == me.depth)
-            .map(|k| {
-                let l = &leads[k];
-                let ws = &lines[k][l.quote..l.ws_end];
-                let (mut cols, mut bytes) = (0, 0);
-                for c in ws.chars() {
-                    if cols >= delta {
-                        break;
-                    }
-                    cols = columns(&ws[..bytes + 1]);
-                    bytes += c.len_utf8();
+    let mut out: Vec<LineSplice> = (first..=end)
+        .filter(|&k| !leads[k].blank && leads[k].depth == me.depth)
+        .map(|k| {
+            let l = &leads[k];
+            let ws = &lines[k][l.quote..l.ws_end];
+            let (mut cols, mut bytes) = (0, 0);
+            for c in ws.chars() {
+                if cols >= delta {
+                    break;
                 }
-                LineSplice {
-                    line: k,
-                    range: l.quote..l.quote + bytes,
-                    text: String::new(),
-                }
-            })
-            .collect(),
-    )
+                cols = columns(&ws[..bytes + 1]);
+                bytes += c.len_utf8();
+            }
+            LineSplice {
+                line: k,
+                range: l.quote..l.quote + bytes,
+                text: String::new(),
+            }
+        })
+        .collect();
+    // The old sibling below now follows the moved item, deeper than it: it
+    // becomes its first sub-item when the moved item had none.
+    let next = (end + 1..lines.len()).find(|&k| !leads[k].blank);
+    let had_items = (first + 1..=end).any(|k| leads[k].item.is_some());
+    if let Some(k) = next
+        && !had_items
+        && leads[k].depth == me.depth
+        && leads[k].cols > target
+        && let Some(r) = renumber_first(lines, &leads, k)
+    {
+        out.push(r);
+    }
+    Some(out)
 }
 
 /// A formatting key's markers (ED-17, §14).
@@ -461,11 +570,40 @@ fn emphasis(l: usize, r: usize, n: usize) -> bool {
     }
 }
 
+/// The lengths of the runs of `c` in `s`, in order.
+fn runs(s: &str, c: u8) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut n = 0;
+    for b in s.bytes() {
+        if b == c {
+            n += 1;
+        } else if n > 0 {
+            out.push(n);
+            n = 0;
+        }
+    }
+    if n > 0 {
+        out.push(n);
+    }
+    out
+}
+
+/// Whether `c` is a letter or digit (`_` emphasis can't open or close
+/// inside a word: `my_var_name`).
+fn wordy(c: Option<char>) -> bool {
+    c.is_some_and(char::is_alphanumeric)
+}
+
 /// Undo a marker already around bytes `a..b` of `line`, if there is one:
 /// either just outside the selection (`**|text|**`, what selecting rendered
 /// text gives) or as its first and last characters (`|**text**|`). With an
 /// empty selection, an empty pair around the cursor (`**|**`, the key
 /// pressed twice) is taken out.
+///
+/// The markers must open a span: the runs of that marker before them on the
+/// line pair up (so `` `a`|`b` `` and `` `a`b`c` `` don't count). The text
+/// between them must not hold the marker itself (a selection from one span
+/// into the next), and `_` must not sit inside a word.
 fn unwrap(line: &str, a: usize, b: usize, marker: Marker) -> Option<Wrapped> {
     let (before, sel, after) = (&line[..a], &line[a..b], &line[b..]);
     let outside = |n: usize, m: usize| Wrapped {
@@ -476,16 +614,30 @@ fn unwrap(line: &str, a: usize, b: usize, marker: Marker) -> Option<Wrapped> {
         splices: vec![Splice::new(a..a + n, ""), Splice::new(b - m..b, "")],
         selection: a..b - n - m,
     };
+    let even = |s: &str, c: u8| runs(s, c).len().is_multiple_of(2);
     match marker {
         Marker::Bold | Marker::Italic => {
             let n = if marker == Marker::Bold { 2 } else { 1 };
+            let holds = |inner: &str, c: u8| runs(inner, c).iter().any(|&k| emphasis(k, k, n));
             for c in *b"*_" {
+                let flanked = |pre: &str, post: &str| {
+                    c != b'_' || !(wordy(pre.chars().next_back()) || wordy(post.chars().next()))
+                };
                 let (l, r) = (run_before(before, c), run_after(after, c));
-                if emphasis(l, r, n) {
+                if emphasis(l, r, n)
+                    && even(&before[..a - l], c)
+                    && !holds(sel, c)
+                    && flanked(&before[..a - l], &after[r..])
+                {
                     return Some(outside(n, n));
                 }
                 let (l, r) = (run_after(sel, c), run_before(sel, c));
-                if l < sel.len() && emphasis(l, r, n) {
+                if l < sel.len()
+                    && emphasis(l, r, n)
+                    && even(before, c)
+                    && !holds(&sel[l..sel.len() - r], c)
+                    && flanked(before, after)
+                {
                     return Some(inside(n, n));
                 }
             }
@@ -493,21 +645,37 @@ fn unwrap(line: &str, a: usize, b: usize, marker: Marker) -> Option<Wrapped> {
         }
         Marker::Strike | Marker::Highlight => {
             let d = if marker == Marker::Strike { "~~" } else { "==" };
-            if before.ends_with(d) && after.starts_with(d) {
+            let pairs = |s: &str| s.matches(d).count().is_multiple_of(2);
+            if before.ends_with(d)
+                && after.starts_with(d)
+                && pairs(&before[..a - 2])
+                && !sel.contains(d)
+            {
                 Some(outside(2, 2))
-            } else if sel.len() > 4 && sel.starts_with(d) && sel.ends_with(d) {
+            } else if sel.len() > 4
+                && sel.starts_with(d)
+                && sel.ends_with(d)
+                && pairs(before)
+                && !sel[2..sel.len() - 2].contains(d)
+            {
                 Some(inside(2, 2))
             } else {
                 None
             }
         }
         Marker::Code => {
+            let holds = |inner: &str, k: usize| runs(inner, b'`').contains(&k);
             let (l, r) = (run_before(before, b'`'), run_after(after, b'`'));
-            if l > 0 && l == r {
+            if l > 0 && l == r && even(&before[..a - l], b'`') && !holds(sel, l) {
                 return Some(outside(l, r));
             }
             let (l, r) = (run_after(sel, b'`'), run_before(sel, b'`'));
-            if l > 0 && l == r && sel.len() > 2 * l {
+            if l > 0
+                && l == r
+                && sel.len() > 2 * l
+                && even(before, b'`')
+                && !holds(&sel[l..sel.len() - r], l)
+            {
                 // `` `` a`b `` ``: the padding spaces go with the fence.
                 let inner = &sel[l..sel.len() - r];
                 let pad = usize::from(
@@ -533,7 +701,9 @@ fn unwrap(line: &str, a: usize, b: usize, marker: Marker) -> Option<Wrapped> {
 ///   the parentheses (Ctrl+K, §20). Spaces at the selection's ends stay
 ///   outside the markers (`** text**` isn't bold). The text stays selected.
 /// - **Without one** it inserts the markers with the cursor between them;
-///   Ctrl+K inserts `[]()` with the cursor between the brackets.
+///   Ctrl+K inserts `[]()` with the cursor between the brackets. The open
+///   and close markers are always separate splices (in order; at a cursor,
+///   both at the same place), so each key is its own undo step.
 /// - **Toggling:** when the text is already wrapped in that marker (just
 ///   outside the selection, or as its first and last characters), the key
 ///   takes the markers off instead, so pressing it twice gives back the
@@ -572,8 +742,10 @@ pub fn wrap(line: &str, sel: Range<usize>, marker: Marker) -> Wrapped {
         }
         Marker::Link => {
             return if a == b {
+                // Two inserts, not one: GTK's undo history merges a single
+                // insert with the word typed just before it.
                 Wrapped {
-                    splices: vec![Splice::new(a..a, "[]()")],
+                    splices: vec![Splice::new(a..a, "["), Splice::new(a..a, "]()")],
                     selection: a + 1..a + 1,
                 }
             } else {
@@ -585,12 +757,10 @@ pub fn wrap(line: &str, sel: Range<usize>, marker: Marker) -> Wrapped {
         }
     };
     let shift = open.len();
-    if a == b {
-        return Wrapped {
-            splices: vec![Splice::new(a..a, format!("{open}{close}"))],
-            selection: a + shift..a + shift,
-        };
-    }
+    // At a cursor the open and close markers are two splices at the same
+    // place (applied back to front, close first): GTK's undo history merges
+    // a single insert with the word typed just before it, so one insert
+    // would undo together with that word.
     Wrapped {
         splices: vec![Splice::new(a..a, open), Splice::new(b..b, close)],
         selection: a + shift..b + shift,
@@ -618,6 +788,28 @@ pub fn is_url(text: &str) -> bool {
             .is_some_and(|rest| rest.contains('@') && !rest.starts_with('@'))
 }
 
+/// Whether every `[` in `text` is closed by a `]` after it (escaped ones
+/// don't count): link text can hold balanced brackets only.
+fn brackets_balance(text: &str) -> bool {
+    let mut depth = 0i32;
+    let mut escaped = false;
+    for c in text.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// The Markdown a paste of `pasted` over the selected text `selected`
 /// makes, when it is a link (ED-17): `[selected](url)`, when `pasted`
 /// (spaces around it ignored) is a URL and `selected` is text on one line
@@ -631,6 +823,8 @@ pub fn paste_link(selected: &str, pasted: &str) -> Option<String> {
         || selected.contains(['\n', '\r', '\u{2029}'])
         || is_url(text)
         || !is_url(url)
+        || !brackets_balance(text)
+        || text.ends_with('\\')
     {
         return None;
     }
@@ -783,6 +977,44 @@ mod tests {
         assert_eq!(enter("> ", 0), Some((String::new(), 0)));
     }
 
+    /// The lines after Enter through [`on_enter_in`], line breaks split.
+    fn enter_in(lines: &[&str], line: usize, col: usize) -> Option<Vec<String>> {
+        on_enter_in(lines, line, col).map(|sp| {
+            apply(lines, &sp)
+                .join("\n")
+                .split('\n')
+                .map(String::from)
+                .collect()
+        })
+    }
+
+    #[test]
+    fn enter_on_an_empty_nested_item_outdents_it() {
+        // Ben, 2026-11-29: one level out; only the top level ends the list.
+        let l = ["- a", "  - b", "    - "];
+        assert_eq!(enter_in(&l, 2, 6).unwrap(), ["- a", "  - b", "  - "]);
+        let l = ["- a", "  - "];
+        assert_eq!(enter_in(&l, 1, 4).unwrap(), ["- a", "- "]);
+        let l = ["- a", "- "];
+        assert_eq!(enter_in(&l, 1, 2).unwrap(), ["- a", ""]);
+        let l = ["1. a", "   1. "];
+        assert_eq!(enter_in(&l, 1, 6).unwrap(), ["1. a", "1. "]);
+        let l = ["> - a", ">   - "];
+        assert_eq!(enter_in(&l, 1, 6).unwrap(), ["> - a", "> - "]);
+        // Not empty: continues as before, on the line alone.
+        let l = ["  - b"];
+        assert_eq!(enter_in(&l, 0, 5).unwrap(), ["  - b", "  - "]);
+    }
+
+    #[test]
+    fn enter_on_an_empty_nested_quote_line_drops_one_level() {
+        assert_eq!(enter_in(&["> > "], 0, 4).unwrap(), ["> "]);
+        assert_eq!(enter_in(&["> > > "], 0, 6).unwrap(), ["> > "]);
+        assert_eq!(enter_in(&[">>"], 0, 2).unwrap(), [">"]);
+        assert_eq!(enter_in(&["> "], 0, 2).unwrap(), [""]);
+        assert_eq!(enter_in(&["> > a"], 0, 5).unwrap(), ["> > a", "> > "]);
+    }
+
     #[test]
     fn enter_on_other_lines_is_plain() {
         assert_eq!(on_enter("plain text", 5), None);
@@ -804,12 +1036,19 @@ mod tests {
     fn indent_nests_under_the_item_above() {
         let l = ["- a", "- b"];
         assert_eq!(apply(&l, &indent(&l, 1, 1).unwrap()), ["- a", "  - b"]);
+        // An ordered item that becomes the first at its level starts at 1,
+        // or CommonMark reads it as the parent's text.
         let l = ["1. a", "2. b"];
-        assert_eq!(apply(&l, &indent(&l, 1, 1).unwrap()), ["1. a", "   2. b"]);
+        assert_eq!(apply(&l, &indent(&l, 1, 1).unwrap()), ["1. a", "   1. b"]);
         let l = ["10. a", "11. b"];
+        assert_eq!(apply(&l, &indent(&l, 1, 1).unwrap()), ["10. a", "    1. b"]);
+        let l = ["1. a", "02) b"];
+        assert_eq!(apply(&l, &indent(&l, 1, 1).unwrap()), ["1. a", "   01) b"]);
+        // Joining sub-items already there: the number stays.
+        let l = ["1. a", "   1. x", "2. b"];
         assert_eq!(
-            apply(&l, &indent(&l, 1, 1).unwrap()),
-            ["10. a", "    11. b"]
+            apply(&l, &indent(&l, 2, 2).unwrap()),
+            ["1. a", "   1. x", "   2. b"]
         );
         let l = ["- a", "  - b", "  - c"];
         assert_eq!(
@@ -831,11 +1070,16 @@ mod tests {
             apply(&l, &indent(&l, 2, 2).unwrap()),
             ["- a", "\t- b", "\t- c"]
         );
-        let l = ["\t- b"];
-        assert_eq!(apply(&l, &indent(&l, 0, 0).unwrap()), ["\t\t- b"]);
-        // The first item: its own marker's width.
+        let l = ["- a", "\t- x", "\t- b"];
+        assert_eq!(
+            apply(&l, &indent(&l, 2, 2).unwrap()),
+            ["- a", "\t- x", "\t\t- b"]
+        );
+        // The first item has nothing to nest under: taken, no change.
         let l = ["Intro", "1. a"];
-        assert_eq!(apply(&l, &indent(&l, 1, 1).unwrap()), ["Intro", "   1. a"]);
+        assert_eq!(indent(&l, 1, 1), Some(Vec::new()));
+        let l = ["- a", "  - b"];
+        assert_eq!(indent(&l, 1, 1), Some(Vec::new()));
     }
 
     #[test]
@@ -883,6 +1127,21 @@ mod tests {
         // No parent above: all the way out.
         let l = ["   - a"];
         assert_eq!(apply(&l, &outdent(&l, 0, 0).unwrap()), ["- a"]);
+    }
+
+    #[test]
+    fn outdent_renumbers_the_item_that_becomes_a_first_sub_item() {
+        let l = ["1. a", "   1. x", "   2. y"];
+        assert_eq!(
+            apply(&l, &outdent(&l, 1, 1).unwrap()),
+            ["1. a", "1. x", "   1. y"]
+        );
+        // The moved item keeps its own sub-items first: no renumbering.
+        let l = ["1. a", "   1. x", "      1. z", "   2. y"];
+        assert_eq!(
+            apply(&l, &outdent(&l, 1, 1).unwrap()),
+            ["1. a", "1. x", "   1. z", "   2. y"]
+        );
     }
 
     #[test]
@@ -984,6 +1243,41 @@ mod tests {
     }
 
     #[test]
+    fn wrap_at_a_cursor_inserts_open_and_close_separately() {
+        // One insert would join the typed word's undo step in GTK.
+        let w = wrap("ab", 1..1, Marker::Bold);
+        assert_eq!(
+            w.splices,
+            [Splice::new(1..1, "**"), Splice::new(1..1, "**")]
+        );
+        let w = wrap("ab", 1..1, Marker::Link);
+        assert_eq!(
+            w.splices,
+            [Splice::new(1..1, "["), Splice::new(1..1, "]()")]
+        );
+    }
+
+    #[test]
+    fn wrap_does_not_unwrap_what_isnt_a_span() {
+        // `_` inside a word isn't emphasis.
+        assert_eq!(fmt("my_var_name", 3..6, Marker::Italic), "my_*|var|*_name");
+        // A selection from one span into the next.
+        assert_eq!(
+            fmt("**a** and **b**", 2..13, Marker::Bold),
+            "****|a** and **b|****"
+        );
+        // A cursor between two code spans: those backticks close and open.
+        assert_eq!(fmt("`a``b`", 3..3, Marker::Code), "`a``|``b`");
+        assert_eq!(fmt("`a`b`c`", 3..4, Marker::Code), "`a``|b|``c`");
+        assert_eq!(
+            fmt("~~a~~b~~c~~", 5..6, Marker::Strike),
+            "~~a~~~~|b|~~~~c~~"
+        );
+        // Still unwrapped: a real span.
+        assert_eq!(fmt("x _word_ y", 3..7, Marker::Italic), "x |word| y");
+    }
+
+    #[test]
     fn wrap_code_uses_a_longer_fence_around_backticks() {
         assert_eq!(fmt("a`b", 0..3, Marker::Code), "``|a`b|``");
         assert_eq!(fmt("`x`", 0..3, Marker::Code), "|x|");
@@ -1061,5 +1355,13 @@ mod tests {
         assert_eq!(paste_link("two\nlines", "https://x.org"), None);
         assert_eq!(paste_link("https://old.org", "https://x.org"), None);
         assert_eq!(paste_link("docs", "https://x.org and more"), None);
+        // Brackets that would break the link.
+        assert_eq!(paste_link("see [x", "https://x.org"), None);
+        assert_eq!(paste_link("a] b", "https://x.org"), None);
+        assert_eq!(paste_link("end\\", "https://x.org"), None);
+        assert_eq!(
+            paste_link("a [b] c", "https://x.org").as_deref(),
+            Some("[a [b] c](https://x.org)")
+        );
     }
 }

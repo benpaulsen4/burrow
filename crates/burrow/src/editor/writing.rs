@@ -9,7 +9,8 @@
 //!   GtkSourceView's `change-number`) and Ctrl+Shift+H format. A key a
 //!   helper doesn't use goes on to GTK unchanged: Shift+Enter is a plain
 //!   line break, Ctrl+Shift+Tab still moves to the note header (§20), Tab
-//!   off a list inserts a tab.
+//!   off a list inserts a tab. Tables' keys go to `table_key` first, the
+//!   seam for ED-14. An empty nested item's Enter outdents it (§20).
 //! - **Paste:** a URL pasted over text selected on one line makes
 //!   `[text](url)`; other text goes in as it is (its line breaks become the
 //!   note's, FILE-01).
@@ -95,9 +96,10 @@ impl Inner {
         k
     }
 
-    /// ED-17's keys, from the editor's capture-phase key controller. True:
-    /// the key was taken.
-    pub(super) fn writing_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
+    /// ED-17's keys, from the editor's capture-phase key controller (`code`
+    /// is the event's hardware keycode, 0 if unknown). True: the key was
+    /// taken.
+    pub(super) fn writing_key(&self, key: gdk::Key, code: u32, mods: gdk::ModifierType) -> bool {
         use gdk::Key;
         use gdk::ModifierType as M;
         let mods = mods & gtk::accelerator_get_default_mod_mask();
@@ -105,8 +107,13 @@ impl Inner {
         if !self.view.is_editable() || self.complete.composing() {
             return false;
         }
+        // Tables (ED-14) take their keys first, ahead of the lists.
+        if let Some(taken) = self.table_key(key, mods) {
+            return taken;
+        }
+        let latin = self.latin_key(key, code);
         let format = if mods == M::CONTROL_MASK {
-            match key.to_lower() {
+            match latin.to_lower() {
                 Key::b => Some(Marker::Bold),
                 Key::i => Some(Marker::Italic),
                 Key::e => Some(Marker::Code),
@@ -114,7 +121,7 @@ impl Inner {
                 _ => None,
             }
         } else if mods == M::CONTROL_MASK | M::SHIFT_MASK {
-            match key.to_lower() {
+            match latin.to_lower() {
                 Key::x => Some(Marker::Strike),
                 Key::h => Some(Marker::Highlight),
                 _ => None,
@@ -129,12 +136,10 @@ impl Inner {
             // `change-number`, which edits the text.
             return true;
         }
-        let enter = matches!(key, Key::Return | Key::KP_Enter) && mods.is_empty();
+        let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter) && mods.is_empty();
         let tab = matches!(key, Key::Tab | Key::KP_Tab | Key::ISO_Left_Tab)
             && (mods.is_empty() || mods == M::SHIFT_MASK);
         let back = key == Key::ISO_Left_Tab || mods == M::SHIFT_MASK;
-        // Tables (ED-14) take Tab, Shift+Tab and Enter on their lines here,
-        // ahead of the lists (Task 2 hooks in at `table_line`).
         if enter {
             self.continue_block()
         } else if tab {
@@ -160,7 +165,7 @@ impl Inner {
             return false;
         };
         let kind = self.line_kind(line);
-        if kind.plain || self.table_line(&kind) {
+        if kind.plain || kind.table {
             return false;
         }
         let p = edit::prefix(&text);
@@ -171,14 +176,75 @@ impl Inner {
         if !ours {
             return false;
         }
-        self.splice_line(line, &e);
-        true
+        // Ben, 2026-11-29: an empty nested item outdents one level, and an
+        // empty `>` line in a nested quote drops one `>`. The item's case
+        // needs the lines above, for its parent.
+        let nested_empty = match p.item {
+            Some(it) => text[it.content..].trim().is_empty() && it.marker > p.quote,
+            None => p.depth > 1 && text[p.quote..].trim().is_empty(),
+        };
+        if !nested_empty {
+            self.splice_line(line, &e);
+            return true;
+        }
+        let (lo, owned) = self.lines_around(line, line);
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        match edit::on_enter_in(&lines, (line - lo) as usize, col) {
+            Some(splices) => {
+                self.splice_lines(lo, &splices);
+                true
+            }
+            None => false,
+        }
     }
 
-    /// The seam for Task 2's table keys (ED-14): a table's lines aren't
-    /// a list's, so Tab and Enter there are left to GTK for now.
-    fn table_line(&self, kind: &LineKind) -> bool {
-        kind.table
+    /// The lines `first - LIST_WINDOW ..= last + LIST_WINDOW` (clamped to
+    /// the note), and the first one's number.
+    fn lines_around(&self, first: i32, last: i32) -> (i32, Vec<String>) {
+        let lo = (first - LIST_WINDOW).max(0);
+        let hi = (last + LIST_WINDOW).min(self.buffer.line_count() - 1);
+        (lo, (lo..=hi).map(|l| self.line_text(l)).collect())
+    }
+
+    /// The seam for Task 2's table keys (ED-14, §14), called first for
+    /// every key. `Some(taken)`: the key is the table's (Tab, Shift+Tab,
+    /// Enter, Ctrl+Shift+Enter or Esc on a table line), and the list keys
+    /// don't see it; `None`: not a table key. Until ED-14's helpers are
+    /// built, a table's keys go on to GTK (`Some(false)`). A line without a
+    /// `|` isn't a table's, so other lines don't re-parse here.
+    fn table_key(&self, key: gdk::Key, _mods: gdk::ModifierType) -> Option<bool> {
+        use gdk::Key;
+        if !matches!(
+            key,
+            Key::Tab
+                | Key::KP_Tab
+                | Key::ISO_Left_Tab
+                | Key::Return
+                | Key::KP_Enter
+                | Key::ISO_Enter
+                | Key::Escape
+        ) {
+            return None;
+        }
+        let b = &self.buffer;
+        let line = b.iter_at_mark(&b.get_insert()).line();
+        if !self.line_text(line).contains('|') {
+            return None;
+        }
+        self.line_kind(line).table.then_some(false)
+    }
+
+    /// The key a formatting shortcut means: on a layout whose letters
+    /// aren't Latin (Cyrillic, Greek…), the key in the same place on the
+    /// first layout, as GTK's own accelerators fall back to (ED-17).
+    fn latin_key(&self, key: gdk::Key, code: u32) -> gdk::Key {
+        if code == 0 || key.to_unicode().is_none_or(|c| c.is_ascii()) {
+            return key;
+        }
+        self.view
+            .display()
+            .translate_key(code, gdk::ModifierType::empty(), 0)
+            .map_or(key, |(k, ..)| k)
     }
 
     /// Replace `e.range` of `line` with `e.text` as one undo step, the
@@ -220,7 +286,7 @@ impl Inner {
             e.line()
         };
         let kind = self.line_kind(first);
-        if kind.plain || self.table_line(&kind) {
+        if kind.plain || kind.table {
             return false;
         }
         let text = self.line_text(first);
@@ -228,9 +294,7 @@ impl Inner {
             Some(it) if kind.markers.contains(&(it.marker as i32)) => {}
             _ => return false,
         }
-        let lo = (first - LIST_WINDOW).max(0);
-        let hi = (last + LIST_WINDOW).min(b.line_count() - 1);
-        let owned: Vec<String> = (lo..=hi).map(|l| self.line_text(l)).collect();
+        let (lo, owned) = self.lines_around(first, last);
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
         let (f, l) = ((first - lo) as usize, (last - lo) as usize);
         let splices = if back {
@@ -377,6 +441,11 @@ impl LiveEditor {
     /// For tests: what the editor's key controller does with a writing key
     /// (ED-17). True: the key was taken.
     pub fn writing_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
-        self.inner.writing_key(key, mods)
+        self.inner.writing_key(key, 0, mods)
+    }
+
+    /// For tests: as `writing_key`, with the event's hardware keycode.
+    pub fn writing_key_code(&self, key: gdk::Key, code: u32, mods: gdk::ModifierType) -> bool {
+        self.inner.writing_key(key, code, mods)
     }
 }

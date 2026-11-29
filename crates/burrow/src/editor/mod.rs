@@ -325,7 +325,7 @@ impl LiveEditor {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(&inner);
-        keys.connect_key_pressed(move |_, key, _, mods| {
+        keys.connect_key_pressed(move |_, key, code, mods| {
             let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
             let mods = mods & gtk::accelerator_get_default_mod_mask();
             let ctrl_enter = enter && mods == gtk::gdk::ModifierType::CONTROL_MASK;
@@ -349,7 +349,7 @@ impl LiveEditor {
                     glib::Propagation::Stop
                 }
                 // ED-17: lists, quotes and the formatting keys.
-                Some(i) if i.writing_key(key, mods) => glib::Propagation::Stop,
+                Some(i) if i.writing_key(key, code, mods) => glib::Propagation::Stop,
                 _ => glib::Propagation::Proceed,
             }
         });

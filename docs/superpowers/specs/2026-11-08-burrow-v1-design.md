@@ -2181,6 +2181,67 @@ with rabbit ears, in `design/icon/`).
     `@error_color`): libspelling's underline is a tag style, and GTK counts
     any underline as changing line sizes, so each result re-measured the
     lines it touched and kept GTK busy for ~90 ms after a long note opened.
+- **Enter on an empty nested item outdents it one level** (Ben, 2026-11-29,
+  ED-17). Only an empty top-level item ends the list (its marker goes and no
+  line is added). An empty `>` line in a nested quote likewise drops one `>`
+  (`> > ` → `> `), and only an empty first-level `>` line ends the quote. An
+  empty top-level item inside a quote keeps the `>` (`> - ` → `> `).
+- **An empty nested item shows as an empty list item, not a setext
+  underline** (Ben, 2026-11-29). A line that is only a list marker (`-`,
+  `*`, `+`, `1.`, `1)`, with optional trailing spaces), indented to a list
+  item's text, is an empty nested item: CommonMark reads `- a` / `  - ` as a
+  heading `a`, and `  * ` or `   1. ` as the item's text. Display only; the
+  file isn't changed. A setext heading outside a list (`a` / `---`, `a` /
+  `-`) is still a heading.
+- **List indent and outdent** (controller, Task 4 review, ED-17):
+  - **Tab** nests an item under the item above at its level: by a tab when
+    the list is indented with tabs, else by that item's marker and the space
+    after it (`- ` 2 columns, `1. ` 3, `10. ` 4). An ordered item that
+    becomes the first at its new level is renumbered to 1 (keeping its
+    delimiter, and its width when written with leading zeros), since
+    CommonMark only lets an ordered list start inside an item's text at 1.
+    The first item of a list has nothing to nest under: Tab is taken and
+    changes nothing.
+  - **Sub-items move with the item:** indent and outdent take the lines below
+    that are deeper than the shallowest selected line, continuation lines
+    included. A selection moves every item in it.
+  - **Shift+Tab** moves an item to its parent's indentation (or none). The
+    old sibling that ends up as the moved item's first sub-item is
+    renumbered to 1 if it is ordered. On a top-level item Shift+Tab is taken
+    and changes nothing; off a list it is GtkSourceView's unindent, as
+    before.
+- **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
+  the middle of an item splits it (the spaces after the cursor go). Numbers
+  keep their delimiter (`9.` → `10.`, `1)` → `2)`) and, with leading zeros,
+  their width (`07.` → `08.`). Later items aren't renumbered. A done task
+  continues as an open one (`- [ ] `).
+- **Formatting keys** (controller, Task 4 review, ED-17): over text already
+  wrapped in its marker (just outside the selection, or as its first and
+  last characters), a key takes the markers off; at a cursor between an
+  empty pair (`**|**`) it removes the pair. Bold and italic go by run length
+  (`***x***` is both). The markers must open a span, the text between them
+  mustn't hold the marker, and `_` doesn't count inside a word. Ctrl+K never
+  unwraps. Spaces at the selection's ends stay outside the markers, and code
+  around backticks gets a longer, padded fence. A selection over several
+  lines is left alone (the key is still taken, so Ctrl+Shift+X never reaches
+  GtkSourceView's `change-number`); emphasis across a soft line break is
+  valid Markdown, so this is a v1 limit.
+- **A pasted URL** (controller, Task 4 review, ED-17) is one word starting
+  `http://`, `https://` or `ftp://` (and more), or `mailto:` with an
+  address, with no spaces, control characters, `<` or `>`. Over selected
+  text it makes `[text](url)`, with `<…>` around a URL whose parentheses
+  don't balance. It pastes verbatim when the selection is itself a URL,
+  spans lines, is in code, has unbalanced brackets or ends in `\`, and when
+  nothing is selected. A web address copied as a URI list counts too.
+- **Where Enter and Tab stay plain** (controller, Task 4 review, ED-17): in
+  code blocks, front matter and tables (ED-14's keys come first there), on
+  lines the parser doesn't call list items (`- - -`), with Shift held (Shift+Enter
+  is a plain line break), with the cursor in a marker or the indentation,
+  for Enter with a selection, and while an input method composes. Ctrl+Tab
+  and Ctrl+Shift+Tab still move focus.
+- **Enter stays cheap** (controller, Task 4 review, PERF-01): Enter reads
+  the cursor's line first and re-parses only on a list, quote or table
+  candidate, so a plain Enter costs nothing more.
 
 ## 21. Revision history
 
