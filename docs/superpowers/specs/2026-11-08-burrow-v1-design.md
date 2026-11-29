@@ -2247,6 +2247,52 @@ with rabbit ears, in `design/icon/`).
 - **Enter stays cheap** (controller, Task 4 review, PERF-01): Enter reads
   the cursor's line first and re-parses only on a list, quote or table
   candidate, so a plain Enter costs nothing more.
+- **Table cells split at every unescaped pipe, code included**
+  (controller, Task 2 review, ED-14). The table helpers divide cells as GFM
+  and comrak do, so they agree with the grid (ED-12): `` `a|b` `` in a cell
+  is two cells. Cost: a pipe inside code in a table cell must be written
+  `\|`, as in GFM.
+- **Table helpers** (controller, Task 2 review, ED-14):
+  - **A visit** runs from the cursor coming into a table to it leaving, by a
+    key (Esc, an arrow), a click (after the release, ED-04) or any cursor
+    move. Re-alignment happens when the table's text on leaving differs from
+    its text on coming in, so typing and undoing back changes nothing. A
+    load, a reload (VLT-08) or Burrow's own edit (a link rewrite) starts a
+    fresh visit. Losing focus, switching notes and closing the window don't
+    count as leaving and don't re-align. An autosave during a visit saves the
+    unaligned text, and the re-alignment on leaving is a later save. A
+    deleted table's visit ends; it doesn't pass to a table that moves up onto
+    its line.
+  - **Re-alignment:** each column is as wide as its widest cell (at least 3),
+    padded as the delimiter row's colons say (left, centred, right). The
+    delimiter row is dashes across the slot, colons kept (`|:----|`), as on
+    board B6. A short row gets empty cells; a long row keeps its extra cells.
+    What comes before a row (a list marker, `>` markers, indentation) is
+    kept, and a table in a list item starts at the column the model gives.
+    An aligned table isn't touched.
+  - **Width** is counted in monospace columns: one per grapheme cluster, two
+    for an East Asian wide or fullwidth character or an emoji shown as emoji
+    by default. A symbol made emoji with U+FE0F counts one.
+  - **Moving:** Tab and Enter select the target cell's text (an empty cell
+    gets a cursor one space in). The delimiter row counts as the header.
+    Shift+Tab in the first cell is taken and does nothing (no unindent in a
+    table). Only cells written in the text are visited.
+  - **New rows** have the header's cell count, each as wide as its delimiter
+    cell, and the last row's prefix. **A new column** has an empty header and
+    5-wide cells, in the rows that have the cursor's cell; leaving fits it.
+  - **Modifiers:** the keys are taken only as listed in ED-14. Shift+Enter
+    still breaks the line (it can split a row), and Ctrl+Tab still moves
+    focus. A row without a `|` doesn't take the keys.
+  - **Raw mode** (Ctrl+M) keeps the helpers: ED-14 is about the cursor being
+    in a table, whatever the display.
+  - **The hint bar** shows from an insert until the visit ends or the view
+    loses focus. It sits under the table's last line, its arrow under the
+    first column; after an insert the view scrolls once to make room for it,
+    and it hides rather than cover the table when there is none.
+- **Inserted blocks at the top of a note** (controller, Task 2 review,
+  ED-13): a block whose first line is a dash rule (`---`, the divider) gets a
+  blank line before it on the note's first line, or it would open front
+  matter. A table or callout can start the note.
 
 ## 21. Revision history
 

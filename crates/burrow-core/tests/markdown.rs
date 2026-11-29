@@ -297,6 +297,7 @@ fn table_rows_and_markers_keep_last_newline() {
             first_line,
             last_line,
             element,
+            ..
         } => {
             assert_eq!(
                 rows,
@@ -1128,4 +1129,23 @@ fn an_empty_nested_item_in_a_tab_indented_list_is_a_list_item() {
         assert!(!has_heading(&m), "{s:?}");
         assert_eq!(list_markers(&m), [Pos::new(0, 0), Pos::new(1, 1)], "{s:?}");
     }
+}
+
+#[test]
+fn a_table_knows_its_start_column_after_a_list_marker_or_quote() {
+    let col = |text: &str| {
+        parse(text)
+            .widgets
+            .iter()
+            .find_map(|w| match w {
+                Widget::Table { start_col, .. } => Some(*start_col),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(col("| a | b |\n|---|---|\n"), 0);
+    assert_eq!(col("- | a | b |\n  |---|---|\n  | 1 | 2 |\n"), 2);
+    assert_eq!(col("1. | a | b |\n   |---|---|\n"), 3);
+    assert_eq!(col("> | a | b |\n> |---|---|\n"), 2);
+    assert_eq!(col("> - | a | b |\n>   |---|---|\n"), 4);
 }

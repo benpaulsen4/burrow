@@ -135,6 +135,9 @@ pub enum Widget {
         element: usize,
         first_line: i32,
         last_line: i32,
+        /// Where the table starts on its first line (bytes): after a list
+        /// item's marker or a quote's `>` (ED-14 keeps that prefix).
+        start_col: i32,
         rows: Vec<Vec<String>>,
     },
 }

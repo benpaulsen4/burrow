@@ -77,9 +77,10 @@ impl SimpleComponent for DevWindow {
 
         if args.insert_table {
             // ED-14: once the window is laid out, so the hint bar has a
-            // place to point at.
+            // place to point at, and after `drive.sh` has sized it (it
+            // starts its actions 1.5 s after the window shows).
             let e = editor.clone();
-            gtk::glib::timeout_add_local_once(Duration::from_millis(500), move || {
+            gtk::glib::timeout_add_local_once(Duration::from_millis(2500), move || {
                 e.insert_table();
             });
         }

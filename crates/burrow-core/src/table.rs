@@ -4,22 +4,23 @@
 //! applies each result as one undo step.
 //!
 //! A table is given as its lines, header first, the delimiter row second
-//! (`|---|:--:|`), without line breaks. A row's cells start after its quote
-//! markers and indentation (a table in a callout is `> | a | b |`), which
-//! every edit keeps.
+//! (`|---|:--:|`), without line breaks, and `first_col`, the byte column
+//! its first line starts at (the model's: after a list item's marker,
+//! `- | a | b |`, or a quote's `>`). The other rows start after their quote
+//! markers and indentation (`> | a | b |`, `  | 1 | 2 |`). Every edit keeps
+//! what comes before a row.
 //!
-//! **Pipes.** A cell ends at a `|` that isn't escaped (`\|`) and isn't in
-//! inline code (`` `a|b` ``). GFM itself splits a row at a pipe in code
-//! unless it is escaped, so the grid (ED-12, comrak) shows such a row with
-//! one more cell; the helpers keep the code whole, so re-aligning never
-//! breaks it apart.
+//! **Pipes** divide cells as GFM (and comrak, which draws the grid, ED-12)
+//! divides them: at every `|` that isn't escaped with `\`, inline code
+//! included. A pipe inside code in a cell is written `\|`, as in GFM
+//! (§20).
 //!
 //! **Widths** are counted in columns of a monospace font, the font a revealed
 //! table shows in (ED-12): one per grapheme cluster (a letter with its
 //! combining accents is one), and two for a cluster whose first character is
-//! East Asian wide or fullwidth (CJK, Hangul, fullwidth forms) or a
-//! pictographic emoji. Other emoji (an older symbol made colour with U+FE0F)
-//! count one, so a column holding them can show a column out.
+//! East Asian wide or fullwidth (CJK, Hangul, fullwidth forms) or an emoji
+//! shown as emoji by default (🚀, ✅, ⚡). A symbol made emoji by U+FE0F
+//! (❤️) counts one, so a column holding one can show a column out.
 
 use crate::edit::{LineSplice, prefix};
 use std::ops::Range;
@@ -80,12 +81,10 @@ pub fn row_start(line: &str) -> usize {
         .count()
 }
 
-/// The pipes of `line` from byte `from` that divide cells: not escaped with
-/// `\`, and not inside an inline code span (a run of backticks up to the
-/// next run of the same length; a run with no match is literal).
+/// The pipes of `line` from byte `from` that divide cells: those not
+/// escaped with `\` (GFM: inline code doesn't protect a pipe).
 fn pipes(line: &str, from: usize) -> Vec<usize> {
     let b = line.as_bytes();
-    let run = |at: usize| b[at..].iter().take_while(|c| **c == b'`').count();
     let mut out = Vec::new();
     let mut i = from;
     while i < b.len() {
@@ -93,24 +92,6 @@ fn pipes(line: &str, from: usize) -> Vec<usize> {
             // Whatever follows is escaped. Skipping one byte of a longer
             // character is harmless: its other bytes are never ASCII.
             b'\\' => i += 2,
-            b'`' => {
-                let n = run(i);
-                let mut j = i + n;
-                let mut close = None;
-                while j < b.len() {
-                    if b[j] == b'`' {
-                        let m = run(j);
-                        if m == n {
-                            close = Some(j + m);
-                            break;
-                        }
-                        j += m;
-                    } else {
-                        j += 1;
-                    }
-                }
-                i = close.unwrap_or(i + n);
-            }
             b'|' => {
                 out.push(i);
                 i += 1;
@@ -121,9 +102,14 @@ fn pipes(line: &str, from: usize) -> Vec<usize> {
     out
 }
 
-/// The cells of a table row (always at least one).
+/// The cells of a table row other than a table's first (always at least
+/// one).
 pub fn cells(line: &str) -> Vec<Cell> {
-    let start = row_start(line);
+    cells_from(line, row_start(line))
+}
+
+/// The cells of a row whose cells start at byte `start`.
+pub fn cells_from(line: &str, start: usize) -> Vec<Cell> {
     let ps = pipes(line, start);
     let lead = ps.first() == Some(&start);
     let inner = if lead { &ps[1..] } else { &ps[..] };
@@ -153,6 +139,37 @@ fn cell(line: &str, slot: Range<usize>) -> Cell {
     }
 }
 
+/// Where each row of `lines` starts: the first at `first_col` (or after its
+/// quote markers, if later), then past spaces and tabs; the others at
+/// [`row_start`].
+fn starts(lines: &[&str], first_col: usize) -> Vec<usize> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(r, l)| {
+            if r > 0 {
+                return row_start(l);
+            }
+            let mut at = first_col.min(l.len()).max(row_start(l));
+            while !l.is_char_boundary(at) {
+                at -= 1;
+            }
+            at + l[at..]
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count()
+        })
+        .collect()
+}
+
+fn rows_of(lines: &[&str], starts: &[usize]) -> Vec<Vec<Cell>> {
+    lines
+        .iter()
+        .zip(starts)
+        .map(|(l, s)| cells_from(l, *s))
+        .collect()
+}
+
 /// The cell holding byte `col`: the first whose slot ends at or after it,
 /// so a cursor just before a pipe is in the cell the pipe ends.
 pub fn cell_at(cells: &[Cell], col: usize) -> usize {
@@ -176,11 +193,45 @@ pub fn width(s: &str) -> usize {
         .sum()
 }
 
-/// East Asian wide and fullwidth characters, and pictographic emoji.
+/// East Asian wide and fullwidth characters, and emoji shown as emoji by
+/// default (Unicode's Emoji_Presentation, as terminals count them).
 fn wide(c: char) -> bool {
     matches!(
         c as u32,
         0x1100..=0x115F
+            | 0x231A..=0x231B
+            | 0x23E9..=0x23EC
+            | 0x23F0
+            | 0x23F3
+            | 0x25FD..=0x25FE
+            | 0x2614..=0x2615
+            | 0x2648..=0x2653
+            | 0x267F
+            | 0x2693
+            | 0x26A1
+            | 0x26AA..=0x26AB
+            | 0x26BD..=0x26BE
+            | 0x26C4..=0x26C5
+            | 0x26CE
+            | 0x26D4
+            | 0x26EA
+            | 0x26F2..=0x26F3
+            | 0x26F5
+            | 0x26FA
+            | 0x26FD
+            | 0x2705
+            | 0x270A..=0x270B
+            | 0x2728
+            | 0x274C
+            | 0x274E
+            | 0x2753..=0x2755
+            | 0x2757
+            | 0x2795..=0x2797
+            | 0x27B0
+            | 0x27BF
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
             | 0x2E80..=0x303E
             | 0x3041..=0x33FF
             | 0x3400..=0x4DBF
@@ -191,8 +242,15 @@ fn wide(c: char) -> bool {
             | 0xFE30..=0xFE4F
             | 0xFF00..=0xFF60
             | 0xFFE0..=0xFFE6
+            | 0x1F004
+            | 0x1F0CF
+            | 0x1F18E
+            | 0x1F191..=0x1F19A
+            | 0x1F200..=0x1F2FF
             | 0x1F300..=0x1F64F
+            | 0x1F680..=0x1F6FF
             | 0x1F900..=0x1F9FF
+            | 0x1FA70..=0x1FAFF
             | 0x20000..=0x3FFFD
     )
 }
@@ -236,11 +294,14 @@ fn delim(w: usize, a: Align) -> String {
 /// fewer cells than the header gets empty ones; one with more keeps them,
 /// each as wide as its text. Each row's quote markers and indentation stay.
 /// Only lines that change get a splice, so an aligned table gives none.
-pub fn align(lines: &[&str]) -> Vec<LineSplice> {
+/// What comes before each row (a list marker, quote markers, indentation)
+/// is never touched.
+pub fn align(lines: &[&str], first_col: usize) -> Vec<LineSplice> {
     if lines.len() < 2 {
         return Vec::new();
     }
-    let rows: Vec<Vec<Cell>> = lines.iter().map(|l| cells(l)).collect();
+    let st = starts(lines, first_col);
+    let rows = rows_of(lines, &st);
     let n = rows[0].len();
     let aligns: Vec<Align> = (0..n)
         .map(|c| {
@@ -276,7 +337,7 @@ pub fn align(lines: &[&str]) -> Vec<LineSplice> {
                 s.push_str(" |");
             }
         }
-        let start = row_start(line);
+        let start = st[r];
         if line[start..] != s {
             out.push(LineSplice {
                 line: r,
@@ -313,15 +374,16 @@ pub struct Step {
 }
 
 /// What `key` does with the cursor at byte `col` of line `line` of the
-/// table `lines`. Moving selects the cell's text (an empty cell gets a
+/// table `lines` (its first line starting at `first_col`). Moving selects the cell's text (an empty cell gets a
 /// cursor one space in) and changes nothing (FILE-03). The delimiter row
 /// counts as the header for moving. `None`: nothing to do (Shift+Tab in
 /// the first cell); the key is still the table's.
-pub fn step(lines: &[&str], line: usize, col: usize, key: Key) -> Option<Step> {
+pub fn step(lines: &[&str], first_col: usize, line: usize, col: usize, key: Key) -> Option<Step> {
     if lines.len() < 2 || line >= lines.len() {
         return None;
     }
-    let rows: Vec<Vec<Cell>> = lines.iter().map(|l| cells(l)).collect();
+    let st = starts(lines, first_col);
+    let rows = rows_of(lines, &st);
     let c = cell_at(&rows[line], col);
     let row = if line == 1 { 0 } else { line };
     let last = lines.len() - 1;
@@ -351,11 +413,13 @@ pub fn step(lines: &[&str], line: usize, col: usize, key: Key) -> Option<Step> {
 }
 
 /// A new empty row after the last, with as many cells as the header, each
-/// as wide as its column's delimiter cell; the cursor goes in cell `c`.
+/// as wide as its column's delimiter cell, and what comes before the last
+/// row; the cursor goes in cell `c`.
 fn add_row(lines: &[&str], rows: &[Vec<Cell>], c: usize) -> Step {
     let last = lines.len() - 1;
     let tail = lines[last];
-    let mut row = tail[..row_start(tail)].to_string();
+    let lead = row_start(tail);
+    let mut row = tail[..lead].to_string();
     row.push('|');
     for col in 0..rows[0].len() {
         let w = rows[1]
@@ -365,7 +429,7 @@ fn add_row(lines: &[&str], rows: &[Vec<Cell>], c: usize) -> Step {
         row.push_str(&" ".repeat(w));
         row.push('|');
     }
-    let new = cells(&row);
+    let new = cells_from(&row, lead);
     let select = new[c.min(new.len() - 1)].target();
     Step {
         splices: vec![LineSplice {
@@ -467,12 +531,12 @@ mod tests {
     }
 
     #[test]
-    fn escaped_pipes_and_pipes_in_code_stay_in_their_cell() {
+    fn escaped_pipes_stay_in_their_cell_and_pipes_in_code_divide() {
         assert_eq!(texts(r"| a \| b | c |"), [r"a \| b", "c"]);
-        assert_eq!(texts("| `a|b` | c |"), ["`a|b`", "c"]);
-        assert_eq!(texts("| ``a`|`b`` | c |"), ["``a`|`b``", "c"]);
-        // An unmatched backtick is literal, so the pipe after it divides.
-        assert_eq!(texts("| `a | b |"), ["`a", "b"]);
+        // GFM: inline code doesn't protect a pipe; `\|` does.
+        assert_eq!(texts("| `a|b` | c |"), ["`a", "b`", "c"]);
+        assert_eq!(texts("| ``a`|`b`` | c |"), ["``a`", "`b``", "c"]);
+        assert_eq!(texts(r"| `a\|b` | c |"), [r"`a\|b`", "c"]);
         assert_eq!(texts(r"| a\\| b |"), [r"a\\", "b"]);
     }
 
@@ -502,6 +566,9 @@ mod tests {
         assert_eq!(width("한"), 2);
         assert_eq!(width("🙂"), 2);
         assert_eq!(width("ｶ"), 1);
+        assert_eq!(width("🚀✅"), 4);
+        assert_eq!(width("⚡☕❌"), 6);
+        assert_eq!(width("✓☐"), 2);
     }
 
     #[test]
@@ -515,7 +582,7 @@ mod tests {
         );
         assert_eq!(&t.text[t.select.clone()], "Column 1");
         let lines: Vec<&str> = t.text.lines().collect();
-        assert!(align(&lines).is_empty(), "already aligned");
+        assert!(align(&lines, 0).is_empty(), "already aligned");
     }
 
     #[test]
@@ -526,7 +593,7 @@ mod tests {
             "| wide cell | x | 1 |",
         ];
         assert_eq!(
-            apply(&lines, &align(&lines)),
+            apply(&lines, &align(&lines, 0)),
             [
                 "| a         | Long header |   c |",
                 "|:----------|:-----------:|----:|",
@@ -537,13 +604,13 @@ mod tests {
 
     #[test]
     fn align_keeps_quote_markers_code_and_escapes() {
-        let lines = ["> | a | `x|y` |", "> |---|---|", "> | b \\| c | d |"];
+        let lines = ["> | a | `x\\|y` |", "> |---|---|", "> | b \\| c | d |"];
         assert_eq!(
-            apply(&lines, &align(&lines)),
+            apply(&lines, &align(&lines, 2)),
             [
-                "> | a      | `x|y` |",
-                "> |--------|-------|",
-                "> | b \\| c | d     |",
+                "> | a      | `x\\|y` |",
+                "> |--------|--------|",
+                "> | b \\| c | d      |",
             ]
         );
     }
@@ -552,7 +619,7 @@ mod tests {
     fn align_fills_short_rows_and_keeps_extra_cells() {
         let lines = ["a | b", "--|--", "1", "1 | 2 | 3"];
         assert_eq!(
-            apply(&lines, &align(&lines)),
+            apply(&lines, &align(&lines, 0)),
             [
                 "| a   | b   |",
                 "|-----|-----|",
@@ -566,7 +633,7 @@ mod tests {
     fn align_counts_wide_characters() {
         let lines = ["| 日本 | b |", "|---|---|", "| abcde | c |"];
         assert_eq!(
-            apply(&lines, &align(&lines)),
+            apply(&lines, &align(&lines, 0)),
             ["| 日本  | b   |", "|-------|-----|", "| abcde | c   |"]
         );
     }
@@ -574,7 +641,7 @@ mod tests {
     #[test]
     fn align_leaves_an_aligned_table_alone() {
         let lines = ["| a   |  b  |", "|-----|:---:|", "| 1   |  2  |"];
-        assert!(align(&lines).is_empty());
+        assert!(align(&lines, 0).is_empty());
     }
 
     const T: [&str; 4] = [
@@ -590,38 +657,38 @@ mod tests {
 
     #[test]
     fn tab_selects_the_next_cell_and_moves_nothing() {
-        let s = step(&T, 0, 3, Key::Next).unwrap();
+        let s = step(&T, 0, 0, 3, Key::Next).unwrap();
         assert!(s.splices.is_empty());
         assert_eq!(sel(&s), (0, 9..13));
         // From the last cell of a row to the next row's first.
-        assert_eq!(sel(&step(&T, 0, 12, Key::Next).unwrap()), (2, 2..5));
+        assert_eq!(sel(&step(&T, 0, 0, 12, Key::Next).unwrap()), (2, 2..5));
         // The delimiter row counts as the header.
-        assert_eq!(sel(&step(&T, 1, 2, Key::Next).unwrap()), (0, 9..13));
+        assert_eq!(sel(&step(&T, 0, 1, 2, Key::Next).unwrap()), (0, 9..13));
         // An empty cell gets a cursor one space in.
-        assert_eq!(sel(&step(&T, 3, 2, Key::Next).unwrap()), (3, 9..9));
+        assert_eq!(sel(&step(&T, 0, 3, 2, Key::Next).unwrap()), (3, 9..9));
     }
 
     #[test]
     fn tab_on_the_last_cell_adds_a_row() {
-        let s = step(&T, 3, 10, Key::Next).unwrap();
+        let s = step(&T, 0, 3, 10, Key::Next).unwrap();
         assert_eq!(apply(&T, &s.splices)[4..], ["|      |      |".to_string()]);
         assert_eq!(sel(&s), (4, 2..2));
     }
 
     #[test]
     fn shift_tab_goes_back_and_stops_at_the_first_cell() {
-        assert_eq!(sel(&step(&T, 2, 10, Key::Previous).unwrap()), (2, 2..5));
-        assert_eq!(sel(&step(&T, 2, 2, Key::Previous).unwrap()), (0, 9..13));
-        assert_eq!(sel(&step(&T, 3, 2, Key::Previous).unwrap()), (2, 9..11));
-        assert_eq!(step(&T, 0, 3, Key::Previous), None);
-        assert_eq!(step(&T, 1, 2, Key::Previous), None);
+        assert_eq!(sel(&step(&T, 0, 2, 10, Key::Previous).unwrap()), (2, 2..5));
+        assert_eq!(sel(&step(&T, 0, 2, 2, Key::Previous).unwrap()), (0, 9..13));
+        assert_eq!(sel(&step(&T, 0, 3, 2, Key::Previous).unwrap()), (2, 9..11));
+        assert_eq!(step(&T, 0, 0, 3, Key::Previous), None);
+        assert_eq!(step(&T, 0, 1, 2, Key::Previous), None);
     }
 
     #[test]
     fn enter_moves_down_a_column_and_adds_a_row_at_the_end() {
-        assert_eq!(sel(&step(&T, 0, 10, Key::Down).unwrap()), (2, 9..11));
-        assert_eq!(sel(&step(&T, 2, 3, Key::Down).unwrap()), (3, 2..4));
-        let s = step(&T, 3, 10, Key::Down).unwrap();
+        assert_eq!(sel(&step(&T, 0, 0, 10, Key::Down).unwrap()), (2, 9..11));
+        assert_eq!(sel(&step(&T, 0, 2, 3, Key::Down).unwrap()), (3, 2..4));
+        let s = step(&T, 0, 3, 10, Key::Down).unwrap();
         assert_eq!(apply(&T, &s.splices).len(), 5);
         assert_eq!(sel(&s), (4, 9..9));
     }
@@ -629,14 +696,14 @@ mod tests {
     #[test]
     fn a_new_row_keeps_the_quote_and_the_delimiter_widths() {
         let t = ["> | a | b |", "> | --- | :-: |", "> | 1 | 2 |"];
-        let s = step(&t, 2, 8, Key::Next).unwrap();
+        let s = step(&t, 0, 2, 8, Key::Next).unwrap();
         assert_eq!(apply(&t, &s.splices)[3], "> |     |     |");
         assert_eq!(sel(&s), (3, 4..4));
     }
 
     #[test]
     fn ctrl_shift_enter_adds_a_column_after_the_cursors() {
-        let s = step(&T, 2, 3, Key::AddColumn).unwrap();
+        let s = step(&T, 0, 2, 3, Key::AddColumn).unwrap();
         assert_eq!(
             apply(&T, &s.splices),
             [
@@ -648,8 +715,32 @@ mod tests {
         );
         assert_eq!(sel(&s), (2, 9..9));
         // After the last column, from the delimiter row: the header's cell.
-        let s = step(&T, 1, 12, Key::AddColumn).unwrap();
+        let s = step(&T, 0, 1, 12, Key::AddColumn).unwrap();
         assert_eq!(apply(&T, &s.splices)[0], "| Name | Port |     |");
         assert_eq!(sel(&s), (0, 16..16));
+    }
+
+    /// A table in a list item: `- | a | b |`, its other rows indented.
+    const L: [&str; 3] = ["- | a | b |", "  |---|---|", "  | 1 | 2 |"];
+
+    #[test]
+    fn a_table_in_a_list_item_keeps_the_marker() {
+        // The cells start at the model's column, after `- `.
+        assert_eq!(sel(&step(&L, 2, 0, 4, Key::Next).unwrap()), (0, 8..9));
+        assert_eq!(sel(&step(&L, 2, 0, 4, Key::Down).unwrap()), (2, 4..5));
+        assert_eq!(step(&L, 2, 0, 4, Key::Previous), None);
+        let s = step(&L, 2, 2, 8, Key::Next).unwrap();
+        assert_eq!(apply(&L, &s.splices)[3], "  |   |   |");
+        let lines = ["- | name | b |", "  |---|---|", "  | 1 | 2 |"];
+        assert_eq!(
+            apply(&lines, &align(&lines, 2)),
+            ["- | name | b   |", "  |------|-----|", "  | 1    | 2   |"]
+        );
+        // Without the model's column the marker would be read as a cell.
+        assert_eq!(cells_from(L[0], 0).len(), 3);
+        // In a quote, and in a list in a quote.
+        let q = ["> - | a | b |", ">   |---|---|"];
+        assert_eq!(sel(&step(&q, 4, 0, 6, Key::Next).unwrap()), (0, 10..11));
+        assert!(align(&["> | a   | b   |", "> |-----|-----|"], 2).is_empty());
     }
 }

@@ -21,7 +21,7 @@
 use super::{Inner, LiveEditor};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::edit;
-use burrow_core::markdown::{ElementKind, Pos};
+use burrow_core::markdown::{ElementKind, Pos, Widget};
 use burrow_core::table::{self, Key};
 use relm4::gtk::{self, gdk, glib, prelude::*};
 // `view!` by its own name, so xgettext sees the strings in it (§15).
@@ -32,15 +32,47 @@ use std::cell::{Cell, RefCell};
 /// (B6: under "Column 1").
 const HINT_ARROW_SPAN: i32 = 56;
 
+/// The room the hint bar needs under the table (its 45 px and the arrow
+/// and offset): it is shown there only, since a popover with no room below
+/// would flip over the table's rows.
+const HINT_ROOM: i32 = 64;
+
+/// A table's first and last lines and the byte column its first line
+/// starts at (after a list marker or a quote's `>`, from the model).
+type Span = (i32, i32, usize);
+
 /// The cursor is in a table (ED-14).
 struct Visit {
     /// At the start of the table's first line. Left gravity, so it stays
     /// there while rows are added below.
     mark: gtk::TextMark,
+    /// At the end of the table's last line. Right gravity, so it follows
+    /// rows added at the end; when the table is deleted the two meet.
+    end: gtk::TextMark,
     /// The table's text when the cursor came in.
     text: String,
     /// The table was just inserted: the hint bar shows.
     hint: bool,
+    /// The view may scroll once so the hint bar fits under the new table.
+    fit: bool,
+}
+
+impl Visit {
+    fn drop_marks(&self, b: &gtk::TextBuffer) {
+        for m in [&self.mark, &self.end] {
+            if !m.is_deleted() {
+                b.delete_mark(m);
+            }
+        }
+    }
+
+    /// The visited table is still there: its text wasn't deleted (another
+    /// table moving up onto its line isn't it).
+    fn alive(&self, b: &gtk::TextBuffer) -> bool {
+        !self.mark.is_deleted()
+            && !self.end.is_deleted()
+            && b.iter_at_mark(&self.mark).offset() < b.iter_at_mark(&self.end).offset()
+    }
 }
 
 pub(super) struct Tables {
@@ -143,17 +175,22 @@ fn hint_bar() -> gtk::Popover {
 }
 
 impl Inner {
-    /// The first and last lines of the table holding `line`, from the model
-    /// as it is (the caller makes sure it isn't stale).
-    fn table_lines(&self, line: i32) -> Option<(i32, i32)> {
+    /// The table holding `line`, from the model as it is (the caller makes
+    /// sure it isn't stale).
+    fn table_lines(&self, line: i32) -> Option<Span> {
         let st = self.state.borrow();
         let m = &st.model;
         st.index.elements(m, line, line).find_map(|ei| {
             let r = m.elements[ei].range;
-            (m.elements[ei].kind == ElementKind::Table
-                && r.start.line <= line
-                && line <= r.end.line)
-                .then_some((r.start.line, r.end.line))
+            if m.elements[ei].kind != ElementKind::Table || r.start.line > line || line > r.end.line
+            {
+                return None;
+            }
+            let col = match st.index.widget_of(ei).map(|wi| &m.widgets[wi]) {
+                Some(Widget::Table { start_col, .. }) => *start_col as usize,
+                _ => 0,
+            };
+            Some((r.start.line, r.end.line, col))
         })
     }
 
@@ -164,22 +201,17 @@ impl Inner {
 
     /// The table on the cursor's line, re-parsing first if an edit is
     /// waiting (docs/editor-notes.md), for the key handler.
-    pub(super) fn table_at_cursor(&self) -> Option<(i32, i32)> {
+    pub(super) fn table_at_cursor(&self) -> Option<Span> {
         self.reparse_if_stale();
         let b = &self.buffer;
         self.table_lines(b.iter_at_mark(&b.get_insert()).line())
     }
 
-    /// A table key (ED-14, §14) on a line of the table `first..=last`.
-    /// True: taken. Keys with other modifiers (Shift+Enter, Ctrl+Tab) go on
-    /// to GTK.
-    pub(super) fn table_command(
-        &self,
-        key: gdk::Key,
-        mods: gdk::ModifierType,
-        first: i32,
-        last: i32,
-    ) -> bool {
+    /// A table key (ED-14, §14) on a line of the table `span`. True:
+    /// taken. Keys with other modifiers (Shift+Enter, Ctrl+Tab) go on to
+    /// GTK.
+    pub(super) fn table_command(&self, key: gdk::Key, mods: gdk::ModifierType, span: Span) -> bool {
+        let (first, last, col) = span;
         use gdk::Key as K;
         use gdk::ModifierType as M;
         let tab = matches!(key, K::Tab | K::KP_Tab | K::ISO_Left_Tab);
@@ -205,7 +237,7 @@ impl Inner {
         let at = (cur.line() - first) as usize;
         // Shift+Tab in the first cell: nothing to do, and still taken (no
         // unindent inside a table).
-        let Some(step) = table::step(&lines, at, cur.line_index() as usize, cmd) else {
+        let Some(step) = table::step(&lines, col, at, cur.line_index() as usize, cmd) else {
             return true;
         };
         if !step.splices.is_empty() {
@@ -259,7 +291,7 @@ impl Inner {
             match visit.as_ref() {
                 Some(v) => {
                     let at = b.iter_at_mark(&v.mark).line();
-                    if here.is_some() && self.table_lines(at) == here {
+                    if here.is_some() && v.alive(b.upcast_ref()) && self.table_lines(at) == here {
                         if v.hint {
                             self.schedule_position();
                         }
@@ -274,12 +306,15 @@ impl Inner {
             self.tables.hint.popdown();
             self.schedule_realign(v);
         }
-        if let Some((first, last)) = here {
+        if let Some((first, last, _)) = here {
             let mark = b.create_mark(None, &self.iter(Pos::new(first, 0)), true);
+            let end = b.create_mark(None, &self.iter(Pos::new(last, i32::MAX)), false);
             *self.tables.visit.borrow_mut() = Some(Visit {
                 mark,
+                end,
                 text: self.table_text(first, last).join("\n"),
                 hint: false,
+                fit: false,
             });
         }
     }
@@ -294,8 +329,8 @@ impl Inner {
             if let (Some(i), Some(v)) = (w.upgrade(), v.take()) {
                 if i.tables.generation.get() == generation {
                     i.realign(v);
-                } else if !v.mark.is_deleted() {
-                    i.buffer.delete_mark(&v.mark);
+                } else {
+                    v.drop_marks(i.buffer.upcast_ref());
                 }
             }
             glib::ControlFlow::Break
@@ -306,14 +341,16 @@ impl Inner {
     /// changed during the visit; else change nothing (FILE-03).
     fn realign(&self, v: Visit) {
         let b = &self.buffer;
-        if v.mark.is_deleted() {
+        // The table was deleted: what is on its line now is another's.
+        if !v.alive(b.upcast_ref()) {
+            v.drop_marks(b.upcast_ref());
             return;
         }
         self.reparse_if_stale();
         let at = b.iter_at_mark(&v.mark).line();
         let table = self.table_lines(at);
         let cur = b.iter_at_mark(&b.get_insert()).line();
-        if let Some((first, last)) = table
+        if let Some((first, last, _)) = table
             && (first..=last).contains(&cur)
         {
             // The cursor is back in it: the visit goes on, from the text
@@ -321,21 +358,23 @@ impl Inner {
             let mut visit = self.tables.visit.borrow_mut();
             match visit.as_mut() {
                 Some(now) => {
-                    now.text = v.text;
-                    b.delete_mark(&v.mark);
+                    now.text = v.text.clone();
+                    v.drop_marks(b.upcast_ref());
                 }
                 None => *visit = Some(v),
             }
             return;
         }
-        b.delete_mark(&v.mark);
-        let Some((first, last)) = table else { return };
+        v.drop_marks(b.upcast_ref());
+        let Some((first, last, col)) = table else {
+            return;
+        };
         let owned = self.table_text(first, last);
         if owned.join("\n") == v.text {
             return;
         }
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
-        self.splice_lines(first, &table::align(&lines));
+        self.splice_lines(first, &table::align(&lines, col));
     }
 
     /// A load, a reload or Burrow's own edit: the visit so far is over
@@ -345,7 +384,7 @@ impl Inner {
         let g = &self.tables.generation;
         g.set(g.get().wrapping_add(1));
         if let Some(v) = self.tables.visit.borrow_mut().take() {
-            self.buffer.delete_mark(&v.mark);
+            v.drop_marks(self.buffer.upcast_ref());
         }
         self.tables.hint.popdown();
     }
@@ -360,22 +399,34 @@ impl Inner {
 
     /// Point the hint bar under the visited table's last line, its arrow
     /// under the first column (B6), with the cursor's own locations (§6.1
-    /// G1). Hidden while that line is scrolled out of view.
+    /// G1). Shown only with room under that line: right after an insert the
+    /// view scrolls once to make the room; otherwise the bar hides while the
+    /// line is out of view or too near the bottom.
     pub(super) fn place_table_hint(&self) {
         let b = &self.buffer;
-        let at = match self.tables.visit.borrow().as_ref() {
-            Some(v) if v.hint => b.iter_at_mark(&v.mark).line(),
+        let (at, fit) = match self.tables.visit.borrow().as_ref() {
+            Some(v) if v.hint => (b.iter_at_mark(&v.mark).line(), v.fit),
             _ => return,
         };
+        // The scroll is made once, the first time the bar is placed with
+        // the lines measured (§6.1 G9: until then the new rows count 0 px).
+        let fitted = || {
+            if let Some(v) = self.tables.visit.borrow_mut().as_mut() {
+                v.fit = false;
+            }
+        };
         let p = &self.tables.hint;
-        let Some((_, last)) = self.table_lines(at) else {
+        let Some((first, last, col)) = self.table_lines(at) else {
             p.popdown();
             return;
         };
         let text = self.line_text(last);
-        let start = self
-            .view
-            .pos_rect(&self.iter(Pos::new(last, table::row_start(&text) as i32)));
+        let lead = if last == first {
+            col
+        } else {
+            table::row_start(&text)
+        };
+        let start = self.view.pos_rect(&self.iter(Pos::new(last, lead as i32)));
         // The line's last display line, if it wraps.
         let end = self
             .view
@@ -383,7 +434,17 @@ impl Inner {
         let (x, y) =
             self.view
                 .buffer_to_window_coords(gtk::TextWindowType::Widget, start.x(), end.y());
-        if y + end.height() < 0 || y > self.view.height() {
+        let short = y + end.height() + HINT_ROOM - self.view.height();
+        if fit
+            && short > 0
+            && let Some(adj) = self.view.vadjustment()
+        {
+            // Scrolling re-runs the position pass, which places the bar.
+            fitted();
+            adj.set_value(adj.value() + f64::from(short));
+            return;
+        }
+        if y + end.height() < 0 || short > 0 {
             p.popdown();
             return;
         }
@@ -393,6 +454,7 @@ impl Inner {
             HINT_ARROW_SPAN,
             end.height(),
         )));
+        fitted();
         if p.is_visible() {
             p.present();
         } else {
@@ -447,6 +509,7 @@ impl LiveEditor {
         i.reparse_if_stale();
         if let Some(v) = i.tables.visit.borrow_mut().as_mut() {
             v.hint = true;
+            v.fit = true;
         }
         i.schedule_position();
         i.view.scroll_mark_onscreen(&b.get_insert());

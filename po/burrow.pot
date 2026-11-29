@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 17:07+1000\n"
+"POT-Creation-Date: 2026-11-29 17:28+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -430,7 +430,7 @@ msgid "Choose"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:437
-#: crates/burrow/src/editor/tables.rs:92
+#: crates/burrow/src/editor/tables.rs:124
 msgid "Tab"
 msgstr ""
 
@@ -439,7 +439,7 @@ msgid "Complete"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:450
-#: crates/burrow/src/editor/tables.rs:112
+#: crates/burrow/src/editor/tables.rs:144
 #: crates/burrow/src/app/quick_switcher.rs:277
 msgid "Enter"
 msgstr ""
@@ -457,41 +457,41 @@ msgstr ""
 msgid "Insert"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:96
+#: crates/burrow/src/editor/tables.rs:128
 msgid "Next cell"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:102
+#: crates/burrow/src/editor/tables.rs:134
 msgid "Shift+Tab"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:106
+#: crates/burrow/src/editor/tables.rs:138
 msgid "Previous"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:116
+#: crates/burrow/src/editor/tables.rs:148
 msgid "New row"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:122
+#: crates/burrow/src/editor/tables.rs:154
 msgid "Ctrl+Shift+Enter"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:126
+#: crates/burrow/src/editor/tables.rs:158
 msgid "New column"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:132
+#: crates/burrow/src/editor/tables.rs:164
 #: crates/burrow/src/app/quick_switcher.rs:299
 msgid "Esc"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:136
+#: crates/burrow/src/editor/tables.rs:168
 msgid "Done"
 msgstr ""
 
 #. Translators: the header of a new table's nth column.
-#: crates/burrow/src/editor/tables.rs:418
+#: crates/burrow/src/editor/tables.rs:480
 #, rust-format
 msgid "Column {n}"
 msgstr ""

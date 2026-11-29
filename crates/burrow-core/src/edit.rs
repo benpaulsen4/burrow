@@ -881,12 +881,21 @@ pub struct Placed {
 /// on a new line after it. Either way a blank line separates it from text
 /// before and after it (ED-13: `---` under a paragraph would be a heading
 /// underline, and a table straight after a paragraph line would be read
-/// into it). Line breaks are `"\n"`; the editor converts them (FILE-01).
+/// into it). At the very top of the note, a block whose first line is a
+/// dash rule (`---`, a divider) gets a blank line before it too, or it
+/// would open front matter; other blocks (a table, a callout) can start the
+/// note. Line breaks are `"\n"`; the editor converts them (FILE-01).
 pub fn place_block(prev: Option<&str>, line: &str, next: Option<&str>, block: &str) -> Placed {
     let text = |s: Option<&str>| s.is_some_and(|s| !s.trim().is_empty());
     let after = if text(next) { "\n" } else { "" };
     if line.trim().is_empty() {
-        let before = if text(prev) { "\n" } else { "" };
+        let first = block.lines().next().unwrap_or("").trim();
+        let rule = first.len() >= 3 && first.bytes().all(|b| b == b'-');
+        let before = if text(prev) || (prev.is_none() && rule) {
+            "\n"
+        } else {
+            ""
+        };
         Placed {
             splice: Splice::new(0..line.len(), format!("{before}{block}{after}")),
             block_at: before.len(),
@@ -939,6 +948,16 @@ mod tests {
         assert_eq!(placed("a\n", 0, b).0, "a\n\nB1\nB2\n");
         // A line of spaces is blank, and goes.
         assert_eq!(placed("a\n  \n", 1, b).0, "a\n\nB1\nB2\n");
+        // At the note's top, a divider would open front matter: a blank
+        // line goes first. A table or callout can start the note.
+        let (t, at) = placed("", 0, "---");
+        assert_eq!(t, "\n---");
+        assert_eq!(&t[at..], "---");
+        assert_eq!(placed("\nb", 0, "---").0, "\n---\n\nb");
+        assert_eq!(placed("", 0, "| a |\n|---|").0, "| a |\n|---|");
+        assert_eq!(placed("", 0, "> [!note] Note\n> ").0, "> [!note] Note\n> ");
+        // Not at the top, the line before does it.
+        assert_eq!(placed("\n\n", 1, "---").0, "\n---\n");
     }
 
     /// The line after applying `e`, and where the cursor ends up.

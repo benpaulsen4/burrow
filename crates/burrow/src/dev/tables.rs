@@ -6,8 +6,9 @@
 //! - Inserting puts an aligned three-column table on a blank line, or after
 //!   a line with text, with blank lines around it, "Column 1" selected and
 //!   the hint bar showing; one undo takes it out.
-//! - Tab, Shift+Tab and Enter move between cells (escaped pipes and pipes in
-//!   code stay in their cell) and change nothing; Tab on the last cell and
+//! - Tab, Shift+Tab and Enter move between cells (an escaped pipe stays in
+//!   its cell; a pipe in code divides, as GFM says) and change nothing,
+//!   in a table in a list item or a quote too; Tab on the last cell and
 //!   Enter on the last row add a row, Ctrl+Shift+Enter a column, each one
 //!   undo step, in the note's line ending. Esc leaves the table, adding a
 //!   line when the table ends the note. Other modifiers go on to GTK.
@@ -15,7 +16,11 @@
 //!   one undo step; leaving by a key, a cursor move or a click (after the
 //!   release) all count. A visit that only moves through the table leaves
 //!   the text byte-identical and the buffer unchanged, so nothing is saved
-//!   (FILE-03).
+//!   (FILE-03). Re-aligning keeps a list marker or quote before the table.
+//!   A deleted table's visit doesn't pass to the table that moves up onto
+//!   its line, and a load in the middle of a visit re-aligns nothing.
+//! - Esc at the end of a CRLF note adds `\r\n`; a read-only view inserts no
+//!   table.
 
 use super::fidelity::{Report, pump};
 use crate::editor::LiveEditor;
@@ -196,19 +201,47 @@ fn moves(ed: &LiveEditor, r: &mut Report) {
     );
     drop(changes);
 
-    // Escaped pipes and pipes in code stay in their cell. (GFM splits
-    // the header at the pipe in code, so the delimiter row has four cells
-    // for comrak to see a table.)
+    // An escaped pipe stays in its cell; a pipe in code divides (GFM,
+    // §20), as the grid shows it.
     let note = "| a \\| b | `c|d` | e |\n|---|---|---|---|\n";
     fresh(ed, note, Pos::new(0, 2));
-    ed.writing_key(Key::Tab, Mods::empty());
-    let code = selection(ed);
-    ed.writing_key(Key::Tab, Mods::empty());
-    let last = selection(ed);
+    let mut got = Vec::new();
+    for _ in 0..3 {
+        ed.writing_key(Key::Tab, Mods::empty());
+        got.push(selection(ed));
+    }
     r.check(
-        "Tab steps over an escaped pipe and a pipe in inline code (ED-14)",
-        code == (0, 11, 16) && last == (0, 19, 20),
-        || format!("{code:?} {last:?}"),
+        "Tab steps over an escaped pipe, and stops at a pipe in inline code as GFM does (ED-14, §20)",
+        got == [(0, 11, 13), (0, 14, 16), (0, 19, 20)],
+        || format!("{got:?}"),
+    );
+
+    // A table in a list item and in a quote: the cells start after the
+    // marker, and every row's prefix stays.
+    let list = "- | a | b |\n  |---|---|\n  | 1 | 2 |\n";
+    fresh(ed, list, Pos::new(0, 4));
+    let mut path = Vec::new();
+    for _ in 0..3 {
+        ed.writing_key(Key::Tab, Mods::empty());
+        path.push(selection(ed));
+    }
+    ed.writing_key(Key::Tab, Mods::empty());
+    ed.place_cursor(Pos::new(4, 0));
+    pump(100);
+    let list_out = ed.text();
+    let quote = "> | a | b |\n> |---|---|\n> | 1 | 2 |\n";
+    fresh(ed, quote, Pos::new(2, 5));
+    type_text(ed, "0");
+    ed.place_cursor(Pos::new(3, 0));
+    pump(100);
+    let quote_out = ed.text();
+    r.check(
+        "a table in a list item or a quote moves by its own cells and re-aligns keeping - and > (ED-14)",
+        path == [(0, 8, 9), (2, 4, 5), (2, 8, 9)]
+            && list_out
+                == "- | a   | b   |\n  |-----|-----|\n  | 1   | 2   |\n  |     |     |\n"
+            && quote_out == "> | a   | b   |\n> |-----|-----|\n> | 10  | 2   |\n",
+        || format!("{path:?}; {list_out:?}; {quote_out:?}"),
     );
 
     // Other modifiers go on to GTK.
@@ -279,6 +312,16 @@ fn leaving(ed: &LiveEditor, r: &mut Report) {
     pump(50);
     let end = (taken, selection(ed), ed.text());
     let undone = undo(ed) == t;
+    let crlf = t.replace('\n', "\r\n");
+    fresh(ed, &crlf, Pos::new(2, 3));
+    ed.set_newline("\r\n");
+    ed.writing_key(Key::Escape, Mods::empty());
+    let crlf_out = ed.text();
+    r.check(
+        "Esc at the end of a CRLF note adds \\r\\n (ED-14, FILE-01)",
+        crlf_out == format!("{crlf}\r\n"),
+        || format!("{crlf_out:?}"),
+    );
     r.check(
         "Esc moves to the line after the table, adding one when the table ends the note (ED-14)",
         mid == (true, (5, 0, 0), NOTE.to_string(), false)
@@ -366,5 +409,49 @@ fn realign(ed: &LiveEditor, r: &mut Report) {
         "Esc out of a changed table re-aligns it (ED-14)",
         esc == aligned,
         || format!("{esc:?}"),
+    );
+
+    // A deleted table's visit doesn't pass to the next table.
+    let two = "| a | b |\n|---|---|\n\n| x | y |\n|---|---|\n| 1 | 2 |\n";
+    let b_only = "| x | y |\n|---|---|\n| 1 | 2 |\n";
+    fresh(ed, two, Pos::new(0, 2));
+    let buf = ed.buffer();
+    buf.begin_user_action();
+    let (mut s, mut e) = (
+        ed.view().iter_at(Pos::new(0, 0)),
+        ed.view().iter_at(Pos::new(3, 0)),
+    );
+    buf.delete(&mut s, &mut e);
+    buf.end_user_action();
+    ed.reparse_now();
+    pump(50);
+    ed.place_cursor(Pos::new(3, 0));
+    pump(100);
+    let left = ed.text();
+    r.check(
+        "deleting the visited table doesn't hand its visit to the table under it (ED-14)",
+        left == b_only,
+        || format!("{left:?}"),
+    );
+
+    // A load in the middle of a changed visit re-aligns nothing.
+    fresh(ed, NOTE, Pos::new(4, 5));
+    type_text(ed, "server");
+    ed.load(NOTE);
+    ed.place_cursor(Pos::new(4, 3));
+    pump(30);
+    ed.place_cursor(Pos::new(6, 0));
+    pump(100);
+    let loaded = ed.text();
+    // A read-only view inserts no table.
+    ed.view().set_editable(false);
+    ed.place_cursor(Pos::new(1, 0));
+    ed.insert_table();
+    let read_only = ed.text();
+    ed.view().set_editable(true);
+    r.check(
+        "a load mid-visit re-aligns nothing; a read-only view inserts no table (ED-14, FILE-03)",
+        loaded == NOTE && read_only == NOTE,
+        || format!("{loaded:?}; {read_only:?}"),
     );
 }

@@ -686,6 +686,7 @@ fn visit<'a>(
                 element: el,
                 first_line: first,
                 last_line: last,
+                start_col: tail(src, first, r.start.col).0 as i32,
                 rows,
             });
             // No whole-table tag exclusion: code spans and links in cells

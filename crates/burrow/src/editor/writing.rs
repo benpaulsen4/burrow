@@ -230,8 +230,8 @@ impl Inner {
         if !self.line_text(line).contains('|') {
             return None;
         }
-        let (first, last) = self.table_at_cursor()?;
-        Some(self.table_command(key, mods, first, last))
+        let span = self.table_at_cursor()?;
+        Some(self.table_command(key, mods, span))
     }
 
     /// The key a formatting shortcut means: on a layout whose letters
