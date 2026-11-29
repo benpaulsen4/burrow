@@ -339,6 +339,21 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   counts. Spacing that belongs below a line is `pixels-above-lines` on the
   next one. The fidelity pointer sweep checks it.
 
+## GTK behaviours found in milestone 7
+
+- **`gtk_image_set_from_icon_name` with the same name isn't free.** It
+  clears the image and queues a resize, and GTK then looks the icon up
+  again, re-checking the icon theme's search folders. Every edit re-binds
+  the overlays on screen (`unbind_overlays`), and the image placeholders
+  set their icon each time: about 22 icon-name changes a keystroke on
+  long-5000 (the bench counts them now, and must see 0). Fixed in
+  `overlays::fill` by setting only a changed name or label, and by giving
+  each image back the slot that already shows it. Measured: with Burrow's
+  icon folder in the search path, three release bench runs had keystroke
+  p95 18.8–20.0 ms before; six after the fix, 10.7–11.8 ms.
+- **`IconTheme::theme_name` per draw** allocates and reads GtkSettings: the
+  callout icon cache is emptied from the theme's `changed` signal instead.
+
 ## Rule: re-parse before reading the model in a handler
 
 The model (elements, widgets, front matter) is re-parsed at `HIGH_IDLE`

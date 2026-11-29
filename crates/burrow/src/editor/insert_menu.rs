@@ -21,8 +21,10 @@
 //!   (FILE-03). With nothing matching it shows "No matches": Enter then
 //!   closes it and makes a line break as usual.
 //! - **Image…** opens a file chooser (images first, all files as a second
-//!   filter, §20) and attaches the chosen files as a drop would (ED-18),
-//!   in place of the `/query`; cancelled, the text stays as it was.
+//!   filter, §20) and attaches the chosen files as ED-18 does (copied in
+//!   from outside the vault, linked in place inside it). The links are a
+//!   block like the menu's others (§20): they replace the `/query`, placed
+//!   with ED-13's blank lines. Cancelled, the text stays as it was.
 
 use super::attach::Spot;
 use super::callout::kind_label;
@@ -30,6 +32,7 @@ use super::complete::highlight;
 use super::view::callout_icon;
 use super::{Inner, LiveEditor, to_pos};
 use crate::i18n::{gettext, gettext_f};
+use burrow_core::callout::KINDS;
 use burrow_core::insert::{self, Group, Item};
 use burrow_core::markdown::Pos;
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
@@ -56,8 +59,15 @@ pub(super) struct InsertMenu {
     /// "Type to filter": only after a `/`.
     filter_hint: gtk::Box,
     session: RefCell<Option<Session>>,
-    /// The rows' items, in order. Empty while "No matches" shows.
-    shown: RefCell<Vec<Item>>,
+    /// Every row the menu can show, made once: B5's ten items, with the
+    /// four callout types after Callout. A query shows, hides and
+    /// re-highlights them.
+    rows: Vec<MenuRow>,
+    /// "No matches", shown while nothing matches.
+    none: gtk::ListBoxRow,
+    /// The rows on show, as indices into `rows`, in order. Empty while "No
+    /// matches" shows.
+    shown: RefCell<Vec<usize>>,
     /// An idle update is queued.
     pending: Cell<bool>,
     /// Tests: what the next Image… gets instead of a file chooser.
@@ -183,9 +193,12 @@ fn menu() -> (gtk::Popover, gtk::ScrolledWindow, gtk::ListBox, gtk::Box) {
     // A group's caption heads its first row; a rule goes above the second
     // group's (B5).
     list.set_header_func(|row, before| {
+        // Item rows are named by group; "No matches" has GTK's default
+        // name, and no caption.
         let group = row.widget_name();
+        let grouped = group == group_name(Group::Text) || group == group_name(Group::Blocks);
         let same = before.is_some_and(|b| b.widget_name() == group);
-        if group.is_empty() || same {
+        if !grouped || same {
             row.set_header(None::<&gtk::Widget>);
             return;
         }
@@ -217,9 +230,28 @@ fn menu() -> (gtk::Popover, gtk::ScrolledWindow, gtk::ListBox, gtk::Box) {
     (popover, scroller, list, filter_hint)
 }
 
-/// An item's row: its icon, its label (the typed characters highlighted)
-/// and its Markdown shortcut.
-fn row(item: Item, positions: &[usize]) -> gtk::ListBoxRow {
+/// One of the menu's rows, and its label (re-highlighted per query).
+struct MenuRow {
+    item: Item,
+    row: gtk::ListBoxRow,
+    label: gtk::Label,
+}
+
+/// Every item the menu can show, in its order: the callout types the
+/// filter offers come after Callout (`insert::filter`).
+fn all_items() -> Vec<Item> {
+    let mut items = Vec::with_capacity(insert::ITEMS.len() + KINDS.len());
+    for item in insert::ITEMS {
+        items.push(item);
+        if item == Item::Callout(None) {
+            items.extend(KINDS.iter().map(|k| Item::Callout(Some(*k))));
+        }
+    }
+    items
+}
+
+/// An item's row: its icon, its label and its Markdown shortcut.
+fn row(item: Item) -> MenuRow {
     let label = item_label(item);
     let shortcut = item.shortcut();
     view! {
@@ -235,11 +267,11 @@ fn row(item: Item, positions: &[usize]) -> gtk::ListBoxRow {
                 gtk::Image {
                     set_icon_name: Some(item_icon(item)),
                 },
+                #[name = "text"]
                 gtk::Label {
                     set_label: &label,
                     set_xalign: 0.0,
                     set_hexpand: true,
-                    set_attributes: Some(&highlight(&label, positions)),
                 },
                 gtk::Label {
                     set_label: shortcut,
@@ -254,7 +286,11 @@ fn row(item: Item, positions: &[usize]) -> gtk::ListBoxRow {
         icon.add_css_class(&format!("callout-{}", k.name()));
     }
     row.update_property(&[gtk::accessible::Property::Label(&label)]);
-    row
+    MenuRow {
+        item,
+        row,
+        label: text,
+    }
 }
 
 /// The row that says nothing matches what is typed: it can't be chosen.
@@ -264,6 +300,7 @@ fn no_matches() -> gtk::ListBoxRow {
             set_focusable: false,
             set_activatable: false,
             set_selectable: false,
+            set_visible: false,
 
             #[wrap(Some)]
             set_child = &gtk::Label {
@@ -302,12 +339,20 @@ impl InsertMenu {
     pub(super) fn new(view: &gtk::TextView) -> Self {
         let (popover, scroller, list, filter_hint) = menu();
         popover.set_parent(view);
+        let rows: Vec<MenuRow> = all_items().into_iter().map(row).collect();
+        for r in &rows {
+            list.append(&r.row);
+        }
+        let none = no_matches();
+        list.append(&none);
         Self {
             popover,
             scroller,
             list,
             filter_hint,
             session: RefCell::new(None),
+            rows,
+            none,
             shown: RefCell::default(),
             pending: Cell::new(false),
             picks: RefCell::new(None),
@@ -336,18 +381,30 @@ impl InsertMenu {
         self.popover.popdown();
     }
 
-    /// The selected row's index, if a row can be chosen.
-    fn selected(&self) -> Option<usize> {
-        let at = self.list.selected_row()?.index();
-        (at >= 0 && (at as usize) < self.shown.borrow().len()).then_some(at as usize)
+    /// Where `row` is among the rows on show.
+    fn position(&self, row: &gtk::ListBoxRow) -> Option<usize> {
+        let r = self.rows.iter().position(|r| &r.row == row)?;
+        self.shown.borrow().iter().position(|s| *s == r)
     }
 
-    /// Select row `at`, and scroll the list to it.
+    /// The item of the row `at` on show.
+    fn item(&self, at: usize) -> Option<Item> {
+        self.shown.borrow().get(at).map(|r| self.rows[*r].item)
+    }
+
+    /// The selected row's place among the rows on show, if one can be
+    /// chosen.
+    fn selected(&self) -> Option<usize> {
+        self.position(&self.list.selected_row()?)
+    }
+
+    /// Select the row `at` on show, and scroll the list to it.
     fn select(&self, at: usize) {
-        let Some(row) = self.list.row_at_index(at as i32) else {
+        let Some(r) = self.shown.borrow().get(at).copied() else {
             return;
         };
-        self.list.select_row(Some(&row));
+        let row = &self.rows[r].row;
+        self.list.select_row(Some(row));
         // The focus stays in the editor, so the list doesn't scroll to the
         // row by itself.
         if let Some(b) = row.compute_bounds(&self.list) {
@@ -358,22 +415,33 @@ impl InsertMenu {
         }
     }
 
-    /// Show the items matching `query`, the best one selected.
+    /// Show the items matching `query`, the best one selected. The rows
+    /// are made once; a query shows, hides and re-highlights them.
     fn fill(&self, query: &str) {
         let f = insert::filter(query, item_label, kind_label);
-        self.list.remove_all();
-        let items: Vec<Item> = f.hits.iter().map(|h| h.item).collect();
-        if items.is_empty() {
-            self.list.append(&no_matches());
+        let mut shown = Vec::with_capacity(f.hits.len());
+        for (k, r) in self.rows.iter().enumerate() {
+            let hit = f.hits.iter().find(|h| h.item == r.item);
+            r.row.set_visible(hit.is_some());
+            if let Some(h) = hit {
+                let text = r.label.label();
+                r.label
+                    .set_attributes(Some(&highlight(&text, &h.positions)));
+                shown.push(k);
+            }
+        }
+        let none = shown.is_empty();
+        if none && !self.none.is_visible() {
             self.popover.announce(
                 &gettext("No matches"),
                 gtk::AccessibleAnnouncementPriority::Medium,
             );
         }
-        for h in &f.hits {
-            self.list.append(&row(h.item, &h.positions));
-        }
-        *self.shown.borrow_mut() = items;
+        self.none.set_visible(none);
+        *self.shown.borrow_mut() = shown;
+        self.list.unselect_all();
+        // Captions and the rule head the first row on show of each group.
+        self.list.invalidate_headers();
         self.scroller.vadjustment().set_value(0.0);
         if let Some(best) = f.best {
             self.select(best);
@@ -398,21 +466,18 @@ impl Inner {
     pub(super) fn install_insert_menu(self: &std::rc::Rc<Self>) {
         let w = std::rc::Rc::downgrade(self);
         self.insert_menu.list.connect_row_activated(move |_, row| {
-            if let Some(i) = w.upgrade() {
-                i.choose_insert(row.index().max(0) as usize);
+            if let Some(i) = w.upgrade()
+                && let Some(at) = i.insert_menu.position(row)
+            {
+                i.choose_insert(at);
             }
         });
         // The focus stays in the editor, so the selection is announced.
         let w = std::rc::Rc::downgrade(self);
         self.insert_menu.list.connect_row_selected(move |_, row| {
             if let (Some(i), Some(row)) = (w.upgrade(), row) {
-                let item = i
-                    .insert_menu
-                    .shown
-                    .borrow()
-                    .get(row.index().max(0) as usize)
-                    .copied();
-                if let Some(item) = item {
+                let m = &i.insert_menu;
+                if let Some(item) = m.position(row).and_then(|at| m.item(at)) {
                     i.insert_menu.popover.announce(
                         &item_label(item),
                         gtk::AccessibleAnnouncementPriority::Medium,
@@ -689,7 +754,13 @@ impl Inner {
             return false;
         }
         if ctrl_slash {
-            m.close();
+            // Ctrl+/ closes a menu on screen; one not shown (still waiting
+            // for its `/`, or scrolled away) gives way to a new one.
+            if m.popover.is_visible() {
+                m.close();
+            } else {
+                self.open_insert_menu();
+            }
             return true;
         }
         use gdk::Key as K;
@@ -728,7 +799,7 @@ impl Inner {
     /// line, as one undo step (ED-13).
     fn choose_insert(&self, at: usize) {
         let m = &self.insert_menu;
-        let Some(item) = m.shown.borrow().get(at).copied() else {
+        let Some(item) = m.item(at) else {
             return;
         };
         let slash = m.session.borrow().as_ref().map(|s| s.slash.clone());
@@ -757,9 +828,11 @@ impl Inner {
                 Some((line, col)) => (Pos::new(line, col as i32), self.line_end(line)),
                 None => (self.line_end(line), self.line_end(line)),
             };
+            // ED-13: the menu's Image… is a block like the others (§20).
             let spot = Spot {
                 start: b.create_mark(None, &self.iter(from), true),
                 end: b.create_mark(None, &self.iter(to), false),
+                block: true,
             };
             self.pick_images(spot);
             return;
@@ -825,9 +898,9 @@ impl Inner {
     }
 
     /// Image…: choose files and attach them at `spot` (ED-18), replacing
-    /// the `/query` there. The chooser offers images first and all files as
-    /// a second filter: other files are attached as links (§20). Cancelled,
-    /// nothing changes.
+    /// the `/query` there, as a block (`Spot::block`, ED-13). The chooser
+    /// offers images first and all files as a second filter: other files
+    /// are attached as links (§20). Cancelled, nothing changes.
     fn pick_images(&self, spot: Spot) {
         let canned = self.insert_menu.picks.borrow_mut().take();
         if let Some(files) = canned {
@@ -895,10 +968,10 @@ impl LiveEditor {
             return None;
         }
         let shown = m.shown.borrow();
-        let rows = if shown.is_empty() && m.list.row_at_index(0).is_some() {
+        let rows = if shown.is_empty() && m.none.is_visible() {
             vec![gettext("No matches")]
         } else {
-            shown.iter().map(|i| item_label(*i)).collect()
+            shown.iter().map(|r| item_label(m.rows[*r].item)).collect()
         };
         Some((rows, m.selected()))
     }
@@ -916,10 +989,12 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: click row `at`.
+    /// For tests: click the row `at` on show.
     pub fn click_insert_row(&self, at: usize) {
-        if let Some(r) = self.inner.insert_menu.list.row_at_index(at as i32) {
-            r.emit_activate();
+        let m = &self.inner.insert_menu;
+        let r = m.shown.borrow().get(at).copied();
+        if let Some(r) = r {
+            m.rows[r].row.emit_activate();
         }
     }
 

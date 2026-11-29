@@ -12,7 +12,8 @@
 //! - Enter (or a click on a row) replaces the `/query` with each item's
 //!   block, with blank lines around it, as one undo step that gives the
 //!   `/query` back; in the note's line ending; a divider at the top of a
-//!   note and under a paragraph. Image… attaches the chosen file there.
+//!   note and under a paragraph. Image… attaches the chosen file there,
+//!   as a block like the others.
 //! - Esc closes it and leaves the text, changing nothing.
 //! - Ctrl+/ opens it at the cursor (over GtkTextView's `select-all`): on a
 //!   line with text the block goes on a new line after it; Ctrl+A isn't
@@ -451,16 +452,30 @@ fn keyed(ed: &LiveEditor, r: &mut Report) {
     ctrl_slash(ed);
     let letter = ed.key_press(Key::x, Mods::empty());
     let letter_closed = rows(ed).is_none();
-    let selected = ed.buffer().has_selection();
     let ctrl_a = ed.key_press(Key::a, Mods::CONTROL_MASK);
     let divide = ed.key_press(Key::KP_Divide, Mods::CONTROL_MASK);
     pump(60);
     let divide_open = rows(ed).is_some();
     key(ed, Key::Escape);
     r.check(
-        "after Ctrl+/, Esc closes the menu with no change at all, and any other key closes it and goes on; Ctrl+/ selects nothing, Ctrl+A goes on to GTK's select-all, Ctrl+KP_Divide opens it too (ED-13, FILE-03, §14)",
-        esc && n == 0 && esc_closed && !letter && letter_closed && !selected && !ctrl_a && divide && divide_open,
-        || format!("esc {esc}, {n} changes, closed {esc_closed}; letter {letter} closed {letter_closed}; selected {selected}; ctrl+a taken {ctrl_a}; divide {divide} open {divide_open}"),
+        "after Ctrl+/, Esc closes the menu with no change at all, and any other key closes it and goes on; the editor takes Ctrl+/ and Ctrl+KP_Divide (which opens it too) and leaves Ctrl+A to GTK's select-all (ED-13, FILE-03, §14; that real keys select all is the container run's)",
+        esc && n == 0 && esc_closed && !letter && letter_closed && !ctrl_a && divide && divide_open,
+        || format!("esc {esc}, {n} changes, closed {esc_closed}; letter {letter} closed {letter_closed}; ctrl+a taken {ctrl_a}; divide {divide} open {divide_open}"),
+    );
+
+    // A `/` that never reaches the text (an input method that doesn't
+    // commit it) leaves a session waiting, not shown: Ctrl+/ then opens
+    // the menu at once.
+    fresh(ed, "a\n\nb\n", Pos::new(1, 0));
+    ed.key_press(Key::slash, Mods::empty());
+    settle(ed);
+    let waiting = rows(ed).is_some() && !ed.insert_menu_shown();
+    let once = ctrl_slash(ed) && ed.insert_menu_shown() && rows(ed).is_some();
+    key(ed, Key::Escape);
+    r.check(
+        "with a `/` session still waiting for its `/`, one Ctrl+/ opens the menu (ED-13)",
+        waiting && once,
+        || format!("waiting {waiting}, opened at once {once}"),
     );
 
     // Where no block can go: a code block, a table.
@@ -510,19 +525,48 @@ fn image(ed: &LiveEditor, r: &mut Report) {
         folder: attach::folder_for(&vault, &note, "attachments", None),
     };
     ed.set_attach_target(Box::new(move || Some(t.clone())));
+    let doc = outside.join("doc.pdf");
+    std::fs::write(&doc, b"%PDF-1.4").unwrap();
+    // From `/` on the blank line between two paragraphs: the link is a
+    // block, with blank lines around it, as every menu item (§20).
     fresh(ed, "a\n\nb\n", Pos::new(1, 0));
     ed.set_insert_picks(vec![gio::File::for_path(&pic)]);
     typ(ed, "/ima");
     let taken = key(ed, Key::Return);
     let changed = wait_for(3000, || !ed.text().contains("/ima"));
     let text = ed.text();
+    let at = cursor(ed);
     let copied = vault.join("attachments/pic.png").exists();
     let undone = undo(ed);
+    // From Ctrl+/ on a line with text (Up wraps to Image…): after it.
+    // (The copy is cleared first, or it would be named "pic 1.png".)
+    let _ = std::fs::remove_dir_all(vault.join("attachments"));
+    fresh(ed, "a\nb\n", Pos::new(0, 1));
+    ed.set_insert_picks(vec![gio::File::for_path(&pic)]);
+    ctrl_slash(ed);
+    key(ed, Key::Up);
+    key(ed, Key::Return);
+    wait_for(3000, || ed.text() != "a\nb\n");
+    let keyed = ed.text();
+    // A file that isn't an image (All Files) is placed the same way.
+    fresh(ed, "a\n\nb\n", Pos::new(1, 0));
+    ed.set_insert_picks(vec![gio::File::for_path(&doc)]);
+    typ(ed, "/ima");
+    key(ed, Key::Return);
+    wait_for(3000, || !ed.text().contains("/ima"));
+    let other = ed.text();
     ed.set_attach_target(Box::new(|| None));
     let _ = std::fs::remove_dir_all(&tmp);
     r.check(
-        "Image… attaches the chosen file in place of the `/query` (copied into the attachments folder), as one undo step back to the `/query` (ED-13, ED-18)",
-        taken && changed && text == "a\n![](<attachments/pic.png>)\nb\n" && copied && undone == "a\n/ima\nb\n",
-        || format!("taken {taken}, changed {changed}: {text:?} copied {copied}; undone {undone:?}"),
+        "Image… attaches the chosen file (copied into the attachments folder) in place of the `/query` as a block with blank lines around it, the cursor after it, one undo step back to the `/query`; from Ctrl+/ on a line with text it goes after the line; a file that isn't an image is placed the same way (ED-13, ED-18, §20)",
+        taken
+            && changed
+            && text == "a\n\n![](<attachments/pic.png>)\n\nb\n"
+            && at == (2, 26)
+            && copied
+            && undone == "a\n/ima\nb\n"
+            && keyed == "a\n\n![](<attachments/pic.png>)\n\nb\n"
+            && other == "a\n\n[doc.pdf](<attachments/doc.pdf>)\n\nb\n",
+        || format!("taken {taken}, changed {changed}: {text:?} at {at:?} copied {copied}; undone {undone:?}; keyed {keyed:?}; other {other:?}"),
     );
 }

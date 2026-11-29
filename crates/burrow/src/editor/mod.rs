@@ -1158,6 +1158,11 @@ impl LiveEditor {
         self.inner.image_states()
     }
 
+    /// For the bench: the image slots' placeholder icons.
+    pub fn image_slot_icons(&self) -> Vec<gtk::Image> {
+        self.inner.image_slot_icons()
+    }
+
     /// For tests: each image frame's allocated size.
     pub fn image_allocations(&self) -> Vec<(i32, i32)> {
         self.inner.image_allocations()

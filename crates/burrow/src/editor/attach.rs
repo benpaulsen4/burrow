@@ -87,6 +87,11 @@ impl Pending {
 pub(super) struct Spot {
     pub(super) start: gtk::TextMark,
     pub(super) end: gtk::TextMark,
+    /// The insert menu's Image… (ED-13, §20): the links are a block, placed
+    /// as the menu places every block (`edit::place_block`: in place of a
+    /// blank line or on a new line after a line with text, blank lines
+    /// around them), whatever their type. Drops and pastes leave it false.
+    pub(super) block: bool,
 }
 
 /// The name a file is called in messages.
@@ -157,6 +162,7 @@ impl Inner {
         Spot {
             start: self.buffer.create_mark(None, &it, true),
             end: self.buffer.create_mark(None, &it, false),
+            block: false,
         }
     }
 
@@ -173,6 +179,7 @@ impl Inner {
         Spot {
             start: b.create_mark(None, &s, true),
             end: b.create_mark(None, &e, false),
+            block: false,
         }
     }
 
@@ -402,8 +409,9 @@ impl Inner {
     }
 
     /// Put `links` at `spot` (`attach::insertion`: at the point when
-    /// `inline`, else on lines of their own), as one undo step, and the
-    /// cursor after them.
+    /// `inline`, else on lines of their own; for the insert menu's block
+    /// spot, `edit::place_block`), as one undo step, and the cursor after
+    /// them.
     fn insert_links(&self, spot: &Spot, links: &[String], inline: bool) {
         let b = &self.buffer;
         b.begin_user_action();
@@ -429,14 +437,49 @@ impl Inner {
         let line = line_text(at.line);
         let prev = (at.line > 0).then(|| line_text(at.line - 1));
         // "\n": the insert handler converts it to the note's ending (FILE-01).
-        let (col, text) = attach::insertion(
-            prev.as_deref(),
-            &line,
-            at.col.max(0) as usize,
-            links,
-            "\n",
-            inline,
-        );
+        let (col, text) = if spot.block {
+            let next = (at.line + 1 < b.line_count()).then(|| line_text(at.line + 1));
+            let placed = burrow_core::edit::place_block(
+                prev.as_deref(),
+                &line,
+                next.as_deref(),
+                &links.join("\n"),
+            );
+            // A blank line is replaced: its spaces go first.
+            let mut s = self.iter(Pos::new(at.line, placed.splice.range.start as i32));
+            let mut e = self.iter(Pos::new(at.line, placed.splice.range.end as i32));
+            if s != e {
+                b.delete(&mut s, &mut e);
+            }
+            // The cursor goes after the links, before the blank line after.
+            let text = placed.splice.text;
+            let end = text.trim_end_matches('\n').len();
+            let (links_part, rest) = text.split_at(end);
+            // Marks, because the line-ending handler re-inserts converted
+            // text (FILE-01): `end` follows the text in, `cursor` stays
+            // before what goes in after it.
+            let it = self.iter(Pos::new(at.line, placed.splice.range.start as i32));
+            let end = b.create_mark(None, &it, false);
+            b.insert(&mut b.iter_at_mark(&end), links_part);
+            let cursor = b.create_mark(None, &b.iter_at_mark(&end), true);
+            b.insert(&mut b.iter_at_mark(&end), rest);
+            b.end_user_action();
+            b.place_cursor(&b.iter_at_mark(&cursor));
+            b.delete_mark(&cursor);
+            b.delete_mark(&end);
+            self.view.scroll_mark_onscreen(&b.get_insert());
+            self.view.grab_focus();
+            return;
+        } else {
+            attach::insertion(
+                prev.as_deref(),
+                &line,
+                at.col.max(0) as usize,
+                links,
+                "\n",
+                inline,
+            )
+        };
         let mut it = self.iter(Pos::new(at.line, col as i32));
         let after = b.create_mark(None, &it, false);
         b.insert(&mut it, &text);

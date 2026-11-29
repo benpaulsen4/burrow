@@ -63,6 +63,10 @@ pub(super) struct ImageSlot {
     /// Positioned for its current binding (see `TaskSlot::placed`).
     placed: bool,
     wi: Option<usize>,
+    /// The image it was last filled with: an edit re-binds the slots
+    /// (`unbind_overlays`), and each image goes back to the slot that
+    /// already shows it, so nothing in it changes (PERF-01).
+    source: Option<ImageSource>,
 }
 
 pub(super) struct TableSlot {
@@ -387,8 +391,14 @@ impl Inner {
                 });
                 Slot::Task(pools.tasks.len() - 1)
             }
-            Widget::Image { .. } => {
-                if let Some(k) = pools.images.iter().position(|s| s.wi.is_none()) {
+            Widget::Image { source, .. } => {
+                // The slot already showing this image first, then any free
+                // one.
+                let same = pools
+                    .images
+                    .iter()
+                    .position(|s| s.wi.is_none() && s.source.as_ref() == Some(source));
+                if let Some(k) = same.or_else(|| pools.images.iter().position(|s| s.wi.is_none())) {
                     return Slot::Image(k);
                 }
                 pools.images.push(self.new_image_slot());
@@ -468,6 +478,7 @@ impl Inner {
             at: None,
             placed: false,
             wi: None,
+            source: None,
         }
     }
 
@@ -507,6 +518,14 @@ impl Inner {
                     Some(Texture::Failed) => ("image-missing-symbolic", ""),
                     None => ("web-browser-symbolic", remote_note.as_str()),
                 };
+                {
+                    let mut pools = self.overlays.borrow_mut();
+                    let s = &mut pools.images[k];
+                    if s.source.as_ref() != Some(source) {
+                        s.source = Some(source.clone());
+                    }
+                }
+                // A shared borrow while GTK runs: its handlers may look too.
                 let pools = self.overlays.borrow();
                 let s = &pools.images[k];
                 match &tex {
@@ -516,9 +535,23 @@ impl Inner {
                 let loaded = matches!(tex, Some(Texture::Ready(_)));
                 s.picture.set_visible(loaded);
                 s.placeholder.set_visible(!loaded);
-                s.icon.set_icon_name(Some(icon).filter(|i| !i.is_empty()));
-                s.title.set_label(if icon.is_empty() { "" } else { &name });
-                s.note.set_label(note);
+                // Every edit re-binds the slots on screen (`unbind_overlays`),
+                // so this runs on each keystroke. Only a changed name is
+                // set: `gtk_image_set_from_icon_name` clears the image even
+                // for the same name, and GTK then looks the icon up again,
+                // re-checking the icon theme's folders (PERF-01; measured:
+                // about 22 sets a keystroke on long-5000 before this).
+                let want = Some(icon).filter(|i| !i.is_empty());
+                if s.icon.icon_name().as_deref() != want {
+                    s.icon.set_icon_name(want);
+                }
+                let title = if icon.is_empty() { "" } else { name.as_str() };
+                if s.title.label() != title {
+                    s.title.set_label(title);
+                }
+                if s.note.label() != note {
+                    s.note.set_label(note);
+                }
                 s.note.set_visible(!note.is_empty());
             }
             _ => {}
@@ -1076,6 +1109,17 @@ impl Inner {
     /// For tests and the bench: every image widget's display size and
     /// whether a picture (not a placeholder) shows, in model order, bound
     /// or not.
+    /// For tests: the image slots' placeholder icons (the bench counts
+    /// their `icon-name` changes during keystrokes).
+    pub(super) fn image_slot_icons(&self) -> Vec<gtk::Image> {
+        self.overlays
+            .borrow()
+            .images
+            .iter()
+            .map(|s| s.icon.clone())
+            .collect()
+    }
+
     pub(super) fn image_states(&self) -> Vec<ImageState> {
         let st = self.state.borrow();
         st.model

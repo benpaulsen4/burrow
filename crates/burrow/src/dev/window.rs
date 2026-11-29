@@ -37,16 +37,9 @@ impl SimpleComponent for DevWindow {
         _sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let widgets = view_output!();
-        // Burrow's own icons (the insert menu's, ED-13), as `app::run` adds
-        // them; only for `--dev-open`, whose screenshots show them. Measured
-        // under Xvfb: with the source tree in the icon theme's search path,
-        // the release bench's keystroke p95 went from about 11.5 ms to
-        // about 19 ms (the theme re-checks its folders as icons are looked
-        // up), so the timed and checked modes leave it out.
-        if args.mode == Mode::Open {
-            gtk::IconTheme::for_display(&WidgetExt::display(&root))
-                .add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons"));
-        }
+        // Burrow's own icons, as `app::run` adds them, in every mode: the
+        // bench and the checks measure what the app does.
+        crate::add_source_icons(&WidgetExt::display(&root));
         if let Some(dark) = args.dark {
             adw::StyleManager::default().set_color_scheme(if dark {
                 adw::ColorScheme::ForceDark

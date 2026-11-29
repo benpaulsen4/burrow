@@ -108,8 +108,10 @@ mod imp {
         pub on_width: RefCell<Option<MarginCallback>>,
         /// Callout icons by kind and scale: looked up once, not per draw.
         pub icon_cache: RefCell<Vec<(CalloutKind, i32, i32, gtk::IconPaintable)>>,
-        /// The icon theme the cache was filled from; a different one empties it.
-        pub icon_theme: RefCell<String>,
+        /// The handler on the display's icon theme (it outlives the view)
+        /// that empties the cache when the theme changes: connected on the
+        /// first look-up, disconnected in `dispose` (spike findings §6).
+        pub theme_handler: RefCell<Option<(glib::WeakRef<gtk::IconTheme>, glib::SignalHandlerId)>>,
     }
 
     /// What the drawn misspellings depend on: the change counter, the
@@ -124,7 +126,15 @@ mod imp {
         type ParentType = sourceview5::View;
     }
 
-    impl ObjectImpl for LiveView {}
+    impl ObjectImpl for LiveView {
+        fn dispose(&self) {
+            if let Some((theme, id)) = self.theme_handler.take()
+                && let Some(theme) = theme.upgrade()
+            {
+                theme.disconnect(id);
+            }
+        }
+    }
 
     impl WidgetImpl for LiveView {
         /// (§6.1 G12) GtkTextView reports `left_margin + right_margin` plus the widest
@@ -616,13 +626,20 @@ impl LiveView {
     fn callout_paintable(&self, kind: CalloutKind, size: i32) -> gtk::IconPaintable {
         let scale = self.scale_factor();
         let theme = gtk::IconTheme::for_display(&self.display());
-        let mut cache = self.imp().icon_cache.borrow_mut();
-        // The cache follows the icon theme, the scale and the size.
-        let name = theme.theme_name().to_string();
-        if *self.imp().icon_theme.borrow() != name {
-            cache.clear();
-            *self.imp().icon_theme.borrow_mut() = name;
+        // The cache follows the icon theme (its `changed` signal empties
+        // it), the scale and the size. Nothing is read from the theme per
+        // draw.
+        if self.imp().theme_handler.borrow().is_none() {
+            let w = self.downgrade();
+            let id = theme.connect_changed(move |_| {
+                if let Some(v) = w.upgrade() {
+                    v.imp().icon_cache.borrow_mut().clear();
+                    v.queue_draw();
+                }
+            });
+            *self.imp().theme_handler.borrow_mut() = Some((theme.downgrade(), id));
         }
+        let mut cache = self.imp().icon_cache.borrow_mut();
         if let Some((.., p)) = cache
             .iter()
             .find(|(k, sc, sz, _)| *k == kind && *sc == scale && *sz == size)

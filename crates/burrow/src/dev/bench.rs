@@ -18,6 +18,26 @@ use std::time::Instant;
 /// on them (§6.2 defines the other targets on the 5,000-line note).
 const LARGE_NOTE: usize = 512 * 1024;
 
+thread_local! {
+    /// A keystroke is being timed.
+    static TIMING: Cell<bool> = const { Cell::new(false) };
+    /// Image placeholder icons set while a keystroke was timed.
+    static ICON_SETS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Count the image placeholders' `icon-name` changes while a keystroke is
+/// timed. Setting an icon name makes GTK look the icon up again (with a
+/// rescan of the theme's folders), so a keystroke must set none.
+fn watch_image_icons(ed: &LiveEditor) {
+    for icon in ed.image_slot_icons() {
+        icon.connect_notify_local(Some("icon-name"), |_, _| {
+            if TIMING.with(Cell::get) {
+                ICON_SETS.with(|n| n.set(n.get() + 1));
+            }
+        });
+    }
+}
+
 /// Restyling runs in idle chunks (Task 18), so a structural edit that
 /// produces no chunks means the chunking isn't happening: a FAIL.
 const REQUIRE_IDLE_CHUNKS: bool = true;
@@ -125,6 +145,7 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
     settle(ed);
     let b = ed.buffer();
     let done = Rc::new(Cell::new(false));
+    TIMING.with(|t| t.set(true));
     let t = Instant::now();
     b.begin_user_action();
     b.insert_at_cursor("a");
@@ -139,6 +160,7 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
         ctx.iteration(true);
     }
     let us = t.elapsed().as_micros();
+    TIMING.with(|t| t.set(false));
     (
         us,
         !ed.restyle_pending() && ed.visible_style_mismatches() == 0,
@@ -290,6 +312,16 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         picks.extend(top.get(i).copied());
         picks.extend(mid.get(i).copied());
     }
+    // Every slot the keystrokes will use exists once each pick has been
+    // scrolled to.
+    for l in &picks {
+        ed.place_cursor(Pos::new(*l, 0));
+        let mut it = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
+        ed.view().scroll_to_iter(&mut it, 0.0, true, 0.0, 0.5);
+        settle(ed);
+    }
+    watch_image_icons(ed);
+    ICON_SETS.with(|n| n.set(0));
     let mut stale = 0;
     let (mut parse_us, mut style_us) = (Vec::new(), Vec::new());
     // ED-22: the misspellings drawn on screen at each keystroke.
@@ -307,6 +339,13 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         })
         .collect();
     ok &= verdict("PERF-01 keystroke", warm(samples), 16.0);
+    let sets = ICON_SETS.with(Cell::get);
+    println!(
+        "{} PERF-01 keystrokes set no image placeholder icon ({sets} set over {} keystrokes)",
+        if sets == 0 { "PASS" } else { "FAIL" },
+        picks.len()
+    );
+    ok &= sets == 0;
     // ED-20: a keystroke on a code line, which doesn't highlight the block
     // (that waits for a pause), then the block's highlighting after the
     // pause, which runs in one idle callback.

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 22:04+1000\n"
+"POT-Creation-Date: 2026-11-29 22:41+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -400,15 +400,15 @@ msgstr ""
 msgid "Show in Files"
 msgstr ""
 
-#: crates/burrow/src/editor/overlays.rs:504
+#: crates/burrow/src/editor/overlays.rs:515
 msgid "Remote images aren't loaded"
 msgstr ""
 
-#: crates/burrow/src/editor/overlays.rs:1114
+#: crates/burrow/src/editor/overlays.rs:1158
 msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
-#: crates/burrow/src/editor/overlays.rs:1115
+#: crates/burrow/src/editor/overlays.rs:1159
 #: crates/burrow/src/editor/callout.rs:78
 msgid "Warning"
 msgstr ""
@@ -433,7 +433,7 @@ msgstr ""
 #: crates/burrow/src/editor/complete.rs:430
 #: crates/burrow/src/app/quick_switcher.rs:270
 #: crates/burrow/src/editor/callout.rs:126
-#: crates/burrow/src/editor/insert_menu.rs:157
+#: crates/burrow/src/editor/insert_menu.rs:167
 msgid "Choose"
 msgstr ""
 
@@ -450,7 +450,7 @@ msgstr ""
 #: crates/burrow/src/editor/tables.rs:144
 #: crates/burrow/src/app/quick_switcher.rs:277
 #: crates/burrow/src/editor/callout.rs:133
-#: crates/burrow/src/editor/insert_menu.rs:164
+#: crates/burrow/src/editor/insert_menu.rs:174
 msgid "Enter"
 msgstr ""
 
@@ -464,9 +464,9 @@ msgid "Add alias"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:493
-#: crates/burrow/src/editor/insert_menu.rs:142
-#: crates/burrow/src/editor/insert_menu.rs:168
-#: crates/burrow/src/editor/insert_menu.rs:851
+#: crates/burrow/src/editor/insert_menu.rs:152
+#: crates/burrow/src/editor/insert_menu.rs:178
+#: crates/burrow/src/editor/insert_menu.rs:924
 msgid "Insert"
 msgstr ""
 
@@ -860,7 +860,7 @@ msgstr ""
 #. Translators: the insert menu's group captions (board B5): the
 #. text blocks (heading, lists, quote), then the other blocks.
 #: crates/burrow/src/properties/types_menu.rs:38
-#: crates/burrow/src/editor/insert_menu.rs:195
+#: crates/burrow/src/editor/insert_menu.rs:208
 msgid "Text"
 msgstr ""
 
@@ -1005,9 +1005,9 @@ msgid "Next Match ({shortcut})"
 msgstr ""
 
 #: crates/burrow/src/app/window/find_bar.rs:276
-#: crates/burrow/src/editor/insert_menu.rs:270
-#: crates/burrow/src/editor/insert_menu.rs:369
-#: crates/burrow/src/editor/insert_menu.rs:899
+#: crates/burrow/src/editor/insert_menu.rs:307
+#: crates/burrow/src/editor/insert_menu.rs:436
+#: crates/burrow/src/editor/insert_menu.rs:972
 msgid "No matches"
 msgstr ""
 
@@ -1027,17 +1027,17 @@ msgid_plural "{total} matches"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/burrow/src/editor/attach.rs:270
+#: crates/burrow/src/editor/attach.rs:277
 msgid "Couldn't paste the image"
 msgstr ""
 
-#: crates/burrow/src/editor/attach.rs:323
-#: crates/burrow/src/editor/attach.rs:368
+#: crates/burrow/src/editor/attach.rs:330
+#: crates/burrow/src/editor/attach.rs:375
 #, rust-format
 msgid "Couldn't attach “{name}”"
 msgstr ""
 
-#: crates/burrow/src/editor/attach.rs:366
+#: crates/burrow/src/editor/attach.rs:373
 msgid "Couldn't save the pasted image"
 msgstr ""
 
@@ -1080,69 +1080,69 @@ msgid "Keep {type}"
 msgstr ""
 
 #. Translators: insert menu items (board B5).
-#: crates/burrow/src/editor/insert_menu.rs:71
+#: crates/burrow/src/editor/insert_menu.rs:81
 msgid "Heading"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:72
+#: crates/burrow/src/editor/insert_menu.rs:82
 msgid "Bulleted List"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:73
+#: crates/burrow/src/editor/insert_menu.rs:83
 msgid "Numbered List"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:74
+#: crates/burrow/src/editor/insert_menu.rs:84
 msgid "Task List"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:75
+#: crates/burrow/src/editor/insert_menu.rs:85
 msgid "Quote"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:76
+#: crates/burrow/src/editor/insert_menu.rs:86
 msgid "Table"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:77
+#: crates/burrow/src/editor/insert_menu.rs:87
 msgid "Callout"
 msgstr ""
 
 #. Translators: an insert menu item offered when a callout type's
 #. name is typed after "/"; {type} is the type ("Warning Callout").
-#: crates/burrow/src/editor/insert_menu.rs:80
+#: crates/burrow/src/editor/insert_menu.rs:90
 #, rust-format
 msgid "{type} Callout"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:81
+#: crates/burrow/src/editor/insert_menu.rs:91
 msgid "Code Block"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:82
+#: crates/burrow/src/editor/insert_menu.rs:92
 msgid "Divider"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:83
+#: crates/burrow/src/editor/insert_menu.rs:93
 msgid "Image…"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:175
+#: crates/burrow/src/editor/insert_menu.rs:185
 msgid "Type to filter"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:197
+#: crates/burrow/src/editor/insert_menu.rs:210
 msgid "Blocks"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:838
+#: crates/burrow/src/editor/insert_menu.rs:911
 msgid "Images"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:844
+#: crates/burrow/src/editor/insert_menu.rs:917
 msgid "All Files"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:850
+#: crates/burrow/src/editor/insert_menu.rs:923
 msgid "Insert Image"
 msgstr ""

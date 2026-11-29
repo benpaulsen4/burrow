@@ -2333,6 +2333,46 @@ with rabbit ears, in `design/icon/`).
     `dialog-error-symbolic`, in the picker as in the text (ED-07), not B7's
     outlined "!".
   - **Read-only views** insert no callout and open no picker.
+- **The insert menu** (controller, Task 1 review, ED-13, §14):
+  - **Where `/` opens it:** on a blank line (empty, or only spaces and
+    tabs), except in a code block, a table or the front matter, shown or
+    hidden. The `/` is always typed as usual; the menu opens once it is in
+    the text.
+  - **The query** is the rest of the `/`'s line. The menu closes when the
+    `/` goes, the cursor leaves the `/query` (moving within it keeps it
+    open), focus leaves, or the note loads or reloads.
+  - **Nothing matching** shows a "No matches" row that can't be chosen;
+    Enter then closes the menu and makes its line break, and typing on can
+    bring matches back.
+  - **Filtering** keeps B5's order and group captions, and selects the
+    best match. A callout type is offered (after Callout) only when its own
+    name matches, so `/call` lists Callout alone.
+  - **Ctrl+/ and Insert…** open it at the cursor with nothing to filter:
+    "Type to filter" is hidden, and any key but Up, Down, Enter and Esc
+    closes it and goes on, as the Callout Type picker does. Where no block
+    can go (a code block, a table, the front matter, a read-only note) they
+    open nothing and ring the error bell; Ctrl+/ is still taken, so it never
+    selects all.
+  - **Ctrl+/ isn't an application accelerator** (§14 scopes it to the
+    editor): Insert… shows it, as Rename Note… shows F2, and in an entry
+    Ctrl+/ still selects all. Ctrl+KP_Divide and a shifted `/` count.
+  - **Code Block** inserts an opening and a closing fence with the cursor
+    on the info string. **Divider** inserts `---` and a line after it with
+    the cursor; between two paragraphs that leaves the cursor's line and a
+    blank line before the next one, so the typing there stays apart from
+    it (an empty cursor line stays if nothing is typed).
+  - **Icons:** Adwaita's for the lists, Task List, Callout (B5's triangle)
+    and Image…; Burrow's own for Heading, Quote, Table, Code Block and
+    Divider. A callout type the filter offers has the editor's icon for it,
+    in its colour.
+  - **Image…** chooses one file or several, in a chooser titled "Insert
+    Image" with an Insert button, offering **images first and all files as
+    a second filter** (Ben: other files are attached too). Cancelled, the
+    `/query` stays. The files are attached as ED-18 says (copied in from
+    outside the vault, linked in place inside it), but **the links are a
+    block like the menu's others**: they replace the `/query` with ED-13's
+    blank lines around them, or go on a new line after a line with text,
+    whatever the files' type. Drops and pastes keep ED-18's placement.
 
 ## 21. Revision history
 
