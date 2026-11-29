@@ -2182,14 +2182,17 @@ with rabbit ears, in `design/icon/`).
     any underline as changing line sizes, so each result re-measured the
     lines it touched and kept GTK busy for ~90 ms after a long note opened.
 - **Enter on an empty nested item outdents it one level** (Ben, 2026-11-29,
-  ED-17). Only an empty top-level item ends the list (its marker goes and no
-  line is added). An empty `>` line in a nested quote likewise drops one `>`
+  ED-17). Nested means under a parent item, not merely indented: an item
+  written with a few leading spaces and no item above it is top-level. Only
+  an empty top-level item ends the list (its marker goes and no line is
+  added). An empty `>` line in a nested quote likewise drops one `>`
   (`> > ` → `> `), and only an empty first-level `>` line ends the quote. An
   empty top-level item inside a quote keeps the `>` (`> - ` → `> `).
 - **An empty nested item shows as an empty list item, not a setext
   underline** (Ben, 2026-11-29). A line that is only a list marker (`-`,
   `*`, `+`, `1.`, `1)`, with optional trailing spaces), indented to a list
-  item's text, is an empty nested item: CommonMark reads `- a` / `  - ` as a
+  item's text (columns counted with tabs expanded, as CommonMark does), is
+  an empty nested item: CommonMark reads `- a` / `  - ` as a
   heading `a`, and `  * ` or `   1. ` as the item's text. Display only; the
   file isn't changed. A setext heading outside a list (`a` / `---`, `a` /
   `-`) is still a heading.
@@ -2206,8 +2209,8 @@ with rabbit ears, in `design/icon/`).
     that are deeper than the shallowest selected line, continuation lines
     included. A selection moves every item in it.
   - **Shift+Tab** moves an item to its parent's indentation (or none). The
-    old sibling that ends up as the moved item's first sub-item is
-    renumbered to 1 if it is ordered. On a top-level item Shift+Tab is taken
+    old sibling that ends up as the last moved item's first sub-item (one or
+    several items selected) is renumbered to 1 if it is ordered. On a top-level item Shift+Tab is taken
     and changes nothing; off a list it is GtkSourceView's unindent, as
     before.
 - **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
@@ -2219,7 +2222,9 @@ with rabbit ears, in `design/icon/`).
   wrapped in its marker (just outside the selection, or as its first and
   last characters), a key takes the markers off; at a cursor between an
   empty pair (`**|**`) it removes the pair. Bold and italic go by run length
-  (`***x***` is both). The markers must open a span, the text between them
+  (`***x***` is both). The markers must open a span (runs of the marker
+  before them on the line pair up, counted after the line's list or quote
+  prefix, so a `*` bullet doesn't count), the text between them
   mustn't hold the marker, and `_` doesn't count inside a word. Ctrl+K never
   unwraps. Spaces at the selection's ends stay outside the markers, and code
   around backticks gets a longer, padded fence. A selection over several

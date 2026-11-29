@@ -1119,3 +1119,13 @@ fn setext_headings_outside_lists_are_unchanged() {
     let m = parse("- a\n  -x\n");
     assert_eq!(list_markers(&m), [Pos::new(0, 0)]);
 }
+
+#[test]
+fn an_empty_nested_item_in_a_tab_indented_list_is_a_list_item() {
+    // N2: a tab reaches the item's text column (columns, not bytes).
+    for s in ["- a\n\t-\n", "- a\n\t- \n", "1. a\n\t1.\n"] {
+        let m = parse(s);
+        assert!(!has_heading(&m), "{s:?}");
+        assert_eq!(list_markers(&m), [Pos::new(0, 0), Pos::new(1, 1)], "{s:?}");
+    }
+}

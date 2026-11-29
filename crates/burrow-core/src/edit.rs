@@ -289,7 +289,19 @@ pub fn on_enter_in(lines: &[&str], line: usize, cursor_col: usize) -> Option<Vec
         }])
     };
     match p.item {
-        Some(it) if text[it.content..].trim().is_empty() && it.marker > p.quote => {
+        // Nested means under a parent item, not merely indented: ` - `
+        // after ` - a` is top-level and ends the list.
+        Some(it)
+            if text[it.content..].trim().is_empty()
+                && it.marker > p.quote
+                && above(
+                    &lines.iter().map(|l| lead(l)).collect::<Vec<_>>(),
+                    line,
+                    true,
+                )
+                .0
+                .is_some() =>
+        {
             outdent(lines, line, line)
         }
         None if p.depth > 1 && text[p.quote..].trim().is_empty() => one(
@@ -513,7 +525,8 @@ pub fn outdent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSpli
     // The old sibling below now follows the moved item, deeper than it: it
     // becomes its first sub-item when the moved item had none.
     let next = (end + 1..lines.len()).find(|&k| !leads[k].blank);
-    let had_items = (first + 1..=end).any(|k| leads[k].item.is_some());
+    // Sub-items below the selection, moved along, come first instead.
+    let had_items = (last + 1..=end).any(|k| leads[k].item.is_some());
     if let Some(k) = next
         && !had_items
         && leads[k].depth == me.depth
@@ -614,7 +627,13 @@ fn unwrap(line: &str, a: usize, b: usize, marker: Marker) -> Option<Wrapped> {
         splices: vec![Splice::new(a..a + n, ""), Splice::new(b - m..b, "")],
         selection: a..b - n - m,
     };
-    let even = |s: &str, c: u8| runs(s, c).len().is_multiple_of(2);
+    // Runs are counted after the line's list or quote prefix: a `*` bullet
+    // isn't an emphasis marker.
+    let skip = {
+        let p = prefix(line);
+        p.item.map_or(p.quote, |it| it.content).min(a)
+    };
+    let even = |upto: usize, c: u8| runs(&line[skip.min(upto)..upto], c).len().is_multiple_of(2);
     match marker {
         Marker::Bold | Marker::Italic => {
             let n = if marker == Marker::Bold { 2 } else { 1 };
@@ -625,7 +644,7 @@ fn unwrap(line: &str, a: usize, b: usize, marker: Marker) -> Option<Wrapped> {
                 };
                 let (l, r) = (run_before(before, c), run_after(after, c));
                 if emphasis(l, r, n)
-                    && even(&before[..a - l], c)
+                    && even(a - l, c)
                     && !holds(sel, c)
                     && flanked(&before[..a - l], &after[r..])
                 {
@@ -634,7 +653,7 @@ fn unwrap(line: &str, a: usize, b: usize, marker: Marker) -> Option<Wrapped> {
                 let (l, r) = (run_after(sel, c), run_before(sel, c));
                 if l < sel.len()
                     && emphasis(l, r, n)
-                    && even(before, c)
+                    && even(a, c)
                     && !holds(&sel[l..sel.len() - r], c)
                     && flanked(before, after)
                 {
@@ -666,14 +685,14 @@ fn unwrap(line: &str, a: usize, b: usize, marker: Marker) -> Option<Wrapped> {
         Marker::Code => {
             let holds = |inner: &str, k: usize| runs(inner, b'`').contains(&k);
             let (l, r) = (run_before(before, b'`'), run_after(after, b'`'));
-            if l > 0 && l == r && even(&before[..a - l], b'`') && !holds(sel, l) {
+            if l > 0 && l == r && even(a - l, b'`') && !holds(sel, l) {
                 return Some(outside(l, r));
             }
             let (l, r) = (run_after(sel, b'`'), run_before(sel, b'`'));
             if l > 0
                 && l == r
                 && sel.len() > 2 * l
-                && even(before, b'`')
+                && even(a, b'`')
                 && !holds(&sel[l..sel.len() - r], l)
             {
                 // `` `` a`b `` ``: the padding spaces go with the fence.
@@ -1001,6 +1020,9 @@ mod tests {
         assert_eq!(enter_in(&l, 1, 6).unwrap(), ["1. a", "1. "]);
         let l = ["> - a", ">   - "];
         assert_eq!(enter_in(&l, 1, 6).unwrap(), ["> - a", "> - "]);
+        // N4: indented, but with no parent item: top level, so it ends.
+        let l = [" - a", " - "];
+        assert_eq!(enter_in(&l, 1, 3).unwrap(), [" - a", ""]);
         // Not empty: continues as before, on the line alone.
         let l = ["  - b"];
         assert_eq!(enter_in(&l, 0, 5).unwrap(), ["  - b", "  - "]);
@@ -1145,6 +1167,16 @@ mod tests {
     }
 
     #[test]
+    fn outdent_of_a_selection_renumbers_the_line_after_it() {
+        // N3: x and y move out; z becomes y's first sub-item.
+        let l = ["1. a", "   1. x", "   2. y", "   3. z"];
+        assert_eq!(
+            apply(&l, &outdent(&l, 1, 2).unwrap()),
+            ["1. a", "1. x", "2. y", "   1. z"]
+        );
+    }
+
+    #[test]
     fn outdent_at_the_top_level_changes_nothing() {
         let l = ["- a", "- b"];
         assert_eq!(outdent(&l, 1, 1), Some(Vec::new()));
@@ -1275,6 +1307,17 @@ mod tests {
         );
         // Still unwrapped: a real span.
         assert_eq!(fmt("x _word_ y", 3..7, Marker::Italic), "x |word| y");
+    }
+
+    #[test]
+    fn wrap_unwraps_on_a_star_bullet_line() {
+        // N1: the bullet `*` isn't counted as an emphasis run.
+        assert_eq!(
+            fmt("* hello **world**", 10..15, Marker::Bold),
+            "* hello |world|"
+        );
+        assert_eq!(fmt("* x *y*", 5..6, Marker::Italic), "* x |y|");
+        assert_eq!(fmt("> * a `b`", 7..8, Marker::Code), "> * a |b|");
     }
 
     #[test]

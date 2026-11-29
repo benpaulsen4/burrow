@@ -707,8 +707,18 @@ fn tail<'a>(src: &Src<'a>, l: i32, col: i32) -> (usize, &'a str) {
     (from, &line[from..])
 }
 
+/// The display column after `s` (a line's start): a tab moves to the next
+/// multiple of four, as CommonMark counts indentation.
+fn columns(s: &str) -> i32 {
+    s.chars().fold(0, |col, c| match c {
+        '\t' => col + 4 - col % 4,
+        _ => col + 1,
+    })
+}
+
 /// For a block directly inside a list item: the item's content column (the
-/// byte after its marker and the spaces after that), on the item's line.
+/// column after its marker and the spaces after that, tabs expanded), on
+/// the item's line.
 fn item_content_col<'a>(node: &'a AstNode<'a>, src: &Src) -> Option<i32> {
     let item = node.parent()?;
     let d = item.data.borrow();
@@ -716,13 +726,15 @@ fn item_content_col<'a>(node: &'a AstNode<'a>, src: &Src) -> Option<i32> {
         return None;
     }
     let r = src.range(d.sourcepos);
-    Some(r.start.col + marker_width(src, r.start.line, r.start.col))
+    let end = (r.start.col + marker_width(src, r.start.line, r.start.col)) as usize;
+    let line = src.line(r.start.line);
+    Some(columns(&line[..end.min(line.len())]))
 }
 
 /// Line `l` holds only a list marker (`-`, `*`, `+`, or one to nine digits
-/// and `.` or `)`; then nothing but spaces), at byte `min_col` or later,
-/// after nothing but spaces, tabs and quote markers. Returns the marker's
-/// column and whether it is a bullet.
+/// and `.` or `)`; then nothing but spaces), at display column `min_col` or
+/// later (tabs expanded), after nothing but spaces, tabs and quote markers.
+/// Returns the marker's byte column and whether it is a bullet.
 fn lone_marker(src: &Src, l: i32, min_col: i32) -> Option<(i32, bool)> {
     let line = src.line(l);
     let lead = line
@@ -730,7 +742,7 @@ fn lone_marker(src: &Src, l: i32, min_col: i32) -> Option<(i32, bool)> {
         .take_while(|b| matches!(b, b' ' | b'\t' | b'>'))
         .count();
     let rest = line[lead..].trim_end_matches([' ', '\t']);
-    if (lead as i32) < min_col || rest.is_empty() {
+    if columns(&line[..lead]) < min_col || rest.is_empty() {
         return None;
     }
     let bullet = matches!(rest, "-" | "*" | "+");
