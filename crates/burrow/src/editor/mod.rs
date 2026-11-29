@@ -13,6 +13,7 @@ mod overlays;
 pub mod palette;
 mod restyle;
 pub mod spell;
+mod tables;
 pub mod tags;
 pub mod view;
 mod writing;
@@ -191,6 +192,8 @@ struct Inner {
     attach: attach::Attach,
     /// ED-22: spell check, once the app turns it on for this editor.
     spell: RefCell<Option<spell::Spell>>,
+    /// ED-14: the table visit and the hint bar.
+    tables: tables::Tables,
 }
 
 impl Inner {
@@ -206,6 +209,7 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.complete.dispose();
+        self.tables.dispose();
         let sm = adw::StyleManager::default();
         for h in self.style_handlers.take() {
             sm.disconnect(h);
@@ -248,6 +252,7 @@ impl LiveEditor {
         tags.set_monospace(&tags::monospace_family());
         let view = LiveView::new(&buffer);
         let complete = complete::Completion::new(view.upcast_ref());
+        let tables = tables::Tables::new(view.upcast_ref());
         let front_warning = overlays::front_matter_warning();
         view.add_overlay(&front_warning, 0, 0);
         let inner = Rc::new(Inner {
@@ -286,6 +291,7 @@ impl LiveEditor {
             find_active: Cell::new(false),
             attach: attach::Attach::default(),
             spell: RefCell::default(),
+            tables,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
@@ -530,6 +536,8 @@ impl LiveEditor {
         focus.connect_leave(move |_| {
             if let Some(i) = w.upgrade() {
                 i.set_pointer_down(false);
+                // ED-14: the hint bar is for a table being edited.
+                i.end_table_hint();
             }
         });
         inner.view.add_controller(focus);
@@ -686,6 +694,7 @@ impl LiveEditor {
     pub fn load(&self, text: &str) {
         let t = Instant::now();
         let b = &self.inner.buffer;
+        self.inner.forget_table_visit();
         // Loading is verbatim (ED-01): no conversion, whatever `set_newline`
         // said for the text before. The caller sets it again afterwards.
         self.inner.ending.set(None);
@@ -752,6 +761,8 @@ impl LiveEditor {
             at = r.end;
         }
         let b = &self.inner.buffer;
+        // ED-14: Burrow's edit isn't the user's change to a table.
+        self.inner.forget_table_visit();
         self.inner.state.borrow_mut().undoing = true;
         b.begin_user_action();
         // Back to front, so earlier offsets stay valid.
@@ -791,6 +802,8 @@ impl LiveEditor {
 
     fn replace_keeping_position(&self, text: &str, undoable: bool) {
         let b = &self.inner.buffer;
+        // ED-14: new text from disk isn't the user's change to a table.
+        self.inner.forget_table_visit();
         let cursor = self.cursor_pos();
         // `visible_lines` takes no x position, so it is safe on hidden text
         // (§6.1 G2).
@@ -1407,6 +1420,7 @@ impl Inner {
             if let Some(i) = w.upgrade() {
                 i.position_pending.set(false);
                 i.position_overlays();
+                i.place_table_hint();
             }
         });
     }
@@ -2382,6 +2396,8 @@ impl Inner {
             }
             active_elements(&st.model, self.cursor())
         };
+        // ED-14: the cursor may have come into or left a table.
+        self.track_table();
         let changed: Vec<usize> = {
             let st = self.state.borrow();
             new.iter()

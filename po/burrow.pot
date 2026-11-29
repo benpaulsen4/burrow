@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-28 23:27+1000\n"
+"POT-Creation-Date: 2026-11-29 17:07+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -408,7 +408,7 @@ msgid "Warning"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:326
-#: crates/burrow/src/editor/complete.rs:700
+#: crates/burrow/src/editor/complete.rs:705
 #: crates/burrow/src/app/search_view.rs:881
 #: crates/burrow/src/app/tag_view.rs:501
 msgid "Indexing the vault…"
@@ -430,6 +430,7 @@ msgid "Choose"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:437
+#: crates/burrow/src/editor/tables.rs:92
 msgid "Tab"
 msgstr ""
 
@@ -438,6 +439,7 @@ msgid "Complete"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:450
+#: crates/burrow/src/editor/tables.rs:112
 #: crates/burrow/src/app/quick_switcher.rs:277
 msgid "Enter"
 msgstr ""
@@ -453,6 +455,45 @@ msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:493
 msgid "Insert"
+msgstr ""
+
+#: crates/burrow/src/editor/tables.rs:96
+msgid "Next cell"
+msgstr ""
+
+#: crates/burrow/src/editor/tables.rs:102
+msgid "Shift+Tab"
+msgstr ""
+
+#: crates/burrow/src/editor/tables.rs:106
+msgid "Previous"
+msgstr ""
+
+#: crates/burrow/src/editor/tables.rs:116
+msgid "New row"
+msgstr ""
+
+#: crates/burrow/src/editor/tables.rs:122
+msgid "Ctrl+Shift+Enter"
+msgstr ""
+
+#: crates/burrow/src/editor/tables.rs:126
+msgid "New column"
+msgstr ""
+
+#: crates/burrow/src/editor/tables.rs:132
+#: crates/burrow/src/app/quick_switcher.rs:299
+msgid "Esc"
+msgstr ""
+
+#: crates/burrow/src/editor/tables.rs:136
+msgid "Done"
+msgstr ""
+
+#. Translators: the header of a new table's nth column.
+#: crates/burrow/src/editor/tables.rs:418
+#, rust-format
+msgid "Column {n}"
 msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:145
@@ -596,10 +637,6 @@ msgstr ""
 
 #: crates/burrow/src/app/quick_switcher.rs:292
 msgid "Open in new window"
-msgstr ""
-
-#: crates/burrow/src/app/quick_switcher.rs:299
-msgid "Esc"
 msgstr ""
 
 #: crates/burrow/src/app/quick_switcher.rs:557
@@ -970,16 +1007,16 @@ msgid_plural "{total} matches"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/burrow/src/editor/attach.rs:270
+#: crates/burrow/src/editor/attach.rs:269
 msgid "Couldn't paste the image"
 msgstr ""
 
-#: crates/burrow/src/editor/attach.rs:323
-#: crates/burrow/src/editor/attach.rs:368
+#: crates/burrow/src/editor/attach.rs:322
+#: crates/burrow/src/editor/attach.rs:367
 #, rust-format
 msgid "Couldn't attach “{name}”"
 msgstr ""
 
-#: crates/burrow/src/editor/attach.rs:366
+#: crates/burrow/src/editor/attach.rs:365
 msgid "Couldn't save the pasted image"
 msgstr ""

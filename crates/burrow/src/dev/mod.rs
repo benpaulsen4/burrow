@@ -8,5 +8,6 @@ pub mod bindings;
 pub mod fidelity;
 pub mod nav;
 pub mod spell;
+pub mod tables;
 pub mod window;
 pub mod writing;

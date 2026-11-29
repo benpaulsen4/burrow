@@ -9,8 +9,8 @@
 //!   GtkSourceView's `change-number`) and Ctrl+Shift+H format. A key a
 //!   helper doesn't use goes on to GTK unchanged: Shift+Enter is a plain
 //!   line break, Ctrl+Shift+Tab still moves to the note header (§20), Tab
-//!   off a list inserts a tab. Tables' keys go to `table_key` first, the
-//!   seam for ED-14. An empty nested item's Enter outdents it (§20).
+//!   off a list inserts a tab. Tables' keys go to `table_key` first
+//!   (ED-14, `tables.rs`). An empty nested item's Enter outdents it (§20).
 //! - **Paste:** a URL pasted over text selected on one line makes
 //!   `[text](url)`; other text goes in as it is (its line breaks become the
 //!   note's, FILE-01).
@@ -45,7 +45,7 @@ struct LineKind {
 
 impl Inner {
     /// The text of line `line`, without its line break.
-    fn line_text(&self, line: i32) -> String {
+    pub(super) fn line_text(&self, line: i32) -> String {
         let start = self.iter(Pos::new(line, 0));
         if start.line() != line {
             return String::new();
@@ -206,13 +206,12 @@ impl Inner {
         (lo, (lo..=hi).map(|l| self.line_text(l)).collect())
     }
 
-    /// The seam for Task 2's table keys (ED-14, §14), called first for
-    /// every key. `Some(taken)`: the key is the table's (Tab, Shift+Tab,
-    /// Enter, Ctrl+Shift+Enter or Esc on a table line), and the list keys
-    /// don't see it; `None`: not a table key. Until ED-14's helpers are
-    /// built, a table's keys go on to GTK (`Some(false)`). A line without a
-    /// `|` isn't a table's, so other lines don't re-parse here.
-    fn table_key(&self, key: gdk::Key, _mods: gdk::ModifierType) -> Option<bool> {
+    /// Table keys (ED-14, §14), called first for every key. `Some(taken)`:
+    /// the key is Tab, Shift+Tab, Enter, Ctrl+Shift+Enter or Esc on a table
+    /// line (`tables.rs` does it; other modifiers go on to GTK), and the
+    /// list keys don't see it; `None`: not a table key. A line without a
+    /// `|` isn't taken as a table's, so other lines don't re-parse here.
+    fn table_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> Option<bool> {
         use gdk::Key;
         if !matches!(
             key,
@@ -231,7 +230,8 @@ impl Inner {
         if !self.line_text(line).contains('|') {
             return None;
         }
-        self.line_kind(line).table.then_some(false)
+        let (first, last) = self.table_at_cursor()?;
+        Some(self.table_command(key, mods, first, last))
     }
 
     /// The key a formatting shortcut means: on a layout whose letters
@@ -311,7 +311,7 @@ impl Inner {
 
     /// Apply `splices` (lines counted from `base`) as one undo step. The
     /// cursor and selection move with the text they are in.
-    fn splice_lines(&self, base: i32, splices: &[LineSplice]) {
+    pub(super) fn splice_lines(&self, base: i32, splices: &[LineSplice]) {
         if splices.is_empty() {
             return;
         }

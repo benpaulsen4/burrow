@@ -350,6 +350,14 @@ popover.backlinks list.navigation-sidebar > row {
   padding: 8px 10px;
   border-radius: 8px;
 }
+/* B6's hint bar under a table just inserted (ED-14): one row of keycaps,
+   each with what it does, a size down from the text. */
+popover.table-hints > contents {
+  padding: 7px 12px;
+}
+popover.table-hints label:not(.keycap) {
+  font-size: 13px;
+}
 popover.wikilink-complete box.complete-hints {
   margin: 8px 10px 2px 10px;
 }

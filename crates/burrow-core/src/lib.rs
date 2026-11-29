@@ -12,6 +12,7 @@ pub mod index;
 pub mod links;
 pub mod markdown;
 pub mod search;
+pub mod table;
 pub mod tags;
 pub mod title;
 pub mod trash;

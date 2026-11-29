@@ -524,6 +524,8 @@ impl Inner {
             style_us: t1.elapsed().as_micros(),
         };
         self.state.borrow_mut().timing = timing;
+        // ED-14: an edit may have taken the cursor into or out of a table.
+        self.track_table();
         if front_changed {
             self.emit_front_matter();
         }

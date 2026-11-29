@@ -36,10 +36,14 @@ pub struct DevArgs {
     pub header_spike: bool,
     /// With `--header-spike`, run the focus/typing/popover probe and print it.
     pub probe: bool,
+    /// Insert a table at the cursor once the window shows (ED-14), as the
+    /// insert menu will.
+    pub insert_table: bool,
 }
 
 pub const USAGE: &str = "usage: burrow (--dev-open | --bench | --nav | --fidelity | --bindings) FILE \
-[--raw] [--cursor LINE:COL] [--scroll LINE] [--dark | --light] [--header-spike [--probe]]";
+[--raw] [--cursor LINE:COL] [--scroll LINE] [--dark | --light] [--header-spike [--probe]] \
+[--insert-table]";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> {
     let mut mode = None;
@@ -53,6 +57,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> 
         dark: None,
         header_spike: false,
         probe: false,
+        insert_table: false,
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -77,6 +82,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> 
             "--light" => out.dark = Some(false),
             "--header-spike" => out.header_spike = true,
             "--probe" => out.probe = true,
+            "--insert-table" => out.insert_table = true,
             "--scroll" => {
                 let v = it.next().ok_or("--scroll needs LINE")?;
                 out.scroll = Some(v.parse().map_err(|_| format!("bad line {v:?}"))?);
@@ -121,6 +127,16 @@ mod tests {
         assert!(a.header_spike && !a.probe);
         let a = p("--dev-open n.md --header-spike --probe").unwrap();
         assert!(a.header_spike && a.probe);
+    }
+
+    #[test]
+    fn insert_table_is_a_flag() {
+        assert!(!p("--dev-open n.md").unwrap().insert_table);
+        assert!(
+            p("--dev-open n.md --cursor 3:0 --insert-table")
+                .unwrap()
+                .insert_table
+        );
     }
 
     #[test]

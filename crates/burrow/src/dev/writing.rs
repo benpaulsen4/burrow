@@ -8,7 +8,7 @@
 //!   is plain in code, front matter, on a rule, with Shift held, and while
 //!   an input method composes. Line breaks take the note's ending. An empty
 //!   nested item outdents one level and shows as an item (§20); a table
-//!   line's Enter is the table's.
+//!   line's Enter is the table's (ED-14, `dev/tables.rs`).
 //! - Tab and Shift+Tab indent and outdent list items with their sub-items;
 //!   off a list (and Ctrl+Shift+Tab) they go on to GTK.
 //! - Each formatting key wraps a selection, inserts markers at a cursor
@@ -225,9 +225,13 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
     let iso = press(ed, "- a\n", end(0), Key::ISO_Enter, Mods::empty());
     let table = ret("| a | b |\n|---|---|\n| c | d |\n", end(2));
     r.check(
-        "ISO_Enter continues a list; Enter on a table line goes on to GTK",
-        iso.taken && iso.text == "- a\n- \n" && !table.taken,
-        || format!("{:?}, table taken {}", iso.text, table.taken),
+        "ISO_Enter continues a list; Enter on a table's last row is the table's (a new row, ED-14)",
+        iso.taken
+            && iso.text == "- a\n- \n"
+            && table.taken
+            && table.text == "| a | b |\n|---|---|\n| c | d |\n|   |   |\n"
+            && table.undone,
+        || format!("{:?}, table {}:{:?}", iso.text, table.taken, table.text),
     );
 
     // Splitting an item moves the rest of the line to the new item.
@@ -380,11 +384,11 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
     let table = tab(
         "| a | b |\n|---|---|\n| c | d |\n",
         Pos::new(2, 2),
-        Mods::empty(),
+        Mods::CONTROL_MASK,
     );
     let all = [&plain, &plain_back, &header, &ctrl, &code, &table];
     r.check(
-        "Tab and Shift+Tab off a list item, in code and in a table, Ctrl+Tab and Ctrl+Shift+Tab go on to GTK",
+        "Tab and Shift+Tab off a list item and in code, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK",
         all.iter().all(|o| !o.taken),
         || {
             all.iter()

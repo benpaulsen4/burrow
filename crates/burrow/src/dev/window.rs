@@ -75,6 +75,14 @@ impl SimpleComponent for DevWindow {
         view.grab_focus();
         add_shortcuts(&root, &editor);
 
+        if args.insert_table {
+            // ED-14: once the window is laid out, so the hint bar has a
+            // place to point at.
+            let e = editor.clone();
+            gtk::glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                e.insert_table();
+            });
+        }
         if let Some(line) = args.scroll {
             let v = view.clone();
             gtk::glib::timeout_add_local_once(Duration::from_millis(300), move || {
