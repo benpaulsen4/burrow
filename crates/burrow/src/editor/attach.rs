@@ -126,7 +126,8 @@ impl LiveEditor {
     /// ED-18: attach `files` at the cursor, as a drop there would: files
     /// outside the vault are copied into the attachments folder, files
     /// inside it are linked in place, one link per line, as one undo step.
-    /// The insert menu's Image… (ED-13) calls this with the chosen file.
+    /// The insert menu's Image… (ED-13) does the same in place of its
+    /// `/query` (`attach_files_at`).
     pub fn attach_files(&self, files: &[gio::File]) {
         let spot = self.inner.cursor_spot(false);
         self.inner.attach_files_at(files, spot);
@@ -297,7 +298,7 @@ impl Inner {
     /// Attach `files` at `spot` (ED-18, §20): outside the vault, copied into
     /// the attachments folder under a Windows-safe name; inside, linked in
     /// place. A URI that isn't a local file goes in as text.
-    fn attach_files_at(&self, files: &[gio::File], spot: Spot) {
+    pub(super) fn attach_files_at(&self, files: &[gio::File], spot: Spot) {
         if files.is_empty() || !self.view.is_editable() {
             self.drop_spot(&spot);
             return;

@@ -33,7 +33,7 @@ use burrow_core::markdown::{Pos, Range};
 use burrow_core::search::{self, Query};
 use burrow_core::title::is_empty_note;
 use relm4::adw;
-use relm4::gtk::{self, gdk, gio, glib, prelude::*};
+use relm4::gtk::{self, gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1028,12 +1028,28 @@ impl Pane {
         }
     }
 
-    /// ED-18: attach `files` to the note at the cursor (the insert menu's
-    /// Image…). A plain, too-large note takes none.
-    #[allow(dead_code, reason = "the insert menu's Image… (Task 1) calls it")]
-    pub fn attach_files(&self, files: &[gio::File]) {
+    /// ED-13: whether Insert… works here: the live editor, on a note it
+    /// can edit.
+    pub fn can_insert(&self) -> bool {
+        matches!(&self.body, Body::Live(e) if e.view().is_editable())
+    }
+
+    /// ED-13: `f` hears whether Insert… works here whenever the note
+    /// becomes, or stops being, one Burrow edits (a reload, VLT-08).
+    pub fn connect_can_insert(&self, f: impl Fn(bool) + 'static) {
         if let Body::Live(e) = &self.body {
-            e.attach_files(files);
+            e.view()
+                .connect_editable_notify(move |v| f(v.is_editable()));
+        }
+    }
+
+    /// ED-13: Insert… in the main menu: the insert menu at the cursor, the
+    /// editor focused. Once the note has loaded.
+    pub fn open_insert_menu(&self) {
+        if let Body::Live(e) = &self.body
+            && self.loaded.get()
+        {
+            e.open_insert_menu();
         }
     }
 

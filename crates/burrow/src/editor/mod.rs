@@ -9,6 +9,7 @@ pub mod complete;
 pub mod find;
 pub mod highlight;
 pub mod images;
+mod insert_menu;
 pub mod links;
 mod overlays;
 pub mod palette;
@@ -197,17 +198,23 @@ struct Inner {
     tables: tables::Tables,
     /// ED-15: the Callout Type picker.
     callouts: callout::Callouts,
+    /// ED-13: the insert menu.
+    insert_menu: insert_menu::InsertMenu,
 }
 
 impl Inner {
     /// The editor's capture-phase keys, after the link popup's (ED-16):
-    /// the Callout Type picker while it is open (ED-15), Ctrl+Enter (a task,
+    /// the insert menu's (ED-13: `/`, Ctrl+/, and its keys while it is
+    /// open), the Callout Type picker while it is open (ED-15), Ctrl+Enter (a task,
     /// or a callout's picker, ED-23), Alt+Enter (ED-10), then the writing
     /// helpers (ED-17). `code` is the hardware keycode, 0 if unknown. True:
     /// the key was taken.
     fn editor_key(&self, key: gtk::gdk::Key, code: u32, mods: gtk::gdk::ModifierType) -> bool {
         use gtk::gdk::ModifierType as M;
         let mods = mods & gtk::accelerator_get_default_mod_mask();
+        if self.insert_menu_key(key, code, mods) {
+            return true;
+        }
         if self.callout_key(key, mods) {
             return true;
         }
@@ -244,6 +251,7 @@ impl Drop for Inner {
         self.complete.dispose();
         self.tables.dispose();
         self.callouts.dispose();
+        self.insert_menu.dispose();
         let sm = adw::StyleManager::default();
         for h in self.style_handlers.take() {
             sm.disconnect(h);
@@ -288,6 +296,7 @@ impl LiveEditor {
         let complete = complete::Completion::new(view.upcast_ref());
         let tables = tables::Tables::new(view.upcast_ref());
         let callouts = callout::Callouts::new(view.upcast_ref());
+        let insert_menu = insert_menu::InsertMenu::new(view.upcast_ref());
         let front_warning = overlays::front_matter_warning();
         view.add_overlay(&front_warning, 0, 0);
         let inner = Rc::new(Inner {
@@ -328,11 +337,13 @@ impl LiveEditor {
             spell: RefCell::default(),
             tables,
             callouts,
+            insert_menu,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
         inner.install_attach();
         inner.install_callouts();
+        inner.install_insert_menu();
         inner.apply_palette();
 
         // §6.1 G5: overlays never get clicks, so hit-test them here, before
@@ -555,6 +566,8 @@ impl LiveEditor {
                 i.end_table_hint();
                 // ED-15: the picker closes, changing nothing.
                 i.close_callout_picker();
+                // ED-13: so does the insert menu.
+                i.close_insert_menu();
             }
         });
         inner.view.add_controller(focus);
@@ -712,6 +725,8 @@ impl LiveEditor {
         let t = Instant::now();
         let b = &self.inner.buffer;
         self.inner.forget_table_visit();
+        // ED-13: a load closes the insert menu, changing nothing.
+        self.inner.close_insert_menu();
         // Loading is verbatim (ED-01): no conversion, whatever `set_newline`
         // said for the text before. The caller sets it again afterwards.
         self.inner.ending.set(None);
@@ -821,6 +836,8 @@ impl LiveEditor {
         let b = &self.inner.buffer;
         // ED-14: new text from disk isn't the user's change to a table.
         self.inner.forget_table_visit();
+        // ED-13: nor is it a `/query`; the insert menu closes.
+        self.inner.close_insert_menu();
         let cursor = self.cursor_pos();
         // `visible_lines` takes no x position, so it is safe on hidden text
         // (§6.1 G2).
@@ -1445,6 +1462,7 @@ impl Inner {
                 i.position_overlays();
                 i.place_table_hint();
                 i.place_callout_picker();
+                i.place_insert_menu();
             }
         });
     }

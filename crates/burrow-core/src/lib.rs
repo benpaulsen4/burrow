@@ -10,6 +10,7 @@ pub mod fs;
 pub mod fuzzy;
 pub mod history;
 pub mod index;
+pub mod insert;
 pub mod links;
 pub mod markdown;
 pub mod search;

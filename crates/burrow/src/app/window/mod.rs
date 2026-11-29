@@ -256,6 +256,8 @@ pub enum WinMsg {
     /// ED-21: Ctrl+G (`win.find-next`, true) and Ctrl+Shift+G
     /// (`win.find-previous`): the next or previous match.
     FindStep(bool),
+    /// ED-13: Insert… (`win.insert`): the insert menu at the cursor.
+    Insert,
 }
 
 /// What the sidebar shows under its header (NAV-01, NAV-05, NAV-06). The
@@ -319,6 +321,9 @@ pub struct NoteWindow {
     autosave: Rc<Cell<Option<glib::SourceId>>>,
     sidebar: Sidebar,
     rename: gio::SimpleAction,
+    /// ED-13: `win.insert`, Insert…: on while the note shown is one Burrow
+    /// edits (the live editor, not read-only).
+    insert: gio::SimpleAction,
     /// ED-21: `win.find`, `win.find-next` and `win.find-previous`: on while
     /// a note that can be searched shows (§20).
     find: [gio::SimpleAction; 3],
@@ -514,6 +519,12 @@ fn main_menu() -> gio::Menu {
     );
     menu.append_section(None, &windows);
     let note = gio::Menu::new();
+    // ED-13: Ctrl+/ is the editor's own key (it overrides GtkTextView's
+    // `select-all` there, §14), so it is shown, not an accelerator: in an
+    // entry it still selects all.
+    let insert = gio::MenuItem::new(Some(&gettext("Insert…")), Some("win.insert"));
+    insert.set_attribute_value("accel", Some(&"<Control>slash".to_variant()));
+    note.append_item(&insert);
     let rename = gio::MenuItem::new(Some(&gettext("Rename Note…")), Some("win.rename-note"));
     rename.set_attribute_value("accel", Some(&"F2".to_variant()));
     note.append_item(&rename);
@@ -792,6 +803,9 @@ impl Component for NoteWindow {
         // On while a note shows.
         let rename = action("rename-note", || WinMsg::RenameNote);
         rename.set_enabled(false);
+        // ED-13: on while a note Burrow edits shows (`show_note`).
+        let insert = action("insert", || WinMsg::Insert);
+        insert.set_enabled(false);
         // Ctrl+F (ED-21, §14): an application accelerator; no widget in the
         // window binds it (docs/editor-notes.md, binding audit). Ctrl+G and
         // Ctrl+Shift+G are also every GtkSearchEntry's own next and previous
@@ -940,6 +954,7 @@ impl Component for NoteWindow {
             autosave: Rc::default(),
             sidebar,
             rename,
+            insert,
             find,
             sidebar_shown: init.state.sidebar_shown,
             raw,
@@ -1062,6 +1077,13 @@ impl Component for NoteWindow {
             WinMsg::FindStep(forward) => {
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.find_step(forward);
+                }
+            }
+            // ED-13: not behind a dialog, as find.
+            WinMsg::Insert if self.quick.is_some() || root.visible_dialog().is_some() => {}
+            WinMsg::Insert => {
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    p.open_insert_menu();
                 }
             }
             WinMsg::Sidebar(SidebarEvent::RenameFolder(rel)) => {
@@ -3037,6 +3059,14 @@ impl NoteWindow {
         self.show_names(Some(&rel));
         self.sidebar.select(Some(&rel));
         self.rename.set_enabled(true);
+        // ED-13: Insert… follows whether the note can be edited.
+        self.insert.set_enabled(pane.can_insert());
+        let insert = self.insert.downgrade();
+        pane.connect_can_insert(move |on| {
+            if let Some(a) = insert.upgrade() {
+                a.set_enabled(on);
+            }
+        });
         let can_find = pane.can_find();
         for a in &self.find {
             a.set_enabled(can_find);
@@ -3072,6 +3102,7 @@ impl NoteWindow {
         self.show_names(None);
         self.sidebar.select(None);
         self.rename.set_enabled(false);
+        self.insert.set_enabled(false);
         for a in &self.find {
             a.set_enabled(false);
         }

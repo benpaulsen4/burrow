@@ -31,11 +31,11 @@ const LIST_WINDOW: i32 = 400;
 /// What the parser says about a line (ED-17: the text alone can't tell a
 /// list item from a `- - -` rule or a line in a code block).
 #[derive(Default)]
-struct LineKind {
+pub(super) struct LineKind {
     /// In a code block or the front matter: Enter and Tab are plain.
-    plain: bool,
+    pub(super) plain: bool,
     /// In a table (ED-14).
-    table: bool,
+    pub(super) table: bool,
     /// In a quote or callout.
     quote: bool,
     /// The columns where list items' markers start (bullets, numbers and
@@ -59,7 +59,7 @@ impl Inner {
 
     /// What the model says about `line`. Re-parses first if an edit is
     /// waiting for one, so the model is the text's (docs/editor-notes.md).
-    fn line_kind(&self, line: i32) -> LineKind {
+    pub(super) fn line_kind(&self, line: i32) -> LineKind {
         self.reparse_if_stale();
         let st = self.state.borrow();
         let m = &st.model;
@@ -237,7 +237,7 @@ impl Inner {
     /// The key a formatting shortcut means: on a layout whose letters
     /// aren't Latin (Cyrillic, Greek…), the key in the same place on the
     /// first layout, as GTK's own accelerators fall back to (ED-17).
-    fn latin_key(&self, key: gdk::Key, code: u32) -> gdk::Key {
+    pub(super) fn latin_key(&self, key: gdk::Key, code: u32) -> gdk::Key {
         if code == 0 || key.to_unicode().is_none_or(|c| c.is_ascii()) {
             return key;
         }

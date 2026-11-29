@@ -360,6 +360,12 @@ impl Inner {
         }
     }
 
+    /// The picker's list (the view's `Controls` relation names it with the
+    /// link popup's and the insert menu's, ED-23).
+    pub(super) fn callout_list(&self) -> &gtk::ListBox {
+        &self.callouts.list
+    }
+
     /// Focus left the view, or the note is going: the picker closes,
     /// changing nothing.
     pub(super) fn close_callout_picker(&self) {
