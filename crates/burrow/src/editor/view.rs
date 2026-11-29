@@ -838,18 +838,62 @@ impl LiveView {
             if at.line < first || at.line > last {
                 continue;
             }
-            let r = self.pos_rect(&self.iter_at(*at));
-            let size = 16;
+            let r = self.callout_icon_rect(*at);
+            let size = CALLOUT_ICON;
             let icon = self.callout_paintable(*kind, size);
-            let x = margin + BLOCK_INSET;
-            let y = r.y() + (r.height() - size) / 2;
             snapshot.save();
-            snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+            snapshot.translate(&graphene::Point::new(r.x() as f32, r.y() as f32));
             icon.snapshot_symbolic(snapshot, size as f64, size as f64, &[pal.callout(*kind).fg]);
             snapshot.restore();
         }
     }
+
+    /// Where the icon of the callout whose title starts at `at` is drawn,
+    /// in buffer coordinates: at the box's inset, centred on the title's
+    /// line, from the cursor's own locations (§6.1 G1).
+    pub fn callout_icon_rect(&self, at: Pos) -> gdk::Rectangle {
+        let r = self.pos_rect(&self.iter_at(at));
+        let x = self.column_margin() + BLOCK_INSET;
+        let y = r.y() + (r.height() - CALLOUT_ICON) / 2;
+        gdk::Rectangle::new(x, y, CALLOUT_ICON, CALLOUT_ICON)
+    }
+
+    /// An icon is drawn for the callout whose title starts at `at`.
+    pub fn callout_icon_drawn(&self, at: Pos) -> bool {
+        self.imp().icons.borrow().iter().any(|(p, _)| *p == at)
+    }
+
+    /// ED-15: the callout icon under a pointer at (x, y) in the view's
+    /// widget coordinates, as the title position it was drawn for. Burrow's
+    /// own hit-test over the drawn icons (§6.1 G1, G2): no GTK position
+    /// look-up, so it is safe on the hidden `> [!type]` before the title.
+    pub fn callout_icon_at(&self, x: f64, y: f64) -> Option<Pos> {
+        let (bx, by) =
+            self.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let (first, last) = self.visible_lines();
+        self.imp()
+            .icons
+            .borrow()
+            .iter()
+            .filter(|(at, _)| (first..=last).contains(&at.line))
+            .map(|(at, _)| *at)
+            .find(|at| {
+                let r = self.callout_icon_rect(*at);
+                let p = CALLOUT_ICON_SLOP;
+                bx >= r.x() - p
+                    && bx < r.x() + r.width() + p
+                    && by >= r.y() - p
+                    && by < r.y() + r.height() + p
+            })
+    }
 }
+
+/// A callout icon's size, in px (R1).
+const CALLOUT_ICON: i32 = 16;
+/// How far round a callout icon a click still hits it (ED-15), in px: less
+/// than the gap to the title, so a click on the title's first letter is
+/// the text's.
+const CALLOUT_ICON_SLOP: i32 = 3;
 
 /// Whether the character at `it` is hidden (an invisible tag is on it).
 fn is_hidden(it: &gtk::TextIter) -> bool {

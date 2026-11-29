@@ -358,13 +358,44 @@ popover.table-hints > contents {
 popover.table-hints label:not(.keycap) {
   font-size: 13px;
 }
-popover.wikilink-complete box.complete-hints {
+popover.wikilink-complete box.complete-hints,
+popover.callout-picker box.complete-hints {
   margin: 8px 10px 2px 10px;
 }
 /* B3's hints are a size down from the rows. */
-popover.wikilink-complete box.complete-hints label.dim-label {
+popover.wikilink-complete box.complete-hints label.dim-label,
+popover.callout-picker box.complete-hints label.dim-label {
   font-size: 13px;
 }
+/* B7's Callout Type picker (ED-15): a small bold title, rows as the link
+   popup's but taller (44 px), each type's icon in its callout colour from
+   libadwaita's named colours (THEME-01), the alias a size down. */
+popover.callout-picker > contents {
+  padding: 6px;
+}
+popover.callout-picker label.picker-title {
+  font-size: 13px;
+  font-weight: 700;
+  margin: 6px 10px 4px 10px;
+}
+popover.callout-picker list.navigation-sidebar {
+  padding: 0;
+}
+popover.callout-picker list.navigation-sidebar > row {
+  margin: 0;
+  min-height: 0;
+  padding: 13px 10px;
+  border-radius: 8px;
+}
+popover.callout-picker label.alias {
+  font-size: 13px;
+}
+popover.callout-picker image.callout-note {
+  color: oklab(from var(--accent-blue) var(--standalone-color-oklab));
+}
+popover.callout-picker image.callout-tip { color: var(--success-color); }
+popover.callout-picker image.callout-warning { color: var(--warning-color); }
+popover.callout-picker image.callout-danger { color: var(--error-color); }
 /* B4's header (`.ph`) shares the rows' left edge. */
 popover.backlinks > contents > box > label {
   padding: 6px 10px 4px 10px;

@@ -4,6 +4,7 @@
 //! syntax hides with an invisible tag unless its element is active (ED-03).
 
 pub mod attach;
+mod callout;
 pub mod complete;
 pub mod find;
 pub mod highlight;
@@ -194,9 +195,41 @@ struct Inner {
     spell: RefCell<Option<spell::Spell>>,
     /// ED-14: the table visit and the hint bar.
     tables: tables::Tables,
+    /// ED-15: the Callout Type picker.
+    callouts: callout::Callouts,
 }
 
 impl Inner {
+    /// The editor's capture-phase keys, after the link popup's (ED-16):
+    /// the Callout Type picker while it is open (ED-15), Ctrl+Enter (a task,
+    /// or a callout's picker, ED-23), Alt+Enter (ED-10), then the writing
+    /// helpers (ED-17). `code` is the hardware keycode, 0 if unknown. True:
+    /// the key was taken.
+    fn editor_key(&self, key: gtk::gdk::Key, code: u32, mods: gtk::gdk::ModifierType) -> bool {
+        use gtk::gdk::ModifierType as M;
+        let mods = mods & gtk::accelerator_get_default_mod_mask();
+        if self.callout_key(key, mods) {
+            return true;
+        }
+        let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+        if enter
+            && mods == M::CONTROL_MASK
+            && (self.toggle_task_at_cursor() || self.callout_picker_at_cursor())
+        {
+            return true;
+        }
+        // ED-10: Alt+Enter follows the link under the cursor, and
+        // Ctrl+Alt+Enter opens it in a new window.
+        if enter
+            && (mods == M::ALT_MASK || mods == M::ALT_MASK | M::CONTROL_MASK)
+            && self.follow_at_cursor(mods.contains(M::CONTROL_MASK))
+        {
+            return true;
+        }
+        // ED-17: lists, quotes and the formatting keys.
+        self.writing_key(key, code, mods)
+    }
+
     fn disconnect_adjustment(&self) {
         for (adj, id) in self.adj_handlers.take() {
             if let Some(adj) = adj.upgrade() {
@@ -210,6 +243,7 @@ impl Drop for Inner {
     fn drop(&mut self) {
         self.complete.dispose();
         self.tables.dispose();
+        self.callouts.dispose();
         let sm = adw::StyleManager::default();
         for h in self.style_handlers.take() {
             sm.disconnect(h);
@@ -253,6 +287,7 @@ impl LiveEditor {
         let view = LiveView::new(&buffer);
         let complete = complete::Completion::new(view.upcast_ref());
         let tables = tables::Tables::new(view.upcast_ref());
+        let callouts = callout::Callouts::new(view.upcast_ref());
         let front_warning = overlays::front_matter_warning();
         view.add_overlay(&front_warning, 0, 0);
         let inner = Rc::new(Inner {
@@ -292,10 +327,12 @@ impl LiveEditor {
             attach: attach::Attach::default(),
             spell: RefCell::default(),
             tables,
+            callouts,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
         inner.install_attach();
+        inner.install_callouts();
         inner.apply_palette();
 
         // §6.1 G5: overlays never get clicks, so hit-test them here, before
@@ -314,8 +351,10 @@ impl LiveEditor {
                 i.spell_at_point(x, y);
             }
             // A second click of a double click selects a word, as before.
+            // ED-15: a callout's icon opens the Callout Type picker.
             let claimed = if button == 1 {
                 i.click_overlay(x, y)
+                    || i.click_callout_icon(x, y, n_press)
                     || (n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y))
             } else {
                 n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y)
@@ -331,33 +370,9 @@ impl LiveEditor {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(&inner);
-        keys.connect_key_pressed(move |_, key, code, mods| {
-            let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
-            let mods = mods & gtk::accelerator_get_default_mod_mask();
-            let ctrl_enter = enter && mods == gtk::gdk::ModifierType::CONTROL_MASK;
-            // ED-10: Alt+Enter follows the link under the cursor, and
-            // Ctrl+Alt+Enter opens it in a new window.
-            let follow = enter
-                .then(|| match mods {
-                    m if m == gtk::gdk::ModifierType::ALT_MASK => Some(false),
-                    m if m
-                        == gtk::gdk::ModifierType::ALT_MASK
-                            | gtk::gdk::ModifierType::CONTROL_MASK =>
-                    {
-                        Some(true)
-                    }
-                    _ => None,
-                })
-                .flatten();
-            match w.upgrade() {
-                Some(i) if ctrl_enter && i.toggle_task_at_cursor() => glib::Propagation::Stop,
-                Some(i) if follow.is_some_and(|nw| i.follow_at_cursor(nw)) => {
-                    glib::Propagation::Stop
-                }
-                // ED-17: lists, quotes and the formatting keys.
-                Some(i) if i.writing_key(key, code, mods) => glib::Propagation::Stop,
-                _ => glib::Propagation::Proceed,
-            }
+        keys.connect_key_pressed(move |_, key, code, mods| match w.upgrade() {
+            Some(i) if i.editor_key(key, code, mods) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
         });
         inner.view.add_controller(keys);
         // Ruling 17: copy and cut take the raw Markdown. GTK's own handlers
@@ -538,6 +553,8 @@ impl LiveEditor {
                 i.set_pointer_down(false);
                 // ED-14: the hint bar is for a table being edited.
                 i.end_table_hint();
+                // ED-15: the picker closes, changing nothing.
+                i.close_callout_picker();
             }
         });
         inner.view.add_controller(focus);
@@ -1206,9 +1223,15 @@ impl LiveEditor {
 
     /// For tests: a pointer press at (x, y) in the view's widget
     /// coordinates, as the editor's click handler sees it (§6.1 G5).
-    /// Returns true if it hit an overlay.
+    /// Returns true if it hit an overlay or a callout's icon (ED-15).
     pub fn click_at(&self, x: f64, y: f64) -> bool {
-        self.inner.click_overlay(x, y)
+        self.inner.click_overlay(x, y) || self.inner.click_callout_icon(x, y, 1)
+    }
+
+    /// For tests: what the editor's capture-phase key controller does with
+    /// a key (after the link popup's). True: the key was taken.
+    pub fn key_press(&self, key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> bool {
+        self.inner.editor_key(key, 0, mods)
     }
 
     /// For tests: the centre of the `n`th task's checkbox, if it's showing.
@@ -1421,6 +1444,7 @@ impl Inner {
                 i.position_pending.set(false);
                 i.position_overlays();
                 i.place_table_hint();
+                i.place_callout_picker();
             }
         });
     }

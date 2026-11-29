@@ -5,6 +5,7 @@ pub mod args;
 pub mod attach;
 pub mod bench;
 pub mod bindings;
+pub mod callout;
 pub mod fidelity;
 pub mod nav;
 pub mod spell;

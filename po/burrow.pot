@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 17:40+1000\n"
+"POT-Creation-Date: 2026-11-29 18:08+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -19,6 +19,7 @@ msgstr ""
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
 #: crates/burrow/src/app/app.rs:232 crates/burrow/src/app/quick_switcher.rs:303
+#: crates/burrow/src/editor/callout.rs:387
 msgid "Close"
 msgstr ""
 
@@ -404,6 +405,7 @@ msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
 #: crates/burrow/src/editor/overlays.rs:1115
+#: crates/burrow/src/editor/callout.rs:78
 msgid "Warning"
 msgstr ""
 
@@ -426,6 +428,7 @@ msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:430
 #: crates/burrow/src/app/quick_switcher.rs:270
+#: crates/burrow/src/editor/callout.rs:126
 msgid "Choose"
 msgstr ""
 
@@ -441,6 +444,7 @@ msgstr ""
 #: crates/burrow/src/editor/complete.rs:450
 #: crates/burrow/src/editor/tables.rs:144
 #: crates/burrow/src/app/quick_switcher.rs:277
+#: crates/burrow/src/editor/callout.rs:133
 msgid "Enter"
 msgstr ""
 
@@ -483,6 +487,7 @@ msgstr ""
 
 #: crates/burrow/src/editor/tables.rs:164
 #: crates/burrow/src/app/quick_switcher.rs:299
+#: crates/burrow/src/editor/callout.rs:144
 msgid "Esc"
 msgstr ""
 
@@ -1019,4 +1024,42 @@ msgstr ""
 
 #: crates/burrow/src/editor/attach.rs:365
 msgid "Couldn't save the pasted image"
+msgstr ""
+
+#. Translators: a callout type, in the Callout Type picker; also the
+#. title a new callout of that type gets (and so for Tip, Warning
+#. and Danger).
+#: crates/burrow/src/editor/callout.rs:76
+msgid "Note"
+msgstr ""
+
+#: crates/burrow/src/editor/callout.rs:77
+msgid "Tip"
+msgstr ""
+
+#: crates/burrow/src/editor/callout.rs:79
+msgid "Danger"
+msgstr ""
+
+#: crates/burrow/src/editor/callout.rs:102
+#: crates/burrow/src/editor/callout.rs:112
+msgid "Callout Type"
+msgstr ""
+
+#: crates/burrow/src/editor/callout.rs:137
+msgid "Apply"
+msgstr ""
+
+#. Translators: beside a callout type in the picker; {alias} is
+#. another Markdown name for it (info, success, error), as written.
+#: crates/burrow/src/editor/callout.rs:167
+#, rust-format
+msgid "also {alias}"
+msgstr ""
+
+#. Translators: the Esc key's hint in the Callout Type picker:
+#. it keeps the callout's type ("Keep Note").
+#: crates/burrow/src/editor/callout.rs:385
+#, rust-format
+msgid "Keep {type}"
 msgstr ""

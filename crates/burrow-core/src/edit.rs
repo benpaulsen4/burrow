@@ -17,7 +17,7 @@ pub struct Splice {
 }
 
 impl Splice {
-    fn new(range: Range<usize>, text: impl Into<String>) -> Self {
+    pub(crate) fn new(range: Range<usize>, text: impl Into<String>) -> Self {
         Self {
             range,
             text: text.into(),

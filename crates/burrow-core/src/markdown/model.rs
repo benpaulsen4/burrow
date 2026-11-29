@@ -15,12 +15,42 @@ pub enum CalloutKind {
 
 impl CalloutKind {
     /// Obsidian callout type names, mapped to the four v1 kinds (spec ED-07).
+    /// A type that isn't one of them renders as a note.
     pub fn from_type(name: &str) -> Self {
-        match name.to_ascii_lowercase().as_str() {
+        Self::known(name).unwrap_or(Self::Note)
+    }
+
+    /// The kind a type name is written for: the four kinds' names and their
+    /// aliases (ED-15: the type picker's current type). `None` for any
+    /// other type (`abstract`, `todo`, …).
+    pub fn known(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "note" | "info" => Self::Note,
             "tip" | "success" | "check" | "done" | "hint" | "important" => Self::Tip,
             "warning" | "caution" | "attention" | "question" | "help" | "faq" => Self::Warning,
             "danger" | "error" | "failure" | "fail" | "missing" | "bug" => Self::Danger,
-            _ => Self::Note,
+            _ => return None,
+        })
+    }
+
+    /// The type name Burrow writes (`[!note]`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Tip => "tip",
+            Self::Warning => "warning",
+            Self::Danger => "danger",
+        }
+    }
+
+    /// The alias the type picker shows beside the name (board B7: "also
+    /// info").
+    pub fn alias(self) -> Option<&'static str> {
+        match self {
+            Self::Note => Some("info"),
+            Self::Tip => Some("success"),
+            Self::Warning => None,
+            Self::Danger => Some("error"),
         }
     }
 }

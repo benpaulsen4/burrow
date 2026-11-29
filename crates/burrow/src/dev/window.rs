@@ -84,6 +84,14 @@ impl SimpleComponent for DevWindow {
                 e.insert_table();
             });
         }
+        if args.insert_callout {
+            // ED-15: as `--insert-table`, once the window is laid out and
+            // sized, so the picker has a place to point at.
+            let e = editor.clone();
+            gtk::glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                e.insert_callout(None);
+            });
+        }
         if let Some(line) = args.scroll {
             let v = view.clone();
             gtk::glib::timeout_add_local_once(Duration::from_millis(300), move || {

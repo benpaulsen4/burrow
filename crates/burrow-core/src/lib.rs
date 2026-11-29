@@ -1,6 +1,7 @@
 //! Burrow's GTK-free core (spec §16).
 
 pub mod attach;
+pub mod callout;
 pub mod doc;
 pub mod edit;
 pub mod fixture;
