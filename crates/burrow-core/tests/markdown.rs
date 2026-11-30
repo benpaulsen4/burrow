@@ -297,6 +297,7 @@ fn table_rows_and_markers_keep_last_newline() {
             first_line,
             last_line,
             element,
+            ..
         } => {
             assert_eq!(
                 rows,
@@ -1042,4 +1043,111 @@ fn is_code_block_covers_empty_blocks_too() {
         fence: 0,
         lang: "sh".into()
     }));
+}
+
+/// Where the list markers start, by line.
+fn list_markers(m: &Model) -> Vec<Pos> {
+    m.styles
+        .iter()
+        .filter(|(s, _)| *s == Style::ListMarker)
+        .map(|(_, r)| r.start)
+        .collect()
+}
+
+fn has_heading(m: &Model) -> bool {
+    m.elements.iter().any(|e| e.kind == ElementKind::Heading)
+}
+
+#[test]
+fn an_empty_nested_item_is_a_list_item_not_a_setext_underline() {
+    // Ben, 2026-11-29 (spec §20): Enter then Tab under `- a` gives `  - `,
+    // which CommonMark reads as an underline making `a` a heading.
+    for s in ["- a\n  - \n", "- a\n  -\n", "- a\n  -   \n"] {
+        let m = parse(s);
+        assert!(!has_heading(&m), "{s:?}");
+        assert_eq!(list_markers(&m), [Pos::new(0, 0), Pos::new(1, 2)], "{s:?}");
+        let bullets: Vec<(Pos, u8)> = m
+            .decos
+            .iter()
+            .filter_map(|d| match d {
+                Deco::Bullet { at, depth } => Some((*at, *depth)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bullets, [(Pos::new(0, 0), 0), (Pos::new(1, 2), 1)], "{s:?}");
+        let items = m
+            .elements
+            .iter()
+            .filter(|e| e.kind == ElementKind::ListItem)
+            .count();
+        assert_eq!(items, 2, "{s:?}");
+    }
+    // Deeper: under a nested item.
+    let m = parse("- a\n  - b\n    - \n");
+    assert!(!has_heading(&m));
+    assert_eq!(
+        list_markers(&m),
+        [Pos::new(0, 0), Pos::new(1, 2), Pos::new(2, 4)]
+    );
+}
+
+#[test]
+fn an_empty_nested_item_folded_into_the_text_is_a_list_item() {
+    // An empty item can't interrupt a paragraph, so CommonMark reads these
+    // as the parent item's text.
+    let m = parse("- a\n  * \n");
+    assert_eq!(list_markers(&m), [Pos::new(0, 0), Pos::new(1, 2)]);
+    let m = parse("1. a\n   1. \n");
+    assert_eq!(list_markers(&m), [Pos::new(0, 0), Pos::new(1, 3)]);
+    let m = parse("- [ ] a\n  - \n");
+    assert!(!has_heading(&m));
+    assert!(list_markers(&m).contains(&Pos::new(1, 2)));
+    let m = parse("> - a\n>   - \n");
+    assert!(!has_heading(&m));
+    assert!(list_markers(&m).contains(&Pos::new(1, 4)));
+}
+
+#[test]
+fn setext_headings_outside_lists_are_unchanged() {
+    for s in ["a\n---\n", "a\n-\n", "a\n- \n", "> a\n> -\n"] {
+        let m = parse(s);
+        assert!(has_heading(&m), "{s:?}");
+        assert!(list_markers(&m).is_empty(), "{s:?}");
+    }
+    // In a list item, a longer underline is still an underline, and text
+    // after a marker is text.
+    assert!(has_heading(&parse("- a\n  ---\n")));
+    let m = parse("- a\n  -x\n");
+    assert_eq!(list_markers(&m), [Pos::new(0, 0)]);
+}
+
+#[test]
+fn an_empty_nested_item_in_a_tab_indented_list_is_a_list_item() {
+    // N2: a tab reaches the item's text column (columns, not bytes).
+    for s in ["- a\n\t-\n", "- a\n\t- \n", "1. a\n\t1.\n"] {
+        let m = parse(s);
+        assert!(!has_heading(&m), "{s:?}");
+        assert_eq!(list_markers(&m), [Pos::new(0, 0), Pos::new(1, 1)], "{s:?}");
+    }
+}
+
+#[test]
+fn a_table_knows_its_start_column_after_a_list_marker_or_quote() {
+    let col = |text: &str| {
+        parse(text)
+            .widgets
+            .iter()
+            .find_map(|w| match w {
+                Widget::Table { start_col, .. } => Some(*start_col),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(col("| a | b |\n|---|---|\n"), 0);
+    assert_eq!(col("- | a | b |\n  |---|---|\n  | 1 | 2 |\n"), 2);
+    assert_eq!(col("1. | a | b |\n   |---|---|\n"), 3);
+    assert_eq!(col("> | a | b |\n> |---|---|\n"), 2);
+    assert_eq!(col("> - | a | b |\n>   |---|---|\n"), 4);
+    // A tab after the marker: the column is a byte column, at the pipe.
+    assert_eq!(col("-\t| a | b |\n\t|---|---|\n"), 2);
 }

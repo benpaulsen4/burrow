@@ -255,10 +255,10 @@ pub fn run() -> gtk::glib::ExitCode {
     app.set_application_id(Some(crate::APP_ID));
     app.connect_startup(|app| {
         relm4::set_global_css(include_str!("../style.css"));
-        // Dev builds: the icon sits in the source tree until it is installed.
+        // Run from the checkout: the icons sit in the source tree until
+        // they are installed.
         if let Some(display) = gtk::gdk::Display::default() {
-            gtk::IconTheme::for_display(&display)
-                .add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons"));
+            crate::add_source_icons(&display);
         }
         APP.with(|a| *a.borrow_mut() = Some(App::new(crate::settings::settings())));
         let quit = gio::SimpleAction::new("quit", None);

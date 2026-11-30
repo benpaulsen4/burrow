@@ -9,6 +9,7 @@
 //! The accent-coloured parts (links, wikilinks, the tag pill's tint and
 //! text) follow the system accent colour from `AdwStyleManager`.
 
+use super::highlight::Cat;
 use burrow_core::markdown::CalloutKind;
 use relm4::gtk::gdk::RGBA;
 
@@ -68,6 +69,12 @@ pub struct Palette {
     /// Find in note's current match (ED-21): GNOME's orange, stronger than
     /// the other matches' yellow.
     pub hit_current_bg: RGBA,
+    /// Code token colours, by `Cat::index` (ED-20): the mockups' keyword
+    /// (`.k`, the accent) and flag (`.f`) colours, and GNOME palette
+    /// colours for the rest.
+    tokens: [RGBA; 7],
+    /// A misspelled word's underline (ED-22): libadwaita's `@error_color`.
+    pub misspelled: RGBA,
     callouts: [CalloutColors; 4],
 }
 
@@ -106,6 +113,18 @@ impl Palette {
                 hit_bg: rgba(0xf6d32d, 0.45),
                 // GNOME's orange 3 (`@orange_3`) at 55%.
                 hit_current_bg: rgba(0xff7800, 0.55),
+                // Comment, string, number, keyword, type, function, special.
+                tokens: [
+                    rgb(0x9a9aa0),
+                    rgb(0x8ff0a4),
+                    rgb(0xffa348),
+                    accent_text,
+                    rgb(0x93ddc2),
+                    rgb(0xdc8add),
+                    rgb(0xff8a80),
+                ],
+                // `@error_color` in the dark style.
+                misspelled: rgb(0xff7b63),
                 callouts: [
                     CalloutColors {
                         bg: rgba(0x3584e4, 0.17),
@@ -145,6 +164,20 @@ impl Palette {
                 hit_bg: rgba(0xf8e45c, 0.75),
                 // GNOME's orange 2 (`@orange_2`) at 85%.
                 hit_current_bg: rgba(0xffa348, 0.85),
+                tokens: [
+                    // GNOME's dark 3 (`@dark_3`): 4.5:1 on the code background.
+                    rgb(0x5e5c64),
+                    rgb(0x1b6b42),
+                    rgb(0xb04200),
+                    accent_text,
+                    rgb(0x1c7084),
+                    // GNOME's purple 4 (`@purple_4`): the mockup's `.f`
+                    // (#a347ba) is 4.4:1, under AA.
+                    rgb(0x813d9c),
+                    rgb(0xa51d2d),
+                ],
+                // `@error_color` in the light style.
+                misspelled: rgb(0xc01c28),
                 callouts: [
                     CalloutColors {
                         bg: rgb(0xe6effb),
@@ -165,6 +198,11 @@ impl Palette {
                 ],
             }
         }
+    }
+
+    /// The colour of code tokens of `cat` (ED-20).
+    pub fn token(&self, cat: Cat) -> RGBA {
+        self.tokens[cat.index()]
     }
 
     pub fn callout(&self, kind: CalloutKind) -> CalloutColors {
@@ -216,6 +254,7 @@ mod tests {
         // C2's search match (`--hit`).
         assert_eq!(p.hit_bg, rgba(0xf8e45c, 0.75));
         assert_eq!(p.hit_current_bg, rgba(0xffa348, 0.85));
+        assert_eq!(p.misspelled, rgb(0xc01c28));
     }
 
     #[test]
@@ -228,6 +267,42 @@ mod tests {
         assert_eq!(p.highlight_bg, rgb(0x625723));
         assert_eq!(p.hit_bg, rgba(0xf6d32d, 0.45));
         assert_eq!(p.hit_current_bg, rgba(0xff7800, 0.55));
+        assert_eq!(p.misspelled, rgb(0xff7b63));
+    }
+
+    #[test]
+    fn code_token_colours_follow_the_mockups() {
+        let light = Palette::new(false, BLUE, BLUE_TEXT);
+        // The generator's `.k` (the accent text); `.f` darkened to `@purple_4`
+        // for AA contrast.
+        assert_eq!(light.token(Cat::Keyword), BLUE_TEXT);
+        assert_eq!(light.token(Cat::Function), rgb(0x813d9c));
+        let dark = Palette::new(true, BLUE, rgb(0x81d0ff));
+        assert_eq!(dark.token(Cat::Keyword), rgb(0x81d0ff));
+        assert_eq!(dark.token(Cat::Function), rgb(0xdc8add));
+    }
+
+    /// WCAG contrast ratio of two opaque colours.
+    fn contrast(a: RGBA, b: RGBA) -> f32 {
+        let lin = |c: f32| {
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let l = |c: RGBA| 0.2126 * lin(c.red()) + 0.7152 * lin(c.green()) + 0.0722 * lin(c.blue());
+        let (x, y) = (l(a) + 0.05, l(b) + 0.05);
+        x.max(y) / x.min(y)
+    }
+
+    #[test]
+    fn light_code_tokens_are_readable_on_the_code_background() {
+        let p = Palette::new(false, BLUE, BLUE_TEXT);
+        for c in crate::editor::highlight::CATS {
+            let ratio = contrast(p.token(c), p.code_bg);
+            assert!(ratio >= 4.5, "{c:?}: {ratio:.2}:1");
+        }
     }
 
     #[test]

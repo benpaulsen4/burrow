@@ -147,6 +147,12 @@ struct TreeInner {
     root: gio::ListStore,
     /// Every row by its path, so lookups don't walk the tree.
     index: RefCell<HashMap<PathBuf, SidebarItem>>,
+    /// ED-18, §20: the vault's attachments folder, left out of the tree
+    /// while it holds no notes.
+    attachments: RefCell<Option<PathBuf>>,
+    /// The attachments folder's row while it is left out: in `index` (what
+    /// is made in it still finds its store) but in no store.
+    parked: RefCell<Option<SidebarItem>>,
 }
 
 /// The vault's tree, shared by every window of the vault (main thread only).
@@ -160,6 +166,8 @@ impl TreeStore {
         let tree = TreeStore(Rc::new(TreeInner {
             root: gio::ListStore::new::<SidebarItem>(),
             index: RefCell::new(HashMap::new()),
+            attachments: RefCell::new(None),
+            parked: RefCell::new(None),
         }));
         // The scan lists a folder before what is in it.
         for e in entries {
@@ -174,6 +182,70 @@ impl TreeStore {
             EntryKind::Note { .. } => self.add(&e.path, false),
             EntryKind::Image | EntryKind::Other => false,
         };
+    }
+
+    /// ED-18, §20 (milestone 3): `rel` is the vault's attachments folder
+    /// (`attach::shared_folder`; None when attachments go beside each
+    /// note). It is left out of the tree while it holds no notes, and shows
+    /// again when one appears, as the watcher reports.
+    pub fn set_attachments(&self, rel: Option<PathBuf>) {
+        *self.0.attachments.borrow_mut() = rel;
+        self.sync_attachments();
+    }
+
+    /// Whether a change at `rel` can change what the attachments rule
+    /// shows: it is at, in or above the attachments folder, or the parked
+    /// row's place now (moved with its parent). Only those changes scan the
+    /// index, so a bulk watcher batch elsewhere costs nothing here.
+    fn touches_attachments(&self, rel: &Path) -> bool {
+        let related = |a: &Path| a.starts_with(rel) || rel.starts_with(a);
+        self.0.attachments.borrow().as_deref().is_some_and(related)
+            || self
+                .0
+                .parked
+                .borrow()
+                .as_ref()
+                .is_some_and(|i| related(&i.rel()))
+    }
+
+    /// Park or unpark the attachments folder's row, as the rule says now.
+    fn sync_attachments(&self) {
+        let att = self.0.attachments.borrow().clone();
+        let has_notes = |a: &Path| {
+            self.0
+                .index
+                .borrow()
+                .iter()
+                .any(|(p, i)| p.starts_with(a) && !i.is_folder())
+        };
+        // A parked row that is no longer the empty attachments folder (it
+        // moved, or a note appeared in it) goes back into its folder.
+        let parked = self.0.parked.borrow().clone();
+        if let Some(item) = parked {
+            let rel = item.rel();
+            let gone = self.item(&rel).is_none_or(|i| i != item);
+            if gone || att.as_deref() != Some(rel.as_path()) || has_notes(&rel) {
+                *self.0.parked.borrow_mut() = None;
+                if !gone && let Some(store) = self.store_for(&rel) {
+                    store.insert_sorted(&item, item_cmp);
+                }
+            } else {
+                return;
+            }
+        }
+        let Some(att) = att else { return };
+        let Some(item) = self.item(&att).filter(SidebarItem::is_folder) else {
+            return;
+        };
+        if has_notes(&att) {
+            return;
+        }
+        if let Some(store) = self.store_for(&att)
+            && let Some(pos) = store.find(&item)
+        {
+            store.remove(pos);
+        }
+        *self.0.parked.borrow_mut() = Some(item);
     }
 
     /// The root folder's children.
@@ -266,6 +338,9 @@ impl TreeStore {
                 self.add_entry(e);
             }
         }
+        if self.touches_attachments(rel) {
+            self.sync_attachments();
+        }
     }
 
     /// Forget `rel` and, for a folder, everything in it.
@@ -277,6 +352,9 @@ impl TreeStore {
             store.remove(pos);
         }
         self.0.index.borrow_mut().retain(|p, _| !p.starts_with(rel));
+        if self.touches_attachments(rel) {
+            self.sync_attachments();
+        }
     }
 
     /// `from` is now `to` (a rename or a move). The row keeps its object, and
@@ -318,7 +396,15 @@ impl TreeStore {
             i.set_rel(&new);
             self.0.index.borrow_mut().insert(new, i);
         }
-        store.insert_sorted(&item, item_cmp);
+        // A parked attachments folder moved with its parent stays out of
+        // every store until `sync_attachments` puts it back.
+        let parked = self.0.parked.borrow().as_ref() == Some(&item);
+        if !parked {
+            store.insert_sorted(&item, item_cmp);
+        }
+        if self.touches_attachments(from) || self.touches_attachments(to) {
+            self.sync_attachments();
+        }
     }
 }
 
@@ -1958,6 +2044,54 @@ mod tests {
         // A note whose folder is unknown is dropped.
         t.insert(root, Path::new("Nowhere/x.md"), false);
         assert!(!t.contains(Path::new("Nowhere/x.md")));
+    }
+
+    #[test]
+    fn the_attachments_folder_shows_only_while_it_holds_notes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let t = TreeStore::new(&[dir("attachments"), dir("attachments/old"), note("a.md")]);
+        t.set_attachments(Some(PathBuf::from("attachments")));
+        assert_eq!(names(t.root()), ["a"]);
+        // Still known: what the watcher reports in it finds its folder.
+        assert!(t.contains(Path::new("attachments")));
+        t.insert(root, Path::new("attachments/pic.png"), false);
+        assert_eq!(names(t.root()), ["a"]);
+        // A note in it, at any depth, shows it again; it goes once more
+        // when the note does.
+        t.insert(root, Path::new("attachments/old/Kept.md"), false);
+        assert_eq!(names(t.root()), ["attachments", "a"]);
+        assert_eq!(names(&children_of(&t, "attachments/old")), ["Kept"]);
+        t.remove(Path::new("attachments/old/Kept.md"));
+        assert_eq!(names(t.root()), ["a"]);
+        // Without the rule it shows.
+        t.set_attachments(None);
+        assert_eq!(names(t.root()), ["attachments", "a"]);
+    }
+
+    #[test]
+    fn the_attachments_rule_follows_renames_and_new_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let t = TreeStore::new(&[dir("Media"), dir("Media/img"), note("a.md")]);
+        t.set_attachments(Some(PathBuf::from("Media/img")));
+        assert_eq!(names(&children_of(&t, "Media")), Vec::<String>::new());
+        // Its parent moves: it is no longer the attachments folder, so it shows.
+        t.rename(Path::new("Media"), Path::new("Pics"));
+        assert_eq!(names(&children_of(&t, "Pics")), ["img"]);
+        // A folder made where the rule points is left out at once.
+        std::fs::create_dir_all(root.join("Media/img")).unwrap();
+        t.insert(root, Path::new("Media"), true);
+        assert_eq!(names(t.root()), ["Media", "Pics", "a"]);
+        assert_eq!(names(&children_of(&t, "Media")), Vec::<String>::new());
+        // Renaming the hidden folder itself shows it under its new name.
+        t.rename(Path::new("Media/img"), Path::new("Media/photos"));
+        assert_eq!(names(&children_of(&t, "Media")), ["photos"]);
+        // And a folder renamed to the attachments folder is left out.
+        t.rename(Path::new("Media/photos"), Path::new("Media/img"));
+        assert_eq!(names(&children_of(&t, "Media")), Vec::<String>::new());
+        t.remove(Path::new("Media/img"));
+        assert!(!t.contains(Path::new("Media/img")));
     }
 
     #[test]

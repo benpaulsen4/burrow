@@ -37,6 +37,9 @@ impl SimpleComponent for DevWindow {
         _sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let widgets = view_output!();
+        // Burrow's own icons, as `app::run` adds them, in every mode: the
+        // bench and the checks measure what the app does.
+        crate::add_source_icons(&WidgetExt::display(&root));
         if let Some(dark) = args.dark {
             adw::StyleManager::default().set_color_scheme(if dark {
                 adw::ColorScheme::ForceDark
@@ -51,6 +54,8 @@ impl SimpleComponent for DevWindow {
 
         let base_dir = args.file.parent().map(PathBuf::from).unwrap_or_default();
         let editor = LiveEditor::new(base_dir);
+        // ED-22: on, as in the app, with settings that never reach dconf.
+        editor.enable_spell_check(&crate::settings::in_memory());
         editor.load(&text);
         if args.raw {
             editor.set_raw(true);
@@ -73,6 +78,23 @@ impl SimpleComponent for DevWindow {
         view.grab_focus();
         add_shortcuts(&root, &editor);
 
+        if args.insert_table {
+            // ED-14: once the window is laid out, so the hint bar has a
+            // place to point at, and after `drive.sh` has sized it (it
+            // starts its actions 1.5 s after the window shows).
+            let e = editor.clone();
+            gtk::glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                e.insert_table();
+            });
+        }
+        if args.insert_callout {
+            // ED-15: as `--insert-table`, once the window is laid out and
+            // sized, so the picker has a place to point at.
+            let e = editor.clone();
+            gtk::glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                e.insert_callout(None);
+            });
+        }
         if let Some(line) = args.scroll {
             let v = view.clone();
             gtk::glib::timeout_add_local_once(Duration::from_millis(300), move || {

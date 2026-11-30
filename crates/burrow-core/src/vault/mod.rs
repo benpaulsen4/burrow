@@ -57,9 +57,13 @@ pub fn is_note_path(p: &Path) -> bool {
     has_extension(p, |e| e.eq_ignore_ascii_case("md"))
 }
 
+/// The extensions an image file has (ED-11, ED-18), lower-case.
+pub const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp"];
+
 pub fn is_image_path(p: &Path) -> bool {
-    const EXTS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp"];
-    has_extension(p, |e| EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+    has_extension(p, |e| {
+        IMAGE_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x))
+    })
 }
 
 /// The whole vault, sorted.

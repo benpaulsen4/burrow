@@ -31,6 +31,8 @@
 #   alive         print how many burrow processes are running
 # BURROW_APP_UID=65534 runs the app as that user instead of root, which the
 # failed-save checks need: root writes into a chmod 0555 folder regardless.
+# BURROW_APP_SETTINGS="spell-language='de_DE'" adds lines to the app's
+# GSettings keyfile (one key=value per line; give a vault too).
 # BURROW_APP_ENV="A=1 B=2" adds environment variables for the app
 # (BURROW_TRACE_OPEN=1 prints open timings, BURROW_LEAK_PROBE=N the leak probe).
 # The app's own output goes to shots/NAME.log. The app keeps running unless
@@ -41,7 +43,7 @@ up
 build
 podman exec "$C" sh -c 'pkill -x burrow || true'
 H=/tmp/app-$NAME
-podman exec -e H="$H" -e SRC="$SRC" -e OTHERS="$OTHERS" -e U="${BURROW_APP_UID:-}" "$C" sh -c '
+podman exec -e H="$H" -e SRC="$SRC" -e OTHERS="$OTHERS" -e U="${BURROW_APP_UID:-}" -e KF="${BURROW_APP_SETTINGS:-}" "$C" sh -c '
 set -e
 rm -rf "$H"; mkdir -p "$H/config/glib-2.0/settings" "$H/config/gtk-4.0"
 printf "[Settings]\ngtk-decoration-layout=:close\n" > "$H/config/gtk-4.0/settings.ini"
@@ -52,6 +54,7 @@ if [ -n "$SRC" ]; then
   RECENT="'"'"'$V'"'"'"
   for o in $OTHERS; do cp -r "/src/$o" "$H/$(basename "$o")"; RECENT="$RECENT, '"'"'$H/$(basename "$o")'"'"'"; done
   printf "[tech/benpaulsen/Burrow]\nlast-vault=%s\nrecent-vaults=[%s]\n" "'"'"'$V'"'"'" "$RECENT" > "$H/config/glib-2.0/settings/keyfile"
+  [ -z "$KF" ] || printf "%s\n" "$KF" >> "$H/config/glib-2.0/settings/keyfile"
 fi
 [ -z "$U" ] || chown -R "$U:$U" "$H"'
 RUNAS=""; [ -z "${BURROW_APP_UID:-}" ] || RUNAS="setpriv --reuid=$BURROW_APP_UID --regid=$BURROW_APP_UID --clear-groups"

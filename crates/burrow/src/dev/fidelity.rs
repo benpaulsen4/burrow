@@ -129,6 +129,9 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     code_block_boxes(ed, &mut r);
     ed.load(original);
+    code_highlighting(ed, &mut r);
+    code_highlighting_after_edits(ed, &mut r);
+    ed.load(original);
     typing_on_the_empty_last_line(ed, original, &mut r);
     ed.load(original);
     edits_mid_chunk(ed, original, &mut r);
@@ -145,6 +148,18 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     find_g2_audit(ed, &mut r);
     ed.load(original);
     find_in_note(ed, header, original, &mut r);
+    ed.load(original);
+    super::attach::fidelity(ed, original, &mut r);
+    ed.load(original);
+    super::spell::run(ed, original, &mut r);
+    ed.load(original);
+    super::writing::run(ed, &mut r);
+    ed.load(original);
+    super::tables::run(ed, &mut r);
+    ed.load(original);
+    super::callout::run(ed, &mut r);
+    ed.load(original);
+    super::insert_menu::run(ed, &mut r);
     ed.load(original);
     r
 }
@@ -1299,6 +1314,189 @@ fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
         || format!("(block, height) against {one_line:?}: {thin:?}"),
     );
     ed.place_cursor(off);
+}
+
+/// ED-20: through the real debounce (no draining by hand), highlighting
+/// follows edits that move or reshape blocks: a line inserted above shifts
+/// the block's tokens along with its text, and a closing fence that is
+/// removed leaves the block highlighted to the end of the note.
+fn code_highlighting_after_edits(ed: &LiveEditor, r: &mut Report) {
+    use crate::editor::highlight::Cat;
+    let note = "# T\n\n```python\ndef f(x):\n    return \"a\"  # c\n```\n\nafter\n";
+    ed.load(note);
+    pump(400);
+    let at = |l, c| ed.token_at(Pos::new(l, c));
+    r.check(
+        "a block is highlighted after a load, with no help",
+        at(3, 0) == Some(Cat::Keyword) && !ed.work_pending(),
+        || format!("{:?}", at(3, 0)),
+    );
+    // Two lines above the block, then a pause longer than the debounce.
+    ed.place_cursor(Pos::new(0, 0));
+    type_text(ed, "one\ntwo\n");
+    pump(500);
+    r.check(
+        "lines inserted above a block move its tokens with its text",
+        at(5, 0) == Some(Cat::Keyword)
+            && at(6, 11) == Some(Cat::Str)
+            && at(3, 0).is_none()
+            && at(4, 0).is_none(),
+        || {
+            format!(
+                "{:?} {:?} {:?} {:?}",
+                at(5, 0),
+                at(6, 11),
+                at(3, 0),
+                at(4, 0)
+            )
+        },
+    );
+    // Typing in the block, then more lines above before the pause ends.
+    ed.place_cursor(Pos::new(5, 0));
+    type_text(ed, "#");
+    ed.place_cursor(Pos::new(0, 0));
+    type_text(ed, "x\n");
+    pump(500);
+    r.check(
+        "an edit in a block and another above it, inside one pause, both land",
+        at(6, 2) == Some(Cat::Comment) && at(7, 11) == Some(Cat::Str),
+        || format!("{:?} {:?}", at(6, 2), at(7, 11)),
+    );
+    // The closing fence goes: the block runs on to the end of the note.
+    let b = ed.buffer().clone();
+    let (mut s, mut e) = (
+        b.iter_at_line_offset(8, 0).unwrap_or(b.start_iter()),
+        b.iter_at_line_offset(9, 0).unwrap_or(b.start_iter()),
+    );
+    b.begin_user_action();
+    b.delete(&mut s, &mut e);
+    b.end_user_action();
+    pump(500);
+    r.check(
+        "removing the closing fence keeps the block highlighted",
+        at(7, 11) == Some(Cat::Str) && ed.text().ends_with("# c\n\nafter\n"),
+        || format!("{:?}", at(7, 11)),
+    );
+}
+
+/// ED-20: fenced code is highlighted in the info string's language through
+/// Burrow's own tags: the buffer's text is never touched, an unknown or
+/// missing language stays plain, an edit re-highlights its block (and an
+/// undo puts it back), changing the info string or removing the fence takes
+/// the highlighting away, Show Markdown Syntax keeps it, and the incremental
+/// styling equals a full restyle.
+fn code_highlighting(ed: &LiveEditor, r: &mut Report) {
+    use crate::editor::highlight::Cat;
+    let note = "# T\n\n```python\ndef f(x):\n    return \"a\"  # c\n```\n\n```weirdlang\ndef f\n```\n\n```\ndef g\n```\n";
+    ed.load(note);
+    ed.drain_highlights();
+    let at = |l, c| ed.token_at(Pos::new(l, c));
+    r.check(
+        "code in a known language is highlighted (keyword, string, comment)",
+        at(3, 0) == Some(Cat::Keyword)
+            && at(4, 11) == Some(Cat::Str)
+            && at(4, 17) == Some(Cat::Comment)
+            && at(3, 6).is_none(),
+        || {
+            format!(
+                "{:?} {:?} {:?} {:?}",
+                at(3, 0),
+                at(4, 11),
+                at(4, 17),
+                at(3, 6)
+            )
+        },
+    );
+    r.check(
+        "an unknown language and a missing one stay plain",
+        at(8, 0).is_none() && at(12, 0).is_none(),
+        || format!("{:?} {:?}", at(8, 0), at(12, 0)),
+    );
+    r.check(
+        "highlighting leaves the buffer's text alone (FILE-03)",
+        ed.text() == note,
+        || "the buffer differs".into(),
+    );
+    r.check(
+        "the fence lines and the text around the block carry no token",
+        at(2, 4).is_none() && at(0, 2).is_none() && at(5, 1).is_none(),
+        || format!("{:?} {:?} {:?}", at(2, 4), at(0, 2), at(5, 1)),
+    );
+    // An edit that turns the `def` line into a comment.
+    ed.place_cursor(Pos::new(3, 0));
+    type_text(ed, "#");
+    pump(60);
+    let during = at(3, 2);
+    ed.drain_highlights();
+    r.check(
+        "an edit re-highlights its block",
+        at(3, 2) == Some(Cat::Comment),
+        || format!("{during:?} then {:?}", at(3, 2)),
+    );
+    ed.buffer().undo();
+    pump(60);
+    ed.drain_highlights();
+    r.check(
+        "undo puts the highlighting back",
+        at(3, 0) == Some(Cat::Keyword) && ed.text() == note,
+        || format!("{:?}", at(3, 0)),
+    );
+    r.check(
+        "incremental styling equals a full restyle with highlighting on",
+        differs_from_full(ed).is_none(),
+        || "differs".into(),
+    );
+    ed.drain_highlights();
+    r.check(
+        "highlighting survives a full restyle",
+        at(3, 0) == Some(Cat::Keyword),
+        || format!("{:?}", at(3, 0)),
+    );
+    ed.set_raw(true);
+    ed.drain_highlights();
+    r.check(
+        "Show Markdown Syntax keeps the highlighting",
+        at(3, 0) == Some(Cat::Keyword) && at(4, 11) == Some(Cat::Str),
+        || format!("{:?} {:?}", at(3, 0), at(4, 11)),
+    );
+    ed.set_raw(false);
+    ed.drain_highlights();
+    // The info string changes to a language that isn't known.
+    let b = ed.buffer().clone();
+    let (s, e) = (
+        b.iter_at_line_offset(2, 3).unwrap_or(b.start_iter()),
+        b.iter_at_line_offset(2, 9).unwrap_or(b.start_iter()),
+    );
+    b.begin_user_action();
+    let mut s2 = s;
+    b.delete(&mut s2, &mut e.clone());
+    b.insert(&mut s2, "nope");
+    b.end_user_action();
+    pump(60);
+    ed.drain_highlights();
+    r.check(
+        "changing the info string to an unknown language takes the highlighting away",
+        at(3, 0).is_none() && at(4, 11).is_none(),
+        || format!("{:?} {:?}", at(3, 0), at(4, 11)),
+    );
+    // Removing the opening fence's characters ends the block.
+    ed.load(note);
+    ed.drain_highlights();
+    let b = ed.buffer().clone();
+    let (mut s, mut e) = (
+        b.iter_at_line_offset(2, 0).unwrap_or(b.start_iter()),
+        b.iter_at_line_offset(2, 9).unwrap_or(b.start_iter()),
+    );
+    b.begin_user_action();
+    b.delete(&mut s, &mut e);
+    b.end_user_action();
+    pump(60);
+    ed.drain_highlights();
+    r.check(
+        "text that stops being code loses its highlighting",
+        at(3, 0).is_none() && at(4, 11).is_none(),
+        || format!("{:?} {:?}", at(3, 0), at(4, 11)),
+    );
 }
 
 /// §6.1 G14: typing on the empty last line (or removing it) changes where

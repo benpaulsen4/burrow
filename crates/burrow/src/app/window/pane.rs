@@ -15,12 +15,14 @@ use crate::app::probe;
 use crate::app::vault::{Vault, WeakVault};
 use crate::app::{follow, suggest};
 use crate::editor::LiveEditor;
+use crate::editor::attach::AttachTarget;
 use crate::editor::complete::Source;
 use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
 use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal};
+use burrow_core::attach;
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::frontmatter::edit::EditError;
 use burrow_core::frontmatter::types::TypesError;
@@ -422,6 +424,34 @@ fn install_resolvers(editor: &LiveEditor, vault: &Vault, from: &Rc<RefCell<PathB
     }));
 }
 
+/// ED-18: the editor asks where a pasted or dropped attachment goes, at
+/// each paste or drop: the vault preference, or `.obsidian/app.json`'s
+/// setting, read then so a change made in Obsidian counts. The vault is
+/// held weakly (see `install_resolvers`); failures go to the window's toast.
+fn install_attach(
+    editor: &LiveEditor,
+    vault: &Vault,
+    from: &Rc<RefCell<PathBuf>>,
+    on_toast: &Rc<dyn Fn(String)>,
+) {
+    let (weak, note) = (vault.downgrade(), from.clone());
+    editor.set_attach_target(Box::new(move || {
+        let vault = weak.upgrade()?;
+        let root = vault.root();
+        let note = root.join(&*note.borrow());
+        let app_json = std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok();
+        let setting = vault.settings().attachment_folder;
+        let folder = attach::folder_for(&root, &note, &setting, app_json.as_deref());
+        Some(AttachTarget {
+            vault: root,
+            note,
+            folder,
+        })
+    }));
+    let toast = on_toast.clone();
+    editor.connect_attach_notice(move |text| toast(text));
+}
+
 /// NOTE-02: asks the window where a new note goes. Set after the pane is
 /// made; until then (and if the window is gone) the vault root.
 type NoteFolder = Rc<RefCell<Option<Box<dyn Fn() -> PathBuf>>>>;
@@ -648,6 +678,8 @@ impl Pane {
                 let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
                 install_resolvers(&editor, vault, &link_from);
                 editor.set_completion(completion_source(vault, &link_from, &note_folder));
+                // ED-22: the app's settings (borrowed, then released).
+                editor.enable_spell_check(&vault.app_settings());
                 let view: gtk::TextView = editor.view().clone().upcast();
                 if read_only.is_some() {
                     view.set_editable(false);
@@ -688,6 +720,7 @@ impl Pane {
                 margin.sync_top_margin_for(parsed);
             });
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
+            install_attach(editor, vault, &link_from, &on_toast);
             install_property_lookup(&properties, vault, &link_from, &follow, &tag, &note_folder);
             properties.set_title_widget(header.title());
             // Weak: the header holds this handler, and the block lives in it.
@@ -992,6 +1025,31 @@ impl Pane {
             Body::Plain(v) => {
                 v.grab_focus();
             }
+        }
+    }
+
+    /// ED-13: whether Insert… works here: the live editor, on a note it
+    /// can edit.
+    pub fn can_insert(&self) -> bool {
+        matches!(&self.body, Body::Live(e) if e.view().is_editable())
+    }
+
+    /// ED-13: `f` hears whether Insert… works here whenever the note
+    /// becomes, or stops being, one Burrow edits (a reload, VLT-08).
+    pub fn connect_can_insert(&self, f: impl Fn(bool) + 'static) {
+        if let Body::Live(e) = &self.body {
+            e.view()
+                .connect_editable_notify(move |v| f(v.is_editable()));
+        }
+    }
+
+    /// ED-13: Insert… in the main menu: the insert menu at the cursor, the
+    /// editor focused. Once the note has loaded.
+    pub fn open_insert_menu(&self) {
+        if let Body::Live(e) = &self.body
+            && self.loaded.get()
+        {
+            e.open_insert_menu();
         }
     }
 

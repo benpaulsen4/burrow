@@ -4,6 +4,7 @@
 //! palette and are re-applied when the style or accent changes; margins
 //! follow the text column.
 
+use super::highlight::{CATS, Cat};
 use super::palette::Palette;
 use super::view::{BLOCK_INSET, pill_pad_x};
 use burrow_core::markdown::{CalloutKind, PillKind, Style};
@@ -110,6 +111,13 @@ pub struct Tags {
     pub collapse: gtk::TextTag,
     /// Hidden syntax (ED-01).
     pub hidden: gtk::TextTag,
+    /// One tag per code token category (ED-20). Not in `all`: restyling a
+    /// code line must not wipe its highlighting, which is applied (and
+    /// replaced) block by block, off the keystroke path.
+    tokens: Vec<gtk::TextTag>,
+    /// Text spell check skips (ED-22): libspelling looks this tag up by
+    /// its name. No style of its own.
+    pub no_spell: gtk::TextTag,
     all: Vec<gtk::TextTag>,
 }
 
@@ -180,6 +188,22 @@ impl Tags {
             .build());
         let collapse = add(t().size_points(1.0).line_height(0.1).build());
         let hidden = add(t().invisible(true).build());
+        let no_spell = add(t().name(super::spell::NO_SPELL_CHECK).build());
+        // Created last, so they win over the code block's own tag. Only
+        // colour and weight/slant: the block's size and font stay.
+        let tokens = CATS
+            .iter()
+            .map(|c| {
+                let b = t();
+                let tag = match c {
+                    Cat::Keyword => b.weight(500).build(),
+                    Cat::Comment => b.style(pango::Style::Italic).build(),
+                    _ => b.build(),
+                };
+                table.add(&tag);
+                tag
+            })
+            .collect();
         Self {
             body,
             blank,
@@ -210,6 +234,8 @@ impl Tags {
             ghost,
             collapse,
             hidden,
+            tokens,
+            no_spell,
             all,
         }
     }
@@ -263,6 +289,16 @@ impl Tags {
         .contains(&t)
     }
 
+    /// The tag for code tokens of `cat` (ED-20).
+    pub fn token(&self, cat: Cat) -> &gtk::TextTag {
+        &self.tokens[cat.index()]
+    }
+
+    /// Every code token tag, for clearing a span.
+    pub fn token_tags(&self) -> &[gtk::TextTag] {
+        &self.tokens
+    }
+
     /// Every tag, for clearing a span.
     pub fn all(&self) -> &[gtk::TextTag] {
         &self.all
@@ -314,6 +350,9 @@ impl Tags {
         fg(&self.list_marker, &p.dim);
         fg(&self.front_matter, &p.syntax);
         fg(&self.marker, &p.syntax);
+        for c in CATS {
+            fg(self.token(c), &p.token(c));
+        }
     }
 
     /// The system monospace family, for code and raw syntax (THEME-03).

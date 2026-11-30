@@ -3,15 +3,22 @@
 //! The buffer always holds exactly the file's text (ED-01). Styling is tags;
 //! syntax hides with an invisible tag unless its element is active (ED-03).
 
+pub mod attach;
+mod callout;
 pub mod complete;
 pub mod find;
+pub mod highlight;
 pub mod images;
+mod insert_menu;
 pub mod links;
 mod overlays;
 pub mod palette;
 mod restyle;
+pub mod spell;
+mod tables;
 pub mod tags;
 pub mod view;
+mod writing;
 
 use burrow_core::frontmatter::{self, Parsed};
 use burrow_core::fs::{LineEnding, normalize_line_endings};
@@ -77,6 +84,10 @@ struct State {
     queue: Vec<LineSpan>,
     /// Restyle everything at the next re-parse (load, raw mode switched).
     full_restyle: bool,
+    /// Code blocks to highlight again, in the last model's lines (ED-20).
+    hl_pending: Vec<LineSpan>,
+    /// Every block needs highlighting (the text was replaced).
+    highlight_all: bool,
     /// How long the last `load` took, in µs (PERF-03).
     load_us: u128,
     /// The front matter's text at the last re-parse, through its closing
@@ -128,6 +139,13 @@ struct Inner {
     position_pending: Cell<bool>,
     /// An idle restyle-chunk handler is queued.
     chunks_pending: Cell<bool>,
+    /// An idle code-highlighting handler is queued (ED-20).
+    highlight_idle: Cell<bool>,
+    /// Generation of the timer that waits for typing to pause before that
+    /// (0: none).
+    highlight_wait: Cell<u32>,
+    /// The hidden buffer that highlights code blocks; made on first use.
+    highlighter: RefCell<Option<highlight::Highlighter>>,
     /// Overlays moved or newly placed so far (bench: PERF-02).
     moved: Cell<usize>,
     me: RefCell<Weak<Inner>>,
@@ -172,9 +190,53 @@ struct Inner {
     /// ED-21: find in note owns the matches drawn: it moves them with the
     /// edits and finds them again, so an edit doesn't clear them.
     find_active: Cell<bool>,
+    /// ED-18: pasted and dropped attachments.
+    attach: attach::Attach,
+    /// ED-22: spell check, once the app turns it on for this editor.
+    spell: RefCell<Option<spell::Spell>>,
+    /// ED-14: the table visit and the hint bar.
+    tables: tables::Tables,
+    /// ED-15: the Callout Type picker.
+    callouts: callout::Callouts,
+    /// ED-13: the insert menu.
+    insert_menu: insert_menu::InsertMenu,
 }
 
 impl Inner {
+    /// The editor's capture-phase keys, after the link popup's (ED-16):
+    /// the insert menu's (ED-13: `/`, Ctrl+/, and its keys while it is
+    /// open), the Callout Type picker while it is open (ED-15), Ctrl+Enter (a task,
+    /// or a callout's picker, ED-23), Alt+Enter (ED-10), then the writing
+    /// helpers (ED-17). `code` is the hardware keycode, 0 if unknown. True:
+    /// the key was taken.
+    fn editor_key(&self, key: gtk::gdk::Key, code: u32, mods: gtk::gdk::ModifierType) -> bool {
+        use gtk::gdk::ModifierType as M;
+        let mods = mods & gtk::accelerator_get_default_mod_mask();
+        if self.insert_menu_key(key, code, mods) {
+            return true;
+        }
+        if self.callout_key(key, mods) {
+            return true;
+        }
+        let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+        if enter
+            && mods == M::CONTROL_MASK
+            && (self.toggle_task_at_cursor() || self.callout_picker_at_cursor())
+        {
+            return true;
+        }
+        // ED-10: Alt+Enter follows the link under the cursor, and
+        // Ctrl+Alt+Enter opens it in a new window.
+        if enter
+            && (mods == M::ALT_MASK || mods == M::ALT_MASK | M::CONTROL_MASK)
+            && self.follow_at_cursor(mods.contains(M::CONTROL_MASK))
+        {
+            return true;
+        }
+        // ED-17: lists, quotes and the formatting keys.
+        self.writing_key(key, code, mods)
+    }
+
     fn disconnect_adjustment(&self) {
         for (adj, id) in self.adj_handlers.take() {
             if let Some(adj) = adj.upgrade() {
@@ -187,6 +249,9 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.complete.dispose();
+        self.tables.dispose();
+        self.callouts.dispose();
+        self.insert_menu.dispose();
         let sm = adw::StyleManager::default();
         for h in self.style_handlers.take() {
             sm.disconnect(h);
@@ -229,6 +294,9 @@ impl LiveEditor {
         tags.set_monospace(&tags::monospace_family());
         let view = LiveView::new(&buffer);
         let complete = complete::Completion::new(view.upcast_ref());
+        let tables = tables::Tables::new(view.upcast_ref());
+        let callouts = callout::Callouts::new(view.upcast_ref());
+        let insert_menu = insert_menu::InsertMenu::new(view.upcast_ref());
         let front_warning = overlays::front_matter_warning();
         view.add_overlay(&front_warning, 0, 0);
         let inner = Rc::new(Inner {
@@ -244,6 +312,9 @@ impl LiveEditor {
             space_width: RefCell::new(None),
             position_pending: Cell::new(false),
             chunks_pending: Cell::new(false),
+            highlight_idle: Cell::new(false),
+            highlight_wait: Cell::new(0),
+            highlighter: RefCell::new(None),
             moved: Cell::new(0),
             me: RefCell::default(),
             style_handlers: RefCell::default(),
@@ -262,9 +333,17 @@ impl LiveEditor {
             front_warning,
             front_warning_at: Cell::new(None),
             find_active: Cell::new(false),
+            attach: attach::Attach::default(),
+            spell: RefCell::default(),
+            tables,
+            callouts,
+            insert_menu,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
+        inner.install_attach();
+        inner.install_callouts();
+        inner.install_insert_menu();
         inner.apply_palette();
 
         // §6.1 G5: overlays never get clicks, so hit-test them here, before
@@ -277,9 +356,16 @@ impl LiveEditor {
         click.connect_pressed(move |g, n_press, x, y| {
             let Some(i) = w.upgrade() else { return };
             let button = g.current_button();
+            // ED-22: a right-click puts the cursor on the word under the
+            // pointer first, so the menu's suggestions are for that word.
+            if button == gtk::gdk::BUTTON_SECONDARY && n_press == 1 {
+                i.spell_at_point(x, y);
+            }
             // A second click of a double click selects a word, as before.
+            // ED-15: a callout's icon opens the Callout Type picker.
             let claimed = if button == 1 {
                 i.click_overlay(x, y)
+                    || i.click_callout_icon(x, y, n_press)
                     || (n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y))
             } else {
                 n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y)
@@ -289,35 +375,15 @@ impl LiveEditor {
             }
         });
         inner.view.add_controller(click);
-        // ED-23: Ctrl+Enter toggles the task on the cursor's line.
+        // ED-23: Ctrl+Enter toggles the task on the cursor's line. The link
+        // popup's controller (`install_completion`) was added first, so it
+        // sees keys before this one.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(&inner);
-        keys.connect_key_pressed(move |_, key, _, mods| {
-            let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
-            let mods = mods & gtk::accelerator_get_default_mod_mask();
-            let ctrl_enter = enter && mods == gtk::gdk::ModifierType::CONTROL_MASK;
-            // ED-10: Alt+Enter follows the link under the cursor, and
-            // Ctrl+Alt+Enter opens it in a new window.
-            let follow = enter
-                .then(|| match mods {
-                    m if m == gtk::gdk::ModifierType::ALT_MASK => Some(false),
-                    m if m
-                        == gtk::gdk::ModifierType::ALT_MASK
-                            | gtk::gdk::ModifierType::CONTROL_MASK =>
-                    {
-                        Some(true)
-                    }
-                    _ => None,
-                })
-                .flatten();
-            match w.upgrade() {
-                Some(i) if ctrl_enter && i.toggle_task_at_cursor() => glib::Propagation::Stop,
-                Some(i) if follow.is_some_and(|nw| i.follow_at_cursor(nw)) => {
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
-            }
+        keys.connect_key_pressed(move |_, key, code, mods| match w.upgrade() {
+            Some(i) if i.editor_key(key, code, mods) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
         });
         inner.view.add_controller(keys);
         // Ruling 17: copy and cut take the raw Markdown. GTK's own handlers
@@ -496,6 +562,12 @@ impl LiveEditor {
         focus.connect_leave(move |_| {
             if let Some(i) = w.upgrade() {
                 i.set_pointer_down(false);
+                // ED-14: the hint bar is for a table being edited.
+                i.end_table_hint();
+                // ED-15: the picker closes, changing nothing.
+                i.close_callout_picker();
+                // ED-13: so does the insert menu.
+                i.close_insert_menu();
             }
         });
         inner.view.add_controller(focus);
@@ -652,12 +724,16 @@ impl LiveEditor {
     pub fn load(&self, text: &str) {
         let t = Instant::now();
         let b = &self.inner.buffer;
+        self.inner.forget_table_visit();
+        // ED-13: a load closes the insert menu, changing nothing.
+        self.inner.close_insert_menu();
         // Loading is verbatim (ED-01): no conversion, whatever `set_newline`
         // said for the text before. The caller sets it again afterwards.
         self.inner.ending.set(None);
         {
             let mut st = self.inner.state.borrow_mut();
             st.full_restyle = true;
+            st.highlight_all = true;
             st.front_open = false;
         }
         // §6.1 G8: replacing tagged text is pathologically slow in GTK (17 s
@@ -717,6 +793,8 @@ impl LiveEditor {
             at = r.end;
         }
         let b = &self.inner.buffer;
+        // ED-14: Burrow's edit isn't the user's change to a table.
+        self.inner.forget_table_visit();
         self.inner.state.borrow_mut().undoing = true;
         b.begin_user_action();
         // Back to front, so earlier offsets stay valid.
@@ -756,6 +834,10 @@ impl LiveEditor {
 
     fn replace_keeping_position(&self, text: &str, undoable: bool) {
         let b = &self.inner.buffer;
+        // ED-14: new text from disk isn't the user's change to a table.
+        self.inner.forget_table_visit();
+        // ED-13: nor is it a `/query`; the insert menu closes.
+        self.inner.close_insert_menu();
         let cursor = self.cursor_pos();
         // `visible_lines` takes no x position, so it is safe on hidden text
         // (§6.1 G2).
@@ -774,6 +856,7 @@ impl LiveEditor {
         {
             let mut st = self.inner.state.borrow_mut();
             st.full_restyle = true;
+            st.highlight_all = true;
             st.front_open = false;
         }
         // §6.1 G8: replacing tagged text is slow, so clear the tags first.
@@ -852,6 +935,7 @@ impl LiveEditor {
             let mut st = self.inner.state.borrow_mut();
             st.raw = raw;
             st.full_restyle = true;
+            st.highlight_all = true;
             st.front_open = false;
         }
         self.inner.reparse_now();
@@ -947,13 +1031,29 @@ impl LiveEditor {
     /// Run any restyling still queued for idle time to completion, and
     /// return how long each idle chunk took, in µs (PERF-01).
     pub fn drain_restyle(&self) -> Vec<u128> {
-        std::iter::from_fn(|| self.inner.restyle_chunk()).collect()
+        let chunks = std::iter::from_fn(|| self.inner.restyle_chunk()).collect();
+        self.drain_highlights();
+        chunks
+    }
+
+    /// Highlight every queued code block now (ED-20; for checks). Returns
+    /// each block's time in µs.
+    pub fn drain_highlights(&self) -> Vec<u128> {
+        std::iter::from_fn(|| self.inner.highlight_one()).collect()
     }
 
     /// Run one idle restyle chunk now; its time in µs, or None if nothing
     /// was queued (PERF-01; for fidelity checks).
     pub fn one_chunk(&self) -> Option<u128> {
         self.inner.restyle_chunk()
+    }
+
+    /// For tests: the code token category tagged at `p` (ED-20).
+    pub fn token_at(&self, p: Pos) -> Option<highlight::Cat> {
+        let it = self.inner.iter(p);
+        highlight::CATS
+            .into_iter()
+            .find(|c| it.has_tag(self.inner.tags.token(*c)))
     }
 
     /// For tests: every overlay showing now, with the model widget it's
@@ -974,6 +1074,9 @@ impl LiveEditor {
     /// restyling matches a full one.
     pub fn style_snapshot(&self) -> Vec<u64> {
         let tags = self.inner.tags.all();
+        // ED-22: misspellings are libspelling's, found asynchronously, not
+        // the restyle's.
+        let spelling = self.spell_adapter().and_then(|a| a.tag());
         let b = &self.inner.buffer;
         let mut out = Vec::with_capacity(b.char_count() as usize);
         let mut it = b.start_iter();
@@ -989,7 +1092,10 @@ impl LiveEditor {
                 }
             }
             for t in &on {
-                if !tags.contains(t) {
+                if !tags.contains(t)
+                    && !self.inner.tags.token_tags().contains(t)
+                    && spelling.as_ref() != Some(t)
+                {
                     mix(1 << 32 | t.pixels_above_lines() as u64);
                     mix(2 << 32 | t.pixels_below_lines() as u64);
                 }
@@ -1006,6 +1112,8 @@ impl LiveEditor {
         self.restyle_pending()
             || self.inner.position_pending.get()
             || self.inner.chunks_pending.get()
+            || self.inner.highlight_idle.get()
+            || self.inner.highlight_wait.get() != 0
     }
 
     /// A re-parse or restyle is still queued (PERF-01).
@@ -1050,6 +1158,11 @@ impl LiveEditor {
         self.inner.image_states()
     }
 
+    /// For the bench: the image slots' placeholder icons.
+    pub fn image_slot_icons(&self) -> Vec<gtk::Image> {
+        self.inner.image_slot_icons()
+    }
+
     /// For tests: each image frame's allocated size.
     pub fn image_allocations(&self) -> Vec<(i32, i32)> {
         self.inner.image_allocations()
@@ -1076,11 +1189,71 @@ impl LiveEditor {
         self.inner.toggle_task_at_cursor()
     }
 
+    /// ED-22: check spelling while the `spell-check` setting is on, in the
+    /// app's language (`spell-language`). The app calls this once per
+    /// editor; a plain, too-large note has no editor and no checking.
+    pub fn enable_spell_check(&self, settings: &gtk::gio::Settings) {
+        if self.inner.spell.borrow().is_some() {
+            return;
+        }
+        let view: &gtk::TextView = self.inner.view.upcast_ref();
+        let s = spell::Spell::new(&self.inner.buffer, view, settings);
+        let tag = s.plain_tag();
+        // The view draws the misspellings and keeps them between frames: a
+        // change to its tag redraws, and any tag change or edit (which can
+        // move text) makes it draw them afresh.
+        for remove in [false, true] {
+            let (t, v) = (tag.clone(), self.inner.view.downgrade());
+            let changed = move |tg: &gtk::TextTag| {
+                if let Some(v) = v.upgrade() {
+                    v.spell_changed();
+                    if t.as_ref() == Some(tg) {
+                        v.queue_draw();
+                    }
+                }
+            };
+            if remove {
+                self.inner
+                    .buffer
+                    .connect_remove_tag(move |_, tg, _, _| changed(tg));
+            } else {
+                self.inner
+                    .buffer
+                    .connect_apply_tag(move |_, tg, _, _| changed(tg));
+            }
+        }
+        let v = self.inner.view.downgrade();
+        self.inner.buffer.connect_changed(move |_| {
+            if let Some(v) = v.upgrade() {
+                v.spell_changed();
+            }
+        });
+        self.inner.view.set_spell_tag(tag);
+        *self.inner.spell.borrow_mut() = Some(s);
+    }
+
+    /// For tests: the spell check adapter, once checking is set up.
+    pub fn spell_adapter(&self) -> Option<libspelling::TextBufferAdapter> {
+        self.inner.spell.borrow().as_ref().map(|s| s.adapter())
+    }
+
+    /// For tests: what a right-click at (x, y) in the view's widget
+    /// coordinates does before the menu opens (ED-22).
+    pub fn spell_right_click(&self, x: f64, y: f64) {
+        self.inner.spell_at_point(x, y);
+    }
+
     /// For tests: a pointer press at (x, y) in the view's widget
     /// coordinates, as the editor's click handler sees it (§6.1 G5).
-    /// Returns true if it hit an overlay.
+    /// Returns true if it hit an overlay or a callout's icon (ED-15).
     pub fn click_at(&self, x: f64, y: f64) -> bool {
-        self.inner.click_overlay(x, y)
+        self.inner.click_overlay(x, y) || self.inner.click_callout_icon(x, y, 1)
+    }
+
+    /// For tests: what the editor's capture-phase key controller does with
+    /// a key (after the link popup's). True: the key was taken.
+    pub fn key_press(&self, key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> bool {
+        self.inner.editor_key(key, 0, mods)
     }
 
     /// For tests: the centre of the `n`th task's checkbox, if it's showing.
@@ -1216,6 +1389,61 @@ impl Inner {
             .apply_tag(tag, &self.iter(r.start), &self.iter(r.end));
     }
 
+    /// ED-22: the part of `r` spell check skips, as buffer offsets: all of
+    /// it except the punctuation it starts with. libspelling 0.4.11 never
+    /// checks a word that ends exactly where a skipped range starts (its
+    /// word scan stops one character short of each checked run), so the
+    /// run must end in a character that isn't a letter: `**wrod**` still
+    /// has its "wrod" checked. Punctuation holds no words, so leaving it in
+    /// is harmless.
+    fn spell_skip(&self, r: Range) -> Option<(i32, i32)> {
+        let (mut s, e) = (self.iter(r.start), self.iter(r.end));
+        while s < e && !s.char().is_alphanumeric() {
+            s.forward_char();
+        }
+        (s < e).then(|| (s.offset(), e.offset()))
+    }
+
+    /// ED-22: make the no-spell-check tag cover exactly `want` (offsets)
+    /// between `s` and `e`, touching the buffer only if it differs. Every
+    /// apply or remove of the tag makes libspelling clear and re-check that
+    /// text, and a restyle redoes unchanged lines (a reveal, an idle
+    /// chunk, a whole-note restyle), which mustn't re-check them.
+    fn sync_spell_skips(&self, s: &gtk::TextIter, e: &gtk::TextIter, mut want: Vec<(i32, i32)>) {
+        want.sort_unstable();
+        let mut merged: Vec<(i32, i32)> = Vec::with_capacity(want.len());
+        for (a, b) in want {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        let tag = &self.tags.no_spell;
+        let end = e.offset();
+        let mut have = Vec::new();
+        let mut it = *s;
+        if !it.has_tag(tag) {
+            it.forward_to_tag_toggle(Some(tag));
+        }
+        while it.offset() < end {
+            let mut stop = it;
+            stop.forward_to_tag_toggle(Some(tag));
+            have.push((it.offset(), stop.offset().min(end)));
+            it = stop;
+            if it.offset() >= end || !it.forward_to_tag_toggle(Some(tag)) {
+                break;
+            }
+        }
+        if have == merged {
+            return;
+        }
+        self.buffer.remove_tag(tag, s, e);
+        for (a, b) in merged {
+            let (a, b) = (self.buffer.iter_at_offset(a), self.buffer.iter_at_offset(b));
+            self.buffer.apply_tag(tag, &a, &b);
+        }
+    }
+
     fn unapply(&self, tag: &gtk::TextTag, r: Range) {
         self.buffer
             .remove_tag(tag, &self.iter(r.start), &self.iter(r.end));
@@ -1237,6 +1465,9 @@ impl Inner {
             if let Some(i) = w.upgrade() {
                 i.position_pending.set(false);
                 i.position_overlays();
+                i.place_table_hint();
+                i.place_callout_picker();
+                i.place_insert_menu();
             }
         });
     }
@@ -1679,10 +1910,14 @@ impl Inner {
         };
         let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));
         let (s, e) = (self.iter(span.start), self.iter(span.end));
+        // The no-spell-check tag is synced at the end instead (ED-22).
         for t in self.tags.all().iter().chain(&self.space_tags()) {
-            self.buffer.remove_tag(t, &s, &e);
+            if t != &self.tags.no_spell {
+                self.buffer.remove_tag(t, &s, &e);
+            }
         }
         self.buffer.apply_tag(&self.tags.body, &s, &e);
+        let mut skips = Vec::new();
         let mut it = s;
         while it < e {
             if it.ends_line() && !it.is_end() {
@@ -1702,10 +1937,13 @@ impl Inner {
         };
         for si in st.index.styles(&st.model, first, last + 1) {
             let (style, r) = &st.model.styles[si];
-            if let Some(r) = clip(r)
-                && let Some(tag) = self.tags.for_style(*style)
-            {
-                self.apply(tag, r);
+            if let Some(r) = clip(r) {
+                if let Some(tag) = self.tags.for_style(*style) {
+                    self.apply(tag, r);
+                }
+                if spell::unchecked_style(*style) {
+                    skips.extend(self.spell_skip(r));
+                }
             }
         }
         // ED-07: wikilinks that don't resolve are dimmed (and drawn with a
@@ -1717,6 +1955,16 @@ impl Inner {
             {
                 self.apply(&self.tags.unresolved, r);
             }
+            // ED-22: a bare URL isn't prose, nor is a wikilink's target. A
+            // Markdown link's URL and an aliased wikilink's `[[target|` are
+            // markers; a plain `[[Note]]` shows its target, so it is skipped
+            // whole. An alias is prose, and checked (§20).
+            let target_shows = l.kind == burrow_core::markdown::LinkKind::Wiki && l.alias.is_none();
+            if (l.kind == burrow_core::markdown::LinkKind::Auto || target_shows)
+                && let Some(r) = clip(&l.range)
+            {
+                skips.extend(self.spell_skip(r));
+            }
         }
         for i in st.index.elements(&st.model, first, last + 1) {
             let el = &st.model.elements[i];
@@ -1726,6 +1974,8 @@ impl Inner {
             let hide = !Self::shown(&st, i);
             for (k, m) in el.markers.iter().enumerate() {
                 let Some(m) = clip(m) else { continue };
+                // ED-22: syntax is never spell-checked, hidden or shown.
+                skips.extend(self.spell_skip(m));
                 // A revealed table is body-coloured monospace (Ben, R1), not
                 // dim syntax, so it doesn't get the marker tag.
                 if (hide || el.kind != ElementKind::Table) && Self::dimmed(el, k, hide) {
@@ -1741,6 +1991,17 @@ impl Inner {
                 }
             }
         }
+        // ED-22: `![[…]]` embeds name files and notes; the model keeps a
+        // note embed as plain text, so find them in the lines' text.
+        for l in first..=last.min(self.buffer.line_count() - 1) {
+            let (a, b) = (self.iter(Pos::new(l, 0)), self.iter(Pos::new(l + 1, 0)));
+            let text = self.buffer.text(&a, &b, true);
+            for (from, to) in spell::embeds(&text) {
+                let r = Range::new(Pos::new(l, from as i32), Pos::new(l, to as i32));
+                skips.extend(self.spell_skip(r));
+            }
+        }
+        self.sync_spell_skips(&s, &e, skips);
         self.restyle_pills(&st, first, last);
         // The tags above were cleared with every space tag, so only the
         // non-zero totals need applying.
@@ -1872,6 +2133,42 @@ impl Inner {
         let w = if w >= 1.0 { w } else { view::SPACE_WIDTH };
         *self.space_width.borrow_mut() = Some((key, w));
         w
+    }
+
+    /// ED-22: before the right-click menu opens, put the cursor on the
+    /// character under the pointer (Burrow's own hit-test, §6.1 G2) and
+    /// have libspelling look up that word's suggestions. A selection is
+    /// left alone, for the menu's Cut and Copy; so is everything while
+    /// checking is off or the note can't be edited (there's no spelling
+    /// menu then). The press holds back the reveal the cursor move causes
+    /// until its release (ED-04), whatever order GTK runs the press
+    /// controllers in.
+    fn spell_at_point(&self, x: f64, y: f64) {
+        let Some(adapter) = self
+            .spell
+            .borrow()
+            .as_ref()
+            .filter(|s| s.enabled())
+            .map(|s| s.adapter())
+        else {
+            return;
+        };
+        if self.buffer.has_selection() || !self.view.is_editable() {
+            return;
+        }
+        let (bx, by) =
+            self.view
+                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        // No shown character there: the old cursor's suggestions would be
+        // for a word elsewhere, so look none up.
+        let Some(it) = self.view.iter_at_point(bx, by) else {
+            return;
+        };
+        if !self.state.borrow().pointer_down {
+            self.set_pointer_down(true);
+        }
+        self.buffer.place_cursor(&it);
+        adapter.update_corrections();
     }
 
     fn set_pointer_down(&self, down: bool) {
@@ -2146,6 +2443,8 @@ impl Inner {
             }
             active_elements(&st.model, self.cursor())
         };
+        // ED-14: the cursor may have come into or left a table.
+        self.track_table();
         let changed: Vec<usize> = {
             let st = self.state.borrow();
             new.iter()

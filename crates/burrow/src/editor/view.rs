@@ -91,6 +91,15 @@ mod imp {
         /// Find in note's current match (ED-21), drawn stronger than the
         /// rest.
         pub current: RefCell<Vec<Range>>,
+        /// libspelling's misspelling tag (ED-22): the view draws its wavy
+        /// underline, so the tag itself has no style.
+        pub spell_tag: RefCell<Option<gtk::TextTag>>,
+        /// Bumped by anything that can move or change a drawn misspelling:
+        /// a tag applied or removed, an edit, a palette change.
+        pub spell_gen: Cell<u64>,
+        /// The misspellings' render node, kept while nothing in its key
+        /// changed, so a blink or a repaint re-appends it (PERF-01).
+        pub spell_node: RefCell<Option<(SpellKey, Option<gsk::RenderNode>)>>,
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
@@ -99,9 +108,16 @@ mod imp {
         pub on_width: RefCell<Option<MarginCallback>>,
         /// Callout icons by kind and scale: looked up once, not per draw.
         pub icon_cache: RefCell<Vec<(CalloutKind, i32, i32, gtk::IconPaintable)>>,
-        /// The icon theme the cache was filled from; a different one empties it.
-        pub icon_theme: RefCell<String>,
+        /// The handler on the display's icon theme (it outlives the view)
+        /// that empties the cache when the theme changes: connected on the
+        /// first look-up, disconnected in `dispose` (spike findings §6).
+        pub theme_handler: RefCell<Option<(glib::WeakRef<gtk::IconTheme>, glib::SignalHandlerId)>>,
     }
+
+    /// What the drawn misspellings depend on: the change counter, the
+    /// visible rectangle, the view's width and the text's total height
+    /// (GTK measuring lines above the view moves the ones in it).
+    pub type SpellKey = (u64, [i32; 5], u64);
 
     #[glib::object_subclass]
     impl ObjectSubclass for LiveView {
@@ -110,7 +126,15 @@ mod imp {
         type ParentType = sourceview5::View;
     }
 
-    impl ObjectImpl for LiveView {}
+    impl ObjectImpl for LiveView {
+        fn dispose(&self) {
+            if let Some((theme, id)) = self.theme_handler.take()
+                && let Some(theme) = theme.upgrade()
+            {
+                theme.disconnect(id);
+            }
+        }
+    }
 
     impl WidgetImpl for LiveView {
         /// (§6.1 G12) GtkTextView reports `left_margin + right_margin` plus the widest
@@ -149,8 +173,10 @@ mod imp {
             // calls gtk_text_view_get_iter_at_location, which aborts the
             // process on lines with invisible text (§6.1 G2). We lose only
             // its current-line highlight and background pattern.
-            if layer == gtk::TextViewLayer::BelowText {
-                self.obj().draw_decos(&snapshot);
+            match layer {
+                gtk::TextViewLayer::BelowText => self.obj().draw_decos(&snapshot),
+                gtk::TextViewLayer::AboveText => self.obj().draw_misspellings(&snapshot),
+                _ => {}
             }
         }
     }
@@ -246,8 +272,118 @@ impl LiveView {
             .collect()
     }
 
+    /// ED-22: draw a wavy underline under the text `tag` covers. libspelling
+    /// styles its tag with an underline, and any underline makes GTK treat a
+    /// tag as changing line sizes: each of its results re-measured the lines
+    /// it touched, so the first check of a long note kept GTK's validation
+    /// idle busy for ~90 ms (PERF-01). The tag carries no style; it is
+    /// drawn here, for the visible lines only, and a change to it redraws.
+    pub fn set_spell_tag(&self, tag: Option<gtk::TextTag>) {
+        *self.imp().spell_tag.borrow_mut() = tag;
+        self.spell_changed();
+    }
+
+    /// Something that can move or change a drawn misspelling happened (a
+    /// tag applied or removed, an edit): draw them afresh next time.
+    pub fn spell_changed(&self) {
+        let imp = self.imp();
+        imp.spell_gen.set(imp.spell_gen.get().wrapping_add(1));
+    }
+
+    /// For tests: the misspelled runs drawn on the visible lines.
+    pub fn misspellings_shown(&self) -> Vec<Range> {
+        let Some(tag) = self.imp().spell_tag.borrow().clone() else {
+            return Vec::new();
+        };
+        let (first, last) = self.visible_lines();
+        let mut it = self.iter_at(Pos::new(first, 0));
+        let end = self.iter_at(Pos::new(last + 1, 0));
+        let mut out = Vec::new();
+        if !it.has_tag(&tag) {
+            it.forward_to_tag_toggle(Some(&tag));
+        }
+        while it < end {
+            let mut stop = it;
+            stop.forward_to_tag_toggle(Some(&tag));
+            out.push(Range::new(
+                Pos::new(it.line(), it.line_index()),
+                Pos::new(stop.line(), stop.line_index()),
+            ));
+            it = stop;
+            if !it.forward_to_tag_toggle(Some(&tag)) {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The misspellings on the visible lines, as one stroke: one path for
+    /// every wave, kept as a render node until its key changes. The wave
+    /// grows with the text (a heading's, or a zoomed font's): its sizes are
+    /// for a body line's cursor height and scale with each segment's.
+    fn draw_misspellings(&self, snapshot: &gtk::Snapshot) {
+        let imp = self.imp();
+        let vr = self.visible_rect();
+        let upper = self.vadjustment().map_or(0.0, |a| a.upper());
+        let key = (
+            imp.spell_gen.get(),
+            [vr.x(), vr.y(), vr.width(), vr.height(), self.width()],
+            upper.to_bits(),
+        );
+        if let Some((k, node)) = imp.spell_node.borrow().as_ref()
+            && *k == key
+        {
+            if let Some(node) = node {
+                snapshot.append_node(node);
+            }
+            return;
+        }
+        let node = self.misspelling_node();
+        if let Some(node) = &node {
+            snapshot.append_node(node);
+        }
+        *imp.spell_node.borrow_mut() = Some((key, node));
+    }
+
+    fn misspelling_node(&self) -> Option<gsk::RenderNode> {
+        let palette = self.imp().palette.borrow();
+        let pal = palette.as_ref()?;
+        let path = gsk::PathBuilder::new();
+        let mut width: Option<f32> = None;
+        for range in self.misspellings_shown() {
+            if range.start.line != range.end.line {
+                continue;
+            }
+            for (a, x2, ..) in self.pill_segments(range) {
+                let (x1, x2) = (a.x() as f32, x2 as f32);
+                if x2 - x1 < 1.0 {
+                    continue;
+                }
+                let k = (a.height() as f32 / WAVE_LINE_HEIGHT).max(1.0);
+                width = Some(width.map_or(k, |w| w.min(k)));
+                let (period, height) = (WAVE_PERIOD * k, WAVE_HEIGHT * k);
+                let y = (a.y() + a.height()) as f32 - WAVE_RISE * k;
+                path.move_to(x1, y);
+                let mut x = x1;
+                let mut up = true;
+                while x < x2 {
+                    let step = (period / 2.0).min(x2 - x);
+                    let dy = if up { -height } else { height };
+                    path.quad_to(x + step / 2.0, y + dy, x + step, y);
+                    x += step;
+                    up = !up;
+                }
+            }
+        }
+        let width = width?;
+        let snap = gtk::Snapshot::new();
+        snap.append_stroke(&path.to_path(), &gsk::Stroke::new(width), &pal.misspelled);
+        snap.to_node()
+    }
+
     pub fn set_palette(&self, palette: Palette) {
         *self.imp().palette.borrow_mut() = Some(palette);
+        self.spell_changed();
         self.queue_draw();
     }
 
@@ -327,6 +463,72 @@ impl LiveView {
         self.cursor_locations(Some(it)).0
     }
 
+    /// The position a pointer at (x, y), in the view's widget coordinates,
+    /// points at (ED-18's drop position), found with Burrow's own
+    /// hit-testing (§6.1 G1, G2): `line_at_y` takes no x position, display
+    /// lines are stepped with `forward_display_line`, and each character's
+    /// place comes from `cursor_locations`. GTK's `get_iter_at_location` is
+    /// never called. The display line of the buffer line nearest in y is
+    /// found first, so a long wrapped paragraph costs one walk of one display
+    /// line; of its places (each visible character's start, and its end) the
+    /// nearest in x wins. Places inside hidden text don't count, so a drop
+    /// never lands in hidden syntax.
+    pub fn pos_at(&self, x: f64, y: f64) -> Pos {
+        let (bx, by) =
+            self.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let (mut it, _) = self.line_at_y(by);
+        it.set_line_offset(0);
+        let line = it.line();
+        let dy = |r: gdk::Rectangle| {
+            if by < r.y() {
+                r.y() - by
+            } else {
+                (by - (r.y() + r.height())).max(0)
+            }
+        };
+        // The display line nearest in y: its start.
+        let mut row = it;
+        let mut best_dy = dy(self.pos_rect(&it));
+        loop {
+            let mut next = it;
+            if !self.forward_display_line(&mut next) || next.line() != line || next <= it {
+                break;
+            }
+            it = next;
+            let d = dy(self.pos_rect(&it));
+            if d < best_dy {
+                (best_dy, row) = (d, it);
+            }
+            if d > best_dy {
+                break; // past the pointer: rows only get further away
+            }
+        }
+        let mut row_end = row;
+        if !row_end.ends_line() {
+            self.forward_display_line_end(&mut row_end);
+        }
+        let hidden = |it: &gtk::TextIter| {
+            it.tags()
+                .iter()
+                .any(|t| t.is_invisible_set() && t.is_invisible())
+        };
+        let mut best: Option<(i32, Pos)> = None;
+        let mut it = row;
+        loop {
+            let at_end = it >= row_end || it.ends_line();
+            if at_end || !hidden(&it) {
+                let d = (bx - self.pos_rect(&it).x()).abs();
+                if best.is_none_or(|(k, _)| d < k) {
+                    best = Some((d, Pos::new(line, it.line_index())));
+                }
+            }
+            if at_end || !it.forward_char() || it.line() != line {
+                break;
+            }
+        }
+        best.map_or(Pos::new(line, 0), |(_, p)| p)
+    }
+
     /// The display-line pieces of a single-line `range`: the start rect of
     /// each piece, its right edge, and whether it holds the range's start or
     /// end. A pill's ends can differ in y without a wrap, because the pill's
@@ -360,6 +562,47 @@ impl LiveView {
         out
     }
 
+    /// The character under (x, y), in buffer coordinates, for a right-click
+    /// (ED-22): on the display line holding y, the last shown character
+    /// whose box starts at or left of x, or else the line's first shown
+    /// character (a click left of the text, or in a heading's or a box's
+    /// padding). Hit-tested against cursor locations on the line that
+    /// `line_at_y` finds, stepping by display lines (§6.1 G1, G2: never
+    /// `get_iter_at_location`, which aborts over hidden text). A hidden
+    /// character is never returned; `None` when the line shows none.
+    pub fn iter_at_point(&self, x: i32, y: i32) -> Option<gtk::TextIter> {
+        let (mut it, _) = self.line_at_y(y);
+        let line = it.line();
+        // The display line holding y: the last one that starts above it.
+        loop {
+            let mut next = it;
+            if !self.forward_display_line(&mut next) || next.line() != line {
+                break;
+            }
+            if self.pos_rect(&next).y() > y || next <= it {
+                break;
+            }
+            it = next;
+        }
+        let mut end = it;
+        if !end.ends_line() {
+            self.forward_display_line_end(&mut end);
+        }
+        let (mut best, mut first) = (None, None);
+        loop {
+            if !is_hidden(&it) {
+                first = first.or(Some(it));
+                if self.pos_rect(&it).x() <= x {
+                    best = Some(it);
+                }
+            }
+            if it >= end || !it.forward_char() {
+                break;
+            }
+        }
+        best.or(first)
+    }
+
     /// The first and last buffer lines that are at least partly visible.
     /// `line_at_y` takes no x position, so it's safe on lines with hidden
     /// text (§6.1 G2).
@@ -383,19 +626,36 @@ impl LiveView {
     fn callout_paintable(&self, kind: CalloutKind, size: i32) -> gtk::IconPaintable {
         let scale = self.scale_factor();
         let theme = gtk::IconTheme::for_display(&self.display());
-        let mut cache = self.imp().icon_cache.borrow_mut();
-        // The cache follows the icon theme, the scale and the size.
-        let name = theme.theme_name().to_string();
-        if *self.imp().icon_theme.borrow() != name {
-            cache.clear();
-            *self.imp().icon_theme.borrow_mut() = name;
+        // The cache follows the icon theme (its `changed` signal empties
+        // it), the scale and the size. Nothing is read from the theme per
+        // draw.
+        if self.imp().theme_handler.borrow().is_none() {
+            let w = self.downgrade();
+            let id = theme.connect_changed(move |_| {
+                if let Some(v) = w.upgrade() {
+                    // Re-entrancy-safe: should GTK ever emit `changed` from
+                    // inside a look-up, the cache isn't borrowed there
+                    // (the look-up below runs without it), and a busy
+                    // cache is left to the redraw this queues.
+                    if let Ok(mut c) = v.imp().icon_cache.try_borrow_mut() {
+                        c.clear();
+                    }
+                    v.queue_draw();
+                }
+            });
+            *self.imp().theme_handler.borrow_mut() = Some((theme.downgrade(), id));
         }
-        if let Some((.., p)) = cache
+        let cached = self
+            .imp()
+            .icon_cache
+            .borrow()
             .iter()
             .find(|(k, sc, sz, _)| *k == kind && *sc == scale && *sz == size)
-        {
-            return p.clone();
+            .map(|(.., p)| p.clone());
+        if let Some(p) = cached {
+            return p;
         }
+        // No borrow held while GTK looks the icon up (its signals may run).
         let p = theme.lookup_icon(
             callout_icon(kind),
             &[],
@@ -404,7 +664,10 @@ impl LiveView {
             gtk::TextDirection::None,
             gtk::IconLookupFlags::empty(),
         );
-        cache.push((kind, scale, size, p.clone()));
+        self.imp()
+            .icon_cache
+            .borrow_mut()
+            .push((kind, scale, size, p.clone()));
         p
     }
 
@@ -605,17 +868,66 @@ impl LiveView {
             if at.line < first || at.line > last {
                 continue;
             }
-            let r = self.pos_rect(&self.iter_at(*at));
-            let size = 16;
+            let r = self.callout_icon_rect(*at);
+            let size = CALLOUT_ICON;
             let icon = self.callout_paintable(*kind, size);
-            let x = margin + BLOCK_INSET;
-            let y = r.y() + (r.height() - size) / 2;
             snapshot.save();
-            snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+            snapshot.translate(&graphene::Point::new(r.x() as f32, r.y() as f32));
             icon.snapshot_symbolic(snapshot, size as f64, size as f64, &[pal.callout(*kind).fg]);
             snapshot.restore();
         }
     }
+
+    /// Where the icon of the callout whose title starts at `at` is drawn,
+    /// in buffer coordinates: at the box's inset, centred on the title's
+    /// line, from the cursor's own locations (§6.1 G1).
+    pub fn callout_icon_rect(&self, at: Pos) -> gdk::Rectangle {
+        let r = self.pos_rect(&self.iter_at(at));
+        let x = self.column_margin() + BLOCK_INSET;
+        let y = r.y() + (r.height() - CALLOUT_ICON) / 2;
+        gdk::Rectangle::new(x, y, CALLOUT_ICON, CALLOUT_ICON)
+    }
+
+    /// An icon is drawn for the callout whose title starts at `at`.
+    pub fn callout_icon_drawn(&self, at: Pos) -> bool {
+        self.imp().icons.borrow().iter().any(|(p, _)| *p == at)
+    }
+
+    /// ED-15: the callout icon under a pointer at (x, y) in the view's
+    /// widget coordinates, as the title position it was drawn for. Burrow's
+    /// own hit-test over the drawn icons (§6.1 G1, G2): no GTK position
+    /// look-up, so it is safe on the hidden `> [!type]` before the title.
+    pub fn callout_icon_at(&self, x: f64, y: f64) -> Option<Pos> {
+        let (bx, by) =
+            self.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let (first, last) = self.visible_lines();
+        self.imp()
+            .icons
+            .borrow()
+            .iter()
+            .filter(|(at, _)| (first..=last).contains(&at.line))
+            .map(|(at, _)| *at)
+            .find(|at| {
+                let r = self.callout_icon_rect(*at);
+                let p = CALLOUT_ICON_SLOP;
+                bx >= r.x() - p
+                    && bx < r.x() + r.width() + p
+                    && by >= r.y() - p
+                    && by < r.y() + r.height() + p
+            })
+    }
+}
+
+/// A callout icon's size, in px (R1).
+const CALLOUT_ICON: i32 = 16;
+/// How far round a callout icon a click still hits it (ED-15), in px: less
+/// than the gap to the title, so a click on the title's first letter is
+/// the text's.
+const CALLOUT_ICON_SLOP: i32 = 3;
+
+/// Whether the character at `it` is hidden (an invisible tag is on it).
+fn is_hidden(it: &gtk::TextIter) -> bool {
+    it.tags().iter().any(|t| t.is_invisible())
 }
 
 /// GtkSourceView's colour drop targets on `w` (§6.1 G2): none on a
@@ -630,6 +942,15 @@ pub fn rgba_drop_targets(w: &impl IsA<gtk::Widget>) -> Vec<gtk::DropTarget> {
         })
         .collect()
 }
+
+/// A misspelling's wavy underline (ED-22), for a line whose cursor is
+/// `WAVE_LINE_HEIGHT` px tall (the body text): one wave per `WAVE_PERIOD`
+/// px, `WAVE_HEIGHT` px above and below a line `WAVE_RISE` px above the
+/// line's bottom, 1 px wide. Taller text scales all four.
+const WAVE_LINE_HEIGHT: f32 = 20.0;
+const WAVE_PERIOD: f32 = 4.0;
+const WAVE_HEIGHT: f32 = 1.0;
+const WAVE_RISE: f32 = 2.0;
 
 /// Dashed underline of an unresolved wikilink (R1: 1 px dashes).
 const DASH: f32 = 3.0;

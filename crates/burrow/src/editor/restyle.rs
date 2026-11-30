@@ -81,7 +81,7 @@ fn line_hashes(s: &str) -> Vec<u64> {
 }
 
 /// `spans` minus the lines `top..=bottom`.
-fn outside(spans: &[LineSpan], top: i32, bottom: i32) -> Vec<LineSpan> {
+pub(super) fn outside(spans: &[LineSpan], top: i32, bottom: i32) -> Vec<LineSpan> {
     let mut out = Vec::new();
     for s in spans {
         if s.first < top {
@@ -472,6 +472,11 @@ impl Inner {
             for s in &mut spans {
                 s.last += 1;
             }
+            st.hl_pending = if full {
+                Vec::new()
+            } else {
+                shift_spans(&st.hl_pending, edit)
+            };
             st.queue.clear();
             st.scheduled = false;
             st.model = model;
@@ -500,6 +505,7 @@ impl Inner {
             (dirty, full)
         };
         self.restyle_spans(&dirty);
+        self.note_highlights(&dirty, full);
         self.refresh_decos();
         if full {
             // A load or raw-mode switch: no line is measured yet (§6.1 G9).
@@ -518,6 +524,8 @@ impl Inner {
             style_us: t1.elapsed().as_micros(),
         };
         self.state.borrow_mut().timing = timing;
+        // ED-14: an edit may have taken the cursor into or out of a table.
+        self.track_table();
         if front_changed {
             self.emit_front_matter();
         }

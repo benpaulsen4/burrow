@@ -2128,6 +2128,251 @@ with rabbit ears, in `design/icon/`).
   the editor's right-click menu (libspelling's) switches it, and the choice is
   remembered app-wide. The `spell-check` setting works now; its switch in
   Preferences comes with milestone 8.
+- **Code blocks over 150 lines stay monospace-only** (ED-20, controller). A
+  block is highlighted in one idle callback, and a dense 300-line block costs
+  about 14 ms to re-highlight, over PERF-01's 8 ms idle chunk; 150 lines
+  keeps it within. A block that grows past 150 lines loses its colours.
+  v1.x may lift the cap by highlighting in slices.
+- **Where attachment links go** (controller, Task 5 review). Images go on
+  lines of their own, so they render (ED-11): on a blank line in place (from
+  column 0, unless the line before is a list item), at the start of a line
+  with text before it, anywhere else on a new line after it, as the insert
+  menu does (ED-13). Links to other files are inline Markdown, so they go in
+  at the drop point or the cursor like typed text, and a paste over a
+  selection replaces it in place. Several files go one per line; a set with
+  an image in it is placed as images are. A dropped URI that isn't a local
+  file (a link dragged from a browser) goes in as text.
+- **Copies get Windows-safe names** (controller, Task 5 review). A file copied
+  in from outside keeps its name with `\ / : * ? " < > |` and control
+  characters made `-`, leading dots and trailing dots and spaces removed, and
+  `_` after a reserved stem (`CON`, `nul`, …). Files linked in place are never
+  renamed.
+- **A taken name gets Obsidian's suffix** (controller, Task 5 review):
+  `Pasted image 20261128093000 1.png`, `Photo 1.jpg`.
+- **Image data pastes as an image only when no text is offered**
+  (controller, Task 5 review). A spreadsheet's cells offer both and paste as
+  text; a screenshot pastes as an image. File URIs on the clipboard win over
+  text.
+- **"URL-encoded" in ED-18 is LINK-06's encoding** (controller, Task 5
+  review): spaces, `%()<>[]#?\"|` and control characters are encoded inside
+  `<…>`; other non-ASCII text stays readable.
+- **The sidebar hides only the vault's fixed attachments folder**
+  (controller, Task 5 review): the one the vault preference or Obsidian's
+  setting names, not per-note `./` folders or the vault's top folder. The rule
+  is read when the vault opens. A folder setting naming a hidden folder
+  (`.burrow/…`, `.trash`) is ignored (VLT-02).
+- **What spell check covers, and its menu** (controller's rulings on the Task 6
+  review, ED-22):
+  - **A right-click moves the cursor** to the word under the pointer while
+    checking is on and the note can be edited, so the menu's suggestions are
+    for that word. A selection is left alone. The cursor move's reveal waits
+    for the release (ED-04).
+  - **"Check Spelling" isn't in the menu.** Checking is switched by the
+    `spell-check` setting, whose switch is milestone 8's Preferences.
+  - **Skipped:** code, front matter, syntax markers, bare URLs, tags,
+    wikilink targets (a plain `[[Note]]` shows its target, so it is skipped
+    whole) and `![[…]]` embed targets. **Checked:** a wikilink's alias.
+  - **Table cells aren't checked:** the grid is a widget, and the table's
+    text is all syntax markers.
+  - **PERF-01 holds right after a load too:** typing while spell check's
+    first pass over a note is still landing its results is judged like any
+    other typing (the bench has a line for it).
+  - **Burrow draws the misspelling underline itself** (`LiveView`, in
+    `@error_color`): libspelling's underline is a tag style, and GTK counts
+    any underline as changing line sizes, so each result re-measured the
+    lines it touched and kept GTK busy for ~90 ms after a long note opened.
+- **Enter on an empty nested item outdents it one level** (Ben, 2026-11-29,
+  ED-17). Nested means under a parent item, not merely indented: an item
+  written with a few leading spaces and no item above it is top-level. Only
+  an empty top-level item ends the list (its marker goes and no line is
+  added). An empty `>` line in a nested quote likewise drops one `>`
+  (`> > ` → `> `), and only an empty first-level `>` line ends the quote. An
+  empty top-level item inside a quote keeps the `>` (`> - ` → `> `).
+- **An empty nested item shows as an empty list item, not a setext
+  underline** (Ben, 2026-11-29). A line that is only a list marker (`-`,
+  `*`, `+`, `1.`, `1)`, with optional trailing spaces), indented to a list
+  item's text (columns counted with tabs expanded, as CommonMark does), is
+  an empty nested item: CommonMark reads `- a` / `  - ` as a
+  heading `a`, and `  * ` or `   1. ` as the item's text. Display only; the
+  file isn't changed. A setext heading outside a list (`a` / `---`, `a` /
+  `-`) is still a heading.
+- **List indent and outdent** (controller, Task 4 review, ED-17):
+  - **Tab** nests an item under the item above at its level: by a tab when
+    the list is indented with tabs, else by that item's marker and the space
+    after it (`- ` 2 columns, `1. ` 3, `10. ` 4). An ordered item that
+    becomes the first at its new level is renumbered to 1 (keeping its
+    delimiter, and its width when written with leading zeros), since
+    CommonMark only lets an ordered list start inside an item's text at 1.
+    The first item of a list has nothing to nest under: Tab is taken and
+    changes nothing.
+  - **Sub-items move with the item:** indent and outdent take the lines below
+    that are deeper than the shallowest selected line, continuation lines
+    included. A selection moves every item in it.
+  - **Shift+Tab** moves an item to its parent's indentation (or none). The
+    old sibling that ends up as the last moved item's first sub-item (one or
+    several items selected) is renumbered to 1 if it is ordered. On a top-level item Shift+Tab is taken
+    and changes nothing; off a list it is GtkSourceView's unindent, as
+    before.
+- **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
+  the middle of an item splits it (the spaces after the cursor go). Numbers
+  keep their delimiter (`9.` → `10.`, `1)` → `2)`) and, with leading zeros,
+  their width (`07.` → `08.`). Later items aren't renumbered. A done task
+  continues as an open one (`- [ ] `).
+- **Formatting keys** (controller, Task 4 review, ED-17): over text already
+  wrapped in its marker (just outside the selection, or as its first and
+  last characters), a key takes the markers off; at a cursor between an
+  empty pair (`**|**`) it removes the pair. Bold and italic go by run length
+  (`***x***` is both). The markers must open a span (runs of the marker
+  before them on the line pair up, counted after the line's list or quote
+  prefix, so a `*` bullet doesn't count), the text between them
+  mustn't hold the marker, and `_` doesn't count inside a word. Ctrl+K never
+  unwraps. Spaces at the selection's ends stay outside the markers, and code
+  around backticks gets a longer, padded fence. A selection over several
+  lines is left alone (the key is still taken, so Ctrl+Shift+X never reaches
+  GtkSourceView's `change-number`); emphasis across a soft line break is
+  valid Markdown, so this is a v1 limit.
+- **A pasted URL** (controller, Task 4 review, ED-17) is one word starting
+  `http://`, `https://` or `ftp://` (and more), or `mailto:` with an
+  address, with no spaces, control characters, `<` or `>`. Over selected
+  text it makes `[text](url)`, with `<…>` around a URL whose parentheses
+  don't balance. It pastes verbatim when the selection is itself a URL,
+  spans lines, is in code, has unbalanced brackets or ends in `\`, and when
+  nothing is selected. A web address copied as a URI list counts too.
+- **Where Enter and Tab stay plain** (controller, Task 4 review, ED-17): in
+  code blocks, front matter and tables (ED-14's keys come first there), on
+  lines the parser doesn't call list items (`- - -`), with Shift held (Shift+Enter
+  is a plain line break), with the cursor in a marker or the indentation,
+  for Enter with a selection, and while an input method composes. Ctrl+Tab
+  and Ctrl+Shift+Tab still move focus.
+- **Enter stays cheap** (controller, Task 4 review, PERF-01): Enter reads
+  the cursor's line first and re-parses only on a list, quote or table
+  candidate, so a plain Enter costs nothing more.
+- **Table cells split at every unescaped pipe, code included**
+  (controller, Task 2 review, ED-14). The table helpers divide cells as GFM
+  and comrak do, so they agree with the grid (ED-12): `` `a|b` `` in a cell
+  is two cells. Cost: a pipe inside code in a table cell must be written
+  `\|`, as in GFM.
+- **Table helpers** (controller, Task 2 review, ED-14):
+  - **A visit** runs from the cursor coming into a table to it leaving, by a
+    key (Esc, an arrow), a click (after the release, ED-04) or any cursor
+    move. Re-alignment happens when the table's text on leaving differs from
+    its text on coming in, so typing and undoing back changes nothing. A
+    load, a reload (VLT-08) or Burrow's own edit (a link rewrite) starts a
+    fresh visit. Losing focus, switching notes and closing the window don't
+    count as leaving and don't re-align. An autosave during a visit saves the
+    unaligned text, and the re-alignment on leaving is a later save. A
+    deleted table's visit ends; it doesn't pass to a table that moves up onto
+    its line.
+  - **Re-alignment:** each column is as wide as its widest cell (at least 3),
+    padded as the delimiter row's colons say (left, centred, right). The
+    delimiter row is dashes across the slot, colons kept (`|:----|`), as on
+    board B6. A short row gets empty cells; a long row keeps its extra cells.
+    What comes before a row (a list marker, `>` markers, indentation) is
+    kept, and a table in a list item starts at the column the model gives.
+    An aligned table isn't touched.
+  - **Width** is counted in monospace columns: one per grapheme cluster, two
+    for an East Asian wide or fullwidth character or an emoji shown as emoji
+    by default. A symbol made emoji with U+FE0F counts one.
+  - **Moving:** Tab and Enter select the target cell's text (an empty cell
+    gets a cursor one space in). The delimiter row counts as the header.
+    Shift+Tab in the first cell is taken and does nothing (no unindent in a
+    table). Only cells written in the text are visited.
+  - **New rows** have the header's cell count, each as wide as its delimiter
+    cell, and the last row's prefix. **A new column** has an empty header and
+    5-wide cells, in the rows that have the cursor's cell; leaving fits it.
+  - **Modifiers:** the keys are taken only as listed in ED-14. Shift+Enter
+    still breaks the line (it can split a row), and Ctrl+Tab still moves
+    focus. A row without a `|` doesn't take the keys.
+  - **Raw mode** (Ctrl+M) keeps the helpers: ED-14 is about the cursor being
+    in a table, whatever the display.
+  - **The hint bar** shows from an insert until the visit ends or the view
+    loses focus. It sits under the table's last line, its arrow under the
+    first column; after an insert the view scrolls once to make room for it,
+    and it hides rather than cover the table when there is none.
+- **Inserted blocks at the top of a note** (controller, Task 2 review,
+  ED-13): a block whose first line is a dash rule (`---`, the divider) gets a
+  blank line before it on the note's first line, or it would open front
+  matter. A table or callout can start the note.
+- **Callout insertion and the type picker** (controller, Task 3 review,
+  ED-15, ED-23):
+  - **The title follows the type** only while it is the old type's default
+    title in the user's language ("Note" → "Warning"), or reads as the
+    written type, ignoring case (`[!info] Info` → `[!tip] Tip`). Any other
+    title is kept, an empty one stays empty, and a fold marker (`[!tip]-`)
+    and the spacing stay.
+  - **A callout's current type** is the kind its written type is a name or
+    alias of (`[!success]` is a tip), so choosing it changes nothing
+    (FILE-03). A type that isn't one of the four (`[!abstract]`, `[!todo]`)
+    renders as a note: the picker selects Note, its Esc hint reads "Close",
+    and any row chosen rewrites the type, Note included.
+  - **Undo:** the insertion and a choice in the picker are an undo step each.
+  - **The keyboard way in** is Ctrl+Enter on a callout's first line, as
+    Ctrl+Enter toggles a task; it is tried after the task toggle. Elsewhere
+    Ctrl+Enter is still ignored.
+  - **Keys:** while the picker shows, Up and Down (wrapping), Enter and Esc
+    are its own. Modifier keys leave it open. Any other key closes it,
+    changing nothing, and goes on, so typing after an insert replaces the
+    selected "Note". A cursor move, a click elsewhere, an edit that isn't
+    Burrow's, a load or reload, and focus leaving close it the same way.
+    While its line is scrolled out of view it hides, and a key closes it.
+  - **The Esc hint names the callout's type** when the picker is reopened
+    ("Keep Tip"): one string, "Keep {type}", of which B7's "Keep Note" is the
+    Note case.
+  - **After a choice,** a callout just inserted keeps its new title
+    selected; a reopened one leaves the cursor where it was. A click on the
+    icon gives the editor the focus, so the keys reach the picker, and closes
+    the link popup and the table hint bar.
+  - **Where the picker points:** at the title after an insert (B7), at the
+    icon after a click, and at the `[!type]` text after Ctrl+Enter.
+  - **The icon's click area** is the 16 px icon and 3 px around it, less than
+    the 8 px gap to the title, so a press on the title is the text's.
+  - **Colours:** the picker's icons use libadwaita's colours (THEME-01): the
+    standalone form of `--accent-blue` for Note, and `--success-color`,
+    `--warning-color` and `--error-color`.
+  - **Danger keeps the editor's existing icon**, the filled
+    `dialog-error-symbolic`, in the picker as in the text (ED-07), not B7's
+    outlined "!".
+  - **Read-only views** insert no callout and open no picker.
+- **The insert menu** (controller, Task 1 review, ED-13, §14):
+  - **Where `/` opens it:** on a blank line (empty, or only spaces and
+    tabs), except in a code block, a table or the front matter, shown or
+    hidden. The `/` is always typed as usual; the menu opens once it is in
+    the text.
+  - **The query** is the rest of the `/`'s line. The menu closes when the
+    `/` goes, the cursor leaves the `/query` (moving within it keeps it
+    open), focus leaves, or the note loads or reloads.
+  - **Nothing matching** shows a "No matches" row that can't be chosen;
+    Enter then closes the menu and makes its line break, and typing on can
+    bring matches back.
+  - **Filtering** keeps B5's order and group captions, and selects the
+    best match. A callout type is offered (after Callout) only when its own
+    name matches, so `/call` lists Callout alone.
+  - **Ctrl+/ and Insert…** open it at the cursor with nothing to filter:
+    "Type to filter" is hidden, and any key but Up, Down, Enter and Esc
+    closes it and goes on, as the Callout Type picker does. Where no block
+    can go (a code block, a table, the front matter, a read-only note) they
+    open nothing and ring the error bell; Ctrl+/ is still taken, so it never
+    selects all.
+  - **Ctrl+/ isn't an application accelerator** (§14 scopes it to the
+    editor): Insert… shows it, as Rename Note… shows F2, and in an entry
+    Ctrl+/ still selects all. Ctrl+KP_Divide and a shifted `/` count.
+  - **Code Block** inserts an opening and a closing fence with the cursor
+    on the info string. **Divider** inserts `---` and a line after it with
+    the cursor; between two paragraphs that leaves the cursor's line and a
+    blank line before the next one, so the typing there stays apart from
+    it (an empty cursor line stays if nothing is typed).
+  - **Icons:** Adwaita's for the lists, Task List, Callout (B5's triangle)
+    and Image…; Burrow's own for Heading, Quote, Table, Code Block and
+    Divider. A callout type the filter offers has the editor's icon for it,
+    in its colour.
+  - **Image…** chooses one file or several, in a chooser titled "Insert
+    Image" with an Insert button, offering **images first and all files as
+    a second filter** (Ben: other files are attached too). Cancelled, the
+    `/query` stays. The files are attached as ED-18 says (copied in from
+    outside the vault, linked in place inside it), but **the links are a
+    block like the menu's others**: they replace the `/query` with ED-13's
+    blank lines around them, or go on a new line after a line with text,
+    whatever the files' type. Drops and pastes keep ED-18's placement.
 
 ## 21. Revision history
 

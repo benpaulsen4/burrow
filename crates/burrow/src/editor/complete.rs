@@ -587,6 +587,11 @@ impl Completion {
         self.shown.borrow_mut().key = None;
     }
 
+    /// An input method is composing: its keys are its own (ED-16, ED-17).
+    pub(super) fn composing(&self) -> bool {
+        self.preedit.get()
+    }
+
     /// The popover is on screen.
     fn is_open(&self) -> bool {
         self.popover.is_visible()
@@ -601,7 +606,7 @@ impl Completion {
         self.popover.unparent();
     }
 
-    fn close(&self) {
+    pub(super) fn close(&self) {
         self.stop();
         drop_mark(&self.closer);
     }
@@ -1143,7 +1148,7 @@ impl Inner {
 
     /// Is `p` inside inline code or a code block? (ED-16: no auto-brackets
     /// there.)
-    fn in_code(&self, p: Pos) -> bool {
+    pub(super) fn in_code(&self, p: Pos) -> bool {
         self.reparse_if_stale();
         self.state
             .borrow()
@@ -1176,6 +1181,12 @@ impl Inner {
     fn collapsed(&self) -> bool {
         let b = &self.buffer;
         b.iter_at_mark(&b.get_insert()) == b.iter_at_mark(&b.selection_bound())
+    }
+
+    /// The link popup's result list (the view's `Controls` relation names
+    /// it with the callout picker's, ED-23).
+    pub(super) fn complete_list(&self) -> &gtk::ListBox {
+        &self.complete.list
     }
 
     /// A key on the view. True if the popover or a bracket rule took it.

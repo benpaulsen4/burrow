@@ -301,3 +301,26 @@ fn rename_no_replace_refuses_a_case_variant_that_is_another_file() {
     assert_eq!(std::fs::read(&a).unwrap(), b"mine");
     assert_eq!(std::fs::read(&b).unwrap(), b"theirs");
 }
+
+#[test]
+fn create_new_writes_a_new_file_and_never_replaces_one() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Pasted image 1.png");
+    create_new(&p, |f| f.write_all(b"one")).unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"one");
+    let err = create_new(&p, |f| f.write_all(b"two")).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&p).unwrap(), b"one");
+    // Only the file: no temporary file is left beside it.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn create_new_leaves_nothing_when_filling_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("a.bin");
+    let err = create_new(&p, |_| Err(std::io::Error::other("disk full"))).unwrap_err();
+    assert_eq!(err.to_string(), "disk full");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

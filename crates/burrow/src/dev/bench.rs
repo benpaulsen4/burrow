@@ -18,6 +18,31 @@ use std::time::Instant;
 /// on them (§6.2 defines the other targets on the 5,000-line note).
 const LARGE_NOTE: usize = 512 * 1024;
 
+thread_local! {
+    /// A keystroke is being timed.
+    static TIMING: Cell<bool> = const { Cell::new(false) };
+    /// Image placeholder icons set while a keystroke was timed.
+    static ICON_SETS: Cell<usize> = const { Cell::new(0) };
+    /// How many image slots have a watcher (slots are only ever added).
+    static WATCHED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Count the image placeholders' `icon-name` changes while a keystroke is
+/// timed. Setting an icon name makes GTK look the icon up again (with a
+/// rescan of the theme's folders), so a keystroke must set none.
+/// Slots made since the last call get a watcher too.
+fn watch_image_icons(ed: &LiveEditor) {
+    let icons = ed.image_slot_icons();
+    let from = WATCHED.with(|w| w.replace(icons.len()));
+    for icon in icons.into_iter().skip(from) {
+        icon.connect_notify_local(Some("icon-name"), |_, _| {
+            if TIMING.with(Cell::get) {
+                ICON_SETS.with(|n| n.set(n.get() + 1));
+            }
+        });
+    }
+}
+
 /// Restyling runs in idle chunks (Task 18), so a structural edit that
 /// produces no chunks means the chunking isn't happening: a FAIL.
 const REQUIRE_IDLE_CHUNKS: bool = true;
@@ -125,6 +150,9 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
     settle(ed);
     let b = ed.buffer();
     let done = Rc::new(Cell::new(false));
+    watch_image_icons(ed);
+    let slots = ed.image_slot_icons().len();
+    TIMING.with(|t| t.set(true));
     let t = Instant::now();
     b.begin_user_action();
     b.insert_at_cursor("a");
@@ -139,10 +167,67 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
         ctx.iteration(true);
     }
     let us = t.elapsed().as_micros();
+    TIMING.with(|t| t.set(false));
+    // A slot made during the keystroke was filled before it could be
+    // watched: an icon on it is a set too.
+    let made = ed.image_slot_icons();
+    let new_sets = made[slots.min(made.len())..]
+        .iter()
+        .filter(|i| i.icon_name().is_some())
+        .count();
+    ICON_SETS.with(|n| n.set(n.get() + new_sets));
     (
         us,
         !ed.restyle_pending() && ed.visible_style_mismatches() == 0,
     )
+}
+
+/// The fenced blocks of `text` as (info string, code).
+fn fenced_blocks(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(String, String)> = None;
+    for line in text.lines() {
+        match &mut cur {
+            None => {
+                if let Some(info) = line.strip_prefix("```") {
+                    cur = Some((info.trim().to_string(), String::new()));
+                }
+            }
+            Some((_, code)) => {
+                if line.starts_with("```") {
+                    out.extend(cur.take());
+                } else {
+                    code.push_str(line);
+                    code.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// ED-20: what highlighting every code block costs (reported, not judged).
+fn highlight_info(text: &str) {
+    use crate::editor::highlight::Highlighter;
+    let blocks = fenced_blocks(text);
+    if blocks.is_empty() {
+        return;
+    }
+    let mut h = Highlighter::new();
+    let mut tokens = 0;
+    let mut per_block = Vec::new();
+    let t0 = Instant::now();
+    for (info, code) in &blocks {
+        let t = Instant::now();
+        tokens += h.tokens(info, code).len();
+        per_block.push(t.elapsed().as_micros());
+    }
+    let (median, p95) = stats(per_block);
+    println!(
+        "info ED-20 highlight {} blocks: {tokens} tokens, total {:.2} ms, per block median {median:.2} ms, p95 {p95:.2} ms",
+        blocks.len(),
+        t0.elapsed().as_micros() as f64 / 1000.0
+    );
 }
 
 pub fn run(ed: &LiveEditor, original: &str) -> bool {
@@ -165,6 +250,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         .collect();
     let (parse_ms, _) = stats(warm(samples));
     println!("info parse: median {parse_ms:.2} ms (PERF-01 re-parses per block above 8 ms)");
+
+    highlight_info(original);
 
     // PERF-03: open a note; the first screen is styled when load returns.
     // The 1 MB note takes too long to repeat, so it gets one sample and no
@@ -240,13 +327,29 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         picks.extend(top.get(i).copied());
         picks.extend(mid.get(i).copied());
     }
+    // Every slot the keystrokes will use exists once each pick has been
+    // scrolled to. This also lets GTK measure those lines first, so the
+    // timed keystrokes (from Task 1's review fixes on) run over a warmed
+    // layout: their figures aren't strictly comparable with earlier runs'.
+    for l in &picks {
+        ed.place_cursor(Pos::new(*l, 0));
+        let mut it = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
+        ed.view().scroll_to_iter(&mut it, 0.0, true, 0.0, 0.5);
+        settle(ed);
+    }
+    watch_image_icons(ed);
+    ICON_SETS.with(|n| n.set(0));
+    println!("info PERF-01 keystrokes follow a pre-scroll over their lines (layout warmed)");
     let mut stale = 0;
     let (mut parse_us, mut style_us) = (Vec::new(), Vec::new());
+    // ED-22: the misspellings drawn on screen at each keystroke.
+    let mut shown = Vec::new();
     let samples: Vec<u128> = picks
         .iter()
         .map(|l| {
             let (us, styled) = keystroke(ed, *l);
             stale += usize::from(!styled);
+            shown.push(ed.view().misspellings_shown().len());
             let timing = ed.last_timing();
             parse_us.push(timing.parse_us);
             style_us.push(timing.style_us);
@@ -254,6 +357,62 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         })
         .collect();
     ok &= verdict("PERF-01 keystroke", warm(samples), 16.0);
+    let sets = ICON_SETS.with(Cell::get);
+    println!(
+        "{} PERF-01 keystrokes set no image placeholder icon ({sets} set over {} keystrokes)",
+        if sets == 0 { "PASS" } else { "FAIL" },
+        picks.len()
+    );
+    ok &= sets == 0;
+    // ED-20: a keystroke on a code line, which doesn't highlight the block
+    // (that waits for a pause), then the block's highlighting after the
+    // pause, which runs in one idle callback.
+    let code_lines: Vec<i32> = ed.with_model(|m| {
+        m.decos
+            .iter()
+            .filter_map(|d| match d {
+                burrow_core::markdown::Deco::CodeLang { line, .. } => Some(*line),
+                _ => None,
+            })
+            .collect()
+    });
+    if !code_lines.is_empty() {
+        let step = (code_lines.len() / 20).max(1);
+        let (mut keys, mut idles) = (Vec::new(), Vec::new());
+        for l in code_lines.iter().step_by(step).take(20) {
+            keys.push(keystroke(ed, *l).0);
+            idles.extend(ed.drain_highlights());
+        }
+        ok &= verdict("PERF-01 keystroke in a code block", warm(keys), 16.0);
+        ok &= verdict(
+            "PERF-01 code block re-highlighted after a pause (idle callback)",
+            warm(idles),
+            8.0,
+        );
+    }
+    shown.sort_unstable();
+    println!(
+        "info ED-22 misspellings on screen during the keystrokes: median {}, max {}",
+        shown.get(shown.len() / 2).copied().unwrap_or(0),
+        shown.last().copied().unwrap_or(0)
+    );
+    // ED-22: the same keystroke while spell check's first pass over a
+    // freshly loaded note is still landing its results (they start about
+    // 130 ms after the load and run for about 300 ms on this note).
+    if ed.spell_adapter().is_some() {
+        let samples: Vec<u128> = (0..12)
+            .map(|i| {
+                ed.load(original);
+                pump(100 + 25 * i);
+                keystroke(ed, top[i as usize % top.len()]).0
+            })
+            .collect();
+        ok &= verdict(
+            "PERF-01 keystroke during the first spell check after a load",
+            warm(samples),
+            16.0,
+        );
+    }
     println!(
         "info keystroke split: parse median {:.2} ms, restyle median {:.2} ms",
         stats(parse_us).0,

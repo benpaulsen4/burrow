@@ -14,12 +14,18 @@ GtkSourceView 5.22.0, is at the end of this file. Against Burrow's shortcuts:
 
 | Burrow shortcut (§14) | Built-in binding on the view | Resolution | Milestone |
 |---|---|---|---|
-| Ctrl+/ (insert menu) | `select-all` (also Ctrl+KP_Divide) | Override in the capture phase, as ED-13 says; Ctrl+A still selects all | 7 |
-| Ctrl+Shift+X (strikethrough) | GtkSourceView `change-number` (−1) | Override in the capture phase | 7 |
+| Ctrl+/ (insert menu) | `select-all` (also Ctrl+KP_Divide) | Overridden in the capture phase, first among the editor's keys (`editor/insert_menu.rs`): Ctrl+/ and Ctrl+KP_Divide (with or without Shift, for layouts where `/` is shifted) are always taken, opening the menu or, where no block can go, ringing the bell, so `select-all` never runs; Ctrl+A still selects all. Insert… in the main menu shows Ctrl+/ but isn't an accelerator, so Ctrl+/ in an entry still selects all. Fidelity check "after Ctrl+/, Esc closes the menu …" | 7 |
+| `/` on a blank line (insert menu, ED-13) | none (the view types it) | Capture phase, only when the typed character is `/`: never taken, so the `/` is typed as usual; on a blank line outside code, a table and the front matter the menu opens under it | 7 |
+| Up, Down, Enter, Esc while the insert menu shows (ED-13) | arrows move the cursor; Enter commits a line break | Capture phase, first among the editor's keys (after the link popup's), only while the menu shows. After a `/`, other keys go on and edit the `/query`; opened from Ctrl+/ or Insert…, any other key closes it and goes on; modifier keys leave it open. With "No matches" Enter closes it and goes on | 7 |
+| Ctrl+Shift+X (strikethrough) | GtkSourceView `change-number` (−1) | Overridden in the capture phase (`editor/writing.rs`); always taken, even when it changes nothing, so `change-number` never runs. Fidelity check "Ctrl+Shift+X never reaches GtkSourceView's change-number" | 7 |
 | Alt+Left / Alt+Right (back / forward, NAV-07) | GtkSourceView `move-words` (−1 / +1) | The view handles the key before a window shortcut sees it. Claim Alt+Left/Right in a capture-phase controller on the window | 3 |
 | Ctrl+Enter (toggle task) | none | Handled by the editor in the capture phase (Task 14) | 2 |
-| Tab / Shift+Tab (tables, list indent) | Tab inserts a tab; Ctrl+Tab and Ctrl+Shift+Tab move focus | Capture-phase handling in tables and list items (ED-14, ED-17) | 7 |
-| Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K, Ctrl+M, Ctrl+F, Ctrl+N, Ctrl+O, Ctrl+Shift+B, Ctrl+Shift+F, Ctrl+Shift+H, Alt+Enter, F2, F9 | none | No clash | — |
+| Ctrl+Enter on a callout's first line (Callout Type picker, ED-15, ED-23) | none | Capture phase (`editor/callout.rs`), after the task toggle: taken only on a callout's first line, so Ctrl+Enter elsewhere is still ignored (§20) | 7 |
+| Up, Down, Enter, Esc while the Callout Type picker is open (ED-15) | arrows move the cursor; Enter commits a line break | Capture phase, first among the editor's keys (after the link popup's), only while the picker is open. Any other key closes it and goes on unchanged; modifier keys leave it open | 7 |
+| Tab / Shift+Tab (tables, list indent) | Tab inserts a tab; Shift+Tab is GtkSourceView's unindent; Ctrl+Tab and Ctrl+Shift+Tab move focus | Capture phase (`editor/writing.rs`): taken on a table's line (ED-14, `editor/tables.rs`: next and previous cell; Shift+Tab in the first cell is taken and does nothing) and on a list item's line (ED-17), so Tab elsewhere still inserts a tab, Shift+Tab still unindents, and Ctrl+Tab and Ctrl+Shift+Tab still move focus (§20) | 7 |
+| Enter, Ctrl+Shift+Enter, Esc in a table (ED-14) | Enter commits a line break; Ctrl+Shift+Enter and Esc: none on the view | Capture phase, on a table's line only (`editor/tables.rs`): Enter moves down a row (or adds one), Ctrl+Shift+Enter adds a column, Esc leaves the table. Shift+Enter and Ctrl+Enter there go on as before. The link popup takes Enter and Esc first while it is open (ED-16) | 7 |
+| Enter, Shift+Enter (list and quote continuation) | none (the view commits a line break) | Capture phase: Enter on a list item or quote line only (ED-17, §20); Shift+Enter is always a plain line break | 7 |
+| Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K, Ctrl+M, Ctrl+F, Ctrl+N, Ctrl+O, Ctrl+Shift+B, Ctrl+Shift+F, Ctrl+Shift+H, Alt+Enter, F2, F9 | none | No clash (rechecked in milestone 7: no window accelerator uses Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+K or Ctrl+Shift+H either) | — |
 | Ctrl+G / Ctrl+Shift+G (find next / previous, ED-21) | none on the view; every `GtkSearchEntry`'s own `next-match` / `previous-match` (the find bar's, and Move To…'s folder list steps with them) | A bubble-phase `GtkShortcutController` on the window, as F2: a focused search entry handles them first (§6.1 G16) | 6 |
 | Ctrl+F (find in note) while a dialog is open (quick switcher, Move To…, Unsaved Changes) | none | The window ignores `win.find`, `win.find-next` and `win.find-previous` while a dialog shows | 6 |
 | Ctrl+Z, Ctrl+Shift+Z | `text.undo`, `text.redo` (also Ctrl+Y) | The same meaning; keep them | — |
@@ -51,9 +57,11 @@ Built-in bindings to keep, but know about:
 | Completion (Ctrl+Space) | Inert (no providers); process survived | Binding list; `drive.sh`; Burrow uses its own popovers |
 | Clicks in text, drag selection | Safe (the spike), and with ED-04's deferral | Spike, `drive.sh` |
 | Hover providers, gutters, space drawing | Not used | Never enabled |
+| Insert menu (ED-13) | **Burrow's own** `GtkPopover`, pointed at the `/` or the cursor with `cursor_locations` (`LiveView::pos_rect`, G1); its rows take their own clicks, and nothing maps a point to a text position | Fidelity checks "`/` at the start of an empty line opens B5's menu …" and "a click on Divider …" (milestone 7) |
+| Callout icon clicks (ED-15) | **Burrow's own:** `LiveView::callout_icon_at` compares the pointer with the drawn icons' rectangles (from `cursor_locations` of each title's start), so a click on the hidden `> [!type]` before the title never reaches a GTK position look-up; the press is claimed before the text view sees it | Fidelity checks "a click on a callout's icon reopens the picker …" and "a press beside a callout's icon … isn't the icon's" (milestone 7) |
 | `GtkSourceSearchContext` | **Not used** since 2026-11-27 (find matches with Burrow's matcher, §20). **Safe** (2026-11-26): it walks buffer iterators only; the view's search hooks use `gtk_text_view_get_line_at_y` | Source read and Xvfb run, below (milestone 6, ED-21) |
-| libspelling menu and word-at-pointer | **To audit** before ED-22 | Milestone 7 |
-| Drop positions (drag and drop) | **To audit**; use Burrow's own hit-testing (ED-18) | Milestone 7 |
+| libspelling menu and word-at-pointer | **Safe** (2026-11-28): libspelling 0.4.11 calls no `gtk_text_view_*` function; it corrects the word at the cursor. Its sample moves the cursor to a right-click with `get_iter_at_location`; Burrow uses its own hit-test (`LiveView::iter_at_point`) | Source read and Xvfb runs, below (milestone 7, ED-22) |
+| Drop positions (drag and drop) | **Files: Burrow's own** (ED-18, 2026-11-28): a capture-phase `GtkDropTarget` for `GdkFileList` maps the point with `LiveView::pos_at` (`line_at_y`, then `cursor_locations` per character), so a file drop never reaches GTK's target. **Text: safe while G11 holds**: GtkTextView's own `G_TYPE_STRING` drop target and its drop-scroll timeout map the pointer with `gtk_text_layout_get_iter_at_pixel`, the click path | Source read and fidelity checks, below (milestone 7) |
 | GtkSourceView's colour drop (`gtk_source_view_rgba_drop`) | **Removed** (2026-11-26): it maps the drop point with `get_iter_at_location`. `LiveView::new` removes the view's `GdkRGBA` drop target | Source read (`gtksourceview.c:1578`, `4733`); fidelity check "the view has no colour drop target (G2)" (milestone 6) |
 
 Probe run, in the container (`tools/xvfb/drive.sh g2 "rclick 300,366; wait 1;
@@ -67,6 +75,44 @@ Could not connect: No such file or directory`, the container's missing
 portal backend. The screenshots show the context menu (Cut, Copy, Paste,
 Delete, Undo, Redo, Select All, Insert Emoji, Change Case) and the emoji
 chooser with the cursor inside `==highlighted==`.
+
+## Drop audit (ED-18, 2026-11-28)
+
+**Source (GTK 4.24, `gtktextview.c`).**
+- `gtk_text_view_init` adds one drop target, `gtk_drop_target_new
+  (G_TYPE_STRING, COPY | MOVE)`: dragged text. Its `enter` and `motion`
+  handler (`gtk_text_view_drag_motion`) converts the point to buffer
+  coordinates and calls `gtk_text_layout_get_iter_at_pixel` to move its
+  `dnd_mark`; `drop` inserts at that mark. A `GtkDropControllerMotion`
+  (`gtk_text_view_drop_scroll_motion`) starts a 100 ms timeout,
+  `gtk_text_view_drop_motion_scroll_timeout`, which calls the same function
+  for any drag over the view, files included, to scroll near the edges.
+- `gtk_text_layout_get_iter_at_pixel` is what `get_iter_at_location` calls:
+  it ends in `gtk_text_layout_get_iter_at_position`, so it is safe exactly
+  while G11 holds (no bottom margin on a line with hidden text), like a
+  click or a drag selection. The fidelity runner's pointer sweep maps every
+  pixel of the visible lines through it in every reveal state, so these two
+  are covered by the same check. They stay: dragging text within a note
+  is worth keeping.
+- File drops are Burrow's: `editor/attach.rs` adds a `GtkDropTarget` for
+  `GdkFileList` in the **capture** phase. Its `accept` handler keeps GTK's
+  format and action check (`takes_drop`): overriding `accept` replaces it, and
+  without it this target took dragged text too and dropped nothing. So a
+  drag offering `text/uri-list` (files, or a browser's link) is Burrow's, and
+  dragged text goes on to the text view's bubble-phase string target. It maps
+  the point with
+  `LiveView::pos_at`: `gtk_text_view_get_line_at_y` (no x position) picks
+  the line, and `get_cursor_locations` of each visible character and the
+  line's end picks the column (§6.1 G1). Places inside hidden text don't
+  count, so a drop never lands in hidden syntax.
+
+**Run.** The fidelity checks (`tools/xvfb/run.sh --fidelity
+target/fixtures/r1.md`) assert the file drop target is in the capture phase
+and refuses `text/plain` while taking `text/uri-list`, that a point two
+characters into a plain line maps to that character, that a point over a
+heading's or a highlight's hidden markers maps to a visible place, and
+emit drops, pastes of image data and of file URIs, and a failed drop
+(`dev/attach.rs`). The process survived; every check passed.
 
 ## `GtkSourceSearchContext` audit (ED-21, 2026-11-26)
 
@@ -146,6 +192,102 @@ run the app under `gdb --args` inside the container with
 `G_DEBUG=fatal-warnings` (attaching to a running process isn't permitted
 there) and step those matches.
 
+## libspelling audit (ED-22, 2026-11-28)
+
+Spell check (ED-22) uses libspelling's `SpellingTextBufferAdapter`. G2 says
+to audit its suggestion menu and word-at-pointer code first.
+
+**Source (libspelling 0.4.11, `lib/`).**
+- No file in `lib/` calls a `gtk_text_view_*` function or includes a view
+  or layout header. The adapter, the engine (`spelling-engine.c`), the job
+  (`spelling-job.c`, run on a worker thread with `g_task_run_in_thread`)
+  and the cursor helpers work on buffer offsets and iterators, the
+  `no-spell-check` tag's toggles and a `GtkBitset`.
+- The menu (`spelling-menu.c`) is a `GMenuModel`: a suggestions section
+  (`spelling.correct`), Add to Dictionary, Ignore, Check Spelling
+  (`spelling.enabled`) and a Languages submenu (`spelling.language`). The
+  app puts it in the view with `gtk_text_view_set_extra_menu` and inserts
+  the adapter as the `spelling` action group.
+- **Word at pointer:** there is none. Suggestions are for the word at the
+  *insert mark* (`remember_word_under_cursor`, after a cursor move or
+  `spelling_text_buffer_adapter_update_corrections`). The library's own
+  sample (`test/test-spelling.c`) moves the cursor on a right-click with
+  `gtk_text_view_get_iter_at_location`, the aborting API.
+- GTK 4.24's own right-click (`gtk_text_view_click_gesture_pressed`,
+  `gtk_text_view_do_popup`) doesn't move the cursor or map the point to a
+  position: it only places the popover at the pointer.
+
+**What Burrow does.** A capture-phase right-click (button 3, one press,
+spell check on, no selection) moves the cursor with
+`LiveView::iter_at_point` and calls `update_corrections` before GTK opens
+the menu. `iter_at_point` finds the line with `gtk_text_view_get_line_at_y`,
+steps by display lines with `forward_display_line` and
+`forward_display_line_end`, and compares the cursor locations
+(`get_cursor_locations`, G1) of that display line's characters with the
+pointer, skipping hidden ones: the last shown character starting at or left
+of the pointer, else the display line's first. With none, the cursor stays
+and no suggestions are looked up. A read-only note keeps its cursor. In GTK 4.24 these end in
+`gtk_text_layout_get_line_at_y`, `gtk_text_layout_move_iter_to_next_line`,
+`gtk_text_layout_move_iter_to_line_end` and
+`gtk_text_layout_get_cursor_locations`, which map byte indexes to
+positions (`pango_layout_get_cursor_pos`), never a point to an index.
+
+**Runs (Xvfb).**
+- `tools/xvfb/run.sh --fidelity target/fixtures/r1.md`: the spell check
+  checks sweep `iter_at_point` over every 7 px by 2 px of the visible
+  lines in five states (cursor at the start, on a heading, in a table, in
+  a callout, raw mode): it never returns a hidden character. The whole
+  right-click path (cursor move and suggestions) runs every 60 px along
+  each visible line in the same states. Every hidden letter and digit has
+  the no-spell-check tag. All pass; no GTK warning or critical from them.
+- `drive.sh g2spell` on r1.md: real right-clicks on the hidden-marker line
+  (`**bold**`, `~~struck~~`, `==highlighted==`, inline code), the link
+  line, tags, list bullets, tasks, the quote, a callout title and body,
+  the heading line and the note header's title, each followed by Escape;
+  `drive.sh g2table2` (scrolled to line 40): the table's cells and border,
+  the code block and its language label, the image placeholders, the rule,
+  a link and wrapped prose lines. The process survived every one, and
+  `grep -iE 'gtk-(warning|critical)|critical|off the end'` matched only the
+  container's missing portal backend.
+
+**libspelling behaviours to know.**
+- **A word at the end of a checked run isn't checked.** The job's word
+  scan (`find_word_end`) stops one character before each fragment's end,
+  so a word that ends exactly where a skipped range starts is never
+  checked (`**wrod**` with the `**` skipped). Burrow leaves the punctuation
+  a skipped range starts with unskipped (`Inner::spell_skip`), so each run
+  ends in a non-letter.
+- **Every apply or remove of the no-spell-check tag re-checks that text**
+  (`invalidate_tag_region_cb`), so the restyle changes the tag only where
+  it differs (`Inner::sync_spell_skips`).
+- **Any underline makes a tag "size-affecting" in GTK**
+  (`_gtk_text_tag_affects_size` counts `underline_set`), so every tag
+  libspelling applies or clears re-measures those lines.
+  - Its first check of a note lands results across the whole note (about
+    130 to 420 ms after loading the 5,000-line note). The re-measuring kept
+    GTK's validation idle busy for ~90 ms, so a keystroke then failed
+    PERF-01 (p95 ~95 ms in about one bench run in two).
+  - Burrow strips the tag's style (`underline-set` false,
+    `Spell::plain_tag`; this holds because the buffer never has a style
+    scheme). `LiveView` draws the wavy underline in the `AboveText` layer,
+    for the visible lines, in `@error_color` (THEME-01): one stroke for all
+    of them, kept as a render node until a tag change, an edit, a scroll, a
+    width or palette change or GTK re-measuring lines invalidates it. The
+    wave scales with the text's cursor height.
+  - The bench judges a keystroke during that first check (`PERF-01
+    keystroke during the first spell check after a load`) and prints the
+    misspellings on screen during the keystrokes.
+- libspelling's own style is a fixed `#e01b24` single underline, or the
+  style scheme's `def:misspelled-word`; the editor has no scheme.
+- **Table cells aren't checked**: a table's lines are all syntax markers
+  (the grid is a widget), and markers are skipped hidden or shown.
+- **Wikilinks:** an alias is checked; the target is skipped (a marker in
+  `[[target|alias]]`; the whole link in a plain `[[Note]]`). `![[…]]`
+  embeds are skipped, found in the line's text (the model keeps a note
+  embed as plain text).
+- The language list groups dictionaries by language (German, English),
+  each a submenu of regions, radio items on `spelling.language`.
+
 ## GTK behaviours found in milestone 2
 
 These extend spec §6.1: G8 (replacing heavily tagged text), G9 (unmeasured
@@ -196,6 +338,21 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   `gtk_text_layout_get_iter_at_position`, which mixes raw and visible byte
   counts. Spacing that belongs below a line is `pixels-above-lines` on the
   next one. The fidelity pointer sweep checks it.
+
+## GTK behaviours found in milestone 7
+
+- **`gtk_image_set_from_icon_name` with the same name isn't free.** It
+  clears the image and queues a resize, and GTK then looks the icon up
+  again, re-checking the icon theme's search folders. Every edit re-binds
+  the overlays on screen (`unbind_overlays`), and the image placeholders
+  set their icon each time: about 22 icon-name changes a keystroke on
+  long-5000 (the bench counts them now, and must see 0). Fixed in
+  `overlays::fill` by setting only a changed name or label, and by giving
+  each image back the slot that already shows it. Measured: with Burrow's
+  icon folder in the search path, three release bench runs had keystroke
+  p95 18.8–20.0 ms before; six after the fix, 10.7–11.8 ms.
+- **`IconTheme::theme_name` per draw** allocates and reads GtkSettings: the
+  callout icon cache is emptied from the theme's `changed` signal instead.
 
 ## Rule: re-parse before reading the model in a handler
 
