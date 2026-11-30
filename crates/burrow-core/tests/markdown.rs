@@ -1132,6 +1132,21 @@ fn an_empty_nested_item_in_a_tab_indented_list_is_a_list_item() {
 }
 
 #[test]
+fn a_lone_non_ascii_character_under_a_list_item_does_not_panic() {
+    // Final review C1: the lone-marker check sliced a byte count inside a
+    // multi-byte character.
+    for s in [
+        "- a\n  é\n",
+        "- a\n  日\n",
+        "- Shopping\n  😀\n",
+        "- a\n  b\n  →\n",
+    ] {
+        let m = parse(s);
+        assert_eq!(list_markers(&m), [Pos::new(0, 0)], "{s:?}");
+    }
+}
+
+#[test]
 fn a_table_knows_its_start_column_after_a_list_marker_or_quote() {
     let col = |text: &str| {
         parse(text)

@@ -747,10 +747,11 @@ fn lone_marker(src: &Src, l: i32, min_col: i32) -> Option<(i32, bool)> {
         return None;
     }
     let bullet = matches!(rest, "-" | "*" | "+");
+    // The delimiter first: after it, `len - 1` is a char boundary.
     let digits = rest.len() - 1;
-    let ordered = (1..=9).contains(&digits)
-        && rest[..digits].bytes().all(|b| b.is_ascii_digit())
-        && rest.ends_with(['.', ')']);
+    let ordered = rest.ends_with(['.', ')'])
+        && (1..=9).contains(&digits)
+        && rest[..digits].bytes().all(|b| b.is_ascii_digit());
     (bullet || ordered).then_some((lead as i32, bullet))
 }
 
