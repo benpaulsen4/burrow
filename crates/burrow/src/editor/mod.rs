@@ -1395,13 +1395,18 @@ impl Inner {
     /// word scan stops one character short of each checked run), so the
     /// run must end in a character that isn't a letter: `**wrod**` still
     /// has its "wrod" checked. Punctuation holds no words, so leaving it in
-    /// is harmless.
-    fn spell_skip(&self, r: Range) -> Option<(i32, i32)> {
+    /// is harmless. The result is clipped to `span` after trimming, so a
+    /// range the restyle meets in several chunks is skipped the same way
+    /// whatever the chunks (PERF-01's incremental restyle matches a full
+    /// one).
+    fn spell_skip(&self, r: Range, span: Range) -> Option<(i32, i32)> {
         let (mut s, e) = (self.iter(r.start), self.iter(r.end));
         while s < e && !s.char().is_alphanumeric() {
             s.forward_char();
         }
-        (s < e).then(|| (s.offset(), e.offset()))
+        let a = s.offset().max(self.iter(span.start).offset());
+        let b = e.offset().min(self.iter(span.end).offset());
+        (a < b).then_some((a, b))
     }
 
     /// ED-22: make the no-spell-check tag cover exactly `want` (offsets)
@@ -1937,12 +1942,12 @@ impl Inner {
         };
         for si in st.index.styles(&st.model, first, last + 1) {
             let (style, r) = &st.model.styles[si];
-            if let Some(r) = clip(r) {
+            if let Some(clipped) = clip(r) {
                 if let Some(tag) = self.tags.for_style(*style) {
-                    self.apply(tag, r);
+                    self.apply(tag, clipped);
                 }
                 if spell::unchecked_style(*style) {
-                    skips.extend(self.spell_skip(r));
+                    skips.extend(self.spell_skip(*r, span));
                 }
             }
         }
@@ -1960,10 +1965,8 @@ impl Inner {
             // markers; a plain `[[Note]]` shows its target, so it is skipped
             // whole. An alias is prose, and checked (§20).
             let target_shows = l.kind == burrow_core::markdown::LinkKind::Wiki && l.alias.is_none();
-            if (l.kind == burrow_core::markdown::LinkKind::Auto || target_shows)
-                && let Some(r) = clip(&l.range)
-            {
-                skips.extend(self.spell_skip(r));
+            if l.kind == burrow_core::markdown::LinkKind::Auto || target_shows {
+                skips.extend(self.spell_skip(l.range, span));
             }
         }
         for i in st.index.elements(&st.model, first, last + 1) {
@@ -1973,9 +1976,9 @@ impl Inner {
             }
             let hide = !Self::shown(&st, i);
             for (k, m) in el.markers.iter().enumerate() {
-                let Some(m) = clip(m) else { continue };
                 // ED-22: syntax is never spell-checked, hidden or shown.
-                skips.extend(self.spell_skip(m));
+                skips.extend(self.spell_skip(*m, span));
+                let Some(m) = clip(m) else { continue };
                 // A revealed table is body-coloured monospace (Ben, R1), not
                 // dim syntax, so it doesn't get the marker tag.
                 if (hide || el.kind != ElementKind::Table) && Self::dimmed(el, k, hide) {
@@ -1998,7 +2001,7 @@ impl Inner {
             let text = self.buffer.text(&a, &b, true);
             for (from, to) in spell::embeds(&text) {
                 let r = Range::new(Pos::new(l, from as i32), Pos::new(l, to as i32));
-                skips.extend(self.spell_skip(r));
+                skips.extend(self.spell_skip(r, span));
             }
         }
         self.sync_spell_skips(&s, &e, skips);
