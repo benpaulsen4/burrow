@@ -17569,8 +17569,8 @@ git add crates && git commit -m "feat(app): code block highlighting (ED-20)"  # 
 
 - [x] **Step 1: Merge.** Merge `m7-draft` into `m7-writing` once Ben has approved this plan.
 - [x] **Step 2: Verify.** `cargo test --workspace`, clippy and fmt; fidelity r1, spacing, home-server (`docs/spike/home-server.md`) and long-5000 (release) at 0 FAIL; the bench; PERF-05 (`cargo run --release -p burrow-core --example index_bench`); the leak probe; the pot.
-- [ ] **Step 3: Final review** of the whole branch on the most capable model; one fix round, one scoped re-review.
-- [ ] **Step 4: As built.** Append an "As built" section to this plan.
+- [x] **Step 3: Final review** of the whole branch on the most capable model; one fix round, one scoped re-review.
+- [x] **Step 4: As built.** Append an "As built" section to this plan.
 - [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist (exit: build a note using only the insert menu, paste screenshots into a note inside a folder, check spelling suggestions):**
@@ -17582,3 +17582,59 @@ git add crates && git commit -m "feat(app): code block highlighting (ED-20)"  # 
 6. Spell check: underlines only in prose (aliases checked; code, URLs, link targets and tags not), right-click suggestions, Add to Dictionary, switching language; typing straight after opening a large note.
 7. Code blocks: highlighting in a few languages, light and dark. R1's `restic` stays plain (the shell grammar doesn't mark commands).
 8. Feel: undo after each helper, dark mode across everything new.
+
+## As built
+
+### Commits by task
+| Task | Commits |
+|---|---|
+| 0 Planning decisions, plan | 6523d3f (skeleton, Ben's rulings), 862ad50 (plan) |
+| 1 The insert menu | 721764c, d905128, 2609a7c |
+| 2 Tables | cef3e21, f067494, 27996bf |
+| 3 Callouts and the type picker | cfb11a7, 3e31862 |
+| 4 Lists, quotes, formatting, URL paste | 47a3089, ef84aa6, 7282eab |
+| 5 Pasted and dropped images and files | b15def0, 42806f5; merge 269094b |
+| 6 Spell check | 3b5ec65, 92a4321, 724e27b; merge 98ea013 |
+| 7 Code block highlighting | d74baa6, 6e766ad; controller 55248a3; merge 874f353 |
+| 8 Close out | 9a609c7 (merge), b8f4ac5, 4128f88, 3310d28, 88216a5 (final review) |
+
+### How it differs from the original plan
+- **Drafted from code.** As in milestones 3 to 6, every task was built and reviewed on `m7-draft`, and this plan records that code. Execution was the merge (9a609c7) plus Task 8.
+- **Stage A ran in parallel** (Tasks 5, 6 and 7 in their own worktrees), and stage B in order (4, 2, 3, 1), since the key handlers share `editor/mod.rs`.
+- **Spell check draws its own underline.** An underlined text tag made GTK re-measure lines and broke PERF-01 just after a load; Burrow now draws the wavy line itself (§20).
+- **No icon look-ups per keystroke.** The image overlays re-set their placeholder icon on every keystroke (about 22 per keystroke). They now set it only when it changes, and the bench fails if typing sets one.
+- **Close-out fix (b8f4ac5).** The spell-check skip tag trimmed leading punctuation from each restyle chunk's piece of a range, so a code block crossing a chunk boundary was tagged differently by incremental and full restyles (long-5000 failed). It now trims at the range's start, then clips.
+
+### Rulings
+Every ruling is in spec §20 under "Decided while planning milestone 7", with its reason and cost. Ben is most likely to notice:
+- **Code:** blocks over 150 lines stay plain monospace. The light theme's function colour is `@purple_4` (#813d9c), darker than the mockup, to meet 4.5:1.
+- **Tables:** a `|` in inline code splits the cell, as GFM does; write `\|`.
+- **Attachments:** images go on their own line; other files go inline at the drop point. Image… from the insert menu gets ED-13's blank lines. Copied files get Windows-safe names, with " 1" on a clash. With text and an image on the clipboard, Ctrl+V pastes the text.
+- **Spell check:** wikilink aliases are checked; link targets, tags, embeds and code aren't. A right-click moves the cursor to the word.
+- **Ctrl+Enter** on a line that isn't a task does nothing.
+- **Callouts:** the title follows a type change only while it's still the default; inserting and choosing a type are two undo steps.
+
+### Final review (Task 8 Step 3)
+- **Fixed (Critical):**
+  - A single non-ASCII character (é, 日, an emoji, →) alone on an indented line under a list item panicked the parser: on open, while typing, and in the index worker (3310d28, with regression tests).
+  - A reload during a paste, drop or Image… made the pending spot cover the whole note, so the link replaced the note's text. Ben ruled (2026-11-30) that the link goes in at the cursor of the reloaded note, deleting nothing; the spot now carries a text generation (88216a5, §20).
+- **Fixed (Important):** an image pasted or dropped in a table or code block became a table row or plain code. Ben ruled it goes after the block, with ED-13's blank lines (88216a5, §20).
+- **Fixed (Minor):** a URL pasted over a selection in front matter stays plain text (Ben's ruling); a file link where front matter ends the note no longer breaks the closing `---`; `|` in a file name is escaped in link text; the spell-skip pass skips markers outside the restyled span; the code colour scheme is built once per process.
+- **Re-review:** approved, no new Critical or Important issues.
+
+### Known limits
+- **Containers:** an image placed after a table or code block inside a quote or list item goes at column 0, so it ends the quote or list (§20).
+- **Code in quotes and lists:** highlighting sees the `> ` prefix or list indent as part of the code, which can mis-tokenise the first column.
+- **Formatting toggle:** a literal `*` mid-text can stop Ctrl+B or Ctrl+I toggling off.
+- **Stale bullet:** a bullet may be left drawn after indenting an item (pre-existing; on the checklist).
+- **Attaching during a vault move** isn't held back.
+- **Keystroke timing** is bimodal (about 8 or 14 ms at p95 across runs), all within target.
+- **Not driven automatically** (on Ben's checklist): popover corners and arrows, the Wayland selection after a callout choice, real screenshot and browser image pastes, drags from Files and within a note.
+
+### Final verification (88216a5)
+- **Checks:** `cargo fmt --check`, clippy `-D warnings` and `cargo test --workspace` (1,136 tests) are clean.
+- **Fidelity:** at b8f4ac5, r1 351/0, spacing 297/0, home-server 328/0, long-5000 (release) 335/0 (find suite skipped). After the final fixes, r1 357/0.
+- **Bench (release, long-5000):** every check passes. Keystroke median 7.5–8.3 ms, p95 9.2–9.7 ms; in a code block p95 9.2 ms; during the first spell check after a load p95 7.3 ms; no icon sets; open, first screen styled median 25 ms.
+- **PERF-05:** corpus fill 91 ms, 70.1 MB held; searches median 7.7–45.8 ms (target 150 ms).
+- **Leak probe:** 20 switches, 0 alive (buffer, view, scroller, header, properties, editor, find bar), on the sample vault with find open.
+- **pot:** 235 entries.

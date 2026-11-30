@@ -2154,6 +2154,9 @@ with rabbit ears, in `design/icon/`).
   block it goes after the block too, since a link there is plain code. A
   paste over a selection still replaces the selection; the links go after
   the block. Several files go together, placed as the set's type says.
+  Known limit: when that block is itself inside a quote or a list item,
+  the image goes at column 0 after it, so it ends the quote or list (it
+  still renders; carrying the container's prefix is left for later).
 - **A paste, drop or Image… finishing after a reload** (Ben, 2026-11-30,
   final review C2, ED-18, ED-17, VLT-08). If the note's text was replaced
   (a load, a silent reload, Reload on the conflict banner) while a paste,
