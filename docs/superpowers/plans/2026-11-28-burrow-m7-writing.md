@@ -17567,8 +17567,8 @@ git add crates && git commit -m "feat(app): code block highlighting (ED-20)"  # 
 
 ### Task 8: Close out milestone 7
 
-- [ ] **Step 1: Merge.** Merge `m7-draft` into `m7-writing` once Ben has approved this plan.
-- [ ] **Step 2: Verify.** `cargo test --workspace`, clippy and fmt; fidelity r1, spacing, home-server (`docs/spike/home-server.md`) and long-5000 (release) at 0 FAIL; the bench; PERF-05 (`cargo run --release -p burrow-core --example index_bench`); the leak probe; the pot.
+- [x] **Step 1: Merge.** Merge `m7-draft` into `m7-writing` once Ben has approved this plan.
+- [x] **Step 2: Verify.** `cargo test --workspace`, clippy and fmt; fidelity r1, spacing, home-server (`docs/spike/home-server.md`) and long-5000 (release) at 0 FAIL; the bench; PERF-05 (`cargo run --release -p burrow-core --example index_bench`); the leak probe; the pot.
 - [ ] **Step 3: Final review** of the whole branch on the most capable model; one fix round, one scoped re-review.
 - [ ] **Step 4: As built.** Append an "As built" section to this plan.
 - [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
