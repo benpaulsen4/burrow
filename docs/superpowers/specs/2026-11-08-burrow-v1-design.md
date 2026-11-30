@@ -2141,7 +2141,28 @@ with rabbit ears, in `design/icon/`).
   at the drop point or the cursor like typed text, and a paste over a
   selection replaces it in place. Several files go one per line; a set with
   an image in it is placed as images are. A dropped URI that isn't a local
-  file (a link dragged from a browser) goes in as text.
+  file (a link dragged from a browser) goes in as text. After front matter
+  that ends the note with no line break, a link starts a new line, so the
+  closing `---` stays a fence. `[`, `]`, `\` and `|` in a file's name are
+  escaped in the link text, so the link holds in a table cell.
+- **Never inside a table or a code block** (Ben, 2026-11-30, final review
+  I1, ED-18). An image pasted or dropped with the point in a table or a
+  code block (fenced or indented) goes after that block's last line, placed
+  as the insert menu places a block (ED-13: a blank line between, and one
+  after if text follows); in a table it would be a row that never renders.
+  A link to any other file stays inline in a table cell, but inside a code
+  block it goes after the block too, since a link there is plain code. A
+  paste over a selection still replaces the selection; the links go after
+  the block. Several files go together, placed as the set's type says.
+- **A paste, drop or Image… finishing after a reload** (Ben, 2026-11-30,
+  final review C2, ED-18, ED-17, VLT-08). If the note's text was replaced
+  (a load, a silent reload, Reload on the conflict banner) while a paste,
+  drop or Image… was still finishing (the clipboard read, the PNG encode,
+  the copy, the file chooser), the attachment still goes in: its links go
+  at the cursor in the reloaded note, placed as a fresh drop or paste there
+  would be (the rules above), and nothing is deleted. Pasted text likewise
+  goes in at the cursor, as it is. Before this, the place collapsed with
+  the reload and the whole note was replaced by the link.
 - **Copies get Windows-safe names** (controller, Task 5 review). A file copied
   in from outside keeps its name with `\ / : * ? " < > |` and control
   characters made `-`, leading dots and trailing dots and spaces removed, and
@@ -2238,6 +2259,9 @@ with rabbit ears, in `design/icon/`).
   don't balance. It pastes verbatim when the selection is itself a URL,
   spans lines, is in code, has unbalanced brackets or ends in `\`, and when
   nothing is selected. A web address copied as a URI list counts too.
+- **A URL pasted over a selection in front matter is plain text** (Ben,
+  2026-11-30, final review M3, ED-17). Front matter is YAML, so it is
+  treated like code: the URL replaces the selection as it is.
 - **Where Enter and Tab stay plain** (controller, Task 4 review, ED-17): in
   code blocks, front matter and tables (ED-14's keys come first there), on
   lines the parser doesn't call list items (`- - -`), with Shift held (Shift+Enter

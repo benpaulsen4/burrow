@@ -4,6 +4,7 @@
 
 use crate::fs::{create_new, sync_parents};
 use crate::links::markdown_url;
+use crate::markdown::{ElementKind, Model, Range, Style};
 use crate::vault::{is_hidden_name, is_image_path};
 use std::fs::{self, File};
 use std::io;
@@ -195,7 +196,8 @@ pub fn link_text(note: &Path, target: &Path) -> String {
         .unwrap_or_default();
     let mut text = String::with_capacity(name.len());
     for c in name.chars() {
-        if matches!(c, '[' | ']' | '\\') {
+        // `|` too, or the link splits a table cell.
+        if matches!(c, '[' | ']' | '\\' | '|') {
             text.push('\\');
         }
         text.push(c);
@@ -258,6 +260,30 @@ pub fn insertion(
     } else {
         (line.len(), format!("{nl}{block}"))
     }
+}
+
+/// Where links pasted or dropped at `line` can't go (§20, final review
+/// I1): inside a table, where an image would be a row that never renders,
+/// or a code block, where any link is plain code. The last line of that
+/// block, to place them after it as the insert menu places a block
+/// (`edit::place_block`); `None` where they go in as usual. `inline` links
+/// (no image among them) stay in a table cell.
+pub fn block_end(m: &Model, line: i32, inline: bool) -> Option<i32> {
+    let holds = |r: &Range| r.start.line <= line && line <= r.end.line;
+    let blocks = m
+        .elements
+        .iter()
+        .filter(|e| {
+            holds(&e.range) && (e.kind.is_code_block() || (!inline && e.kind == ElementKind::Table))
+        })
+        .map(|e| e.range.end.line);
+    // An indented code block has no element, only its lines' style.
+    let indented = m
+        .styles
+        .iter()
+        .filter(|(s, r)| *s == Style::CodeBlock && holds(r))
+        .map(|(_, r)| r.end.line);
+    blocks.chain(indented).max()
 }
 
 /// What an attachment is made from.
@@ -576,6 +602,8 @@ mod tests {
             link("/v/n.md", "/v/Other note.md"),
             "[Other note.md](<Other%20note.md>)"
         );
+        // A `|` would split a table cell (final review M6).
+        assert_eq!(link("/v/n.md", "/v/a|b.pdf"), r"[a\|b.pdf](<a%7Cb.pdf>)");
     }
 
     #[test]
@@ -591,6 +619,35 @@ mod tests {
         assert_eq!(at("text", 0, one), (0, "![](<a.png>)\n".into()));
         assert_eq!(at("text", 2, one), (4, "\n![](<a.png>)".into()));
         assert_eq!(at("text", 4, one), (4, "\n![](<a.png>)".into()));
+    }
+
+    #[test]
+    fn links_in_a_table_or_code_block_go_after_it() {
+        use crate::markdown::parse;
+        let after = |text: &str, line, inline| block_end(&parse(text), line, inline);
+        let table = "a\n\n| a | b |\n|---|---|\n| c | d |\n\nb\n";
+        // An image: after the table's last row, from any row.
+        for line in 2..=4 {
+            assert_eq!(after(table, line, false), Some(4), "{line}");
+        }
+        // A file link is inline: it stays in the cell.
+        assert_eq!(after(table, 4, true), None);
+        // A fenced code block: after the closing fence, from any line of
+        // it; a link inside code would be plain code, so a file link too.
+        let fenced = "a\n```rust\nlet x = 1;\n```\nb\n";
+        for line in 1..=3 {
+            assert_eq!(after(fenced, line, false), Some(3), "{line}");
+            assert_eq!(after(fenced, line, true), Some(3), "{line}");
+        }
+        // An indented code block: after its last line.
+        let indented = "a\n\n    one\n    two\n\nb\n";
+        assert_eq!(after(indented, 2, false), Some(3));
+        assert_eq!(after(indented, 3, true), Some(3));
+        // Anywhere else: where it is.
+        assert_eq!(after(table, 0, false), None);
+        assert_eq!(after(table, 5, false), None);
+        assert_eq!(after(fenced, 4, false), None);
+        assert_eq!(after("- a\n- b\n", 1, false), None);
     }
 
     #[test]

@@ -402,7 +402,8 @@ impl Inner {
 
     /// Paste the clipboard's text at `spot` (replacing what it covers), as
     /// GTK would, except that a URL over selected text makes
-    /// `[text](url)` (ED-17). Outside code only: in code a link is text.
+    /// `[text](url)` (ED-17). Outside code and front matter only: there a
+    /// link is text.
     pub(super) fn paste_text_at(&self, cb: gdk::Clipboard, spot: Spot) {
         let w = self.weak();
         glib::spawn_future_local(async move {
@@ -417,11 +418,17 @@ impl Inner {
         });
     }
 
+    /// After a load or reload (§20) the spot is the cursor, covering
+    /// nothing: the text goes in there, deleting nothing.
     fn put_pasted(&self, spot: &Spot, text: &str) {
         let b = &self.buffer;
-        let (mut s, mut e) = (b.iter_at_mark(&spot.start), b.iter_at_mark(&spot.end));
+        // The model is the text's before the iterators are taken.
+        self.reparse_if_stale();
+        let (mut s, mut e, _) = self.spot_range(spot);
         let selected = b.text(&s, &e, true);
-        let link = (s.line() == e.line() && !self.in_code(to_pos(&s)))
+        // Code and front matter (YAML, §20) take a URL as plain text.
+        let at = to_pos(&s);
+        let link = (s.line() == e.line() && !self.in_code(at) && !self.line_kind(at.line).plain)
             .then(|| edit::paste_link(&selected, text))
             .flatten();
         b.begin_user_action();

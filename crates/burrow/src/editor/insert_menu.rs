@@ -829,11 +829,7 @@ impl Inner {
                 None => (self.line_end(line), self.line_end(line)),
             };
             // ED-13: the menu's Image… is a block like the others (§20).
-            let spot = Spot {
-                start: b.create_mark(None, &self.iter(from), true),
-                end: b.create_mark(None, &self.iter(to), false),
-                block: true,
-            };
+            let spot = self.spot(&self.iter(from), &self.iter(to), true);
             self.pick_images(spot);
             return;
         }

@@ -426,8 +426,95 @@ pub fn fidelity(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
 
     ed.set_attach_target(Box::new(|| None));
+    placement(&vault, &photo, &spec, r);
     let _ = std::fs::remove_dir_all(&tmp);
     pos_at_over_hidden_syntax(ed, original, empty, r);
+}
+
+/// Attach `files` at `cursor` in a fresh editor holding `note` (a note at
+/// the top of `vault`), run `meanwhile` before the store finishes, and
+/// return the text once the links are in (or after three seconds).
+fn attached(
+    vault: &Path,
+    note: &str,
+    cursor: Pos,
+    files: &[&Path],
+    meanwhile: impl FnOnce(&LiveEditor),
+) -> String {
+    let ed = LiveEditor::new(PathBuf::new());
+    ed.load(note);
+    let t = AttachTarget {
+        vault: vault.to_path_buf(),
+        note: vault.join("p.md"),
+        folder: vault.join("attachments"),
+    };
+    ed.set_attach_target(Box::new(move || Some(t.clone())));
+    ed.buffer().place_cursor(&ed.view().iter_at(cursor));
+    let files: Vec<gio::File> = files.iter().map(gio::File::for_path).collect();
+    ed.attach_files(&files);
+    meanwhile(&ed);
+    let before = ed.text();
+    wait_for(3000, || ed.text() != before);
+    pump(50);
+    ed.text()
+}
+
+/// §20 (Ben, 2026-11-30; the final review's C2, I1 and M2): a reload while
+/// the store runs puts the links at the cursor and deletes nothing; links
+/// never go inside a table (an image) or a code block, but after it; an
+/// inline link never lands on the closing `---` of front matter that ends
+/// the note. `photo` is outside `vault` (copied), `spec` inside it.
+fn placement(vault: &Path, photo: &Path, spec: &Path, r: &mut Report) {
+    let pdf = "[Spec v2.pdf](<docs/Spec%20v2.pdf>)";
+    // C2: the end mark followed the reloaded text to its end, and the
+    // whole note was replaced with the link.
+    let image = attached(vault, "one\ntwo\nthree\n", Pos::new(2, 2), &[photo], |ed| {
+        ed.reload_keeping_position("alpha\nbeta\ngamma\n")
+    });
+    let file = attached(vault, "one\ntwo\n", Pos::new(1, 1), &[spec], |ed| {
+        ed.reload_keeping_position("alpha\nbeta\n")
+    });
+    let replaced = attached(vault, "one\ntwo\n", Pos::new(1, 1), &[spec], |ed| {
+        ed.replace_text("alpha\nbeta\n")
+    });
+    let _ = std::fs::remove_dir_all(vault.join("attachments"));
+    r.check(
+        "a drop that finishes after a reload or Reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)",
+        image.starts_with("alpha\nbeta\ngamma\n![](<attachments/My%20photo%20%231")
+            && image.ends_with(".png>)\n")
+            && file == format!("alpha\nb{pdf}eta\n")
+            && replaced == file,
+        || format!("{image:?}, {file:?}, {replaced:?}"),
+    );
+
+    // I1: an image in a table goes after the table, with a blank line; a
+    // file link stays in the cell.
+    let table = "a\n\n| a | b |\n|---|---|\n| c | d |\n\nb\n";
+    let in_table = attached(vault, table, Pos::new(4, 3), &[spec, photo], |_| {});
+    let _ = std::fs::remove_dir_all(vault.join("attachments"));
+    let cell = attached(vault, table, Pos::new(4, 3), &[spec], |_| {});
+    // In a code block, any link goes after it.
+    let code = "```\nlet x = 1;\n```\n";
+    let in_code = attached(vault, code, Pos::new(1, 4), &[spec], |_| {});
+    r.check(
+        "an image dropped in a table goes after it, a file link stays in the cell, and any link in a code block goes after it, with blank lines (§20)",
+        in_table
+            == format!(
+                "a\n\n| a | b |\n|---|---|\n| c | d |\n\n{pdf}\n![](<attachments/My%20photo%20%231.png>)\n\nb\n"
+            )
+            && cell == format!("a\n\n| a | b |\n|---|---|\n| c{pdf} | d |\n\nb\n")
+            && in_code == format!("```\nlet x = 1;\n```\n\n{pdf}\n"),
+        || format!("{in_table:?}, {cell:?}, {in_code:?}"),
+    );
+
+    // M2: front matter that ends the note, with no line break after it.
+    let front = attached(vault, "---\na: 1\n---", Pos::new(2, 3), &[spec], |_| {});
+    r.check(
+        "a file link dropped after front matter that ends the note goes on a new line, not on the closing fence (§20)",
+        front == format!("---\na: 1\n---\n{pdf}"),
+        || format!("{front:?}"),
+    );
+    let _ = std::fs::remove_dir_all(vault.join("attachments"));
 }
 
 /// Finding 12 of the review: a point just left of the first visible

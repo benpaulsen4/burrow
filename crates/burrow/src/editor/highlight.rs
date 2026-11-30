@@ -108,11 +108,32 @@ fn scheme_xml() -> String {
     x
 }
 
+thread_local! {
+    /// The category scheme, loaded once for every editor (main thread
+    /// only), or `None` if it couldn't be.
+    static SCHEME: std::cell::OnceCell<Option<sv::StyleScheme>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// The category scheme, loaded on first use (`load_token_scheme`).
+fn token_scheme() -> Option<sv::StyleScheme> {
+    SCHEME.with(|s| {
+        s.get_or_init(|| {
+            let scheme = load_token_scheme();
+            if scheme.is_none() {
+                eprintln!("burrow: code highlighting is off: no token scheme");
+            }
+            scheme
+        })
+        .clone()
+    })
+}
+
 /// Load the category scheme. It's written to a folder made for this
 /// purpose (mode 0700, a name that can't be predicted, in the user's runtime
 /// directory), and removed again: GtkSourceView reads schemes only from
 /// folders.
-fn token_scheme() -> Option<sv::StyleScheme> {
+fn load_token_scheme() -> Option<sv::StyleScheme> {
     use std::os::unix::fs::DirBuilderExt;
     let base = glib::user_runtime_dir();
     let base = if base.is_dir() {
@@ -172,9 +193,8 @@ impl Highlighter {
         buffer.set_enable_undo(false);
         buffer.set_highlight_syntax(true);
         buffer.set_highlight_matching_brackets(false);
-        match token_scheme() {
-            Some(scheme) => buffer.set_style_scheme(Some(&scheme)),
-            None => eprintln!("burrow: code highlighting is off: no token scheme"),
+        if let Some(scheme) = token_scheme() {
+            buffer.set_style_scheme(Some(&scheme));
         }
         Self {
             buffer,

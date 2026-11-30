@@ -10,17 +10,19 @@
 //!   Text pastes as text (`writing`: a URL over a selection makes a link).
 //! - **Placement (§20):** images go on lines of their own (ED-11); links
 //!   to other files are inline Markdown and go in at the point, like typed
-//!   text. A dropped URI that isn't a local file goes in as text.
+//!   text. A dropped URI that isn't a local file goes in as text. Never
+//!   inside a table (an image) or a code block (any link): after it.
 //! - **Storing** runs off the main thread, all or nothing; then the links go
 //!   in as one undo step where the drop or paste was (marks follow edits
-//!   made meanwhile). A failure is a toast, and nothing is inserted.
+//!   made meanwhile; after a load or reload, at the cursor instead). A
+//!   failure is a toast, and nothing is inserted.
 
 use super::{Inner, LiveEditor, to_pos};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::attach::{self, Job, Source, Stored};
 use burrow_core::markdown::Pos;
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -46,6 +48,9 @@ type NoticeFn = Rc<dyn Fn(String)>;
 pub(super) struct Attach {
     target: RefCell<Option<TargetFn>>,
     notice: RefCell<Option<NoticeFn>>,
+    /// Bumped each time the text is replaced (a load, a reload, Reload on
+    /// the conflict banner): a spot made before then is stale (§20).
+    text_gen: Cell<u32>,
 }
 
 /// One thing to put in, in order.
@@ -85,13 +90,15 @@ impl Pending {
 
 /// Where the links go: the drop point, or the paste's selection (replaced).
 pub(super) struct Spot {
-    pub(super) start: gtk::TextMark,
-    pub(super) end: gtk::TextMark,
+    start: gtk::TextMark,
+    end: gtk::TextMark,
     /// The insert menu's Image… (ED-13, §20): the links are a block, placed
     /// as the menu places every block (`edit::place_block`: in place of a
     /// blank line or on a new line after a line with text, blank lines
     /// around them), whatever their type. Drops and pastes leave it false.
-    pub(super) block: bool,
+    block: bool,
+    /// The text's generation when the spot was made (`Attach::text_gen`).
+    generation: u32,
 }
 
 /// The name a file is called in messages.
@@ -156,14 +163,43 @@ impl Inner {
         }
     }
 
+    /// The text was replaced (a load or a reload, VLT-08): a paste, drop or
+    /// Image… still finishing goes in at the cursor, deleting nothing (§20).
+    pub(super) fn text_replaced(&self) {
+        let g = &self.attach.text_gen;
+        g.set(g.get().wrapping_add(1));
+    }
+
+    /// Marks from `s` to `e` that follow edits while the store runs.
+    pub(super) fn spot(&self, s: &gtk::TextIter, e: &gtk::TextIter, block: bool) -> Spot {
+        Spot {
+            start: self.buffer.create_mark(None, s, true),
+            end: self.buffer.create_mark(None, e, false),
+            block,
+            generation: self.attach.text_gen.get(),
+        }
+    }
+
+    /// Where `spot` is now, and whether it is the place it was made for.
+    /// After a load or reload (Ben, 2026-11-30, §20) the marks no longer
+    /// mean anything (a `set_text` collapses them and the end mark follows
+    /// the new text to its end, so the spot would cover the whole note):
+    /// the place is the cursor, covering nothing, and the links are placed
+    /// as a fresh drop or paste there would be.
+    pub(super) fn spot_range(&self, spot: &Spot) -> (gtk::TextIter, gtk::TextIter, bool) {
+        let b = &self.buffer;
+        if spot.generation == self.attach.text_gen.get() {
+            (b.iter_at_mark(&spot.start), b.iter_at_mark(&spot.end), true)
+        } else {
+            let i = b.iter_at_mark(&b.get_insert());
+            (i, i, false)
+        }
+    }
+
     /// Marks at `at` that stay put while the store runs.
     fn spot_at(&self, at: Pos) -> Spot {
         let it = self.iter(at);
-        Spot {
-            start: self.buffer.create_mark(None, &it, true),
-            end: self.buffer.create_mark(None, &it, false),
-            block: false,
-        }
+        self.spot(&it, &it, false)
     }
 
     /// The cursor, or with `selection` the selection a paste replaces.
@@ -176,11 +212,7 @@ impl Inner {
                 (i, i)
             }
         };
-        Spot {
-            start: b.create_mark(None, &s, true),
-            end: b.create_mark(None, &e, false),
-            block: false,
-        }
+        self.spot(&s, &e, false)
     }
 
     pub(super) fn drop_spot(&self, spot: &Spot) {
@@ -411,82 +443,98 @@ impl Inner {
     /// Put `links` at `spot` (`attach::insertion`: at the point when
     /// `inline`, else on lines of their own; for the insert menu's block
     /// spot, `edit::place_block`), as one undo step, and the cursor after
-    /// them.
+    /// them. Never inside a table (an image) or a code block (any link):
+    /// after it, as a block (Ben, 2026-11-30, §20).
     fn insert_links(&self, spot: &Spot, links: &[String], inline: bool) {
         let b = &self.buffer;
+        // The model is the text's before the iterators are taken.
+        self.reparse_if_stale();
+        let (mut s, mut e, fresh) = self.spot_range(spot);
+        // A delete after it leaves it where it is.
+        let mut at = to_pos(&s);
+        // ED-05: never into hidden front matter. When it ends the note with
+        // no line break, its end is after the closing `---` (final review
+        // M2): an inline link there would break the fence.
+        let mut after_fence = false;
+        if let Some(fm) = self.hidden_front_matter()
+            && at <= fm.end
+        {
+            at = fm.end;
+            after_fence = fm.end.col > 0;
+        }
+        let below = attach::block_end(&self.state.borrow().model, at.line, inline)
+            .map(|l| b.create_mark(None, &self.iter(Pos::new(l, 0)), true));
         b.begin_user_action();
-        let (mut s, mut e) = (b.iter_at_mark(&spot.start), b.iter_at_mark(&spot.end));
         if s != e {
             b.delete(&mut s, &mut e);
         }
-        let mut at = to_pos(&b.iter_at_mark(&spot.start));
-        // ED-05: never into hidden front matter.
-        if let Some(fm) = self.hidden_front_matter()
-            && at < fm.end
-        {
-            at = fm.end;
-        }
-        let line_text = |line: i32| {
-            let start = self.iter(Pos::new(line, 0));
-            let mut end = start;
-            if !end.ends_line() {
-                end.forward_to_line_end();
-            }
-            b.text(&start, &end, true).to_string()
-        };
-        let line = line_text(at.line);
-        let prev = (at.line > 0).then(|| line_text(at.line - 1));
-        // "\n": the insert handler converts it to the note's ending (FILE-01).
-        let (col, text) = if spot.block {
-            let next = (at.line + 1 < b.line_count()).then(|| line_text(at.line + 1));
-            let placed = burrow_core::edit::place_block(
-                prev.as_deref(),
-                &line,
-                next.as_deref(),
-                &links.join("\n"),
-            );
-            // A blank line is replaced: its spaces go first.
-            let mut s = self.iter(Pos::new(at.line, placed.splice.range.start as i32));
-            let mut e = self.iter(Pos::new(at.line, placed.splice.range.end as i32));
-            if s != e {
-                b.delete(&mut s, &mut e);
-            }
-            // The cursor goes after the links, before the blank line after.
-            let text = placed.splice.text;
-            let end = text.trim_end_matches('\n').len();
-            let (links_part, rest) = text.split_at(end);
-            // Marks, because the line-ending handler re-inserts converted
-            // text (FILE-01): `end` follows the text in, `cursor` stays
-            // before what goes in after it.
-            let it = self.iter(Pos::new(at.line, placed.splice.range.start as i32));
-            let end = b.create_mark(None, &it, false);
-            b.insert(&mut b.iter_at_mark(&end), links_part);
-            let cursor = b.create_mark(None, &b.iter_at_mark(&end), true);
-            b.insert(&mut b.iter_at_mark(&end), rest);
-            b.end_user_action();
-            b.place_cursor(&b.iter_at_mark(&cursor));
-            b.delete_mark(&cursor);
-            b.delete_mark(&end);
-            self.view.scroll_mark_onscreen(&b.get_insert());
-            self.view.grab_focus();
-            return;
+        let cursor = if let Some(m) = below {
+            let line = b.iter_at_mark(&m).line();
+            b.delete_mark(&m);
+            self.put_block(line, links)
+        } else if spot.block && fresh {
+            self.put_block(at.line, links)
         } else {
-            attach::insertion(
+            let line = self.line_text(at.line);
+            let prev = (at.line > 0).then(|| self.line_text(at.line - 1));
+            // "\n": the insert handler converts it to the note's ending
+            // (FILE-01).
+            let (col, mut text) = attach::insertion(
                 prev.as_deref(),
                 &line,
                 at.col.max(0) as usize,
                 links,
                 "\n",
                 inline,
-            )
+            );
+            if after_fence && inline {
+                text.insert(0, '\n');
+            }
+            let mut it = self.iter(Pos::new(at.line, col as i32));
+            let after = b.create_mark(None, &it, false);
+            b.insert(&mut it, &text);
+            after
         };
-        let mut it = self.iter(Pos::new(at.line, col as i32));
-        let after = b.create_mark(None, &it, false);
-        b.insert(&mut it, &text);
         b.end_user_action();
-        b.place_cursor(&b.iter_at_mark(&after));
-        b.delete_mark(&after);
+        b.place_cursor(&b.iter_at_mark(&cursor));
+        b.delete_mark(&cursor);
         self.view.scroll_mark_onscreen(&b.get_insert());
         self.view.grab_focus();
+    }
+
+    /// Put `links` as a block at `line`, as the insert menu places every
+    /// block (`edit::place_block`: in place of a blank line, or on a new
+    /// line after a line with text, blank lines around them). Returns a
+    /// mark where the cursor goes: after the links, before the blank line
+    /// after them.
+    fn put_block(&self, line: i32, links: &[String]) -> gtk::TextMark {
+        let b = &self.buffer;
+        let prev = (line > 0).then(|| self.line_text(line - 1));
+        let next = (line + 1 < b.line_count()).then(|| self.line_text(line + 1));
+        let placed = burrow_core::edit::place_block(
+            prev.as_deref(),
+            &self.line_text(line),
+            next.as_deref(),
+            &links.join("\n"),
+        );
+        // A blank line is replaced: its spaces go first.
+        let mut s = self.iter(Pos::new(line, placed.splice.range.start as i32));
+        let mut e = self.iter(Pos::new(line, placed.splice.range.end as i32));
+        if s != e {
+            b.delete(&mut s, &mut e);
+        }
+        let text = placed.splice.text;
+        let end = text.trim_end_matches('\n').len();
+        let (links_part, rest) = text.split_at(end);
+        // Marks, because the line-ending handler re-inserts converted text
+        // (FILE-01): `end` follows the text in, `cursor` stays before what
+        // goes in after it.
+        let it = self.iter(Pos::new(line, placed.splice.range.start as i32));
+        let end = b.create_mark(None, &it, false);
+        b.insert(&mut b.iter_at_mark(&end), links_part);
+        let cursor = b.create_mark(None, &b.iter_at_mark(&end), true);
+        b.insert(&mut b.iter_at_mark(&end), rest);
+        b.delete_mark(&end);
+        cursor
     }
 }

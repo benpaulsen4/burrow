@@ -725,6 +725,8 @@ impl LiveEditor {
         let t = Instant::now();
         let b = &self.inner.buffer;
         self.inner.forget_table_visit();
+        // ED-18: a paste or drop still finishing goes in at the cursor.
+        self.inner.text_replaced();
         // ED-13: a load closes the insert menu, changing nothing.
         self.inner.close_insert_menu();
         // Loading is verbatim (ED-01): no conversion, whatever `set_newline`
@@ -836,6 +838,8 @@ impl LiveEditor {
         let b = &self.inner.buffer;
         // ED-14: new text from disk isn't the user's change to a table.
         self.inner.forget_table_visit();
+        // ED-18: a paste or drop still finishing goes in at the cursor.
+        self.inner.text_replaced();
         // ED-13: nor is it a `/query`; the insert menu closes.
         self.inner.close_insert_menu();
         let cursor = self.cursor_pos();
@@ -1400,6 +1404,11 @@ impl Inner {
     /// whatever the chunks (PERF-01's incremental restyle matches a full
     /// one).
     fn spell_skip(&self, r: Range, span: Range) -> Option<(i32, i32)> {
+        // Outside `span` the clip below empties it anyway: say so without
+        // making iterators (a 1,000-row table's markers on each keystroke).
+        if r.end <= span.start || r.start >= span.end {
+            return None;
+        }
         let (mut s, e) = (self.iter(r.start), self.iter(r.end));
         while s < e && !s.char().is_alphanumeric() {
             s.forward_char();

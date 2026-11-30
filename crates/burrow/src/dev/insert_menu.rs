@@ -555,6 +555,18 @@ fn image(ed: &LiveEditor, r: &mut Report) {
     key(ed, Key::Return);
     wait_for(3000, || !ed.text().contains("/ima"));
     let other = ed.text();
+    // The note is reloaded from disk (VLT-08) before the copy is done: the
+    // image goes in at the cursor, placed as a fresh drop there would be,
+    // and nothing is deleted (§20, final review C2).
+    let _ = std::fs::remove_dir_all(vault.join("attachments"));
+    fresh(ed, "a\n\nb\n", Pos::new(1, 0));
+    ed.set_insert_picks(vec![gio::File::for_path(&pic)]);
+    typ(ed, "/ima");
+    // No `key`: its pumping would let the copy finish first.
+    ed.key_press(Key::Return, Mods::empty());
+    ed.reload_keeping_position("x\ny\n");
+    wait_for(3000, || ed.text() != "x\ny\n");
+    let raced = ed.text();
     ed.set_attach_target(Box::new(|| None));
     let _ = std::fs::remove_dir_all(&tmp);
     r.check(
@@ -568,5 +580,10 @@ fn image(ed: &LiveEditor, r: &mut Report) {
             && keyed == "a\n\n![](<attachments/pic.png>)\n\nb\n"
             && other == "a\n\n[doc.pdf](<attachments/doc.pdf>)\n\nb\n",
         || format!("taken {taken}, changed {changed}: {text:?} at {at:?} copied {copied}; undone {undone:?}; keyed {keyed:?}; other {other:?}"),
+    );
+    r.check(
+        "Image… that finishes after a reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)",
+        raced == "x\ny\n![](<attachments/pic.png>)\n",
+        || format!("{raced:?}"),
     );
 }

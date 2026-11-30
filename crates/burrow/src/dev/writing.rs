@@ -558,6 +558,35 @@ fn paste(ed: &LiveEditor, r: &mut Report) {
         || format!("{plain:?}, {bare:?}, {code:?}"),
     );
 
+    // Front matter is YAML: a URL replaces the selection as plain text,
+    // as in code (Ben, 2026-11-30, §20).
+    ed.set_raw(true);
+    let yaml = paste_over(
+        "---\nsource: TODO\n---\nBody\n",
+        Pos::new(1, 8),
+        Pos::new(1, 12),
+    );
+    ed.set_raw(false);
+    r.check(
+        "a URL pasted over a selection in front matter replaces it as plain text, as one undo step (§20)",
+        yaml.0 == "---\nsource: https://example.com/a\n---\nBody\n" && yaml.2,
+        || format!("{yaml:?}"),
+    );
+
+    // The note is reloaded from disk (VLT-08) while the clipboard is read:
+    // the text goes in at the cursor, and nothing is deleted (§20, final
+    // review C2).
+    fresh(ed, note, s, e);
+    view.emit_paste_clipboard();
+    ed.reload_keeping_position("x\n");
+    let reloaded = wait_for(2000, || ed.text() != "x\n");
+    let raced = ed.text();
+    r.check(
+        "a paste that finishes after a reload goes in at the cursor and deletes nothing (§20)",
+        reloaded && raced == "xhttps://example.com/a\n",
+        || format!("{raced:?}"),
+    );
+
     // A web address copied as a URI list (Task 5's fallback).
     let web = gio::File::for_uri("https://example.com/b");
     let list = gdk::FileList::from_array(&[web]);
