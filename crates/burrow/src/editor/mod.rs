@@ -578,6 +578,8 @@ impl LiveEditor {
             }
         });
         inner.view.add_controller(focus);
+        // ED-14: the hint bar returns when another popover closes.
+        Inner::watch_popovers(&inner);
         // ED-05: refuse deletions that cross into hidden front matter. The
         // handler runs before the default one (delete-range is RUN_LAST).
         let w = Rc::downgrade(&inner);

@@ -967,6 +967,12 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         }
         n
     };
+    let bad = crate::popover_anchor::audit(block.widget().upcast_ref());
+    r.check(
+        "every arrowed popover in the property block is start-aligned with no x offset (A1)",
+        bad.is_empty(),
+        || bad.join("; "),
+    );
     // NAV-06 (§20): a tag chip's name is its click target; beside it is
     // the chip's (which selects it). Its name shows without links.
     ed.load(start);

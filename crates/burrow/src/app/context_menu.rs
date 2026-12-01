@@ -28,9 +28,12 @@ pub fn popup_menu(
     // A popover has an arrow by default.
     popover.set_halign(gtk::Align::Start);
     popover.set_parent(parent);
-    if let Some(at) = at {
-        crate::popover_anchor::point_rect(&popover, &at);
-    }
+    // With none, the middle of the widget, which a narrow widget would
+    // otherwise put on the menu's corner.
+    let at = at.unwrap_or_else(|| {
+        crate::popover_anchor::menu_anchor(parent.width().max(1) / 2, 0, parent.height())
+    });
+    crate::popover_anchor::point_rect(&popover, &at);
     popover.connect_closed(move |p| {
         // From an idle, not here: the menu closes before the clicked item's
         // action has run, and an unparented popover no longer finds the

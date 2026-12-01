@@ -592,8 +592,12 @@ impl Completion {
         self.preedit.get()
     }
 
+    pub(super) fn popover(&self) -> &gtk::Popover {
+        &self.popover
+    }
+
     /// The popover is on screen.
-    fn is_open(&self) -> bool {
+    pub(super) fn is_open(&self) -> bool {
         self.popover.is_visible()
     }
 

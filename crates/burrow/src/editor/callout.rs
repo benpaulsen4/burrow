@@ -242,7 +242,11 @@ impl Callouts {
         self.picker.popdown();
     }
 
-    fn is_open(&self) -> bool {
+    pub(super) fn popover(&self) -> &gtk::Popover {
+        &self.picker
+    }
+
+    pub(super) fn is_open(&self) -> bool {
         self.target.borrow().is_some()
     }
 
@@ -400,7 +404,7 @@ impl Inner {
         // One popover at a time: an icon click doesn't move the cursor, so
         // the link popup (ED-16) and the table hint bar (ED-14) would stay.
         self.complete.close();
-        self.end_table_hint();
+        self.hide_table_hint();
         let b = &self.buffer;
         let mark = b.create_mark(None, &self.iter(Pos::new(line, 0)), true);
         *c.target.borrow_mut() = Some(Target {

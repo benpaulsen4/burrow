@@ -33,7 +33,8 @@ fn popover(ed: &LiveEditor, class: &str) -> Option<gtk::Popover> {
 }
 
 /// How far in from its nearer edge the arrow's tip is, in px, of the popover
-/// with `class`; an error says what couldn't be measured.
+/// with `class`. The tip is the middle of the rectangle it points to (a
+/// proxy: GTK may clamp the real arrow); an error says what couldn't be measured.
 fn arrow_clearance(ed: &LiveEditor, class: &str) -> Result<i32, String> {
     let p = popover(ed, class).ok_or("the popover isn't visible")?;
     let (set, at) = p.pointing_to();
@@ -116,6 +117,65 @@ pub fn run(ed: &LiveEditor, r: &mut Report) {
     check(r, ed, "table hint bar", "table-hints");
 
     hint_on_existing_tables(ed, r);
+    hint_after_another_popover(ed, r);
+    hint_needs_an_editable_view(ed, r);
+
+    let bad = crate::popover_anchor::audit(ed.view().upcast_ref());
+    r.check(
+        "every arrowed popover in the editor is start-aligned with no x offset, and points somewhere when shown (A1)",
+        bad.is_empty(),
+        || bad.join("; "),
+    );
+}
+
+/// ED-14: another popover over a table hides the bar, and it comes back
+/// when that popover closes while the cursor is still in the table.
+fn hint_after_another_popover(ed: &LiveEditor, r: &mut Report) {
+    const NOTE: &str = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nafter\n";
+    fresh(ed, NOTE, Pos::new(0, 0));
+    ed.view().grab_focus();
+    ed.place_cursor(Pos::new(4, 3));
+    ed.reparse_now();
+    pump(300);
+    let before = ed.table_hint_shown();
+    ed.type_text("[[");
+    pump(300);
+    let completing = ed.completion_rows().is_some();
+    let hidden = !ed.table_hint_shown();
+    ed.complete_key(Key::Escape, Mods::empty());
+    pump(300);
+    let back = ed.table_hint_shown();
+    r.check(
+        "the hint bar hides under the link popup and returns when it closes with the cursor still in the table (ED-14)",
+        before && completing && hidden && back,
+        || format!("before {before}, completing {completing}, hidden {hidden}, back {back}"),
+    );
+}
+
+/// ED-14: a view that can't be edited takes none of the table keys, so it
+/// shows no bar that lists them.
+fn hint_needs_an_editable_view(ed: &LiveEditor, r: &mut Report) {
+    const NOTE: &str = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nafter\n";
+    fresh(ed, NOTE, Pos::new(0, 0));
+    ed.view().grab_focus();
+    ed.view().set_editable(false);
+    ed.place_cursor(Pos::new(4, 2));
+    ed.reparse_now();
+    pump(300);
+    let read_only = ed.table_hint_shown();
+    ed.view().set_editable(true);
+    ed.place_cursor(Pos::new(0, 0));
+    ed.reparse_now();
+    pump(100);
+    ed.place_cursor(Pos::new(4, 2));
+    ed.reparse_now();
+    pump(300);
+    let editable = ed.table_hint_shown();
+    r.check(
+        "no hint bar in a view that can't be edited, one in a view that can (ED-14)",
+        !read_only && editable,
+        || format!("read-only {read_only}, editable {editable}"),
+    );
 }
 
 /// ED-14 (Ben, 2026-12-01): the hint bar shows for any table the cursor is

@@ -365,7 +365,11 @@ impl InsertMenu {
         self.popover.unparent();
     }
 
-    fn is_open(&self) -> bool {
+    pub(super) fn popover(&self) -> &gtk::Popover {
+        &self.popover
+    }
+
+    pub(super) fn is_open(&self) -> bool {
         self.session.borrow().is_some()
     }
 
@@ -663,7 +667,7 @@ impl Inner {
         m.close();
         self.complete.close();
         self.close_callout_picker();
-        self.end_table_hint();
+        self.hide_table_hint();
         m.filter_hint.set_visible(slash.is_some());
         *m.session.borrow_mut() = Some(Session {
             waiting: slash.is_some(),

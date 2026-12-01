@@ -15,10 +15,22 @@
 //! - [`point_plain`]: a popover with no arrow (`has_arrow: false`), which
 //!   has no corner to clear and keeps its own alignment and offset.
 //!
-//! The rule is enforced by a test below that reads the crate's sources: no
-//! other file may call `set_pointing_to` or turn an arrow on explicitly (a
-//! popover has one by default). A fidelity check measures the arrow on each
-//! editor popover (`dev/popovers.rs`).
+//! The rule is enforced three ways:
+//!
+//! - [`audit`] walks a widget tree at run time and reports any arrowed
+//!   popover that is not start-aligned, has an x offset, or (shown) points
+//!   at nothing. The fidelity checks (`dev/popovers.rs`) run it over the
+//!   editor and the property block, and measure the arrow on each editor
+//!   popover. [`point_plain`] on an arrowed popover points it properly
+//!   rather than trust the caller.
+//! - A source scan below allows popovers to be built only in the files
+//!   listed in `POPOVER_FILES`, each with a count and a reason, so a new
+//!   popover (which has an arrow by default) fails until it is read against
+//!   this rule and added.
+//! - The same scan bans pointing, arrows and x offsets set outside this
+//!   module, in every spelling (`set_pointing_to`, `pointing_to(`,
+//!   `has_arrow(true)`, `has-arrow`, `has_arrow: true`, `set_offset` with
+//!   a non-zero x on an arrowed popover).
 
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gdk};
@@ -60,15 +72,53 @@ pub fn point_span(popover: &impl IsA<gtk::Popover>, x: i32, y: i32, width: i32, 
     point_at(popover, x + width.max(1) / 2, y, height);
 }
 
-/// Point an arrowless popover at `at`: its own alignment and offset hold.
+/// Point an arrowless popover at `at`: its own alignment and offset hold. A
+/// popover that has an arrow after all is pointed as [`point_at`] would,
+/// whatever the caller thought.
 pub fn point_plain(popover: &impl IsA<gtk::Popover>, at: &gdk::Rectangle) {
-    debug_assert!(
-        !popover.upcast_ref::<gtk::Popover>().has_arrow(),
-        "an arrowed popover points through point_at"
-    );
-    popover
-        .upcast_ref::<gtk::Popover>()
-        .set_pointing_to(Some(at));
+    let p = popover.upcast_ref::<gtk::Popover>();
+    if p.has_arrow() {
+        point_span(p, at.x(), at.y(), at.width(), at.height());
+    } else {
+        p.set_pointing_to(Some(at));
+    }
+}
+
+/// Every popover under `root` (parked or shown) whose arrow can land on a
+/// rounded corner, as one line each. A popover opened from a `GtkMenuButton`
+/// is placed by the button, so is left alone unless it was pointed by hand.
+pub fn audit(root: &gtk::Widget) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(w) = stack.pop() {
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+        let Ok(p) = w.clone().downcast::<gtk::Popover>() else {
+            continue;
+        };
+        if !p.has_arrow() {
+            continue;
+        }
+        let pointed = p.pointing_to().0;
+        let by_button = p.parent().is_some_and(|b| b.is::<gtk::MenuButton>());
+        if by_button && !pointed {
+            continue;
+        }
+        let name = format!("{} {:?}", p.css_name(), p.css_classes());
+        if p.halign() != gtk::Align::Start {
+            bad.push(format!("{name}: halign {:?}, not Start", p.halign()));
+        }
+        if p.offset().0 != 0 {
+            bad.push(format!("{name}: x offset {}", p.offset().0));
+        }
+        if p.is_visible() && !pointed && !by_button {
+            bad.push(format!("{name}: shown, pointing at its whole parent"));
+        }
+    }
+    bad
 }
 
 #[cfg(test)]
@@ -98,43 +148,142 @@ mod tests {
         }
     }
 
-    /// A new popover can't point itself: every arrowed one goes through
-    /// this module, or this fails (A1, 2026-12-01).
+    /// A line without its comment: a `//` inside a string is not one.
+    fn code(line: &str) -> String {
+        let (mut out, mut in_str, mut esc) = (String::new(), false, false);
+        let chars: Vec<char> = line.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            if !in_str && c == '/' && chars.get(i + 1) == Some(&'/') {
+                break;
+            }
+            out.push(c);
+            if in_str && c == '\\' && !esc {
+                esc = true;
+                continue;
+            }
+            if c == '"' && !esc {
+                in_str = !in_str;
+            }
+            esc = false;
+        }
+        out
+    }
+
+    /// The files that build popovers: how many each, and how each is placed.
+    /// A new popover isn't here until someone has read this module's rule.
+    const POPOVER_FILES: [(&str, usize, &str); 14] = [
+        ("app/switcher.rs", 1, "MenuButton"),
+        ("app/folder_popover.rs", 1, "pointed by Sidebar::popup_over"),
+        ("app/context_menu.rs", 1, "popup_menu points it"),
+        ("app/window/backlinks.rs", 1, "MenuButton"),
+        ("dev/window.rs", 1, "spike, MenuButton"),
+        ("editor/complete.rs", 1, "arrowless, point_plain"),
+        ("editor/tables.rs", 1, "hint bar, point_span"),
+        ("editor/insert_menu.rs", 1, "point_span"),
+        ("editor/callout.rs", 1, "point_span"),
+        ("properties/add.rs", 1, "point_rect, MenuButton"),
+        ("properties/date.rs", 1, "point_rect, MenuButton"),
+        ("properties/rename.rs", 1, "point_at"),
+        ("properties/row.rs", 1, "MenuButton"),
+        ("properties/suggest.rs", 1, "arrowless, point_plain"),
+    ];
+
+    /// Files whose popovers have no arrow, so may offset themselves.
+    const ARROWLESS: [&str; 2] = ["editor/complete.rs", "properties/suggest.rs"];
+
+    fn builds_popover(code: &str) -> bool {
+        let t = code.trim_start();
+        !(t.contains("->") || t.contains("struct ") || t.contains("impl "))
+            && [
+                "gtk::Popover {",
+                "gtk::Popover::new(",
+                "gtk::Popover::builder(",
+                "gtk::PopoverMenu::from_model",
+                "gtk::PopoverMenu::new(",
+            ]
+            .iter()
+            .any(|b| t.contains(b))
+    }
+
+    /// The first number in `(x, y)` after `at`, if it isn't 0.
+    fn offset_x(code: &str) -> Option<String> {
+        let i = code.find("set_offset")?;
+        let rest = code[i + "set_offset".len()..].trim_start_matches([':', ' ', '(']);
+        let x: String = rest.chars().take_while(|c| *c != ',').collect();
+        (x.trim() != "0").then(|| x.trim().to_string())
+    }
+
+    /// A new popover can't point itself or be placed another way: every
+    /// arrowed one goes through this module, or this fails (A1, 2026-12-01).
     #[test]
-    fn no_popover_points_itself_outside_the_helper() {
+    fn no_popover_is_placed_outside_the_helper() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
-        sources(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut files,
-        );
+        sources(&src, &mut files);
         assert!(
             files.len() > 20,
             "the scan found only {} files",
             files.len()
         );
-        let banned = [
-            ".set_pointing_to(",
-            "set_has_arrow(true)",
-            "set_has_arrow: true",
-            "has_arrow: true",
-        ];
         let mut bad = Vec::new();
         for (path, text) in &files {
-            if path.ends_with("src/popover_anchor.rs") {
+            let rel = path
+                .strip_prefix(&format!("{}/", src.display()))
+                .unwrap_or(path)
+                .to_string();
+            if rel == "popover_anchor.rs" {
                 continue;
             }
+            let arrowless = ARROWLESS.contains(&rel.as_str());
+            let mut built = 0;
             for (n, line) in text.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                if banned.iter().any(|b| code.contains(b)) {
-                    bad.push(format!("{path}:{}: {}", n + 1, line.trim()));
+                let c = code(line);
+                let at = format!("{rel}:{}: {}", n + 1, line.trim());
+                if builds_popover(&c) {
+                    built += 1;
                 }
+                let getter = |name: &str| {
+                    // `name()` with nothing in it reads the value.
+                    c.match_indices(name)
+                        .any(|(i, _)| !c[i + name.len()..].starts_with(')'))
+                };
+                let arrow_on = c.contains("has-arrow")
+                    || c.contains("has_arrow: true")
+                    || c.match_indices("has_arrow(").any(|(i, _)| {
+                        let rest = &c[i + "has_arrow(".len()..];
+                        !rest.starts_with(')') && !rest.starts_with("false")
+                    });
+                if getter("pointing_to(") || arrow_on {
+                    bad.push(at.clone());
+                }
+                if !arrowless && offset_x(&c).is_some() {
+                    bad.push(format!("{at} (x offset on an arrowed popover)"));
+                }
+            }
+            let allowed = POPOVER_FILES
+                .iter()
+                .find(|(f, _, _)| *f == rel)
+                .map_or(0, |(_, n, _)| *n);
+            if built != allowed {
+                bad.push(format!(
+                    "{rel}: builds {built} popover(s), POPOVER_FILES allows {allowed}"
+                ));
             }
         }
         assert!(
             bad.is_empty(),
-            "point popovers with popover_anchor::{{point_at, point_span, point_rect, point_plain}} \
-             (see docs/editor-notes.md, \"Popover arrows\"):\n{}",
+            "point popovers with popover_anchor::{{point_at, point_span, point_rect, point_plain}}, \
+             and list a new popover in POPOVER_FILES (see docs/editor-notes.md, \"Popover arrows\"):\n{}",
             bad.join("\n")
         );
+    }
+
+    #[test]
+    fn the_scan_reads_code_not_comments_or_strings() {
+        assert_eq!(code("a(); // set_pointing_to("), "a(); ");
+        assert!(code("p.set_pointing_to(r); // x").contains("set_pointing_to("));
+        assert!(code("let u = \"http://x\"; p.set_pointing_to(r);").contains("set_pointing_to("));
+        assert_eq!(offset_x("set_offset: (-12, 4),").as_deref(), Some("-12"));
+        assert_eq!(offset_x("p.set_offset(0, 4)"), None);
     }
 }

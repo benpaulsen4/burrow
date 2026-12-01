@@ -82,6 +82,8 @@ pub(super) struct Tables {
     /// Counts loads, reloads and Burrow's own edits: a re-alignment queued
     /// before one is dropped (the text it was for is gone).
     generation: Cell<u32>,
+    /// Focus left the view and hasn't come back: no hint bar.
+    blurred: Cell<bool>,
 }
 
 impl Tables {
@@ -93,6 +95,7 @@ impl Tables {
             visit: RefCell::new(None),
             hint,
             generation: Cell::new(0),
+            blurred: Cell::new(false),
         }
     }
 
@@ -316,10 +319,10 @@ impl Inner {
                 text: self.table_text(first, last).join("\n"),
                 // Any table the cursor comes into shows the bar (Ben,
                 // 2026-12-01), while the view has focus.
-                hint: self.view.is_focus(),
+                hint: self.hint_allowed(),
                 fit: false,
             });
-            if self.view.is_focus() {
+            if self.hint_allowed() {
                 self.schedule_position();
             }
         }
@@ -395,8 +398,22 @@ impl Inner {
         self.tables.hint.popdown();
     }
 
-    /// Focus left the view: the hint bar goes for good.
+    /// The hint bar may show: the view has focus (and never lost it since)
+    /// and can be edited, so the keys it lists work (ED-14).
+    fn hint_allowed(&self) -> bool {
+        self.view.is_focus() && self.view.is_editable() && !self.tables.blurred.get()
+    }
+
+    /// Another popover (the insert menu, the callout picker, the link
+    /// popup) takes over: the bar hides but the visit keeps it, to return
+    /// when that popover closes (`watch_popovers`).
+    pub(super) fn hide_table_hint(&self) {
+        self.tables.hint.popdown();
+    }
+
+    /// Focus left the view: the hint bar goes until focus returns.
     pub(super) fn end_table_hint(&self) {
+        self.tables.blurred.set(true);
         if let Some(v) = self.tables.visit.borrow_mut().as_mut() {
             v.hint = false;
         }
@@ -406,10 +423,36 @@ impl Inner {
     /// Focus came back to the view: the bar returns if the cursor is still
     /// in a table.
     pub(super) fn resume_table_hint(&self) {
-        if let Some(v) = self.tables.visit.borrow_mut().as_mut() {
+        self.tables.blurred.set(false);
+        self.show_table_hint();
+    }
+
+    /// Show the bar for the visit under way, if it may show.
+    fn show_table_hint(&self) {
+        if self.hint_allowed()
+            && let Some(v) = self.tables.visit.borrow_mut().as_mut()
+        {
             v.hint = true;
         }
         self.schedule_position();
+    }
+
+    /// One of the other popovers closed: the bar comes back if the cursor
+    /// is still in a table (`place_table_hint` keeps it hidden while one
+    /// shows). Called once, as the view is made.
+    pub(super) fn watch_popovers(inner: &std::rc::Rc<Inner>) {
+        for p in [
+            inner.insert_menu.popover(),
+            inner.callouts.popover(),
+            inner.complete.popover(),
+        ] {
+            let w = std::rc::Rc::downgrade(inner);
+            p.connect_closed(move |_| {
+                if let Some(i) = w.upgrade() {
+                    i.show_table_hint();
+                }
+            });
+        }
     }
 
     /// Point the hint bar under the visited table's last line, its arrow
@@ -431,6 +474,15 @@ impl Inner {
             }
         };
         let p = &self.tables.hint;
+        // Not over another popover, and only where its keys work.
+        if !self.view.is_editable()
+            || self.insert_menu.is_open()
+            || self.callouts.is_open()
+            || self.complete.is_open()
+        {
+            p.popdown();
+            return;
+        }
         let Some((first, last, col)) = self.table_lines(at) else {
             p.popdown();
             return;

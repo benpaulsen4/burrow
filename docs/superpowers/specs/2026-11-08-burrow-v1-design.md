@@ -2423,7 +2423,16 @@ with rabbit ears, in `design/icon/`).
     Callout. The alias isn't translated.
   - **Table hint bar** (Ben): shows whenever the cursor is in a table, not
     only a table just inserted, and goes when the cursor leaves it (ED-14;
-    supersedes the entry above that tied it to an insert).
+    supersedes the entry above that tied it to an insert). It hides under
+    another popover (the link popup, the insert menu, the callout picker)
+    and returns when that closes with the cursor still in the table, and it
+    never shows in a view that can't be edited, as the keys it lists do
+    nothing there (controller, review).
+  - **Popover guards** (controller, review): arrowed popovers are also
+    audited at run time, and a popover can only be built in a file listed in
+    the guard test; a menu popped up with no anchor points at the middle of
+    its parent, and the folder-name popover's arrow points 48 px along its
+    row.
 
 ## 21. Revision history
 
