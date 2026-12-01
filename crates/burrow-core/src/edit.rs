@@ -573,7 +573,10 @@ fn finish(
                     }
                 }
             }
-            _ => {}
+            // More than one primary splice on a line: no caller makes
+            // that (Enter has one, indent one per line), so a number
+            // there isn't mapped back.
+            _ => debug_assert!(false, "renumbering on a line with several splices"),
         }
     }
     primary.extend(extra);

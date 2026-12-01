@@ -241,6 +241,8 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
         Key::Return,
         Mods::empty(),
     );
+    // A bodyless callout inside a list item: the new line is indented to the `>`.
+    let in_item = press(ed, "- > [!note] T\n", end(0), Key::Return, Mods::empty());
     // The title selected, as a new callout leaves it.
     fresh(ed, "> [!note] Note\n> \n", Pos::new(0, 10), Pos::new(0, 14));
     let taken = ed.writing_key(Key::Return, Mods::empty());
@@ -261,6 +263,9 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
             && empty_body.cursor == Pos::new(1, 2)
             && nested_hdr.cursor == Pos::new(1, 4)
             && nested_hdr.text == "> > [!note] N\n> > x\n"
+            && in_item.text == "- > [!note] T\n  > \n"
+            && in_item.cursor == Pos::new(1, 4)
+            && in_item.undone
             && taken
             && selected.0 == "> [!note] Note\n> \n"
             && selected.1 == (Pos::new(1, 2), Pos::new(1, 2)),

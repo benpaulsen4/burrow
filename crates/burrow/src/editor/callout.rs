@@ -420,7 +420,19 @@ impl Inner {
         } else {
             // No body line: add `> ` (the header's own markers).
             let mut at = self.iter(Pos::new(line, text.len() as i32));
-            b.insert(&mut at, &format!("\n{}", &text[..p.quote]));
+            // In a list item (`- > [!note] T`) the line is indented to the
+            // callout's `>`, with any quote markers before the item kept.
+            let col = self.callout_on(line).unwrap_or(0);
+            let prefix = if col > p.quote {
+                let blank: String = text[p.quote..col]
+                    .chars()
+                    .map(|c| if c == '\t' { c } else { ' ' })
+                    .collect();
+                format!("{}{blank}> ", &text[..p.quote])
+            } else {
+                text[..p.quote].to_string()
+            };
+            b.insert(&mut at, &format!("\n{prefix}"));
             self.line_text(line + 1)
         };
         let col = edit::prefix(&body).quote.min(body.len());

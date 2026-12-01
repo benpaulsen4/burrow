@@ -2132,8 +2132,8 @@ with rabbit ears, in `design/icon/`).
   installed dictionary of the same language (`en_AU` → `en_US`; a plain
   dictionary before a variant such as `en_US-large`, then by name), else
   libspelling's default (controller, 2026-12-01: `en_AU` has no hunspell
-  dictionary on Ben's machine, so nothing was checked until he chose one). The `spell-check` setting works now; its switch in
-  Preferences comes with milestone 8.
+  dictionary on Ben's machine, so nothing was checked until he chose one). The `spell-check` setting works now; its
+  switch in Preferences comes with milestone 8.
 - **Code blocks over 150 lines stay monospace-only** (ED-20, controller). A
   block is highlighted in one idle callback, and a dense 300-line block costs
   about 14 ms to re-highlight, over PERF-01's 8 ms idle chunk; 150 lines
@@ -2260,6 +2260,8 @@ with rabbit ears, in `design/icon/`).
   (Backspace, cut, a selection typed over) does not renumber; those are
   plain text edits with no single place to hook, so the list is left as the
   user made it. The renumbering reads 400 lines either side of the cursor.
+  A list written with every item `1.` is renumbered 1, 2, 3 by Enter, Tab
+  and Shift+Tab (the whole-list rule, Ben 2026-12-01).
 - **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
   the middle of an item splits it (the spaces after the cursor go). Numbers
   keep their delimiter (`9.` → `10.`, `1)` → `2)`) and, with leading zeros,
