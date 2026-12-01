@@ -308,7 +308,20 @@ pub fn on_enter_in(lines: &[&str], line: usize, cursor_col: usize) -> Option<Vec
             0..text.len(),
             text[..quote_end(text, p.depth - 1)].to_string(),
         ),
-        _ => one(e.range, e.text),
+        _ => {
+            // A continued ordered item: the list's later items follow it.
+            let touched = if e.text.contains('\n') && p.item.is_some() {
+                vec![line + 1]
+            } else {
+                Vec::new()
+            };
+            let primary = vec![LineSplice {
+                line,
+                range: e.range,
+                text: e.text,
+            }];
+            Some(finish(lines, primary, &touched, &[]))
+        }
     }
 }
 
@@ -407,27 +420,165 @@ fn above(leads: &[Lead], first: usize, parent: bool) -> (Option<usize>, bool) {
     (None, tabbed)
 }
 
-/// The splice that makes an ordered item number 1, keeping its delimiter
-/// and, when written with leading zeros, its width (`03.` → `01.`); `None`
-/// for a bullet or an item already numbered 1. CommonMark only lets an
-/// ordered list interrupt a paragraph (the parent item's text) when it
-/// starts at 1, so an item that becomes the first at a new level must be
-/// renumbered or it reads as text (`1. a` / `   2. b` is `a 2. b`).
-fn renumber_first(lines: &[&str], leads: &[Lead], k: usize) -> Option<LineSplice> {
-    let it = leads[k].item?;
-    let ItemKind::Ordered { number, digits, .. } = it.kind else {
-        return None;
+/// Renumber the ordered lists `touched` lines of `lines` are in (ED-17, §20,
+/// Ben 2026-12-01): each list (the items at one indentation, one delimiter,
+/// under one parent) counts up from its first item's number, keeping the
+/// delimiter and, when the first item is written with leading zeros, the
+/// width (`08.` → `09.`). A list whose first item is in `reset` starts at 1
+/// instead: CommonMark only lets an ordered list start inside an item's
+/// text at 1 (`1. a` / `   2. b` is `a 2. b`). Splices are on `lines` as
+/// given.
+fn renumber(lines: &[String], touched: &[usize], reset: &[usize]) -> Vec<LineSplice> {
+    let leads: Vec<Lead> = lines.iter().map(|l| lead(l)).collect();
+    let delim_of = |k: usize| match leads.get(k).and_then(|l| l.item) {
+        Some(Item {
+            kind: ItemKind::Ordered { delim, .. },
+            ..
+        }) => Some(delim),
+        _ => None,
     };
-    if number == 1 {
-        return None;
+    let mut done: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for &t in touched {
+        let Some(delim) = delim_of(t) else { continue };
+        let (c, d) = (leads[t].cols, leads[t].depth);
+        // Some(true): a member of the list, Some(false): inside it (blank,
+        // deeper, or another list's), None: the list ended.
+        let step = |j: usize| {
+            let l = &leads[j];
+            if l.blank {
+                Some(false)
+            } else if l.depth != d {
+                None
+            } else if l.item.is_some() && l.cols == c {
+                (delim_of(j) == Some(delim)).then_some(true)
+            } else {
+                (l.cols > c).then_some(false)
+            }
+        };
+        let mut group = vec![t];
+        for j in (0..t).rev() {
+            match step(j) {
+                Some(true) => group.insert(0, j),
+                Some(false) => {}
+                None => break,
+            }
+        }
+        for j in t + 1..leads.len() {
+            match step(j) {
+                Some(true) => group.push(j),
+                Some(false) => {}
+                None => break,
+            }
+        }
+        if done.contains(&group[0]) {
+            continue;
+        }
+        done.push(group[0]);
+        let Some(Item {
+            kind: ItemKind::Ordered { number, digits, .. },
+            marker,
+            marker_end,
+            ..
+        }) = leads[group[0]].item
+        else {
+            continue;
+        };
+        let start = if reset.contains(&group[0]) { 1 } else { number };
+        let padded = digits > 1 && lines[group[0]][marker..marker_end].starts_with('0');
+        let width = if padded { digits } else { 0 };
+        for (i, &m) in group.iter().enumerate() {
+            let it = leads[m].item.expect("a member is an item");
+            let want = format!("{:0width$}", start.saturating_add(i as u64));
+            if lines[m][it.marker..it.marker_end - 1] != want {
+                out.push(LineSplice {
+                    line: m,
+                    range: it.marker..it.marker_end - 1,
+                    text: want,
+                });
+            }
+        }
     }
-    let written = &lines[k][it.marker..it.marker_end - 1];
-    let width = if written.starts_with('0') { digits } else { 0 };
-    Some(LineSplice {
-        line: k,
-        range: it.marker..it.marker_end - 1,
-        text: format!("{:0width$}", 1),
-    })
+    out
+}
+
+/// `primary` (splices on `lines`) plus the renumbering of the lists the
+/// edited text has at `touched` (line numbers after `primary` is applied;
+/// an Enter adds a line), with `reset` lines starting their list at 1. The
+/// renumbering's splices are put back into `lines`' coordinates, or into
+/// the text `primary` inserts for a new line. Sorted by position, ready to
+/// apply last to first.
+fn finish(
+    lines: &[&str],
+    mut primary: Vec<LineSplice>,
+    touched: &[usize],
+    reset: &[usize],
+) -> Vec<LineSplice> {
+    primary.sort_by_key(|s| (s.line, s.range.start));
+    // The edited lines, and which of `lines` (and which piece of its
+    // result, an inserted line break splits it) each came from.
+    let mut new: Vec<String> = Vec::new();
+    let mut origin: Vec<(usize, usize)> = Vec::new();
+    for (k, l) in lines.iter().enumerate() {
+        let mut s = l.to_string();
+        for sp in primary.iter().filter(|p| p.line == k).rev() {
+            s.replace_range(sp.range.clone(), &sp.text);
+        }
+        for (i, piece) in s.split('\n').enumerate() {
+            new.push(piece.to_string());
+            origin.push((k, i));
+        }
+    }
+    let mut extra = Vec::new();
+    for n in renumber(&new, touched, reset) {
+        let Some(&(k, piece)) = origin.get(n.line) else {
+            continue;
+        };
+        let mine: Vec<usize> = (0..primary.len())
+            .filter(|&i| primary[i].line == k)
+            .collect();
+        match mine[..] {
+            [] => extra.push(LineSplice { line: k, ..n }),
+            [i] => {
+                let sp = &mut primary[i];
+                let pieces = sp.text.matches('\n').count();
+                if pieces == 0 {
+                    if n.range.end <= sp.range.start {
+                        extra.push(LineSplice { line: k, ..n });
+                    } else if n.range.start >= sp.range.start + sp.text.len() {
+                        let back = sp.range.end + n.range.start - (sp.range.start + sp.text.len());
+                        let len = n.range.len();
+                        extra.push(LineSplice {
+                            line: k,
+                            range: back..back + len,
+                            text: n.text,
+                        });
+                    }
+                } else if piece == 0 && n.range.end <= sp.range.start {
+                    extra.push(LineSplice { line: k, ..n });
+                } else {
+                    // A number in the text the splice inserts: change it there.
+                    let at = if piece == 0 {
+                        n.range.start.checked_sub(sp.range.start)
+                    } else {
+                        sp.text
+                            .match_indices('\n')
+                            .nth(piece - 1)
+                            .map(|(p, _)| p + 1 + n.range.start)
+                    };
+                    if let Some(at) = at
+                        && at + n.range.len() <= sp.text.len()
+                    {
+                        sp.text.replace_range(at..at + n.range.len(), &n.text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    primary.extend(extra);
+    primary.sort_by_key(|s| (s.line, s.range.start));
+    primary
 }
 
 /// Tab on a list item (ED-17): lines `first..=last` of `lines` (the
@@ -441,7 +592,7 @@ fn renumber_first(lines: &[&str], leads: &[Lead], k: usize) -> Option<LineSplice
 /// item under it in CommonMark. The first item of a list has nothing above
 /// to nest under: the key is taken and nothing changes (an empty list), as
 /// Shift+Tab at the top level. An ordered item that becomes the first item
-/// at its new level is renumbered to 1 ([`renumber_first`]). Blank lines
+/// at its new level is renumbered to 1 ([`renumber`]). Blank lines
 /// are left alone.
 pub fn indent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSplice>> {
     let leads: Vec<Lead> = lines.iter().map(|l| lead(l)).collect();
@@ -449,7 +600,7 @@ pub fn indent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSplic
     me.item?;
     let last = last.clamp(first, lines.len() - 1);
     let (sibling, tabbed) = above(&leads, first, false);
-    let (Some(sk), Some(s)) = (sibling, sibling.and_then(|k| leads[k].item)) else {
+    let (Some(_), Some(s)) = (sibling, sibling.and_then(|k| leads[k].item)) else {
         return Some(Vec::new());
     };
     let own_tab = lines[first][me.quote..me.ws_end].contains('\t');
@@ -458,16 +609,6 @@ pub fn indent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSplic
     } else {
         " ".repeat((s.after_marker - s.marker).max(1))
     };
-    let ws = &lines[first][me.quote..me.ws_end];
-    let new_cols = columns(&format!("{unit}{ws}"));
-    // The sibling's own sub-items already at the new level: then the moved
-    // item isn't the first there.
-    let joins = (sk + 1..first).any(|k| {
-        !leads[k].blank
-            && leads[k].depth == me.depth
-            && leads[k].item.is_some()
-            && leads[k].cols == new_cols
-    });
     let (_, end) = block(lines, &leads, first, last);
     let mut out = Vec::new();
     for k in (first..=end).filter(|&k| !leads[k].blank && leads[k].depth == me.depth) {
@@ -476,14 +617,11 @@ pub fn indent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSplic
             range: leads[k].quote..leads[k].quote,
             text: unit.clone(),
         });
-        if k == first
-            && !joins
-            && let Some(r) = renumber_first(lines, &leads, k)
-        {
-            out.push(r);
-        }
     }
-    Some(out)
+    // The moved items' new list, and the old one they left.
+    let mut touched: Vec<usize> = (first..=end).collect();
+    touched.extend((end + 1..lines.len()).find(|&k| !leads[k].blank));
+    Some(finish(lines, out, &touched, &[first]))
 }
 
 /// Shift+Tab on a list item (ED-17): lines `first..=last`, with the
@@ -502,7 +640,7 @@ pub fn outdent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSpli
     }
     let target = above(&leads, first, true).0.map_or(0, |k| leads[k].cols);
     let delta = me.cols.saturating_sub(target).min(base);
-    let mut out: Vec<LineSplice> = (first..=end)
+    let out: Vec<LineSplice> = (first..=end)
         .filter(|&k| !leads[k].blank && leads[k].depth == me.depth)
         .map(|k| {
             let l = &leads[k];
@@ -523,19 +661,17 @@ pub fn outdent(lines: &[&str], first: usize, last: usize) -> Option<Vec<LineSpli
         })
         .collect();
     // The old sibling below now follows the moved item, deeper than it: it
-    // becomes its first sub-item when the moved item had none.
+    // becomes its first sub-item when the moved item had none (sub-items
+    // below the selection, moved along, come first instead).
     let next = (end + 1..lines.len()).find(|&k| !leads[k].blank);
-    // Sub-items below the selection, moved along, come first instead.
     let had_items = (last + 1..=end).any(|k| leads[k].item.is_some());
-    if let Some(k) = next
-        && !had_items
-        && leads[k].depth == me.depth
-        && leads[k].cols > target
-        && let Some(r) = renumber_first(lines, &leads, k)
-    {
-        out.push(r);
-    }
-    Some(out)
+    let reset: Vec<usize> = next
+        .filter(|&k| !had_items && leads[k].depth == me.depth && leads[k].cols > target)
+        .into_iter()
+        .collect();
+    let mut touched: Vec<usize> = (first..=end).collect();
+    touched.extend(next);
+    Some(finish(lines, out, &touched, &reset))
 }
 
 /// A formatting key's markers (ED-17, §14).
@@ -1107,7 +1243,7 @@ mod tests {
         let l = ["- a", "- "];
         assert_eq!(enter_in(&l, 1, 2).unwrap(), ["- a", ""]);
         let l = ["1. a", "   1. "];
-        assert_eq!(enter_in(&l, 1, 6).unwrap(), ["1. a", "1. "]);
+        assert_eq!(enter_in(&l, 1, 6).unwrap(), ["1. a", "2. "]);
         let l = ["> - a", ">   - "];
         assert_eq!(enter_in(&l, 1, 6).unwrap(), ["> - a", "> - "]);
         // N4: indented, but with no parent item: top level, so it ends.
@@ -1246,13 +1382,14 @@ mod tests {
         let l = ["1. a", "   1. x", "   2. y"];
         assert_eq!(
             apply(&l, &outdent(&l, 1, 1).unwrap()),
-            ["1. a", "1. x", "   1. y"]
+            ["1. a", "2. x", "   1. y"]
         );
-        // The moved item keeps its own sub-items first: no renumbering.
+        // The moved item keeps its own sub-items first; it counts on from
+        // the list it joins.
         let l = ["1. a", "   1. x", "      1. z", "   2. y"];
         assert_eq!(
             apply(&l, &outdent(&l, 1, 1).unwrap()),
-            ["1. a", "1. x", "   1. z", "   2. y"]
+            ["1. a", "2. x", "   1. z", "   2. y"]
         );
     }
 
@@ -1262,7 +1399,7 @@ mod tests {
         let l = ["1. a", "   1. x", "   2. y", "   3. z"];
         assert_eq!(
             apply(&l, &outdent(&l, 1, 2).unwrap()),
-            ["1. a", "1. x", "2. y", "   1. z"]
+            ["1. a", "2. x", "3. y", "   1. z"]
         );
     }
 
@@ -1281,6 +1418,145 @@ mod tests {
         );
         let l = ["> - a", ">   - b"];
         assert_eq!(apply(&l, &outdent(&l, 1, 1).unwrap()), ["> - a", "> - b"]);
+    }
+
+    /// Enter on `lines[line]` at `col`, the whole result as lines.
+    fn enter_all(lines: &[&str], line: usize, col: usize) -> Vec<String> {
+        enter_in(lines, line, col).unwrap()
+    }
+
+    #[test]
+    fn enter_renumbers_the_items_below() {
+        // Ben's screenshot: the top level continues after nested items.
+        let l = ["1. a", "2. b", "3. c"];
+        assert_eq!(enter_all(&l, 0, 4), ["1. a", "2. ", "3. b", "4. c"]);
+        let l = [
+            "1. Something",
+            "1. Else",
+            "2. Really",
+            "3. x",
+            "4. Other",
+            "   1. Sub",
+            "   2. ",
+        ];
+        // Enter after "Else": every later item counts on from the first.
+        assert_eq!(
+            enter_all(&l, 1, 7),
+            [
+                "1. Something",
+                "2. Else",
+                "3. ",
+                "4. Really",
+                "5. x",
+                "6. Other",
+                "   1. Sub",
+                "   2. "
+            ]
+        );
+        // Mid list in a nested list: only that list.
+        let l = ["1. a", "   1. x", "   2. y", "   3. z", "2. b"];
+        assert_eq!(
+            enter_all(&l, 1, 8),
+            ["1. a", "   1. x", "   2. ", "   3. y", "   4. z", "2. b"]
+        );
+        // At the end of the list nothing below changes.
+        let l = ["1. a", "2. b", "", "para"];
+        assert_eq!(enter_all(&l, 1, 4), ["1. a", "2. b", "3. ", "", "para"]);
+    }
+
+    #[test]
+    fn enter_renumbering_keeps_delimiters_and_zero_padding() {
+        let l = ["1) a", "2) b"];
+        assert_eq!(enter_all(&l, 0, 4), ["1) a", "2) ", "3) b"]);
+        let l = ["08. a", "09. b", "10. c"];
+        assert_eq!(enter_all(&l, 0, 5), ["08. a", "09. ", "10. b", "11. c"]);
+        let l = ["099. a", "100. b"];
+        assert_eq!(enter_all(&l, 0, 6), ["099. a", "100. ", "101. b"]);
+        // Another delimiter below is another list.
+        let l = ["1. a", "1) b"];
+        assert_eq!(enter_all(&l, 0, 4), ["1. a", "2. ", "1) b"]);
+        // A bullet list below is left alone.
+        let l = ["1. a", "- b"];
+        assert_eq!(enter_all(&l, 0, 4), ["1. a", "2. ", "- b"]);
+    }
+
+    #[test]
+    fn enter_renumbers_a_list_in_a_quote() {
+        let l = ["> 1. a", "> 2. b", "> 3. c"];
+        assert_eq!(enter_all(&l, 0, 6), ["> 1. a", "> 2. ", "> 3. b", "> 4. c"]);
+        // The line splits: the text after the cursor takes the new number.
+        let l = ["1. ab", "2. c"];
+        assert_eq!(enter_all(&l, 0, 4), ["1. a", "2. b", "3. c"]);
+    }
+
+    #[test]
+    fn enter_on_an_empty_nested_item_renumbers_the_parent_list() {
+        // The empty item outdents to the top level, as item 2.
+        let l = ["1. a", "   1. b", "   2. ", "2. c"];
+        assert_eq!(enter_all(&l, 2, 6), ["1. a", "   1. b", "2. ", "3. c"]);
+    }
+
+    #[test]
+    fn indent_renumbers_both_lists() {
+        // The old list closes up behind the moved item.
+        let l = ["1. a", "2. b", "3. c", "4. d"];
+        assert_eq!(
+            apply(&l, &indent(&l, 1, 1).unwrap()),
+            ["1. a", "   1. b", "2. c", "3. d"]
+        );
+        // Joining a sub-list: numbered on from its items.
+        let l = ["1. a", "   1. x", "   2. y", "2. b", "3. c"];
+        assert_eq!(
+            apply(&l, &indent(&l, 3, 3).unwrap()),
+            ["1. a", "   1. x", "   2. y", "   3. b", "2. c"]
+        );
+        // Sub-items of the moved item are renumbered at their level too.
+        let l = ["1. a", "2. b", "   3. x", "   4. y", "3. c"];
+        assert_eq!(
+            apply(&l, &indent(&l, 1, 1).unwrap()),
+            ["1. a", "   1. b", "      3. x", "      4. y", "2. c"]
+        );
+        // A quote.
+        let l = ["> 1. a", "> 2. b", "> 3. c"];
+        assert_eq!(
+            apply(&l, &indent(&l, 1, 1).unwrap()),
+            ["> 1. a", ">    1. b", "> 2. c"]
+        );
+    }
+
+    #[test]
+    fn outdent_renumbers_back_into_the_parent_list() {
+        let l = ["1. a", "   1. x", "   2. y", "2. b"];
+        assert_eq!(
+            apply(&l, &outdent(&l, 2, 2).unwrap()),
+            ["1. a", "   1. x", "2. y", "3. b"]
+        );
+        // Three levels: the middle level counts on, the top one too.
+        let l = [
+            "1. a",
+            "   1. b",
+            "      1. c",
+            "      2. d",
+            "   2. e",
+            "2. f",
+        ];
+        assert_eq!(
+            apply(&l, &outdent(&l, 3, 3).unwrap()),
+            [
+                "1. a",
+                "   1. b",
+                "      1. c",
+                "   2. d",
+                "   3. e",
+                "2. f"
+            ]
+        );
+        // Padded and `)` lists keep their style.
+        let l = ["01) a", "    01) x", "02) b"];
+        assert_eq!(
+            apply(&l, &outdent(&l, 1, 1).unwrap()),
+            ["01) a", "02) x", "03) b"]
+        );
     }
 
     /// The line after `wrap`, and its selection as text with `|` marks.

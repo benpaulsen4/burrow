@@ -140,6 +140,10 @@ impl Inner {
         let tab = matches!(key, Key::Tab | Key::KP_Tab | Key::ISO_Left_Tab)
             && (mods.is_empty() || mods == M::SHIFT_MASK);
         let back = key == Key::ISO_Left_Tab || mods == M::SHIFT_MASK;
+        // A callout's header: Enter and Tab go to the body (ED-15, §20).
+        if (enter || (tab && !back)) && self.callout_header_next() {
+            return true;
+        }
         if enter {
             self.continue_block()
         } else if tab {
@@ -183,7 +187,17 @@ impl Inner {
             Some(it) => text[it.content..].trim().is_empty() && it.marker > p.quote,
             None => p.depth > 1 && text[p.quote..].trim().is_empty(),
         };
-        if !nested_empty {
+        // A new ordered item renumbers the items after it (Ben, 2026-12-01):
+        // those need the lines below.
+        let ordered_new = e.text.contains('\n')
+            && matches!(
+                p.item,
+                Some(edit::Item {
+                    kind: edit::ItemKind::Ordered { .. },
+                    ..
+                })
+            );
+        if !nested_empty && !ordered_new {
             self.splice_line(line, &e);
             return true;
         }
@@ -191,7 +205,21 @@ impl Inner {
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
         match edit::on_enter_in(&lines, (line - lo) as usize, col) {
             Some(splices) => {
-                self.splice_lines(lo, &splices);
+                // One undo step; the cursor goes after the new line's
+                // marker, as `splice_line` puts it, last to first.
+                self.buffer.begin_user_action();
+                for sp in splices.iter().rev() {
+                    if lo + sp.line as i32 == line && sp.text.contains('\n') {
+                        let e = Splice {
+                            range: sp.range.clone(),
+                            text: sp.text.clone(),
+                        };
+                        self.splice_line(line, &e);
+                    } else {
+                        self.splice_lines(lo, std::slice::from_ref(sp));
+                    }
+                }
+                self.buffer.end_user_action();
                 true
             }
             None => false,
