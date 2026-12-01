@@ -384,6 +384,65 @@ impl Inner {
         })
     }
 
+    /// Enter and Tab on a callout's header line (ED-15, §20, Ben
+    /// 2026-12-01): the title stays, and the cursor goes to the start of the
+    /// body's first line, after its `> `; a callout with no body line gets
+    /// one (`> `). One undo step. False, the key going on, when the cursor
+    /// isn't on a callout's header (or the selection leaves the line).
+    pub(super) fn callout_header_next(&self) -> bool {
+        let b = &self.buffer;
+        let (s, e) = b.selection_bounds().unwrap_or_else(|| {
+            let i = b.iter_at_mark(&b.get_insert());
+            (i, i)
+        });
+        let line = s.line();
+        if e.line() != line {
+            return false;
+        }
+        self.reparse_if_stale();
+        let end = {
+            let st = self.state.borrow();
+            let m = &st.model;
+            st.index.elements(m, line, line).find_map(|ei| {
+                let el = &m.elements[ei];
+                (el.kind == ElementKind::Callout && el.range.start.line == line)
+                    .then_some(el.range.end.line)
+            })
+        };
+        let Some(end) = end else {
+            return false;
+        };
+        let text = self.line_text(line);
+        let p = edit::prefix(&text);
+        b.begin_user_action();
+        let body = if end > line && line + 1 < b.line_count() {
+            self.line_text(line + 1)
+        } else {
+            // No body line: add `> ` (the header's own markers).
+            let mut at = self.iter(Pos::new(line, text.len() as i32));
+            // In a list item (`- > [!note] T`) the line is indented to the
+            // callout's `>`, with any quote markers before the item kept.
+            let col = self.callout_on(line).unwrap_or(0);
+            let prefix = if col > p.quote {
+                let blank: String = text[p.quote..col]
+                    .chars()
+                    .map(|c| if c == '\t' { c } else { ' ' })
+                    .collect();
+                format!("{}{blank}> ", &text[..p.quote])
+            } else {
+                text[..p.quote].to_string()
+            };
+            b.insert(&mut at, &format!("\n{prefix}"));
+            self.line_text(line + 1)
+        };
+        let col = edit::prefix(&body).quote.min(body.len());
+        b.place_cursor(&self.iter(Pos::new(line + 1, col as i32)));
+        b.end_user_action();
+        self.reparse_if_stale();
+        self.view.scroll_mark_onscreen(&b.get_insert());
+        true
+    }
+
     /// Open the picker for the callout on `line`, its type selected.
     fn open_callout_picker(&self, line: i32, anchor: Anchor, inserted: bool) -> bool {
         self.reparse_if_stale();

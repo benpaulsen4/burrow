@@ -44,10 +44,37 @@ thread_local! {
     static CHECKER: RefCell<Option<libspelling::Checker>> = const { RefCell::new(None) };
 }
 
-/// The saved language to start in: `saved` if its dictionary is installed.
-/// `None` leaves libspelling's default, the system language.
-pub fn start_language(saved: Option<&str>, installed: impl Fn(&str) -> bool) -> Option<&str> {
-    saved.filter(|code| installed(code))
+/// The language a note's spell check starts in (ED-22, §20): the saved one
+/// if its dictionary is installed; else the system language `system` if it
+/// has one; else an installed dictionary of the same language (`en_AU` →
+/// `en_US`, the plain one before a variant like `en_US-large`, then by
+/// name); else `None`, leaving libspelling's default.
+pub fn start_language(
+    saved: Option<&str>,
+    system: Option<&str>,
+    installed: &[String],
+) -> Option<String> {
+    let has = |code: &str| installed.iter().any(|c| c == code);
+    if let Some(code) = saved.filter(|c| has(c)) {
+        return Some(code.to_string());
+    }
+    let system = system?;
+    if has(system) {
+        return Some(system.to_string());
+    }
+    let language = |code: &str| {
+        code.split(['_', '-', '@', '.'])
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    let want = language(system);
+    let mut same: Vec<&String> = installed
+        .iter()
+        .filter(|c| !want.is_empty() && language(c) == want)
+        .collect();
+    same.sort_by_key(|c| (c.contains('-') || c.contains('@'), c.as_str()));
+    same.first().map(|c| (*c).clone())
 }
 
 /// Whether a libspelling menu item with this action stays in Burrow's menu.
@@ -92,10 +119,15 @@ fn checker(settings: &gio::Settings) -> libspelling::Checker {
                 let checker = libspelling::Checker::default();
                 let provider = checker.provider();
                 let saved = settings::spell_language(settings);
-                if let Some(code) =
-                    start_language(saved.as_deref(), |code| provider.supports_language(code))
+                let list = provider.list_languages();
+                let installed: Vec<String> = (0..list.n_items())
+                    .filter_map(|i| list.item(i).and_downcast::<libspelling::Language>())
+                    .filter_map(|l| l.code().map(String::from))
+                    .collect();
+                let system = provider.default_code();
+                if let Some(code) = start_language(saved.as_deref(), system.as_deref(), &installed)
                 {
-                    checker.set_language(code);
+                    checker.set_language(&code);
                 }
                 let s = settings.clone();
                 checker.connect_language_notify(move |c| {
@@ -218,12 +250,50 @@ impl Drop for Spell {
 mod tests {
     use super::*;
 
+    fn codes(c: &[&str]) -> Vec<String> {
+        c.iter().map(|c| c.to_string()).collect()
+    }
+
     #[test]
     fn starts_in_the_saved_language_only_if_installed() {
-        let installed = |c: &str| c == "en_US" || c == "de_DE";
-        assert_eq!(start_language(Some("de_DE"), installed), Some("de_DE"));
-        assert_eq!(start_language(Some("fr_FR"), installed), None);
-        assert_eq!(start_language(None, installed), None);
+        let installed = codes(&["en_US", "de_DE"]);
+        let go = |saved, system| start_language(saved, system, &installed);
+        assert_eq!(go(Some("de_DE"), None).as_deref(), Some("de_DE"));
+        // Saved but not installed, and no system language: libspelling's.
+        assert_eq!(go(Some("fr_FR"), None), None);
+        assert_eq!(go(None, None), None);
+        // The saved language wins over the system's.
+        assert_eq!(go(Some("de_DE"), Some("en_US")).as_deref(), Some("de_DE"));
+    }
+
+    #[test]
+    fn with_nothing_saved_starts_in_the_system_language_or_its_nearest() {
+        // Ben's machine: en_AU locale, only en_US and en_US-large installed.
+        let ben = codes(&["en_US-large", "en_US"]);
+        assert_eq!(
+            start_language(None, Some("en_AU"), &ben).as_deref(),
+            Some("en_US")
+        );
+        // The system language itself, when it is installed.
+        let more = codes(&["en_US", "en_AU", "de_DE"]);
+        assert_eq!(
+            start_language(None, Some("en_AU"), &more).as_deref(),
+            Some("en_AU")
+        );
+        // A saved language that is gone falls back the same way.
+        assert_eq!(
+            start_language(Some("fr_FR"), Some("en_AU"), &ben).as_deref(),
+            Some("en_US")
+        );
+        // Only variants of the language: the first by name.
+        let variants = codes(&["en_US-large", "en_GB-large"]);
+        assert_eq!(
+            start_language(None, Some("en_AU"), &variants).as_deref(),
+            Some("en_GB-large")
+        );
+        // No dictionary of that language: none.
+        assert_eq!(start_language(None, Some("fr_FR"), &ben), None);
+        assert_eq!(start_language(None, Some(""), &ben), None);
     }
 
     #[test]
