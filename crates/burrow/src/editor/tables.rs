@@ -453,6 +453,13 @@ impl Inner {
                 }
             });
         }
+        // The note becomes editable or read-only with the cursor in a table.
+        let w = std::rc::Rc::downgrade(inner);
+        inner.view.connect_editable_notify(move |_| {
+            if let Some(i) = w.upgrade() {
+                i.show_table_hint();
+            }
+        });
     }
 
     /// Point the hint bar under the visited table's last line, its arrow

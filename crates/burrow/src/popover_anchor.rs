@@ -192,17 +192,21 @@ mod tests {
     const ARROWLESS: [&str; 2] = ["editor/complete.rs", "properties/suggest.rs"];
 
     fn builds_popover(code: &str) -> bool {
-        let t = code.trim_start();
-        !(t.contains("->") || t.contains("struct ") || t.contains("impl "))
-            && [
-                "gtk::Popover {",
-                "gtk::Popover::new(",
-                "gtk::Popover::builder(",
-                "gtk::PopoverMenu::from_model",
-                "gtk::PopoverMenu::new(",
-            ]
-            .iter()
-            .any(|b| t.contains(b))
+        if code.contains("->") || code.contains("struct ") || code.contains("impl ") {
+            return false;
+        }
+        // `Popover` or `PopoverMenu`, not part of a longer name, followed by
+        // a `view!` block, a constructor or a builder.
+        ["PopoverMenu", "Popover"].iter().any(|name| {
+            code.match_indices(name).any(|(i, _)| {
+                let before = code[..i].chars().next_back();
+                let rest = &code[i + name.len()..];
+                !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    && [" {", "::new(", "::builder(", "::default(", "::from_model"]
+                        .iter()
+                        .any(|f| rest.starts_with(f))
+            })
+        })
     }
 
     /// The first number in `(x, y)` after `at`, if it isn't 0.
@@ -276,6 +280,29 @@ mod tests {
              and list a new popover in POPOVER_FILES (see docs/editor-notes.md, \"Popover arrows\"):\n{}",
             bad.join("\n")
         );
+    }
+
+    #[test]
+    fn the_scan_sees_every_way_to_build_a_popover() {
+        for c in [
+            "popover = gtk::Popover {",
+            "popover = PopoverMenu {",
+            "let p = gtk::PopoverMenu::builder().build();",
+            "let p = Popover::builder().build();",
+            "let p = gtk::Popover::default();",
+            "let p = Popover::new();",
+            "gtk::PopoverMenu::from_model(Some(m))",
+        ] {
+            assert!(builds_popover(c), "{c}");
+        }
+        for c in [
+            "fn build() -> gtk::Popover {",
+            "impl LinkPopover {",
+            "let ui = LinkPopover::new();",
+            "p.downcast::<gtk::Popover>()",
+        ] {
+            assert!(!builds_popover(c), "{c}");
+        }
     }
 
     #[test]

@@ -28,10 +28,10 @@ pub fn popup_menu(
     // A popover has an arrow by default.
     popover.set_halign(gtk::Align::Start);
     popover.set_parent(parent);
-    // With none, the middle of the widget, which a narrow widget would
-    // otherwise put on the menu's corner.
+    // With none, the arrow `MENU_ARROW_INSET` in from the widget's start,
+    // where the menu always opened (D1, D2), clear of the corner.
     let at = at.unwrap_or_else(|| {
-        crate::popover_anchor::menu_anchor(parent.width().max(1) / 2, 0, parent.height())
+        crate::popover_anchor::menu_anchor(MENU_ARROW_INSET, 0, parent.height())
     });
     crate::popover_anchor::point_rect(&popover, &at);
     popover.connect_closed(move |p| {
