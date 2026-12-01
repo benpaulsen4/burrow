@@ -570,7 +570,16 @@ impl LiveEditor {
                 i.close_insert_menu();
             }
         });
+        let w = Rc::downgrade(&inner);
+        focus.connect_enter(move |_| {
+            if let Some(i) = w.upgrade() {
+                // ED-14: back in a table, its hint bar returns.
+                i.resume_table_hint();
+            }
+        });
         inner.view.add_controller(focus);
+        // ED-14: the hint bar returns when another popover closes.
+        Inner::watch_popovers(&inner);
         // ED-05: refuse deletions that cross into hidden front matter. The
         // handler runs before the default one (delete-range is RUN_LAST).
         let w = Rc::downgrade(&inner);

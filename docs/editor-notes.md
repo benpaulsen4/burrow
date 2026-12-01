@@ -354,6 +354,51 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
 - **`IconTheme::theme_name` per draw** allocates and reads GtkSettings: the
   callout icon cache is emptied from the theme's `changed` signal instead.
 
+## Popover arrows (A1, 2026-12-01)
+
+A `GtkPopover` with an arrow puts the arrow at the middle of the rectangle
+it points to, and with `halign: Start` lines its start edge up with that
+rectangle's. Pointing a thin rectangle (a `/`, the cursor, a table's first
+column) put the arrow on the popover's rounded corner. Each new menu did it
+again, with its own offset, so the rule is now structural:
+
+- **Point every popover through `crates/burrow/src/popover_anchor.rs`:**
+  `point_at(popover, x, y, height)` (arrow tip at `x`), `point_span` (at the
+  middle of a span), `point_rect` (a rectangle from `menu_anchor`) and, for a
+  popover with `has_arrow: false`, `point_plain`. The helper aligns the
+  popover to the start and makes the anchor 32 px either side of the tip, so
+  the tip is 32 px (never under 20) from the edge, whatever the anchor's
+  width.
+- **No x offset on an arrowed popover** (`set_offset: (0, dy)`): the helper
+  owns the horizontal placement.
+- **Guards** (three layers):
+  - `popover_anchor::audit(root)` walks a widget tree at run time and
+    reports any arrowed popover that isn't start-aligned, has an x offset,
+    or is shown pointing at nothing (a popover from a `GtkMenuButton` is
+    exempt unless pointed by hand). `dev/popovers.rs` and the property-block
+    check in `dev/fidelity.rs` run it, and measure the insert menu's,
+    Callout Type picker's and hint bar's arrows against their popup
+    surfaces (`gdk::Popup::position_x`; the tip is the pointed-to
+    rectangle's middle, a proxy for GTK's own) and fail under 20 px from
+    either edge. `point_plain` on a popover that has an arrow points it
+    properly instead of trusting the caller.
+  - `popover_anchor::tests::no_popover_is_placed_outside_the_helper` scans
+    `crates/burrow/src` (comments and strings aware) and fails on
+    `pointing_to(` with an argument, any way of turning an arrow on
+    (`has_arrow(true)`, `has-arrow`, `has_arrow: true`) and a non-zero x
+    `set_offset` outside the helper and the arrowless files.
+  - The same test lists every file that builds a popover (`POPOVER_FILES`,
+    with a count and how it is placed): a new popover has an arrow by
+    default, so it fails until it is added there, which means until its
+    placement has been read against this rule.
+- A popover opened from a `GtkMenuButton` is placed by the button and needs
+  none of this. A menu popped up with no anchor (`popup_menu`, `None`) points
+  at the middle of its parent.
+- The far edge: GTK slides a popover left to stay inside the window, which
+  can bring the arrow nearer its end corner; the fidelity checks measure at
+  the start of a line and the end of a short one, not at a window's right
+  edge.
+
 ## Rule: re-parse before reading the model in a handler
 
 The model (elements, widgets, front matter) is re-parsed at `HIGH_IDLE`

@@ -9,6 +9,7 @@ mod dev;
 mod editor;
 mod i18n;
 mod note_header;
+mod popover_anchor;
 mod properties;
 mod settings;
 

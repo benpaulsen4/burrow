@@ -567,8 +567,9 @@ Margins are at least 18 px at narrow sizes and 56 px on desktop.
 - **Alignment:** columns are re-aligned (padded with spaces) when the cursor
   leaves the table, but **only if the table's text changed during that
   visit**. Re-alignment is one undo step.
-- **Hint bar:** a popover lists these keys while a table that was just
-  inserted is being edited.
+- **Hint bar:** a popover lists these keys while the cursor is in a table,
+  any table (one just inserted or one already in the note), and goes when
+  the cursor leaves it or the view loses focus (Ben, 2026-12-01).
 
 **ED-15 Callout insertion** (board **B7**).
 - **Inserting:** Callout inserts `> [!note] Note` and a second line `> `,
@@ -2338,8 +2339,9 @@ with rabbit ears, in `design/icon/`).
     focus. A row without a `|` doesn't take the keys.
   - **Raw mode** (Ctrl+M) keeps the helpers: ED-14 is about the cursor being
     in a table, whatever the display.
-  - **The hint bar** shows from an insert until the visit ends or the view
-    loses focus. It sits under the table's last line, its arrow under the
+  - **The hint bar** shows for the whole visit, of any table (Ben,
+    2026-12-01: not only one just inserted), until the visit ends or the
+    view loses focus; it returns when focus does. It sits under the table's last line, its arrow under the
     first column; after an insert the view scrolls once to make room for it,
     and it hides rather than cover the table when there is none.
 - **Inserted blocks at the top of a note** (controller, Task 2 review,
@@ -2433,6 +2435,37 @@ with rabbit ears, in `design/icon/`).
     block like the menu's others**: they replace the `/query` with ED-13's
     blank lines around them, or go on a new line after a line with text,
     whatever the files' type. Drops and pastes keep ED-18's placement.
+
+- **Ben's milestone 7 checklist, round 1, batch A** (2026-12-01; ED-13,
+  ED-14, ED-15, ED-16, PROP-04):
+  - **Popover arrows** (Ben: "a persistent issue we seem to reintroduce
+    with each context menu"): every popover with an arrow is pointed through
+    `popover_anchor` (`point_at`, `point_span`, `point_rect`), which aligns
+    it to the start and keeps the arrow's tip 32 px in from the start edge,
+    at least 20 px (the corner radius and the arrow's half-width), whatever
+    the width of what it points at. This replaces the per-menu offsets
+    (`-12`, `-6`) that left the editor popovers' arrows on the corner. A
+    unit test reads the sources and fails on a `set_pointing_to` or an
+    explicit arrow outside that module, and a fidelity check measures the
+    insert menu's, the Callout Type picker's and the hint bar's arrows
+    against their surfaces. Arrowless popovers (the link popup, the
+    suggestions) go through `point_plain`.
+  - **Callout types in the `/` filter** (controller): a type is offered when
+    its name or its alias matches ("info" for Note, "success" for Tip,
+    "error" for Danger, as the picker lists them), so `/info` finds Note
+    Callout. The alias isn't translated.
+  - **Table hint bar** (Ben): shows whenever the cursor is in a table, not
+    only a table just inserted, and goes when the cursor leaves it (ED-14;
+    supersedes the entry above that tied it to an insert). It hides under
+    another popover (the link popup, the insert menu, the callout picker)
+    and returns when that closes with the cursor still in the table, and it
+    never shows in a view that can't be edited, as the keys it lists do
+    nothing there (controller, review).
+  - **Popover guards** (controller, review): arrowed popovers are also
+    audited at run time, and a popover can only be built in a file listed in
+    the guard test; a menu popped up with no anchor points at the middle of
+    its parent, and the folder-name popover's arrow points 48 px along its
+    row.
 
 ## 21. Revision history
 

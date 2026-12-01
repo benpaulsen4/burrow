@@ -124,6 +124,9 @@ impl SidebarItem {
     }
 }
 
+/// Where the folder name popover's arrow points along its row.
+const FOLDER_POPOVER_X: i32 = 48;
+
 /// The file name a placeholder row's path ends in. Hidden names never reach
 /// the tree, so it can't clash with a real row.
 const PLACEHOLDER_NAME: &str = ".burrow-new-folder";
@@ -1875,6 +1878,8 @@ impl Sidebar {
             // row has a place to point at.
             if let Some(w) = this.row_widget(&item).filter(|w| w.width() > 0) {
                 popover.set_parent(&w);
+                // The arrow near the row's start, under its icon.
+                crate::popover_anchor::point_at(&popover, FOLDER_POPOVER_X, 0, w.height());
                 popover.popup();
                 *this.anchored.borrow_mut() = Some(Anchored {
                     item: item.clone(),

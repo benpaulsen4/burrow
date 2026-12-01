@@ -90,7 +90,7 @@ fn picker() -> (gtk::Popover, gtk::ListBox, gtk::Label) {
             set_focusable: false,
             set_position: gtk::PositionType::Bottom,
             set_halign: gtk::Align::Start,
-            set_offset: (-12, 4),
+            set_offset: (0, 4),
             add_css_class: "callout-picker",
 
             #[wrap(Some)]
@@ -242,7 +242,11 @@ impl Callouts {
         self.picker.popdown();
     }
 
-    fn is_open(&self) -> bool {
+    pub(super) fn popover(&self) -> &gtk::Popover {
+        &self.picker
+    }
+
+    pub(super) fn is_open(&self) -> bool {
         self.target.borrow().is_some()
     }
 
@@ -459,7 +463,7 @@ impl Inner {
         // One popover at a time: an icon click doesn't move the cursor, so
         // the link popup (ED-16) and the table hint bar (ED-14) would stay.
         self.complete.close();
-        self.end_table_hint();
+        self.hide_table_hint();
         let b = &self.buffer;
         let mark = b.create_mark(None, &self.iter(Pos::new(line, 0)), true);
         *c.target.borrow_mut() = Some(Target {
@@ -531,7 +535,7 @@ impl Inner {
             p.popdown();
             return;
         }
-        p.set_pointing_to(Some(&gdk::Rectangle::new(x, y, r.width(), r.height())));
+        crate::popover_anchor::point_span(p, x, y, r.width(), r.height());
         if p.is_visible() {
             p.present();
         } else {

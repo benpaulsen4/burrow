@@ -142,7 +142,7 @@ pub struct Filtered {
 /// The items matching `query` (what is typed after the `/`). `label` is an
 /// item's label as the menu shows it, `type_name` a callout type's name
 /// ("Warning"), both in the user's language. An empty query lists every
-/// item. A callout type is offered only when its own name matches, so
+/// item. A callout type is offered only when its own name or alias matches, so
 /// `/call` doesn't list all four.
 pub fn filter(
     query: &str,
@@ -177,14 +177,23 @@ pub fn filter(
             continue;
         }
         for kind in KINDS {
-            let Some(own) = fuzzy_match(query, &type_name(kind)) else {
-                continue;
+            // The type's name or its alias ("info" for Note, as the picker
+            // lists them), whichever scores better.
+            let by_name = fuzzy_match(query, &type_name(kind));
+            let by_alias = kind.alias().and_then(|a| fuzzy_match(query, a));
+            let score = match (&by_name, &by_alias) {
+                (Some(n), Some(a)) => n.score.max(a.score),
+                (Some(m), None) | (None, Some(m)) => m.score,
+                (None, None) => continue,
             };
             let item = Item::Callout(Some(kind));
             // The label holds the name, so it matches too; if a translation
-            // doesn't, the row shows unhighlighted.
-            let (positions, score) = fuzzy_match(query, &label(item))
-                .map_or((Vec::new(), own.score), |m| (m.positions, m.score));
+            // doesn't, or only the alias matched, the row shows
+            // unhighlighted.
+            let positions = by_name
+                .as_ref()
+                .and_then(|_| fuzzy_match(query, &label(item)))
+                .map_or(Vec::new(), |m| m.positions);
             scored.push((Hit { item, positions }, score));
         }
     }
@@ -289,6 +298,30 @@ mod tests {
         assert_eq!(
             shortcuts,
             ["#", "-", "1.", "[ ]", ">", "", "", "```", "---", ""]
+        );
+    }
+
+    #[test]
+    fn a_callout_type_is_found_by_its_alias() {
+        for (q, kind) in [
+            ("info", CalloutKind::Note),
+            ("success", CalloutKind::Tip),
+            ("error", CalloutKind::Danger),
+        ] {
+            let (all, best) = items(q);
+            assert!(all.contains(&Item::Callout(Some(kind))), "/{q}: {all:?}");
+            assert_eq!(best, Some(Item::Callout(Some(kind))), "/{q}");
+        }
+        // A type without an alias is still found by name, and the alias
+        // doesn't offer the other types.
+        assert_eq!(
+            items("warn").1,
+            Some(Item::Callout(Some(CalloutKind::Warning)))
+        );
+        assert!(
+            !items("info")
+                .0
+                .contains(&Item::Callout(Some(CalloutKind::Tip)))
         );
     }
 

@@ -130,7 +130,7 @@ fn menu() -> (gtk::Popover, gtk::ScrolledWindow, gtk::ListBox, gtk::Box) {
             set_focusable: false,
             set_position: gtk::PositionType::Bottom,
             set_halign: gtk::Align::Start,
-            set_offset: (-12, 4),
+            set_offset: (0, 4),
             add_css_class: "insert-menu",
 
             #[wrap(Some)]
@@ -365,7 +365,11 @@ impl InsertMenu {
         self.popover.unparent();
     }
 
-    fn is_open(&self) -> bool {
+    pub(super) fn popover(&self) -> &gtk::Popover {
+        &self.popover
+    }
+
+    pub(super) fn is_open(&self) -> bool {
         self.session.borrow().is_some()
     }
 
@@ -649,7 +653,7 @@ impl Inner {
             p.popdown();
             return;
         }
-        p.set_pointing_to(Some(&gdk::Rectangle::new(x, y, w.max(1), r.height())));
+        crate::popover_anchor::point_span(p, x, y, w, r.height());
         if p.is_visible() {
             p.present();
         } else {
@@ -663,7 +667,7 @@ impl Inner {
         m.close();
         self.complete.close();
         self.close_callout_picker();
-        self.end_table_hint();
+        self.hide_table_hint();
         m.filter_hint.set_visible(slash.is_some());
         *m.session.borrow_mut() = Some(Session {
             waiting: slash.is_some(),

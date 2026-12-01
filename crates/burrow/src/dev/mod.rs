@@ -9,6 +9,7 @@ pub mod callout;
 pub mod fidelity;
 pub mod insert_menu;
 pub mod nav;
+pub mod popovers;
 pub mod spell;
 pub mod tables;
 pub mod window;

@@ -486,14 +486,10 @@ impl ChipState {
 
     fn point_suggestions(&self) {
         if let Some(b) = self.entry.compute_bounds(&self.root) {
-            self.suggest
-                .popover
-                .set_pointing_to(Some(&gdk::Rectangle::new(
-                    b.x() as i32,
-                    b.y() as i32,
-                    1,
-                    b.height() as i32,
-                )));
+            crate::popover_anchor::point_plain(
+                &self.suggest.popover,
+                &gdk::Rectangle::new(b.x() as i32, b.y() as i32, 1, b.height() as i32),
+            );
         }
     }
 
