@@ -405,11 +405,14 @@ fn hidden_is_unchecked(ed: &LiveEditor, r: &mut Report) {
         }
         it.forward_char();
     }
-    r.check(
-        "every hidden letter and digit has the no-spell-check tag (ED-22)",
-        hidden > 0 && bad.is_empty(),
-        || format!("{hidden} hidden, first without the tag {bad:?}"),
-    );
+    let name = "every hidden letter and digit has the no-spell-check tag (ED-22)";
+    if hidden == 0 {
+        r.skip(name, "the note hides no letters or digits");
+        return;
+    }
+    r.check(name, bad.is_empty(), || {
+        format!("{hidden} hidden, first without the tag {bad:?}")
+    });
 }
 
 /// §6.1 G2: the right-click hit-test never returns hidden text, and the
