@@ -142,10 +142,11 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
             bad.push(format!("{note:?} gave {:?}", o.text));
         }
     }
+    // The header's Enter goes to the body instead (ED-15, §20).
     let callout_title = ret("> [!tip] Title\n> body\n", end(0));
     r.check(
-        "Enter continues a quote and a callout with the same > markers, nesting kept (§20)",
-        bad.is_empty() && callout_title.text == "> [!tip] Title\n> \n> body\n",
+        "Enter continues a quote and a callout body with the same > markers, nesting kept; on the header it doesn't split it (§20)",
+        bad.is_empty() && callout_title.text == "> [!tip] Title\n> body\n",
         || {
             format!(
                 "{}; title line gave {:?}",
@@ -219,6 +220,58 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
             && deeper.text == "- a\n  - b\n  - \n"
             && deeper.undone,
         || format!("{back:?} {shifted:?}, {:?}, {:?}", deep.text, deeper.text),
+    );
+
+    // Ben, 2026-12-01: Enter and Tab on a callout's header go to the body.
+    let hdr = "> [!note] Title\n> body\n";
+    let enter_mid_title = press(ed, hdr, Pos::new(0, 8), Key::Return, Mods::empty());
+    let tab_end = press(ed, hdr, end(0), Key::Tab, Mods::empty());
+    let no_body = press(ed, "> [!tip] T\n", end(0), Key::Return, Mods::empty());
+    let empty_body = press(
+        ed,
+        "> [!note] Note\n> \n",
+        Pos::new(0, 3),
+        Key::Tab,
+        Mods::empty(),
+    );
+    let nested_hdr = press(
+        ed,
+        "> > [!note] N\n> > x\n",
+        end(0),
+        Key::Return,
+        Mods::empty(),
+    );
+    // The title selected, as a new callout leaves it.
+    fresh(ed, "> [!note] Note\n> \n", Pos::new(0, 10), Pos::new(0, 14));
+    let taken = ed.writing_key(Key::Return, Mods::empty());
+    let selected = (ed.text(), selection(ed));
+    r.check(
+        "Enter and Tab on a callout's header (title selected or not, cursor anywhere on it) keep the title and go to the body's start; a bodyless callout gets a > line; one undo each (ED-15, §20)",
+        enter_mid_title.taken
+            && enter_mid_title.text == hdr
+            && enter_mid_title.cursor == Pos::new(1, 2)
+            && enter_mid_title.undone
+            && tab_end.taken
+            && tab_end.text == hdr
+            && tab_end.cursor == Pos::new(1, 2)
+            && no_body.text == "> [!tip] T\n> \n"
+            && no_body.cursor == Pos::new(1, 2)
+            && no_body.undone
+            && empty_body.text == "> [!note] Note\n> \n"
+            && empty_body.cursor == Pos::new(1, 2)
+            && nested_hdr.cursor == Pos::new(1, 4)
+            && nested_hdr.text == "> > [!note] N\n> > x\n"
+            && taken
+            && selected.0 == "> [!note] Note\n> \n"
+            && selected.1 == (Pos::new(1, 2), Pos::new(1, 2)),
+        || {
+            format!(
+                "{:?}@{:?} {:?}@{:?} {:?}@{:?} {:?}@{:?} {:?}@{:?} sel {:?}",
+                enter_mid_title.text, enter_mid_title.cursor, tab_end.text, tab_end.cursor,
+                no_body.text, no_body.cursor, empty_body.text, empty_body.cursor,
+                nested_hdr.text, nested_hdr.cursor, selected
+            )
+        },
     );
 
     // ISO_Enter is Enter too; a table line's Enter is the table's (ED-14).
@@ -359,6 +412,40 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
             && top.taken
             && top.text == "- a\n- b\n",
         || format!("{:?} at {:?}; top {}:{:?}", out.text, out.cursor, top.taken, top.text),
+    );
+
+    // Ben, 2026-12-01: ordered lists are renumbered after Enter, Tab and
+    // Shift+Tab, as one undo step with the edit.
+    let nested = "1. a\n2. b\n3. c\n";
+    let enter_mid = press(ed, nested, Pos::new(0, 4), Key::Return, Mods::empty());
+    let tab_mid = tab(nested, Pos::new(1, 4), Mods::empty());
+    let nested_note = "1. a\n   1. x\n   2. y\n2. b\n";
+    let back = tab(nested_note, Pos::new(2, 7), Mods::SHIFT_MASK);
+    let screenshot = press(
+        ed,
+        "1. Something\n1. Else\n2. Really\n   1. Sub\n3. Last\n",
+        Pos::new(1, i32::MAX),
+        Key::Return,
+        Mods::empty(),
+    );
+    r.check(
+        "Enter, Tab and Shift+Tab renumber the ordered lists they touch, as one undo step (ED-17, §20)",
+        enter_mid.text == "1. a\n2. \n3. b\n4. c\n"
+            && enter_mid.cursor == Pos::new(1, 3)
+            && enter_mid.undone
+            && tab_mid.text == "1. a\n   1. b\n2. c\n"
+            && tab_mid.undone
+            && back.text == "1. a\n   1. x\n2. y\n3. b\n"
+            && back.undone
+            && screenshot.text
+                == "1. Something\n2. Else\n3. \n4. Really\n   1. Sub\n5. Last\n"
+            && screenshot.undone,
+        || {
+            format!(
+                "{:?} at {:?}, {:?}, {:?}, {:?}",
+                enter_mid.text, enter_mid.cursor, tab_mid.text, back.text, screenshot.text
+            )
+        },
     );
 
     // A selection over two items moves both.

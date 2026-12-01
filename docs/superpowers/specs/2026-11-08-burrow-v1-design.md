@@ -578,6 +578,7 @@ Margins are at least 18 px at narrow sizes and 56 px on desktop.
   applies the choice, and Esc keeps Note.
 - **Changing it later:** the same picker reopens from the callout's icon, and
   picking a type rewrites only the `[!type]` text.
+- **Moving on:** Enter or Tab on the header line goes to the body (§20).
 
 **ED-16 Wikilink autocomplete** (board **B3**).
 - **Opening it:** typing `[[` auto-inserts `]]`, unless the cursor is inside
@@ -2126,7 +2127,12 @@ with rabbit ears, in `design/icon/`).
   inside it) and are linked as `[name](<path>)`, not `![](…)`.
 - **Spell check starts in the system language** (Ben). The language list in
   the editor's right-click menu (libspelling's) switches it, and the choice is
-  remembered app-wide. The `spell-check` setting works now; its switch in
+  remembered app-wide. With no saved language (or one no longer installed)
+  it starts in the system language if a dictionary exists for it, else an
+  installed dictionary of the same language (`en_AU` → `en_US`; a plain
+  dictionary before a variant such as `en_US-large`, then by name), else
+  libspelling's default (controller, 2026-12-01: `en_AU` has no hunspell
+  dictionary on Ben's machine, so nothing was checked until he chose one). The `spell-check` setting works now; its switch in
   Preferences comes with milestone 8.
 - **Code blocks over 150 lines stay monospace-only** (ED-20, controller). A
   block is highlighted in one idle callback, and a dense 300-line block costs
@@ -2234,13 +2240,31 @@ with rabbit ears, in `design/icon/`).
     included. A selection moves every item in it.
   - **Shift+Tab** moves an item to its parent's indentation (or none). The
     old sibling that ends up as the last moved item's first sub-item (one or
-    several items selected) is renumbered to 1 if it is ordered. On a top-level item Shift+Tab is taken
+    several items selected) is renumbered to 1 if it is ordered (and the
+    lists around the move are renumbered, see "Ordered lists are
+    renumbered"). On a top-level item Shift+Tab is taken
     and changes nothing; off a list it is GtkSourceView's unindent, as
     before.
+- **Ordered lists are renumbered** (Ben, 2026-12-01, ED-17). After Enter
+  (a new item), Tab and Shift+Tab, every ordered list the edit touched is
+  renumbered in order from its first item's number, at each level touched:
+  the list a new item joins, the list a moved item joins, and the list it
+  left. A list is the items at one indentation, with one delimiter, under
+  one parent (a bullet or another delimiter below starts another list; a
+  quote's list is its own). Delimiters stay (`1)`), and a first number
+  written with leading zeros sets the width (`08.` → `09.`, `099.` →
+  `100.`). The rule that an ordered item first at its new level starts at 1
+  stays (CommonMark). Splices for all of it are one undo step with the
+  edit. Lists that the edit did not touch keep their numbers. This replaces
+  "Later items aren't renumbered". Not done: deleting an item's line
+  (Backspace, cut, a selection typed over) does not renumber; those are
+  plain text edits with no single place to hook, so the list is left as the
+  user made it. The renumbering reads 400 lines either side of the cursor.
 - **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
   the middle of an item splits it (the spaces after the cursor go). Numbers
   keep their delimiter (`9.` → `10.`, `1)` → `2)`) and, with leading zeros,
-  their width (`07.` → `08.`). Later items aren't renumbered. A done task
+  their width (`07.` → `08.`). Later items are renumbered (see "Ordered
+  lists are renumbered"). A done task
   continues as an open one (`- [ ] `).
 - **Formatting keys** (controller, Task 4 review, ED-17): over text already
   wrapped in its marker (just outside the selection, or as its first and
@@ -2333,6 +2357,13 @@ with rabbit ears, in `design/icon/`).
     renders as a note: the picker selects Note, its Esc hint reads "Close",
     and any row chosen rewrites the type, Note included.
   - **Undo:** the insertion and a choice in the picker are an undo step each.
+  - **Enter and Tab on a callout's header** (Ben, 2026-12-01, ED-15,
+    ED-17): with the cursor anywhere on the header line, or its title
+    selected (as a new callout leaves it), Enter and Tab keep the title and
+    move the cursor to the start of the body's first line, after its `> `.
+    A callout with no body line gets `> ` added. The header is never split
+    and the rest never becomes a plain quote. Shift+Tab is not taken. While
+    the Callout Type picker is open, Enter is still the picker's.
   - **The keyboard way in** is Ctrl+Enter on a callout's first line, as
     Ctrl+Enter toggles a task; it is tried after the task toggle. Elsewhere
     Ctrl+Enter is still ignored.
