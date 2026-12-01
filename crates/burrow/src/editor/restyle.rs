@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 
 /// Up to this many dirty lines are restyled synchronously.
 const SYNC_LINES: i32 = 400;
+/// An edit over fewer lines than this in a code block has those lines
+/// highlighted on its own frame (B5); its block follows after a pause.
+const SYNC_HL_LINES: i32 = 4;
 /// Lines either side of the visible ones that count as visible.
 const VISIBLE_SLACK: i32 = 60;
 /// Time an idle restyle chunk may take (PERF-01: at most 8 ms).
@@ -365,6 +368,7 @@ impl Inner {
         let sigs = line_signatures(&model, lines);
         let index = LineIndex::build(&model, lines);
         let revealed = active_elements(&model, self.cursor());
+        let mut edited = None;
         let (dirty, full) = {
             let mut st = self.state.borrow_mut();
             let edit = st.pending_edit.take().unwrap_or(Edit {
@@ -428,6 +432,10 @@ impl Inner {
                     }
                 }
                 st.line_hashes = hashes;
+            }
+            // B5: a keystroke's lines, for highlighting them at once.
+            if !full && edit.first <= edit.last && edit.last - edit.first < SYNC_HL_LINES {
+                edited = Some((edit.first, edit.last));
             }
             let mut spans = if full {
                 vec![LineSpan {
@@ -505,7 +513,11 @@ impl Inner {
             (dirty, full)
         };
         self.restyle_spans(&dirty);
+        self.sync_tail_inset();
         self.note_highlights(&dirty, full);
+        if let Some((a, b)) = edited {
+            self.highlight_edited(a, b);
+        }
         self.refresh_decos();
         if full {
             // A load or raw-mode switch: no line is measured yet (§6.1 G9).
@@ -530,6 +542,19 @@ impl Inner {
             self.emit_front_matter();
         }
         timing
+    }
+
+    /// B1, B4: the empty last line takes the code's inset when an unclosed
+    /// fence runs into it (no tag reaches that line, §6.1 G14).
+    fn sync_tail_inset(&self) {
+        let on = self.bare_end().is_some_and(|end| {
+            let st = self.state.borrow();
+            st.index.elements(&st.model, end, end).any(|i| {
+                let e = &st.model.elements[i];
+                e.kind.is_code_block() && e.range.end.line == end
+            })
+        });
+        self.view.set_tail_inset(on);
     }
 
     /// Restyle `spans` now if they're few, else the visible part now and

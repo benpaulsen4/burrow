@@ -533,7 +533,24 @@ fn visit<'a>(
             let _ = element(src, m, parent, kind, whole, markers);
         }
         NodeValue::CodeBlock(cb) => {
-            let (first, last) = (r.start.line, r.end.line);
+            let (first, mut last) = (r.start.line, r.end.line);
+            // An unclosed fence runs to the end of the note, and a note
+            // ending in a line break has an empty last line after it. That
+            // line is where the next code line is typed (Ben, 2026-12-01:
+            // B1, B4), so it's the block's: the cursor there reveals the
+            // block, and the box and the code's inset reach it. Not in a
+            // container (a quote or list), which that line isn't part of.
+            let end = src.line_count() - 1;
+            if cb.fenced
+                && !cb.closed
+                && last + 1 == end
+                && src.line(end).is_empty()
+                && node
+                    .parent()
+                    .is_some_and(|p| matches!(p.data.borrow().value, NodeValue::Document))
+            {
+                last = end;
+            }
             let whole = Range::new(Pos::new(first, 0), Pos::new(last, src.len(last)));
             no_tags.push(whole);
             if !cb.fenced {
@@ -552,6 +569,9 @@ fn visit<'a>(
             if closed {
                 markers.push(src.whole_line(last));
             }
+            for f in &markers {
+                m.styles.push((Style::CodeFence, *f));
+            }
             let inner_first = first + 1;
             let inner_last = if closed { last - 1 } else { last };
             let empty = inner_last < inner_first;
@@ -561,13 +581,16 @@ fn visit<'a>(
                 // not a thin bar.
                 m.styles.push((Style::CodeBlock, src.text_range(first)));
             } else {
-                m.styles.push((
-                    Style::CodeBlock,
-                    Range::new(
-                        Pos::new(inner_first, 0),
-                        Pos::new(inner_last, src.len(inner_last)),
-                    ),
-                ));
+                // Through the last code line's line break, when it has one:
+                // an empty last code line's only character is that break,
+                // and Enter at the end of the last line makes one (B1).
+                let end = if closed {
+                    Pos::new(last, 0)
+                } else {
+                    Pos::new(inner_last, src.len(inner_last))
+                };
+                m.styles
+                    .push((Style::CodeBlock, Range::new(Pos::new(inner_first, 0), end)));
             }
             // The box's top padding is above the opening fence, hidden or
             // not, so a revealed fence sits as far from the top as the

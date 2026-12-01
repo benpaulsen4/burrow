@@ -2,7 +2,8 @@
 //! the filter and the blocks' text are `burrow_core::insert`.
 //!
 //! - **Opening:** `/` typed on a blank line (outside code, a table and the
-//!   front matter) opens it under the `/`, and what is typed after the `/`
+//!   front matter; an unclosed fence's code runs on to the note's empty
+//!   last line) opens it under the `/`, and what is typed after the `/`
 //!   filters it. Ctrl+/ (over GtkTextView's `select-all`, §14) and the main
 //!   menu's Insert… open it at the cursor, with nothing to filter: the
 //!   block goes in place of a blank line, or on a new line after a line
@@ -586,6 +587,12 @@ impl Inner {
         let query = match &mark {
             None => String::new(),
             Some(mark) => match self.slash_query(mark) {
+                // B6: a line that has become code (a fence typed above it)
+                // takes no block, so the menu goes.
+                Some((line, _, _)) if !self.takes_blocks(line) => {
+                    m.close();
+                    return;
+                }
                 Some((_, _, q)) => q,
                 None => {
                     // Still waiting for its `/`, the cursor where it was.

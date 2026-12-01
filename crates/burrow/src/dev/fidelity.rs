@@ -155,6 +155,8 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     super::writing::run(ed, &mut r);
     ed.load(original);
+    super::code::run(ed, &mut r);
+    ed.load(original);
     super::tables::run(ed, &mut r);
     ed.load(original);
     super::callout::run(ed, &mut r);
@@ -1563,7 +1565,7 @@ fn scrolled_into_queue(ed: &LiveEditor, r: &mut Report) {
 
 /// Drain the idle restyle, then compare it with a full restyle: None if
 /// they match, else the first differing character offset.
-fn differs_from_full(ed: &LiveEditor) -> Option<usize> {
+pub(super) fn differs_from_full(ed: &LiveEditor) -> Option<usize> {
     ed.drain_restyle();
     let incremental = ed.style_snapshot();
     ed.restyle_all();

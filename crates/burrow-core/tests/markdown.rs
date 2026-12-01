@@ -1003,7 +1003,7 @@ fn a_fenced_block_pads_from_its_opening_fence() {
 fn a_fence_with_no_code_lines_is_an_empty_code_block() {
     // ED-08: it keeps its opening fence as a one-line box (the editor draws
     // that fence transparent), so it isn't a thin bar.
-    for s in ["```\n```\ntext", "```", "```\n", "```sh\n```"] {
+    for s in ["```\n```\ntext", "```", "```sh\n```"] {
         let m = parse(s);
         let e = find(&m, ElementKind::EmptyCodeBlock);
         assert_eq!(e.markers[0].start, Pos::new(0, 0), "{s:?}");
@@ -1016,7 +1016,6 @@ fn a_fence_with_no_code_lines_is_an_empty_code_block() {
         assert_eq!(block_first_lines(&m), [0], "{s:?}");
     }
     assert_eq!(block_after_lines(&parse("```\n```\ntext")), [2]);
-    assert_eq!(block_after_lines(&parse("```\n")), [1]);
     // Only a closed one has a closing fence to hide.
     let closed = parse("```\n```");
     assert_eq!(find(&closed, ElementKind::EmptyCodeBlock).markers.len(), 2);
@@ -1029,6 +1028,77 @@ fn a_fence_with_no_code_lines_is_an_empty_code_block() {
             .iter()
             .all(|e| e.kind != ElementKind::EmptyCodeBlock)
     );
+}
+
+#[test]
+fn fence_lines_take_the_code_inset() {
+    // Ben, 2026-12-01 (B2): a revealed fence lines up with the code.
+    let fences = |s: &str| -> Vec<i32> {
+        parse(s)
+            .styles
+            .iter()
+            .filter(|(st, _)| *st == Style::CodeFence)
+            .map(|(_, r)| r.start.line)
+            .collect()
+    };
+    assert_eq!(fences("a\n\n```js\ncode\n```\n"), [2, 4]);
+    assert_eq!(fences("```\ncode"), [0]);
+    assert_eq!(fences("    indented\n"), [] as [i32; 0]);
+}
+
+#[test]
+fn a_closed_blocks_code_style_takes_its_last_line_break() {
+    // B1: an empty last code line (Enter at the end of the last one) has
+    // only its line break to carry the code's look.
+    let m = parse("```\na\n\n```\n");
+    assert!(
+        m.styles
+            .iter()
+            .any(|(st, r)| *st == Style::CodeBlock && r.end == Pos::new(3, 0))
+    );
+}
+
+#[test]
+fn an_unclosed_fence_takes_the_empty_last_line() {
+    // Ben, 2026-12-01 (B1, B4): the empty line after an unclosed fence's
+    // last line is where the next code line is typed, so it's in the block.
+    for (s, last) in [
+        ("```js\nconst a = 1;\n", 2),
+        ("# T\n\n```\na\nb\n", 5),
+        ("```\n", 1),
+    ] {
+        let m = parse(s);
+        let e = find(&m, ElementKind::CodeBlock);
+        assert_eq!(e.range.end, Pos::new(last, 0), "{s:?}");
+        assert_eq!(e.markers.len(), 1, "{s:?}");
+        assert!(
+            m.styles
+                .iter()
+                .any(|(st, r)| *st == Style::CodeBlock && r.end == Pos::new(last, 0)),
+            "{s:?}"
+        );
+        assert!(
+            m.decos.iter().any(|d| matches!(
+                d,
+                Deco::Block { kind: BlockKind::Code, last: l, .. } if *l == last
+            )),
+            "{s:?}"
+        );
+        assert!(block_after_lines(&m).is_empty(), "{s:?}");
+        // The cursor there reveals the block.
+        let line = "";
+        let on = active_elements(&m, Cursor::Caret(Caret::new(Pos::new(last, 0), line)));
+        let i = m.elements.iter().position(|x| x == e).unwrap();
+        assert!(on[i], "{s:?}");
+    }
+    // A closed block, and one in a quote, end where they did.
+    let m = parse("```\na\n```\n");
+    assert_eq!(find(&m, ElementKind::CodeBlock).range.end.line, 2);
+    let m = parse("> ```\n> a\n");
+    assert_eq!(find(&m, ElementKind::CodeBlock).range.end.line, 1);
+    // No line break at the end: no empty line to take.
+    let m = parse("```\na");
+    assert_eq!(find(&m, ElementKind::CodeBlock).range.end, Pos::new(1, 1));
 }
 
 #[test]

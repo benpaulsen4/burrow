@@ -429,6 +429,48 @@ impl Inner {
         Some(t.elapsed().as_micros())
     }
 
+    /// B5: highlight lines `first..=last`, just edited, now: the text typed
+    /// into a token (a comment, say) takes its look on the keystroke's own
+    /// frame instead of showing plain until the block's pass after a pause.
+    /// The block's code from its first line to `last` goes through the
+    /// engine, so those lines have their context; lines below wait for the
+    /// block's pass, which is still queued (PERF-01: at most `MAX_LINES`).
+    pub(super) fn highlight_edited(&self, first: i32, last: i32) {
+        let block = {
+            let st = self.state.borrow();
+            blocks(&st.model)
+                .into_iter()
+                .find(|b| b.first <= first && last <= b.last)
+        };
+        let Some(b) = block else { return };
+        let Some(lang) = b.lang.as_deref().filter(|_| b.last - b.first < MAX_LINES) else {
+            return;
+        };
+        let s = self.iter(Pos::new(b.first, 0));
+        let e = self.iter(Pos::new(last + 1, 0));
+        let code = self.buffer.text(&s, &e, true);
+        let tokens = self
+            .highlighter
+            .borrow_mut()
+            .get_or_insert_with(Highlighter::new)
+            .tokens(lang, &code);
+        let from = self.iter(Pos::new(first, 0));
+        for t in self.tags.token_tags() {
+            self.buffer.remove_tag(t, &from, &e);
+        }
+        let (base, lo, hi) = (s.offset(), from.offset(), e.offset());
+        for (a, z, cat) in tokens {
+            let (a, z) = ((base + a).max(lo), (base + z).min(hi));
+            if a < z {
+                self.buffer.apply_tag(
+                    self.tags.token(cat),
+                    &self.buffer.iter_at_offset(a),
+                    &self.buffer.iter_at_offset(z),
+                );
+            }
+        }
+    }
+
     /// Replace the token tags on a block's code lines.
     fn highlight_block(&self, b: &Block) {
         if b.last < b.first {

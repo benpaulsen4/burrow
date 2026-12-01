@@ -2,6 +2,7 @@
 
 pub mod attach;
 pub mod callout;
+pub mod code_keys;
 pub mod doc;
 pub mod edit;
 pub mod fixture;
