@@ -706,12 +706,12 @@ impl PropertiesBlock {
         });
         popover.set_parent(&inner.root);
         if let Some(b) = row.compute_bounds(&inner.root) {
-            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+            crate::popover_anchor::point_at(
+                &popover,
                 b.x() as i32 + RENAME_ANCHOR_X,
                 b.y() as i32,
-                1,
                 b.height() as i32,
-            )));
+            );
         }
         *inner.popover.borrow_mut() = Some(popover.clone());
         popover.popup();
@@ -744,7 +744,10 @@ impl PropertiesBlock {
         });
         // As the context menus: the arrow as far in from the popover's start
         // as theirs, and the start lined up with the button's (B1).
-        popover.set_pointing_to(Some(&menu_anchor(MENU_ARROW_INSET, 0, button.height())));
+        crate::popover_anchor::point_rect(
+            &popover,
+            &menu_anchor(MENU_ARROW_INSET, 0, button.height()),
+        );
         popover
     }
 

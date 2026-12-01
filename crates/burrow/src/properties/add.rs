@@ -89,7 +89,6 @@ pub fn build(init: Init) -> gtk::Popover {
     view! {
         popover = gtk::Popover {
             add_css_class: "property-add",
-            set_has_arrow: true,
             set_halign: gtk::Align::Start,
 
             #[wrap(Some)]

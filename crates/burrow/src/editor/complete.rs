@@ -1050,7 +1050,7 @@ impl Inner {
             .view
             .buffer_to_window_coords(gtk::TextWindowType::Widget, r.x(), r.y());
         let p = &self.complete.popover;
-        p.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, r.height())));
+        crate::popover_anchor::point_plain(p, &gdk::Rectangle::new(x, y, 1, r.height()));
         if p.is_visible() {
             p.present();
         } else {

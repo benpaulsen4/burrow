@@ -790,12 +790,10 @@ fn build_picker(st: &Rc<DateState>) -> Rc<Picker> {
     // B2: the picker's start edge sits just before the value's pill, with
     // its arrow under the pill's first characters, as far in from the
     // rounded corner as the menus' (Ben's checklist, 2026-11-23).
-    popover.set_halign(gtk::Align::Start);
-    popover.set_pointing_to(Some(&menu_anchor(
-        POPOVER_X + MENU_ARROW_INSET,
-        PILL_MARGIN,
-        PILL_HEIGHT,
-    )));
+    crate::popover_anchor::point_rect(
+        &popover,
+        &menu_anchor(POPOVER_X + MENU_ARROW_INSET, PILL_MARGIN, PILL_HEIGHT),
+    );
     picker
 }
 

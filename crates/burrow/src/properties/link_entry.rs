@@ -217,12 +217,10 @@ impl State {
         let p = &self.ui.popover;
         let Some(parent) = p.parent() else { return };
         if let Some(b) = self.entry.compute_bounds(&parent) {
-            p.set_pointing_to(Some(&gdk::Rectangle::new(
-                b.x() as i32,
-                b.y() as i32,
-                1,
-                b.height() as i32,
-            )));
+            crate::popover_anchor::point_plain(
+                p,
+                &gdk::Rectangle::new(b.x() as i32, b.y() as i32, 1, b.height() as i32),
+            );
         }
         if p.is_visible() {
             p.present();

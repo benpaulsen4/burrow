@@ -13,16 +13,7 @@ use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gio, glib};
 use std::path::Path;
 
-/// How far in from the menu's left edge its arrow sits (D1, D2, D5).
-pub const MENU_ARROW_INSET: i32 = 32;
-
-/// Where a menu opened at the pointer points: `height` tall from `y`, and
-/// centred on `x`. A popover aligned to the start lines its edge up with the
-/// rectangle's and puts its arrow at the rectangle's middle, so a thin
-/// rectangle would leave the arrow hanging off the menu's rounded corner.
-pub fn menu_anchor(x: i32, y: i32, height: i32) -> gtk::gdk::Rectangle {
-    gtk::gdk::Rectangle::new(x - MENU_ARROW_INSET, y, MENU_ARROW_INSET * 2, height)
-}
+pub use crate::popover_anchor::{MENU_ARROW_INSET, menu_anchor};
 
 /// Pop `menu` up over `parent`, pointing at `at` (a rectangle in `parent`'s
 /// coordinates) or, with none, at the whole widget. `closed` runs once the
@@ -34,11 +25,11 @@ pub fn popup_menu(
     closed: impl Fn(&gtk::PopoverMenu) + Clone + 'static,
 ) -> gtk::PopoverMenu {
     let popover = gtk::PopoverMenu::from_model(Some(menu));
-    popover.set_has_arrow(true);
+    // A popover has an arrow by default.
     popover.set_halign(gtk::Align::Start);
     popover.set_parent(parent);
     if let Some(at) = at {
-        popover.set_pointing_to(Some(&at));
+        crate::popover_anchor::point_rect(&popover, &at);
     }
     popover.connect_closed(move |p| {
         // From an idle, not here: the menu closes before the clicked item's

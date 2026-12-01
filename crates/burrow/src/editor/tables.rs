@@ -14,8 +14,9 @@
 //!   cursor update, and costs a look-up of the cursor's line in the model.
 //!   A load, a reload or Burrow's own edits (`apply_edits`) start a fresh
 //!   visit, so only the user's typing counts.
-//! - **The hint bar** (B6) is a popover under a table that was just
-//!   inserted, while the visit lasts and the view has focus. It never takes
+//! - **The hint bar** (B6) is a popover under the table the cursor is in
+//!   (any table, not only one just inserted), while the visit lasts and the
+//!   view has focus. It never takes
 //!   focus or keys.
 
 use super::{Inner, LiveEditor};
@@ -51,7 +52,7 @@ struct Visit {
     end: gtk::TextMark,
     /// The table's text when the cursor came in.
     text: String,
-    /// The table was just inserted: the hint bar shows.
+    /// The hint bar shows (the view has focus).
     hint: bool,
     /// The view may scroll once so the hint bar fits under the new table.
     fit: bool,
@@ -111,7 +112,7 @@ fn hint_bar() -> gtk::Popover {
             set_focusable: false,
             set_position: gtk::PositionType::Bottom,
             set_halign: gtk::Align::Start,
-            set_offset: (-6, 2),
+            set_offset: (0, 2),
             add_css_class: "table-hints",
 
             #[wrap(Some)]
@@ -313,9 +314,14 @@ impl Inner {
                 mark,
                 end,
                 text: self.table_text(first, last).join("\n"),
-                hint: false,
+                // Any table the cursor comes into shows the bar (Ben,
+                // 2026-12-01), while the view has focus.
+                hint: self.view.is_focus(),
                 fit: false,
             });
+            if self.view.is_focus() {
+                self.schedule_position();
+            }
         }
     }
 
@@ -397,6 +403,15 @@ impl Inner {
         self.tables.hint.popdown();
     }
 
+    /// Focus came back to the view: the bar returns if the cursor is still
+    /// in a table.
+    pub(super) fn resume_table_hint(&self) {
+        if let Some(v) = self.tables.visit.borrow_mut().as_mut() {
+            v.hint = true;
+        }
+        self.schedule_position();
+    }
+
     /// Point the hint bar under the visited table's last line, its arrow
     /// under the first column (B6), with the cursor's own locations (§6.1
     /// G1). Shown only with room under that line: right after an insert the
@@ -457,12 +472,7 @@ impl Inner {
             p.popdown();
             return;
         }
-        p.set_pointing_to(Some(&gdk::Rectangle::new(
-            x,
-            y,
-            HINT_ARROW_SPAN,
-            end.height(),
-        )));
+        crate::popover_anchor::point_span(p, x, y, HINT_ARROW_SPAN, end.height());
         fitted();
         if p.is_visible() {
             p.present();

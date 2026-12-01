@@ -90,7 +90,7 @@ fn picker() -> (gtk::Popover, gtk::ListBox, gtk::Label) {
             set_focusable: false,
             set_position: gtk::PositionType::Bottom,
             set_halign: gtk::Align::Start,
-            set_offset: (-12, 4),
+            set_offset: (0, 4),
             add_css_class: "callout-picker",
 
             #[wrap(Some)]
@@ -472,7 +472,7 @@ impl Inner {
             p.popdown();
             return;
         }
-        p.set_pointing_to(Some(&gdk::Rectangle::new(x, y, r.width(), r.height())));
+        crate::popover_anchor::point_span(p, x, y, r.width(), r.height());
         if p.is_visible() {
             p.present();
         } else {
