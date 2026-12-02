@@ -90,6 +90,8 @@ pub struct Tags {
     callouts: Vec<gtk::TextTag>,
     callout_titles: Vec<gtk::TextTag>,
     codeblock: gtk::TextTag,
+    /// A fence line: the code's inset, nothing else (B2).
+    code_fence: gtk::TextTag,
     block_first: gtk::TextTag,
     task_done: gtk::TextTag,
     list_marker: gtk::TextTag,
@@ -160,7 +162,8 @@ impl Tags {
         let quote = add(t().build());
         let callouts = (0..4).map(|_| add(t().build())).collect();
         let callout_titles = (0..4).map(|_| add(t().weight(700).build())).collect();
-        let codeblock = add(t().scale(0.84).line_height(1.52).build());
+        let codeblock = add(t().scale(Self::CODE_SCALE).line_height(1.52).build());
+        let code_fence = add(t().build());
         // Vertical space around headings and blocks is never a property of
         // these tags: a line that can hold hidden text mustn't have a bottom
         // margin (§6.1 G11), so `Inner::space_around` totals it per line and
@@ -223,6 +226,7 @@ impl Tags {
             callouts,
             callout_titles,
             codeblock,
+            code_fence,
             block_first,
             task_done,
             list_marker,
@@ -319,6 +323,7 @@ impl Tags {
             Style::Callout(k) => &self.callouts[callout_index(k)],
             Style::CalloutTitle(k) => &self.callout_titles[callout_index(k)],
             Style::CodeBlock => &self.codeblock,
+            Style::CodeFence => &self.code_fence,
             Style::BlockFirst => &self.block_first,
             // Spacing only; applied per line by `Inner::space_around`.
             Style::BlockAfter | Style::HeadingAfter(_) => return None,
@@ -368,12 +373,31 @@ impl Tags {
         }
     }
 
+    /// Tab stops every four columns of the code font (Ben, 2026-12-01: B3):
+    /// `width` is four of its characters, in Pango units.
+    pub fn set_code_tab(&self, width: i32) {
+        let mut tabs = pango::TabArray::new(1, false);
+        tabs.set_tab(0, pango::TabAlign::Left, width.max(1));
+        self.codeblock.set_tabs(Some(&tabs));
+    }
+
+    /// Code's scale against the body font, for measuring it.
+    pub const CODE_SCALE: f64 = 0.84;
+
     /// Follow the text column: boxes are inset by `BLOCK_INSET` inside it,
     /// and task lines leave room for the checkbox. Tag margins replace the
     /// view's, so they must be absolute.
     pub fn set_margin(&self, m: i32) {
+        // Every line has the body tag, so the view's own margin is left to
+        // the empty last line, which no tag reaches (`LiveView::set_tail_inset`).
+        self.body.set_left_margin(m);
+        self.body.set_right_margin(m);
         let inset = m + BLOCK_INSET;
-        for t in self.callouts.iter().chain([&self.quote, &self.codeblock]) {
+        for t in self
+            .callouts
+            .iter()
+            .chain([&self.quote, &self.codeblock, &self.code_fence])
+        {
             t.set_left_margin(inset);
             t.set_right_margin(inset);
         }

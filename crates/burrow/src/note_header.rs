@@ -219,6 +219,16 @@ fn reserved_height(height: i32) -> i32 {
     HEADER_TOP + height + HEADER_GAP
 }
 
+/// The text column's left edge: the view's own left margin, except that
+/// Burrow's view moves that margin in for the empty last line when it's code
+/// (B1), so it's asked for its column instead.
+fn column_left(view: &gtk::TextView) -> i32 {
+    match view.downcast_ref::<crate::editor::view::LiveView>() {
+        Some(v) => v.column_margin(),
+        None => view.left_margin(),
+    }
+}
+
 /// Give `view` the top margin `header` needs now (see `set_margin_keeping_view`).
 fn sync_margin(
     view: &gtk::TextView,
@@ -227,7 +237,7 @@ fn sync_margin(
     reserved: &Cell<i32>,
     keep_header: bool,
 ) {
-    let Some(width) = header_width(view.width(), view.left_margin(), view.right_margin()) else {
+    let Some(width) = header_width(view.width(), column_left(view), view.right_margin()) else {
         return;
     };
     let (_, height, _, _) = header.measure(gtk::Orientation::Vertical, width);
@@ -519,7 +529,7 @@ impl NoteHeader {
         scroll_over_header(&header, &adj);
         let (v, a, r) = (view.clone(), adj.clone(), reserved.clone());
         overlay.connect_get_child_position(move |_, child| {
-            let x = v.left_margin();
+            let x = column_left(&v);
             let avail = header_width(v.width(), x, v.right_margin());
             let width = avail.unwrap_or(1);
             // Before the view has a width the header can't be measured at

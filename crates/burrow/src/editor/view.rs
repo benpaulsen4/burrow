@@ -103,6 +103,10 @@ mod imp {
         pub palette: RefCell<Option<Palette>>,
         pub line_width: Cell<LineWidth>,
         pub margin: Cell<i32>,
+        /// The empty last line is code (an unclosed fence runs into it): it
+        /// can't carry a tag (§6.1 G14), so the view's own left margin, which
+        /// only that line uses, takes the code's inset (B1, B4).
+        pub tail_inset: Cell<bool>,
         pub on_margin: RefCell<Option<MarginCallback>>,
         pub width: Cell<i32>,
         pub on_width: RefCell<Option<MarginCallback>>,
@@ -408,11 +412,30 @@ impl LiveView {
         let m = column_margin(width, self.imp().line_width.get());
         if m != self.imp().margin.get() {
             self.imp().margin.set(m);
-            self.set_left_margin(m);
+            self.set_left_margin(self.tail_margin(m));
             self.set_right_margin(m);
             if let Some(f) = self.imp().on_margin.borrow().as_ref() {
                 f(m);
             }
+        }
+    }
+
+    /// The view's own left margin for column margin `m`. Every line but the
+    /// empty last one has the body tag, whose margin is the column's, so
+    /// this is the empty last line's (§6.1 G14).
+    fn tail_margin(&self, m: i32) -> i32 {
+        if self.imp().tail_inset.get() {
+            m + BLOCK_INSET
+        } else {
+            m
+        }
+    }
+
+    /// Whether the empty last line is a code line (B1, B4): it then starts
+    /// at the code's inset, like the code above it.
+    pub fn set_tail_inset(&self, on: bool) {
+        if self.imp().tail_inset.replace(on) != on && self.imp().margin.get() >= 0 {
+            self.set_left_margin(self.tail_margin(self.imp().margin.get()));
         }
     }
 

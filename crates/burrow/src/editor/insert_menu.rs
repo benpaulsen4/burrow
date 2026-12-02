@@ -2,7 +2,8 @@
 //! the filter and the blocks' text are `burrow_core::insert`.
 //!
 //! - **Opening:** `/` typed on a blank line (outside code, a table and the
-//!   front matter) opens it under the `/`, and what is typed after the `/`
+//!   front matter; an unclosed fence's code runs on to the note's empty
+//!   last line) opens it under the `/`, and what is typed after the `/`
 //!   filters it. Ctrl+/ (over GtkTextView's `select-all`, §14) and the main
 //!   menu's Insert… open it at the cursor, with nothing to filter: the
 //!   block goes in place of a blank line, or on a new line after a line
@@ -590,6 +591,14 @@ impl Inner {
         let query = match &mark {
             None => String::new(),
             Some(mark) => match self.slash_query(mark) {
+                // B6: a line that has become code (a fence typed above it)
+                // or front matter takes no block, so the menu goes. Not a
+                // table's: the `/` on the line after a table makes it a row,
+                // and the block still goes in after the table (ED-13).
+                Some((line, _, _)) if self.code_or_front(line) => {
+                    m.close();
+                    return;
+                }
                 Some((_, _, q)) => q,
                 None => {
                     // Still waiting for its `/`, the cursor where it was.
@@ -679,11 +688,16 @@ impl Inner {
     /// Can a block go at `line`? Not in a code block, a table or the front
     /// matter (shown or hidden).
     fn takes_blocks(&self, line: i32) -> bool {
+        !(self.code_or_front(line) || self.line_kind(line).table)
+    }
+
+    /// Is `line` in a code block or the front matter (shown or hidden)?
+    fn code_or_front(&self, line: i32) -> bool {
         let k = self.line_kind(line);
         let front = self.state.borrow().front_range.is_some_and(|r| {
             r.start.line <= line && (line < r.end.line || r.end.col > 0 && line == r.end.line)
         });
-        !(k.plain || k.table || front)
+        k.plain || front
     }
 
     /// A `/` is being typed (no modifier but Shift). On a blank line where a

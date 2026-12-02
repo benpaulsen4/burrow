@@ -9,8 +9,9 @@
 //!   GtkSourceView's `change-number`) and Ctrl+Shift+H format. A key a
 //!   helper doesn't use goes on to GTK unchanged: Shift+Enter is a plain
 //!   line break, Ctrl+Shift+Tab still moves to the note header (§20), Tab
-//!   off a list inserts a tab. Tables' keys go to `table_key` first
-//!   (ED-14, `tables.rs`). An empty nested item's Enter outdents it (§20).
+//!   off a list inserts a tab, except on a code line, where Tab and
+//!   Shift+Tab indent and outdent by four spaces (§20, 2026-12-01).
+//!   Tables' keys go to `table_key` first (ED-14, `tables.rs`). An empty nested item's Enter outdents it (§20).
 //! - **Paste:** a URL pasted over text selected on one line makes
 //!   `[text](url)`; other text goes in as it is (its line breaks become the
 //!   note's, FILE-01).
@@ -34,6 +35,9 @@ const LIST_WINDOW: i32 = 400;
 pub(super) struct LineKind {
     /// In a code block or the front matter: Enter and Tab are plain.
     pub(super) plain: bool,
+    /// On a fenced block's code line (not a fence): that block's opening
+    /// fence line. Tab and Shift+Tab indent by spaces there (B3).
+    pub(super) code: Option<i32>,
     /// In a table (ED-14).
     pub(super) table: bool,
     /// In a quote or callout.
@@ -83,7 +87,13 @@ impl Inner {
                 continue;
             }
             match el.kind {
-                k2 if k2.is_code_block() => k.plain = true,
+                k2 if k2.is_code_block() => {
+                    k.plain = true;
+                    // A fenced block's line that isn't one of its fences.
+                    if !el.markers.is_empty() && el.markers.iter().all(|f| f.start.line != line) {
+                        k.code = Some(el.range.start.line);
+                    }
+                }
                 ElementKind::Table => k.table = true,
                 // A task item's marker is its element's start (no
                 // `ListMarker` style).
@@ -147,7 +157,7 @@ impl Inner {
         if enter {
             self.continue_block()
         } else if tab {
-            self.indent_items(back)
+            self.indent_code(back) || self.indent_items(back)
         } else {
             false
         }
@@ -334,6 +344,64 @@ impl Inner {
             return false;
         };
         self.splice_lines(lo, &splices);
+        true
+    }
+
+    /// Tab and Shift+Tab on code lines (Ben, 2026-12-01: B3): Tab puts
+    /// four spaces at the cursor (over a selection on one line), or before
+    /// each selected line; Shift+Tab takes up to four leading spaces (or a
+    /// tab) off the cursor's or each selected line. False: not code.
+    fn indent_code(&self, back: bool) -> bool {
+        use burrow_core::code_keys;
+        let b = &self.buffer;
+        let (s, e) = b.selection_bounds().unwrap_or_else(|| {
+            let i = b.iter_at_mark(&b.get_insert());
+            (i, i)
+        });
+        let first = s.line();
+        let last = if e.line() > first && e.line_index() == 0 {
+            e.line() - 1
+        } else {
+            e.line()
+        };
+        let Some(fence) = self.line_kind(first).code else {
+            return false;
+        };
+        // Both ends in the same block, so only its code lines move: never
+        // a fence, or prose between two blocks (review I1, Minor 1).
+        if last != first && self.line_kind(last).code != Some(fence) {
+            return false;
+        }
+        let fence_text = self.line_text(fence);
+        // A block in a list item or quote: its prefix stays (review I1).
+        let prefix = |text: &str| code_keys::prefix_len(&fence_text, text);
+        if !back && s.line() == e.line() {
+            // At the cursor, or over a selection on one line, but never
+            // inside the container's prefix.
+            let p = prefix(&self.line_text(first));
+            let (a, z) = (s.line_index() as usize, e.line_index() as usize);
+            self.splice_line(
+                first,
+                &edit::Splice {
+                    range: a.max(p)..z.max(p),
+                    text: code_keys::CODE_INDENT.into(),
+                },
+            );
+            return true;
+        }
+        // Several lines (a selection running onto the next line's start
+        // indents its one line, as editors do), or Shift+Tab.
+        let owned: Vec<String> = (first..=last).map(|l| self.line_text(l)).collect();
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let prefixes: Vec<usize> = lines.iter().map(|l| prefix(l)).collect();
+        let splices = if back {
+            code_keys::outdent(&lines, &prefixes)
+        } else {
+            code_keys::indent(&lines, &prefixes)
+        };
+        self.splice_lines(first, &splices);
+        // Taken even when nothing changes: GTK's Shift+Tab would act on
+        // its own.
         true
     }
 

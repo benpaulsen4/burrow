@@ -702,7 +702,7 @@ comment at each workaround that points at this section.
 | G11 | A line with hidden text and a bottom margin aborts the process when a pixel in that margin is mapped to an iter. `gtk_text_layout_get_iter_at_position` passes the line's *raw* byte count to a function that counts only *visible* bytes, so the walk runs off the line (`Byte index 20 is off the end of the line`). Click press, drag-select, drag-and-drop, PageUp/PageDown, long-press and AT-SPI all go through it, so filtering pointer events can't fix it. The top margin is safe | Never set `pixels-below-lines` on a line that can hold hidden text; put the space above the next line instead. Burrow totals each line's space in `Inner::space_around` and `own_space` (heading, block padding, the line before's heading or block padding, an image's or table's room) and applies one shared `pixels-above-lines` tag. Exceptions: a revealed image whose line holds no hidden text keeps its room *below* the source (board R1); a fully hidden line (fence, front matter) has no height and GTK drops its space, so that space moves to the next line that shows; the model emits `Style::HeadingAfter` and `Style::BlockAfter` on the line after. The fidelity runner sweeps every pixel of the visible lines through `iter_at_location` |
 | G12 | `GtkTextView`'s minimum width is `left_margin + right_margin` plus its overlay children's size requests. Centring the column through margins, or sizing overlays to the column, makes the minimum follow the last allocation up, so the window can't shrink again | `LiveView` overrides `measure` to report a small horizontal minimum (the narrow-mode margins). Wrapped text needs no width, and overlays are resized to the column on every allocation (ED-09) |
 | G13 | An unfocused `GtkText` keeps its selection and draws it as a grey box | The note title clears its selection (keeping the cursor) when focus leaves it (ED-24) |
-| G14 | The buffer's last line, when empty, has no character, so no tag reaches it | Its space above (a block's bottom padding, a heading's space below) goes below the last line that shows before it instead, but only when that line holds no hidden text (G11); otherwise it's dropped. A block's box ending right before the empty last line draws no bottom padding of its own (`LiveView::block_span`): it moved below the block's last line already, or it was dropped (a quote's or callout's last line holds hidden text), and the box stops at that line's bottom, so the cursor on the empty line never overlaps it. Only the last couple of lines compute this (`TAIL_REACH`). The incremental restyle also refreshes that line whenever a span reaches the last line |
+| G14 | The buffer's last line, when empty, has no character, so no tag reaches it | Its space above (a block's bottom padding, a heading's space below) goes below the last line that shows before it instead, but only when that line holds no hidden text (G11); otherwise it's dropped. A block's box ending right before the empty last line draws no bottom padding of its own (`LiveView::block_span`): it moved below the block's last line already, or it was dropped (a quote's or callout's last line holds hidden text), and the box stops at that line's bottom, so the cursor on the empty line never overlaps it. Only the last couple of lines compute this (`TAIL_REACH`). The incremental restyle also refreshes that line whenever a span reaches the last line. When that line is an unclosed block's code, the view's own left margin (which only that line uses) takes the code's inset (§20, 2026-12-01) |
 | G15 | Removing or moving a row in a `GListStore` under a `GtkTreeListModel` drops its `GtkTreeListRow`, so that folder and every folder under it collapse | Each sidebar keeps its own set of expanded folder paths and re-applies it after any structural change (NAV-01) |
 | G16 | Application accelerators run before the focused widget's key controllers, even capture-phase ones | A key that is both window-wide and widget-local (F2) is a bubble-phase `GtkShortcutController` on the window, never an app accelerator (NAV-03) |
 | G17 | A fresh `GtkTextView`'s first layout is slow when its buffer already holds long text (about 200 ms for 1 MB) | Attach the editor empty and load the note after the first `after-paint` (PERF-03). Once loaded, GTK measures the lines from idles that outrank `G_PRIORITY_DEFAULT_IDLE` (seconds on a huge note), so anything the first content frame depends on, such as the top margin reserving the note header's room (ED-24), is queued at `HIGH_IDLE` or the text paints under the header until they finish |
@@ -1316,7 +1316,9 @@ with rabbit ears, in `design/icon/`).
   fence kept as a transparent line (ED-08, §6.1 G14). The closing fence
   stays hidden, and revealing shows both fences as text. A fenced block's top
   padding now sits above its opening fence, so a revealed block has even
-  padding.
+  padding. (Since 2026-12-01 an unclosed fence followed only by the note's
+  empty last line, `` ```js `` and Enter, is a block with that line as its
+  code, not an empty block: see "Code blocks while typing".)
 
 **Decided while planning milestone 3 (2026-11-11):**
 - **Controls for later milestones are left out until they're built** (Ben).
@@ -2293,7 +2295,8 @@ with rabbit ears, in `design/icon/`).
   2026-11-30, final review M3, ED-17). Front matter is YAML, so it is
   treated like code: the URL replaces the selection as it is.
 - **Where Enter and Tab stay plain** (controller, Task 4 review, ED-17): in
-  code blocks, front matter and tables (ED-14's keys come first there), on
+  code blocks (Enter; Tab there is four spaces since Ben's 2026-12-01
+  ruling, below), front matter and tables (ED-14's keys come first there), on
   lines the parser doesn't call list items (`- - -`), with Shift held (Shift+Enter
   is a plain line break), with the cursor in a marker or the indentation,
   for Enter with a selection, and while an input method composes. Ctrl+Tab
@@ -2466,6 +2469,61 @@ with rabbit ears, in `design/icon/`).
     the guard test; a menu popped up with no anchor points at the middle of
     its parent, and the folder-name popover's arrow points 48 px along its
     row.
+
+- **Ben's milestone 7 checklist, round 1, batch B: code blocks while typing**
+  (2026-12-01; ED-08, ED-13, ED-17, ED-20, PERF-01):
+  - **An unclosed fence takes the note's empty last line.** CommonMark runs an
+    unclosed fence to the end of the note; when the note ends in a line
+    break, the empty line after it is where the next code line is typed, so
+    the parser makes it the block's last code line (not in a quote or list,
+    whose fence that line isn't part of). The cursor there reveals the
+    block, its box reaches it, `/` doesn't open the insert menu, and Enter
+    and Tab are code's. That line has no character for a tag (§6.1 G14), so
+    the view's own left margin, which no other line uses (every line has
+    the body tag, whose margin is the text column), takes the code's inset
+    while the note ends in a top-level unclosed fence, whether its last line
+    is empty yet or not. Setting the view's margin re-lays out the whole
+    note, so it changes only when such a fence opens or closes, never per
+    keystroke (review I3: toggling it per keystroke cost 75 ms a key on a
+    5,000-line note).
+  - **A new code line has the code's inset on its own frame.** A closed
+    block's code style runs through its last code line's line break, so an
+    empty last code line (Enter at the end of the last line) is styled as
+    code before GTK paints it.
+  - **Revealed fences line up with the code** (`Style::CodeFence`: the
+    code's inset on each fence line, nothing else). Not on a fence that
+    shares its line with a list marker (`` - ```js ``): the inset would move
+    the bullet.
+  - **Tab in code is four spaces** (Ben). On a code line (not a fence) Tab
+    puts four spaces at the cursor, over a selection on one line, or before
+    each line of a selection over several; Shift+Tab takes up to four
+    leading spaces, or one leading tab, off the cursor's or each selected
+    line (taken even when there's nothing to take). One undo step each. A
+    list-like line in code is code, not a list. In a list item or a quote
+    both work after the container's prefix (the item's indentation, the
+    `>` markers, up to the fence's column) and never touch it, so the block
+    stays in its container. A selection whose ends are in different blocks
+    isn't code's (GTK's Tab). A selection running onto the next line's start
+    indents its one line. Fenced blocks only: an indented code block's
+    indentation is what makes it code, so Tab there stays GTK's.
+  - **A tab shows four columns wide** (Ben for code; controller for prose,
+    to match): code's tab stops are four characters of the code font,
+    measured again when the view's font, scale or the monospace font
+    changes; prose uses GtkSourceView's tab width of 4 (it was 8, so a
+    tab-indented line in an existing note now sits half as deep).
+  - **Typed text takes its token's look on the keystroke's frame**
+    (controller, PERF-01). An edit of fewer than four lines inside a
+    highlighted block re-highlights those lines in the re-parse before the
+    paint: the block's code from its first line down to the edited lines
+    goes through the engine (so they have their context, at most 150
+    lines and 16 K characters; 2.6 ms p95 measured at the end of a 149-line block in a release
+    build), and only the edited lines' tokens change. The whole block's
+    pass still follows after the pause.
+  - **The insert menu never opens in code,** closed or unclosed, and one
+    open closes if its line becomes code or front matter (not a table row:
+    a `/` on the line after a table makes it one, and the menu stays, as
+    before). "No matches" stays open while
+    typing, as ED-13's entry above says.
 
 ## 21. Revision history
 

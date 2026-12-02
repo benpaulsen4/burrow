@@ -478,9 +478,9 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
         Pos::new(2, 2),
         Mods::CONTROL_MASK,
     );
-    let all = [&plain, &plain_back, &header, &ctrl, &code, &table];
+    let all = [&plain, &plain_back, &header, &ctrl, &table];
     r.check(
-        "Tab and Shift+Tab off a list item and in code, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK",
+        "Tab and Shift+Tab off a list item, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK",
         all.iter().all(|o| !o.taken),
         || {
             all.iter()
@@ -488,6 +488,13 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
                 .collect::<Vec<_>>()
                 .join(", ")
         },
+    );
+    // Ben, 2026-12-01 (B3): in code, a list-like line isn't a list: Tab
+    // puts in four spaces (`dev/code.rs` has the rest).
+    r.check(
+        "Tab on a list-like line in code puts in four spaces, not a list indent",
+        code.taken && code.text == "```\n- a\n- b    \n```\n" && code.undone,
+        || format!("{}: {:?}", code.taken, code.text),
     );
 }
 

@@ -6,6 +6,7 @@ pub mod attach;
 pub mod bench;
 pub mod bindings;
 pub mod callout;
+pub mod code;
 pub mod fidelity;
 pub mod insert_menu;
 pub mod nav;
