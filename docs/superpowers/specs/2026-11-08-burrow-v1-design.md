@@ -2275,8 +2275,12 @@ with rabbit ears, in `design/icon/`).
   old first item's number, width and delimiter, and the rest count on
   (`1. a`, `2. b`, `3. c` without `1. a` is `1. b`, `2. c`; a sub-list
   that loses `1. x` starts at `1.` again and stays a sub-list). This is for
-  deletions only; Enter, Tab and Shift+Tab keep their rules. Two lists
-  joined by deleting what was between them keep the upper list's start.
+  deletions only; Enter, Tab and Shift+Tab keep their rules. Only the
+  list that lost its first item(s) and still has an item afterwards keeps
+  the start: a list deleted whole gives it to no other list (a later list
+  numbered `5.`, `6.` stays so), and a `1.` line in code, front matter or
+  a table is no list's first item. Two lists joined by deleting what was
+  between them keep the upper list's start.
   GtkSourceView's move-lines and join-lines commands renumber the same
   way. Dragging text within the note goes through the
   same path but isn't checked headless. Not renumbered: undo and redo
@@ -2286,8 +2290,9 @@ with rabbit ears, in `design/icon/`).
   edit that adds or removes a line break next to it. Only lines the parser
   reads as list items change: never a line in code, front matter or a
   table, nor a line that only looks like an item (a `2.` line straight
-  after paragraph text, which CommonMark reads as that paragraph's text),
-  except a list's new first item taking back its kept start.
+  after paragraph text, which CommonMark reads as that paragraph's text,
+  or a line in an HTML block), except a kept-start list's lines that read
+  as an item's text straight under it (the sub-list case above).
 - **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
   the middle of an item splits it (the spaces after the cursor go). Numbers
   keep their delimiter (`9.` → `10.`, `1)` → `2)`) and, with leading zeros,

@@ -68,9 +68,10 @@ pub(super) struct Renumber {
     /// Where the edits that added or removed line breaks start (left
     /// gravity) and end (right gravity).
     marks: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
-    /// The starts of lists whose first item this user action deleted: the
-    /// lists keep them (Ben, 2026-12-02).
-    starts: RefCell<Vec<edit::ListStart>>,
+    /// The starts of lists whose first item(s) this user action deleted,
+    /// with a mark at the item that is now first: the lists keep them (Ben,
+    /// 2026-12-02).
+    starts: RefCell<Vec<(edit::ListStart, gtk::TextMark)>>,
 }
 
 impl Inner {
@@ -101,7 +102,7 @@ impl Inner {
                 && !i.renumber.busy.get()
             {
                 i.renumber.pending.set(false);
-                i.renumber.starts.borrow_mut().clear();
+                i.drop_starts();
             }
         });
         // PERF-01: a keystroke in prose costs one scan of its text for a
@@ -120,7 +121,6 @@ impl Inner {
                 && let Some(i) = w.upgrade()
             {
                 i.note_break(b, s, e);
-                i.note_deleted_starts(s, e);
             }
         });
         // Before the default handler, which closes the undo group: the
@@ -131,6 +131,27 @@ impl Inner {
                 i.renumber_after_edit();
             }
         });
+    }
+
+    /// Connected between the front-matter guard and the PERF-01 edit
+    /// recorder on `delete-range`: notes the starts of the lists a deletion
+    /// takes first items from (Ben, 2026-12-02).
+    pub(super) fn install_deleted_starts(this: &Rc<Self>) {
+        let w = Rc::downgrade(this);
+        this.buffer.connect_delete_range(move |_, s, e| {
+            if s.line() != e.line()
+                && let Some(i) = w.upgrade()
+            {
+                i.note_deleted_starts(s, e);
+            }
+        });
+    }
+
+    /// Forget the starts noted, and their marks.
+    fn drop_starts(&self) {
+        for (_, m) in self.renumber.starts.take() {
+            self.buffer.delete_mark(&m);
+        }
     }
 
     /// An edit from `s` to `e` adds or removes a line break: widen the
@@ -159,8 +180,12 @@ impl Inner {
     }
 
     /// Before a deletion over lines: the starts of the ordered lists whose
-    /// first item it deletes, so they keep them (Ben, 2026-12-02). Only
-    /// when a deleted line is an ordered item by its text (PERF-01).
+    /// first item(s) it deletes and that keep an item, so they keep them
+    /// (Ben, 2026-12-02). Only when a deleted line is an ordered item by its
+    /// text (PERF-01). Code, front matter and table lines aren't items: the
+    /// model says so without a re-parse (one here would restyle, which
+    /// invalidates the deletion's iterators); a stale model notes nothing,
+    /// and the list counts from its new first item.
     fn note_deleted_starts(&self, s: &gtk::TextIter, e: &gtk::TextIter) {
         let r = &self.renumber;
         if r.busy.get()
@@ -185,8 +210,19 @@ impl Inner {
         let (lo, owned) = self.lines_around(s.line(), e.line());
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
         let at = |i: &gtk::TextIter| ((i.line() - lo) as usize, i.line_index() as usize);
-        let found = edit::deleted_starts(&lines, at(s), at(e));
-        r.starts.borrow_mut().extend(found);
+        if self.state.try_borrow().map_or(true, |st| st.scheduled) {
+            return;
+        }
+        let found = edit::deleted_starts(&lines, at(s), at(e), |row| {
+            let k = self.line_kind_now(lo + row as i32);
+            !k.plain && !k.table
+        });
+        let b = &self.buffer;
+        let mut starts = r.starts.borrow_mut();
+        for st in found {
+            let at = self.iter(Pos::new(lo + st.row as i32, st.col as i32));
+            starts.push((st, b.create_mark(None, &at, true)));
+        }
     }
 
     /// The end of a user action that added or removed a line break:
@@ -229,27 +265,78 @@ impl Inner {
         }
         let (lo, owned) = self.lines_around(first, last);
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let starts = r.starts.take();
+        // The kept starts, at the rows their lists' first items are on now.
+        let starts: Vec<edit::ListStart> = r
+            .starts
+            .borrow()
+            .iter()
+            .filter_map(|(st, m)| {
+                let row = self.buffer.iter_at_mark(m).line() - lo;
+                let mut st = *st;
+                st.row = usize::try_from(row).ok()?;
+                Some(st)
+            })
+            .collect();
+        self.drop_starts();
         let (splices, kept_lines) =
             edit::renumber_edited(&lines, (first - lo) as usize, (last - lo) as usize, &starts);
         if splices.is_empty() {
             return;
         }
         // Only numbers the parser reads as list markers: never a line in
-        // code, front matter or a table, nor text that only looks like an
-        // item (a paragraph's lazy line). A list that keeps its start after
-        // its first item went is the exception: its new first sub-item
-        // reads as text until it has the start back.
-        let kept: Vec<LineSplice> = splices
-            .into_iter()
-            .filter(|sp| {
-                let k = self.line_kind(lo + sp.line as i32);
-                !k.plain
-                    && !k.table
-                    && (k.markers.contains(&(sp.range.start as i32))
-                        || kept_lines.contains(&sp.line))
-            })
-            .collect();
+        // code, front matter, a table or an HTML block, nor text that only
+        // looks like an item (a paragraph's lazy line). A list that keeps
+        // its start after its first item went is the exception, inside a
+        // list item only: its new first sub-item reads as the item's text
+        // until it has the start back.
+        //
+        // `line_kind` re-parses first (the edit made the model stale), and
+        // the splices make it stale again for the idle re-parse: two parses,
+        // only for an edit that changes numbers (review M2; the bench's
+        // structural edit is ~3.5 ms p95 on 5000 lines).
+        let kept_lines: std::collections::HashSet<usize> = kept_lines.into_iter().collect();
+        // Lines of a kept list that read as an item's lazy text: each must
+        // follow, with no blank line, code or table between, an item whose
+        // marker is left of its own (its parent). An HTML block's lines
+        // don't. Splices are in line order, so a chain of such lines walks
+        // up only to the last one let through.
+        let mut lazy_ok: std::collections::HashSet<usize> = Default::default();
+        let mut kept: Vec<LineSplice> = Vec::new();
+        for sp in splices {
+            let k = self.line_kind(lo + sp.line as i32);
+            if k.plain || k.table {
+                continue;
+            }
+            let col = sp.range.start as i32;
+            let ok = k.markers.contains(&col)
+                || (kept_lines.contains(&sp.line) && {
+                    let mut ok = false;
+                    for l in (0..sp.line).rev() {
+                        if lazy_ok.contains(&l) {
+                            ok = true;
+                            break;
+                        }
+                        if lines[l].trim().is_empty() {
+                            break;
+                        }
+                        let up = self.line_kind(lo + l as i32);
+                        if up.plain || up.table {
+                            break;
+                        }
+                        if up.markers.iter().any(|&m| m < col) {
+                            ok = true;
+                            break;
+                        }
+                    }
+                    if ok {
+                        lazy_ok.insert(sp.line);
+                    }
+                    ok
+                });
+            if ok {
+                kept.push(sp);
+            }
+        }
         if kept.is_empty() {
             return;
         }
@@ -297,6 +384,11 @@ impl Inner {
     /// waiting for one, so the model is the text's (docs/editor-notes.md).
     pub(super) fn line_kind(&self, line: i32) -> LineKind {
         self.reparse_if_stale();
+        self.line_kind_now(line)
+    }
+
+    /// What the model as it stands says about `line` (no re-parse).
+    fn line_kind_now(&self, line: i32) -> LineKind {
         let st = self.state.borrow();
         let m = &st.model;
         let mut k = LineKind::default();
@@ -332,6 +424,7 @@ impl Inner {
                 ElementKind::Task if el.range.start.line == line => {
                     k.markers.push(el.range.start.col)
                 }
+
                 _ => {}
             }
         }

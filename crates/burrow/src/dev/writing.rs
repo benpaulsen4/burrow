@@ -833,14 +833,79 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
     view.emit_backspace();
     view.emit_insert_at_cursor("5");
     let hand = ed.text();
+    // A loaded note, then typing in one line of its list.
     ed.load("1. a\n3. b\n");
+    ed.reparse_now();
+    ed.buffer()
+        .place_cursor(&ed.view().iter_at(Pos::new(1, i32::MAX)));
+    view.emit_insert_at_cursor("x");
     let loaded = ed.text();
     ed.replace_text("1. a\n4. b\n");
     let replaced = ed.text();
+    // Burrow's own edit (a link rewrite or property edit) over lines.
+    let own = "1. a\n2. b\n3. c\n";
+    ed.load(own);
+    ed.reparse_now();
+    let applied = ed.apply_edits(own, &[(0..5, String::new())]);
+    let rewritten = ed.text();
     r.check(
-        "a number typed by hand, a loaded note and a reload aren't renumbered (ED-17, §20)",
-        hand == "1. a\n5. b\n" && loaded == "1. a\n3. b\n" && replaced == "1. a\n4. b\n",
-        || format!("{hand:?}, {loaded:?}, {replaced:?}"),
+        "a number typed by hand, a loaded note typed in, a reload and Burrow's own edits aren't renumbered (ED-17, §20)",
+        hand == "1. a\n5. b\n"
+            && loaded == "1. a\n3. bx\n"
+            && replaced == "1. a\n4. b\n"
+            && applied
+            && rewritten == "2. b\n3. c\n",
+        || format!("{hand:?}, {loaded:?}, {replaced:?}, {applied} {rewritten:?}"),
+    );
+
+    // A number's width changes on the cursor's line (`12.` → `9.`, `9.` →
+    // `10.`): the cursor stays with its text. Pasted over a selection on
+    // one line (Burrow's paste) and at a cursor (GTK's).
+    let narrow = "8. h\n9. i\n";
+    cb.set_text("\n12. ");
+    fresh(ed, narrow, Pos::new(1, 0), Pos::new(1, 3));
+    view.emit_paste_clipboard();
+    wait_for(2000, || ed.text() != narrow);
+    let shrunk = ed.text();
+    let shrunk_at = selection(ed);
+    let shrunk_undone = one_undo(ed, narrow);
+    cb.set_text("x\n9. ");
+    fresh(ed, narrow, Pos::new(1, 3), Pos::new(1, 3));
+    view.emit_paste_clipboard();
+    wait_for(2000, || ed.text() != narrow);
+    let grown = ed.text();
+    let grown_at = selection(ed);
+    let grown_undone = one_undo(ed, narrow);
+    cb.set_text("");
+    r.check(
+        "a paste that changes a number's width on the cursor's line keeps the cursor with its text, over a selection or at a cursor, one undo step each (ED-17, §20)",
+        shrunk == "8. h\n\n9. i\n"
+            && shrunk_at == (Pos::new(2, 3), Pos::new(2, 3))
+            && shrunk_undone
+            && grown == "8. h\n9. x\n10. i\n"
+            && grown_at == (Pos::new(2, 4), Pos::new(2, 4))
+            && grown_undone,
+        || {
+            format!(
+                "{shrunk:?} at {shrunk_at:?} undone {shrunk_undone}, {grown:?} at {grown_at:?} undone {grown_undone}"
+            )
+        },
+    );
+
+    // Review M1: a list in an HTML block isn't a list.
+    let html = "<div>\n1. a\n2. b\n</div>\n";
+    fresh(ed, html, Pos::new(1, 0), Pos::new(2, 0));
+    view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
+    let in_html = ed.text();
+    // Review I1: a list deleted whole gives its start to no other list.
+    let two = "1. a\n2. b\n\npara\n\n5. x\n6. y\n";
+    fresh(ed, two, Pos::new(0, 0), Pos::new(5, 0));
+    view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
+    let whole = ed.text();
+    r.check(
+        "deleting lines in an HTML block, or a whole list before another, renumbers nothing (ED-17, §20)",
+        in_html == "<div>\n2. b\n</div>\n" && whole == "5. x\n6. y\n",
+        || format!("{in_html:?}, {whole:?}"),
     );
 
     // Lines in a code block are never renumbered.

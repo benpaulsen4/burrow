@@ -600,6 +600,9 @@ impl LiveEditor {
                 b.stop_signal_emission_by_name("delete-range");
             }
         });
+        // ED-17: list starts a deletion takes first items from, read from
+        // the model before the recorder below marks it stale (§20).
+        Inner::install_deleted_starts(&inner);
         // PERF-01: note which lines each edit touches, before GTK applies
         // it. Connected after the guard, so a refused deletion is never
         // recorded.

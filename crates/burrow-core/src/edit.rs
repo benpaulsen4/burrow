@@ -432,7 +432,8 @@ fn ordered_delim(leads: &[Lead], k: usize) -> Option<char> {
 
 /// The ordered list line `t` is an item of, as its items' lines in order
 /// (the items at one indentation, one delimiter, under one parent, in one
-/// quote level). Empty when `t` isn't an ordered item.
+/// quote level). Empty when `t` isn't an ordered item. Linear in the lines
+/// it passes: callers skip lines already found in a list (PERF-01).
 fn list_of(leads: &[Lead], t: usize) -> Vec<usize> {
     let Some(delim) = ordered_delim(leads, t) else {
         return Vec::new();
@@ -452,14 +453,16 @@ fn list_of(leads: &[Lead], t: usize) -> Vec<usize> {
             (l.cols > c).then_some(false)
         }
     };
-    let mut group = vec![t];
+    let mut group = Vec::new();
     for j in (0..t).rev() {
         match step(j) {
-            Some(true) => group.insert(0, j),
+            Some(true) => group.push(j),
             Some(false) => {}
             None => break,
         }
     }
+    group.reverse();
+    group.push(t);
     for j in t + 1..leads.len() {
         match step(j) {
             Some(true) => group.push(j),
@@ -470,11 +473,18 @@ fn list_of(leads: &[Lead], t: usize) -> Vec<usize> {
     group
 }
 
-/// How an ordered list started before an edit deleted its first item
+/// How an ordered list started before an edit deleted its first item(s)
 /// (Ben, 2026-12-02): the list keeps it ([`deleted_starts`],
 /// [`renumber_edited`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListStart {
+    /// Where the list's first item that the deletion leaves has its marker
+    /// (row, byte column). [`deleted_starts`] gives it in the text before
+    /// the deletion; the caller moves it to the text after (the row only
+    /// changes), and [`renumber_edited`] gives the start to the list whose
+    /// first item is on that row.
+    pub row: usize,
+    pub col: usize,
     /// The items' indentation in columns, and quote depth.
     cols: usize,
     depth: usize,
@@ -486,46 +496,71 @@ pub struct ListStart {
 }
 
 /// Before a deletion from `from` to `to` (row and byte column) of
-/// `lines`: the starts of the ordered lists whose first item's marker it
-/// deletes, for [`renumber_edited`] afterwards.
-pub fn deleted_starts(lines: &[&str], from: (usize, usize), to: (usize, usize)) -> Vec<ListStart> {
+/// `lines`: the starts of the ordered lists whose first item(s) it deletes
+/// and that keep an item after it, for [`renumber_edited`] afterwards. A
+/// list it deletes whole gives its start to nothing. `real(row)` says
+/// whether a row may count as a list item at all (the editor: not code,
+/// front matter or a table); it is asked only about item rows.
+pub fn deleted_starts(
+    lines: &[&str],
+    from: (usize, usize),
+    to: (usize, usize),
+    real: impl Fn(usize) -> bool,
+) -> Vec<ListStart> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
     let leads: Vec<Lead> = lines.iter().map(|l| lead(l)).collect();
-    let rows: Vec<usize> = (from.0..=to.0.min(lines.len().saturating_sub(1)))
-        .filter(|&r| {
-            leads[r].item.is_some_and(|it| {
-                (r > from.0 || from.1 <= it.marker) && (r < to.0 || to.1 >= it.marker_end)
-            })
-        })
-        .collect();
-    rows.iter()
-        .filter(|&&r| list_of(&leads, r).first() == Some(&r))
-        .filter_map(|&r| {
-            let it = leads[r].item?;
-            let ItemKind::Ordered {
-                number,
-                digits,
-                delim,
-            } = it.kind
-            else {
-                return None;
-            };
-            let padded = digits > 1 && lines[r][it.marker..it.marker_end].starts_with('0');
-            Some(ListStart {
-                cols: leads[r].cols,
-                depth: leads[r].depth,
-                delim,
-                number,
-                width: if padded { digits } else { 0 },
-            })
-        })
-        .collect()
-}
-
-/// A list whose first item is on one of `rows` and that matches a
-/// [`ListStart`] counts from that start.
-struct Keep<'a> {
-    rows: std::ops::RangeInclusive<usize>,
-    starts: &'a [ListStart],
+    let last = to.0.min(lines.len() - 1);
+    let gone = |r: usize, it: &Item| {
+        (r > from.0 || from.1 <= it.marker) && (r < to.0 || to.1 >= it.marker_end)
+    };
+    let mut seen = vec![false; lines.len()];
+    let mut out = Vec::new();
+    for r in from.0..=last {
+        if seen[r] || ordered_delim(&leads, r).is_none() {
+            continue;
+        }
+        let Some(it) = leads[r].item else { continue };
+        if !gone(r, &it) {
+            continue;
+        }
+        let group = list_of(&leads, r);
+        for &m in &group {
+            seen[m] = true;
+        }
+        // Its first item must be the one deleted, and one must survive.
+        if group.first() != Some(&r) || !real(r) {
+            continue;
+        }
+        let survivor = group.iter().copied().find(|&m| {
+            leads[m]
+                .item
+                .is_some_and(|mi| m > to.0 || (m == to.0 && mi.marker >= to.1))
+        });
+        let Some(m) = survivor.filter(|&m| real(m)) else {
+            continue;
+        };
+        let ItemKind::Ordered {
+            number,
+            digits,
+            delim,
+        } = it.kind
+        else {
+            continue;
+        };
+        let padded = digits > 1 && lines[r][it.marker..it.marker_end].starts_with('0');
+        out.push(ListStart {
+            row: m,
+            col: leads[m].item.map_or(0, |mi| mi.marker),
+            cols: leads[r].cols,
+            depth: leads[r].depth,
+            delim,
+            number,
+            width: if padded { digits } else { 0 },
+        });
+    }
+    out
 }
 
 /// Renumber the ordered lists `touched` lines of `lines` are in (ED-17, §20,
@@ -534,26 +569,30 @@ struct Keep<'a> {
 /// delimiter and, when the first item is written with leading zeros, the
 /// width (`08.` → `09.`). A list whose first item is in `reset` starts at 1
 /// instead: CommonMark only lets an ordered list start inside an item's
-/// text at 1 (`1. a` / `   2. b` is `a 2. b`). A list `keep` matches
-/// takes its kept start instead. Splices are on `lines` as given, then the
-/// lines of the lists that took a kept start.
+/// text at 1 (`1. a` / `   2. b` is `a 2. b`). A list whose first item is
+/// on a `keep` start's row, at its indentation, depth and delimiter, takes
+/// that start instead. Splices are on `lines` as given, then the lines of
+/// the lists that took a kept start. Each list is worked out once, however
+/// many of its lines are touched (PERF-01).
 fn renumber(
     lines: &[String],
     touched: &[usize],
     reset: &[usize],
-    keep: Option<&Keep>,
+    keep: &[ListStart],
 ) -> (Vec<LineSplice>, Vec<usize>) {
     let leads: Vec<Lead> = lines.iter().map(|l| lead(l)).collect();
-    let mut done: Vec<usize> = Vec::new();
+    let mut seen = vec![false; lines.len()];
     let mut out = Vec::new();
     let mut kept_lines = Vec::new();
     for &t in touched {
-        let group = list_of(&leads, t);
-        let Some(&g0) = group.first() else { continue };
-        if done.contains(&g0) {
+        if t >= lines.len() || seen[t] {
             continue;
         }
-        done.push(g0);
+        let group = list_of(&leads, t);
+        for &m in &group {
+            seen[m] = true;
+        }
+        let Some(&g0) = group.first() else { continue };
         let Some(Item {
             kind:
                 ItemKind::Ordered {
@@ -568,10 +607,11 @@ fn renumber(
         else {
             continue;
         };
-        let kept = keep.filter(|k| k.rows.contains(&g0)).and_then(|k| {
-            k.starts.iter().find(|s| {
-                s.cols == leads[g0].cols && s.depth == leads[g0].depth && s.delim == delim
-            })
+        let kept = keep.iter().find(|s| {
+            s.row == g0
+                && s.cols == leads[g0].cols
+                && s.depth == leads[g0].depth
+                && s.delim == delim
         });
         let (start, width) = if let Some(k) = kept {
             kept_lines.extend(&group);
@@ -602,14 +642,14 @@ fn renumber(
 /// line of a deletion, or the lines an insertion made), and the ordered
 /// lists they and the lines just above and below are in count up from
 /// their first item's number, as [`renumber`] does for Enter. A list whose
-/// first item the edit deleted keeps its start: `starts` ([`deleted_starts`]
-/// of the text before) gives it to the list, at the same indentation, quote
-/// depth and delimiter, whose first item is now on the edited rows or the
-/// row below. Lists the edit didn't reach keep their numbers. Splices are
-/// on `lines`, one per changed number (none: nothing to change), then the
-/// lines of the lists that took a kept start: a sub-list's new first item
-/// that doesn't start at 1 reads as text until it does, so the editor
-/// renumbers those lines even where the parser sees no item.
+/// first item(s) the edit deleted keeps its start: `starts`
+/// ([`deleted_starts`], rows moved to the text after the edit) give it to
+/// the list whose first item is on the start's row. Lists the edit didn't
+/// reach keep their numbers. Splices are on `lines`, one per changed number
+/// (none: nothing to change), then the lines of the lists that took a kept
+/// start: a sub-list's new first item that doesn't start at 1 reads as text
+/// until it does, so the editor may renumber those lines where the parser
+/// sees an item's lazy text.
 pub fn renumber_edited(
     lines: &[&str],
     first: usize,
@@ -622,13 +662,10 @@ pub fn renumber_edited(
     let last = last.min(lines.len() - 1);
     let first = first.min(last);
     let below = (last + 1).min(lines.len() - 1);
-    let touched: Vec<usize> = (first.saturating_sub(1)..=below).collect();
+    let mut touched: Vec<usize> = (first.saturating_sub(1)..=below).collect();
+    touched.extend(starts.iter().map(|s| s.row));
     let owned: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    let keep = Keep {
-        rows: first..=below,
-        starts,
-    };
-    let (mut out, kept) = renumber(&owned, &touched, &[], Some(&keep));
+    let (mut out, kept) = renumber(&owned, &touched, &[], starts);
     out.sort_by_key(|s| (s.line, s.range.start));
     (out, kept)
 }
@@ -661,7 +698,7 @@ fn finish(
         }
     }
     let mut extra = Vec::new();
-    for n in renumber(&new, touched, reset, None).0 {
+    for n in renumber(&new, touched, reset, &[]).0 {
         let Some(&(k, piece)) = origin.get(n.line) else {
             continue;
         };
@@ -1639,7 +1676,17 @@ mod tests {
     /// Delete from `from` to `to` (row, byte column) of `lines`, then
     /// renumber: the whole result.
     fn delete(lines: &[&str], from: (usize, usize), to: (usize, usize)) -> Vec<String> {
-        let starts = deleted_starts(lines, from, to);
+        let starts: Vec<ListStart> = deleted_starts(lines, from, to, |_| true)
+            .into_iter()
+            .map(|mut s| {
+                s.row = if s.row == to.0 {
+                    from.0
+                } else {
+                    s.row - (to.0 - from.0)
+                };
+                s
+            })
+            .collect();
         let text = lines.join("\n");
         let off =
             |(r, c): (usize, usize)| lines[..r].iter().map(|l| l.len() + 1).sum::<usize>() + c;
@@ -1685,12 +1732,58 @@ mod tests {
         let l = ["1. a", "   1. x", "   2. y", "2. b"];
         assert_eq!(delete(&l, (1, 0), (2, 0)), ["1. a", "   1. y", "2. b"]);
         let after = ["1. a", "   2. y", "2. b"];
-        let starts = deleted_starts(&l, (1, 0), (2, 0));
+        let mut starts = deleted_starts(&l, (1, 0), (2, 0), |_| true);
+        starts[0].row = 1;
         assert_eq!(renumber_edited(&after, 1, 1, &starts).1, [1]);
         // Only the marker's line counts: text deleted after the marker
         // isn't the first item going.
         let l = ["1. a", "2. b", "3. c"];
         assert_eq!(delete(&l, (0, 3), (1, 3)), ["1. b", "2. c"]);
+    }
+
+    #[test]
+    fn a_list_deleted_whole_gives_its_start_to_no_other_list() {
+        // Review I1: list B (`5.`, `6.`) keeps its numbers when list A
+        // goes whole with the text between them.
+        let l = ["1. a", "2. b", "", "para", "", "5. x", "6. y"];
+        assert_eq!(delete(&l, (0, 0), (5, 0)), ["5. x", "6. y"]);
+        let l = ["1. a", "2. b", "## Steps", "5. x", "6. y"];
+        assert_eq!(delete(&l, (0, 0), (3, 0)), ["5. x", "6. y"]);
+        // A deleted fenced block's `1.` line is no list's first item.
+        let l = ["```", "1. a", "```", "4. x"];
+        assert_eq!(delete(&l, (0, 0), (3, 0)), ["4. x"]);
+        assert!(deleted_starts(&l, (0, 0), (3, 0), |_| true).is_empty());
+        // Nor is a line the editor says is code, even one with an item
+        // after it in the text.
+        let l = ["1. a", "2. b"];
+        assert!(deleted_starts(&l, (0, 0), (1, 0), |r| r != 0).is_empty());
+        // The first item survives only up to its marker: none left, none
+        // kept.
+        assert!(deleted_starts(&["1. a", "2. b"], (0, 0), (1, 3), |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_kept_start_reaches_a_survivor_below_sub_items() {
+        // `1. a` deleted with its line, its sub-items kept: `2. b` is the
+        // list's first item two rows down.
+        let l = ["1. a", "   - x", "   - y", "2. b", "3. c"];
+        assert_eq!(
+            delete(&l, (0, 0), (1, 0)),
+            ["   - x", "   - y", "1. b", "2. c"]
+        );
+    }
+
+    #[test]
+    fn renumbering_a_long_list_is_linear() {
+        // Review I2: every row of a 4000-item list touched at once (a
+        // select-all paste), and a deletion over all of it.
+        let owned: Vec<String> = (1..=4000).map(|i| format!("{}. item", i + 1)).collect();
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let (splices, _) = renumber_edited(&lines, 0, lines.len() - 1, &[]);
+        assert!(splices.is_empty());
+        let starts = deleted_starts(&lines, (0, 0), (3999, 0), |_| true);
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].row, 3999);
     }
 
     #[test]
