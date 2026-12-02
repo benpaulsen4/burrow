@@ -2558,6 +2558,41 @@ with rabbit ears, in `design/icon/`).
     before). "No matches" stays open while
     typing, as ED-13's entry above says.
 
+**Decided while planning milestone 8 (2026-12-02):**
+- **Narrow windows use separate pages, as drawn** (Ben, WIN-04, G1, G3):
+  below 600 sp the split view collapses into a sidebar page and a note page
+  (`AdwNavigationSplitView`); a floating sidebar (`AdwOverlaySplitView`) was
+  offered and not chosen. The sidebar collapses on its own, and opening it
+  never widens the window (Ben's milestone 3 feedback).
+  - Picking a note (tree, switcher, search, tag filter, a link) shows the
+    note page. The note header's back arrow shows the sidebar page; F9
+    switches between the pages. A window opened narrow shows the note page
+    when a note is open, else the sidebar page (controller).
+  - Crossing the breakpoint keeps the wide choice: a sidebar hidden with F9
+    while wide is hidden again when the window widens; the saved
+    `sidebar-shown` is that wide choice (controller).
+  - The properties summary row (below 500 sp, PROP-01) opens the full block
+    in place when tapped, and stays open for that note until the window is
+    wide again or another note opens (controller).
+- **Preferences apply at once** to every open window (controller, §12):
+  - Editor Font chooses a family and a size; the size is the body size
+    headings and code scale from (THEME-03's 12 pt is the default).
+  - Location is read-only (with Show in Files); another folder is Open
+    Folder as Vault….
+  - A new Attachment Folder is for new attachments only: nothing is moved
+    or rewritten.
+  - Use Obsidian Property Types re-renders open notes' properties.
+  - Spell Check off stops checking in every open editor and hides its
+    language menu. Show Markdown Syntax is what new windows start with; it
+    doesn't change open windows (Ctrl+M stays per window, Ben 2026-11-11).
+- **Keyboard Shortcuts** (controller, §14): `AdwShortcutsDialog` in sections
+  General, Notes, Editing, Tables and Sidebar; a shortcut that works only in
+  one place says where. A unit test fails if an accelerator the app sets is
+  missing from the dialog.
+- **Accessibility** (controller, ED-23): an AT-SPI audit under Xvfb is the
+  automated gate (names, roles, keyboard reach on every screen); Ben's Orca
+  pass on his desktop is on the exit checklist.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
