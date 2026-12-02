@@ -17678,6 +17678,8 @@ change is in spec §20 under "Ben's milestone 7 checklist, round 1".
 
 Known limits added:
 - Deleting an item's line (Backspace, cut, typing over) doesn't renumber.
+  Fixed in follow-up D (m7-fix-d): plain edits that add or remove a line
+  break renumber (§20 "Ordered lists are renumbered").
 - Renumbering reads 400 lines on each side of the cursor.
 - The note's empty last line keeps the body font's height until its first
   character is typed.

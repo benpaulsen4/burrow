@@ -502,6 +502,27 @@ fn renumber(lines: &[String], touched: &[usize], reset: &[usize]) -> Vec<LineSpl
     out
 }
 
+/// Renumber after a plain text edit that added or removed a line break
+/// (ED-17, §20 "Ordered lists are renumbered", Ben 2026-12-02): rows
+/// `first..=last` of `lines` are what the edit left changed (the joined
+/// line of a deletion, or the lines an insertion made), and the ordered
+/// lists they and the lines just above and below are in count up from
+/// their first item's number as it now stands, as [`renumber`] does for
+/// Enter. Lists the edit didn't reach keep their numbers. Splices are on
+/// `lines`, one per changed number; none means nothing to change.
+pub fn renumber_edited(lines: &[&str], first: usize, last: usize) -> Vec<LineSplice> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let last = last.min(lines.len() - 1);
+    let first = first.min(last);
+    let touched: Vec<usize> = (first.saturating_sub(1)..=(last + 1).min(lines.len() - 1)).collect();
+    let owned: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let mut out = renumber(&owned, &touched, &[]);
+    out.sort_by_key(|s| (s.line, s.range.start));
+    out
+}
+
 /// `primary` (splices on `lines`) plus the renumbering of the lists the
 /// edited text has at `touched` (line numbers after `primary` is applied;
 /// an Enter adds a line), with `reset` lines starting their list at 1. The
@@ -1497,6 +1518,91 @@ mod tests {
         // The empty item outdents to the top level, as item 2.
         let l = ["1. a", "   1. b", "   2. ", "2. c"];
         assert_eq!(enter_all(&l, 2, 6), ["1. a", "   1. b", "2. ", "3. c"]);
+    }
+
+    /// The lines after renumbering for an edit that left rows
+    /// `first..=last` of `lines` changed.
+    fn after_edit(lines: &[&str], first: usize, last: usize) -> Vec<String> {
+        apply(lines, &renumber_edited(lines, first, last))
+    }
+
+    #[test]
+    fn deleting_items_renumbers_the_list() {
+        // A middle item deleted: the join is on the next item's line.
+        assert_eq!(after_edit(&["1. a", "3. c"], 1, 1), ["1. a", "2. c"]);
+        // Several items deleted.
+        assert_eq!(
+            after_edit(&["1. a", "4. d", "5. e"], 1, 1),
+            ["1. a", "2. d", "3. e"]
+        );
+        // Backspace at the start of an item joins it to the one above.
+        assert_eq!(
+            after_edit(&["1. a2. b", "3. c"], 0, 0),
+            ["1. a2. b", "2. c"]
+        );
+        // The first item deleted: the list counts from its new first item's
+        // number, as it stands.
+        assert!(renumber_edited(&["2. b", "3. c"], 0, 0).is_empty());
+        // The last item deleted: nothing to change.
+        assert!(renumber_edited(&["1. a", "2. b", ""], 2, 2).is_empty());
+    }
+
+    #[test]
+    fn deleting_an_item_with_sub_items_renumbers_both_levels() {
+        // `2. b` deleted: its sub-items now follow `1. a`, and `3. c` is 2.
+        let l = ["1. a", "   1. x", "   2. y", "3. c"];
+        assert_eq!(after_edit(&l, 1, 1), ["1. a", "   1. x", "   2. y", "2. c"]);
+        // A sub-item deleted: its list closes up, the parent's is kept.
+        let l = ["1. a", "   1. x", "   3. z", "2. b"];
+        assert_eq!(after_edit(&l, 2, 2), ["1. a", "   1. x", "   2. z", "2. b"]);
+        // The first sub-item deleted: the list counts from the new first.
+        assert!(renumber_edited(&["1. a", "   2. y", "   3. z", "2. b"], 1, 1).is_empty());
+    }
+
+    #[test]
+    fn deleting_the_text_between_two_lists_joins_them() {
+        let l = ["1. a", "2. b", "", "1. c", "2. d"];
+        assert_eq!(after_edit(&l, 1, 1), ["1. a", "2. b", "", "3. c", "4. d"]);
+    }
+
+    #[test]
+    fn pasting_items_renumbers_the_list() {
+        // `2. x` and `3. y` pasted at the start of `2. b`.
+        let l = ["1. a", "2. x", "3. y", "2. b", "3. c"];
+        assert_eq!(
+            after_edit(&l, 1, 3),
+            ["1. a", "2. x", "3. y", "4. b", "5. c"]
+        );
+    }
+
+    #[test]
+    fn renumbering_after_an_edit_keeps_the_list_style() {
+        assert_eq!(after_edit(&["1) a", "3) c"], 1, 1), ["1) a", "2) c"]);
+        assert_eq!(
+            after_edit(&["08. a", "10. c", "11. d"], 1, 1),
+            ["08. a", "09. c", "10. d"]
+        );
+        // A quote's list is its own.
+        assert_eq!(
+            after_edit(&["> 1. a", "> 3. c", "5. x"], 1, 1),
+            ["> 1. a", "> 2. c", "5. x"]
+        );
+        // Another delimiter or a bullet below is left alone.
+        assert_eq!(
+            after_edit(&["1. a", "3. c", "5) x", "- y"], 1, 1),
+            ["1. a", "2. c", "5) x", "- y"]
+        );
+    }
+
+    #[test]
+    fn renumbering_after_an_edit_leaves_other_lists_alone() {
+        let l = ["1. a", "3. c", "", "para", "", "5. x", "7. y"];
+        assert_eq!(
+            after_edit(&l, 1, 1),
+            ["1. a", "2. c", "", "para", "", "5. x", "7. y"]
+        );
+        // Prose with no list near: nothing.
+        assert!(renumber_edited(&["a", "b", "", "5. x", "7. y"], 0, 1).is_empty());
     }
 
     #[test]

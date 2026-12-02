@@ -15,6 +15,12 @@
 //! - **Paste:** a URL pasted over text selected on one line makes
 //!   `[text](url)`; other text goes in as it is (its line breaks become the
 //!   note's, FILE-01).
+//! - **Renumbering after plain edits** (§20 "Ordered lists are
+//!   renumbered", Ben 2026-12-02): a user action that adds or removes a line
+//!   break (Backspace or Delete joining lines, a deleted, cut or typed-over
+//!   selection, a paste, a drop) renumbers the ordered lists it reached, in
+//!   the same undo step. Undo and redo, loads and reloads, and Burrow's own
+//!   edits don't; Enter, Tab and Shift+Tab renumber through their own path.
 //! - Every helper's edit is one undo step, and only touches the text it is
 //!   about (FILE-03).
 
@@ -23,6 +29,8 @@ use super::{Inner, LiveEditor, to_pos};
 use burrow_core::edit::{self, LineSplice, Marker, Splice};
 use burrow_core::markdown::{ElementKind, Pos, Style};
 use relm4::gtk::{self, gdk, glib, prelude::*};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// How many lines around the cursor Tab and Shift+Tab look at to find the
 /// item above and the sub-items below (a list longer than this still
@@ -45,6 +53,187 @@ pub(super) struct LineKind {
     /// The columns where list items' markers start (bullets, numbers and
     /// tasks).
     markers: Vec<i32>,
+}
+
+/// Renumbering after plain edits (ED-17, §20): what the buffer's signals
+/// noted during the current user action.
+#[derive(Default)]
+pub(super) struct Renumber {
+    /// An edit in this user action added or removed a line break.
+    pending: Cell<bool>,
+    /// Burrow's own edits (the writing keys, a reload): not renumbered.
+    quiet: Cell<u32>,
+    /// The renumbering's own splices are going in.
+    busy: Cell<bool>,
+    /// Where the edits that added or removed line breaks start (left
+    /// gravity) and end (right gravity).
+    marks: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
+}
+
+impl Inner {
+    /// Run `f` without renumbering what it changes: Burrow's own edits
+    /// (§20: only the user's edits renumber).
+    pub(super) fn quietly<R>(&self, f: impl FnOnce() -> R) -> R {
+        let q = &self.renumber.quiet;
+        q.set(q.get() + 1);
+        let r = f();
+        q.set(q.get() - 1);
+        r
+    }
+
+    /// Connect the buffer signals renumbering follows. After the
+    /// front-matter guard's `delete-range` handler, so a refused deletion
+    /// isn't noted, and after the line-ending one, so only the converted
+    /// insertion is.
+    pub(super) fn install_renumber(this: &Rc<Self>) {
+        let b = &this.buffer;
+        let start = b.start_iter();
+        *this.renumber.marks.borrow_mut() = Some((
+            b.create_mark(None, &start, true),
+            b.create_mark(None, &start, false),
+        ));
+        let w = Rc::downgrade(this);
+        b.connect_begin_user_action(move |_| {
+            if let Some(i) = w.upgrade()
+                && !i.renumber.busy.get()
+            {
+                i.renumber.pending.set(false);
+            }
+        });
+        // PERF-01: a keystroke in prose costs one scan of its text for a
+        // line break, or a comparison of two line numbers.
+        let w = Rc::downgrade(this);
+        b.connect_insert_text(move |b, at, text| {
+            if text.contains(['\n', '\r'])
+                && let Some(i) = w.upgrade()
+            {
+                i.note_break(b, at, at);
+            }
+        });
+        let w = Rc::downgrade(this);
+        b.connect_delete_range(move |b, s, e| {
+            if s.line() != e.line()
+                && let Some(i) = w.upgrade()
+            {
+                i.note_break(b, s, e);
+            }
+        });
+        // Before the default handler, which closes the undo group: the
+        // splices join the user's step.
+        let w = Rc::downgrade(this);
+        b.connect_end_user_action(move |_| {
+            if let Some(i) = w.upgrade() {
+                i.renumber_after_edit();
+            }
+        });
+    }
+
+    /// An edit from `s` to `e` adds or removes a line break: widen the
+    /// range the renumbering looks at.
+    fn note_break(&self, b: &sourceview5::Buffer, s: &gtk::TextIter, e: &gtk::TextIter) {
+        let r = &self.renumber;
+        if r.busy.get() {
+            return;
+        }
+        let marks = r.marks.borrow();
+        let Some((lo, hi)) = marks.as_ref() else {
+            return;
+        };
+        let (s, e) = if s <= e { (s, e) } else { (e, s) };
+        if !r.pending.replace(true) {
+            b.move_mark(lo, s);
+            b.move_mark(hi, e);
+            return;
+        }
+        if *s < b.iter_at_mark(lo) {
+            b.move_mark(lo, s);
+        }
+        if *e > b.iter_at_mark(hi) {
+            b.move_mark(hi, e);
+        }
+    }
+
+    /// The end of a user action that added or removed a line break:
+    /// renumber the ordered lists the edit reached (ED-17, §20), as part of
+    /// the same undo step. Not for an undo or redo, Burrow's own edits, or
+    /// a read-only view.
+    fn renumber_after_edit(&self) {
+        let r = &self.renumber;
+        if r.busy.get() || !r.pending.replace(false) {
+            return;
+        }
+        if r.quiet.get() > 0
+            || self.state.try_borrow().map_or(true, |st| st.undoing)
+            || !self.view.is_editable()
+        {
+            return;
+        }
+        let (first, last) = {
+            let marks = r.marks.borrow();
+            let Some((lo, hi)) = marks.as_ref() else {
+                return;
+            };
+            let b = &self.buffer;
+            (b.iter_at_mark(lo).line(), b.iter_at_mark(hi).line())
+        };
+        // The text alone first: no ordered item on or next to the edited
+        // lines, nothing to do (PERF-01).
+        let near = (first - 1).max(0)..=(last + 1).min(self.buffer.line_count() - 1);
+        let ordered = near.into_iter().any(|l| {
+            matches!(
+                edit::prefix(&self.line_text(l)).item,
+                Some(edit::Item {
+                    kind: edit::ItemKind::Ordered { .. },
+                    ..
+                })
+            )
+        });
+        if !ordered {
+            return;
+        }
+        let (lo, owned) = self.lines_around(first, last);
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let splices = edit::renumber_edited(&lines, (first - lo) as usize, (last - lo) as usize);
+        if splices.is_empty() {
+            return;
+        }
+        // Only numbers the parser reads as list markers: never a line in
+        // code, front matter or a table, nor text that only looks like an
+        // item (a paragraph's lazy line).
+        let kept: Vec<LineSplice> = splices
+            .into_iter()
+            .filter(|sp| {
+                let k = self.line_kind(lo + sp.line as i32);
+                !k.plain && !k.table && k.markers.contains(&(sp.range.start as i32))
+            })
+            .collect();
+        if kept.is_empty() {
+            return;
+        }
+        // The cursor and selection stay by the text they were at: a number
+        // replaced before them on their line shifts them by its change in
+        // width (GTK would put a cursor at a number's start after it).
+        let b = &self.buffer;
+        let moved = |p: Pos| {
+            let mut col = p.col;
+            for sp in kept.iter().filter(|sp| lo + sp.line as i32 == p.line) {
+                let (s, e) = (sp.range.start as i32, sp.range.end as i32);
+                let grow = sp.text.len() as i32 - (e - s);
+                if p.col >= e {
+                    col += grow;
+                } else if p.col > s {
+                    col += s + sp.text.len() as i32 - p.col;
+                }
+            }
+            Pos::new(p.line, col)
+        };
+        let ins = moved(to_pos(&b.iter_at_mark(&b.get_insert())));
+        let bound = moved(to_pos(&b.iter_at_mark(&b.selection_bound())));
+        r.busy.set(true);
+        self.splice_lines(lo, &kept);
+        b.select_range(&self.iter(ins), &self.iter(bound));
+        r.busy.set(false);
+    }
 }
 
 impl Inner {
@@ -110,6 +299,12 @@ impl Inner {
     /// is the event's hardware keycode, 0 if unknown). True: the key was
     /// taken.
     pub(super) fn writing_key(&self, key: gdk::Key, code: u32, mods: gdk::ModifierType) -> bool {
+        // Enter, Tab and Shift+Tab renumber through their own path, and
+        // the table and callout keys have no lists to renumber.
+        self.quietly(|| self.writing_key_inner(key, code, mods))
+    }
+
+    fn writing_key_inner(&self, key: gdk::Key, code: u32, mods: gdk::ModifierType) -> bool {
         use gdk::Key;
         use gdk::ModifierType as M;
         let mods = mods & gtk::accelerator_get_default_mod_mask();
