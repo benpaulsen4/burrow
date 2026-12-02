@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 22:41+1000\n"
+"POT-Creation-Date: 2026-12-02 21:21+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -19,7 +19,7 @@ msgstr ""
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
 #: crates/burrow/src/app/app.rs:232 crates/burrow/src/app/quick_switcher.rs:303
-#: crates/burrow/src/editor/callout.rs:418
+#: crates/burrow/src/editor/callout.rs:481
 msgid "Close"
 msgstr ""
 
@@ -102,8 +102,8 @@ msgid "Move “{name}” to Trash?"
 msgstr ""
 
 #: crates/burrow/src/app/dialogs.rs:57
-#: crates/burrow/src/app/context_menu.rs:117
-#: crates/burrow/src/app/context_menu.rs:148
+#: crates/burrow/src/app/context_menu.rs:111
+#: crates/burrow/src/app/context_menu.rs:142
 msgid "Move to Trash"
 msgstr ""
 
@@ -200,8 +200,8 @@ msgstr ""
 #: crates/burrow/src/app/window/mod.rs:588
 #: crates/burrow/src/app/window/mod.rs:693
 #: crates/burrow/src/app/window/mod.rs:737
-#: crates/burrow/src/app/context_menu.rs:133
-#: crates/burrow/src/app/context_menu.rs:165
+#: crates/burrow/src/app/context_menu.rs:127
+#: crates/burrow/src/app/context_menu.rs:159
 msgid "New Note"
 msgstr ""
 
@@ -368,12 +368,12 @@ msgid "The property type couldn't be saved"
 msgstr ""
 
 #: crates/burrow/src/app/sidebar.rs:114
-#: crates/burrow/src/app/context_menu.rs:134
-#: crates/burrow/src/app/context_menu.rs:170
+#: crates/burrow/src/app/context_menu.rs:128
+#: crates/burrow/src/app/context_menu.rs:164
 msgid "New Folder"
 msgstr ""
 
-#: crates/burrow/src/app/sidebar.rs:1588
+#: crates/burrow/src/app/sidebar.rs:1591
 msgid "No notes yet"
 msgstr ""
 
@@ -394,9 +394,9 @@ msgid "New Vault…"
 msgstr ""
 
 #: crates/burrow/src/app/switcher.rs:166
-#: crates/burrow/src/app/context_menu.rs:111
-#: crates/burrow/src/app/context_menu.rs:142
-#: crates/burrow/src/app/context_menu.rs:176
+#: crates/burrow/src/app/context_menu.rs:105
+#: crates/burrow/src/app/context_menu.rs:136
+#: crates/burrow/src/app/context_menu.rs:170
 msgid "Show in Files"
 msgstr ""
 
@@ -414,7 +414,7 @@ msgid "Warning"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:326
-#: crates/burrow/src/editor/complete.rs:705
+#: crates/burrow/src/editor/complete.rs:709
 #: crates/burrow/src/app/search_view.rs:881
 #: crates/burrow/src/app/tag_view.rs:501
 msgid "Indexing the vault…"
@@ -433,12 +433,12 @@ msgstr ""
 #: crates/burrow/src/editor/complete.rs:430
 #: crates/burrow/src/app/quick_switcher.rs:270
 #: crates/burrow/src/editor/callout.rs:126
-#: crates/burrow/src/editor/insert_menu.rs:167
+#: crates/burrow/src/editor/insert_menu.rs:168
 msgid "Choose"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:437
-#: crates/burrow/src/editor/tables.rs:124
+#: crates/burrow/src/editor/tables.rs:128
 msgid "Tab"
 msgstr ""
 
@@ -447,10 +447,10 @@ msgid "Complete"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:450
-#: crates/burrow/src/editor/tables.rs:144
+#: crates/burrow/src/editor/tables.rs:148
 #: crates/burrow/src/app/quick_switcher.rs:277
 #: crates/burrow/src/editor/callout.rs:133
-#: crates/burrow/src/editor/insert_menu.rs:174
+#: crates/burrow/src/editor/insert_menu.rs:175
 msgid "Enter"
 msgstr ""
 
@@ -464,48 +464,48 @@ msgid "Add alias"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:493
-#: crates/burrow/src/editor/insert_menu.rs:152
-#: crates/burrow/src/editor/insert_menu.rs:178
-#: crates/burrow/src/editor/insert_menu.rs:924
+#: crates/burrow/src/editor/insert_menu.rs:153
+#: crates/burrow/src/editor/insert_menu.rs:179
+#: crates/burrow/src/editor/insert_menu.rs:938
 msgid "Insert"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:128
+#: crates/burrow/src/editor/tables.rs:132
 msgid "Next cell"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:134
+#: crates/burrow/src/editor/tables.rs:138
 msgid "Shift+Tab"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:138
+#: crates/burrow/src/editor/tables.rs:142
 msgid "Previous"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:148
+#: crates/burrow/src/editor/tables.rs:152
 msgid "New row"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:154
+#: crates/burrow/src/editor/tables.rs:158
 msgid "Ctrl+Shift+Enter"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:158
+#: crates/burrow/src/editor/tables.rs:162
 msgid "New column"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:164
+#: crates/burrow/src/editor/tables.rs:168
 #: crates/burrow/src/app/quick_switcher.rs:299
 #: crates/burrow/src/editor/callout.rs:144
 msgid "Esc"
 msgstr ""
 
-#: crates/burrow/src/editor/tables.rs:168
+#: crates/burrow/src/editor/tables.rs:172
 msgid "Done"
 msgstr ""
 
 #. Translators: the header of a new table's nth column.
-#: crates/burrow/src/editor/tables.rs:489
+#: crates/burrow/src/editor/tables.rs:558
 #, rust-format
 msgid "Column {n}"
 msgstr ""
@@ -743,21 +743,21 @@ msgstr ""
 msgid "No notes are tagged “{tag}”."
 msgstr ""
 
-#: crates/burrow/src/app/context_menu.rs:98
+#: crates/burrow/src/app/context_menu.rs:92
 msgid "Open in New Window"
 msgstr ""
 
-#: crates/burrow/src/app/context_menu.rs:103
+#: crates/burrow/src/app/context_menu.rs:97
 msgid "Copy Link"
 msgstr ""
 
-#: crates/burrow/src/app/context_menu.rs:109
-#: crates/burrow/src/app/context_menu.rs:140
+#: crates/burrow/src/app/context_menu.rs:103
+#: crates/burrow/src/app/context_menu.rs:134
 msgid "Rename…"
 msgstr ""
 
-#: crates/burrow/src/app/context_menu.rs:110
-#: crates/burrow/src/app/context_menu.rs:141
+#: crates/burrow/src/app/context_menu.rs:104
+#: crates/burrow/src/app/context_menu.rs:135
 msgid "Move To…"
 msgstr ""
 
@@ -843,8 +843,8 @@ msgid "A property name can't have line breaks"
 msgstr ""
 
 #: crates/burrow/src/properties/rename.rs:81
-#: crates/burrow/src/properties/add.rs:102
-#: crates/burrow/src/properties/add.rs:136
+#: crates/burrow/src/properties/add.rs:101
+#: crates/burrow/src/properties/add.rs:135
 msgid "Property name"
 msgstr ""
 
@@ -853,14 +853,14 @@ msgstr ""
 msgid "Type"
 msgstr ""
 
-#: crates/burrow/src/properties/add.rs:128
+#: crates/burrow/src/properties/add.rs:127
 msgid "Add"
 msgstr ""
 
 #. Translators: the insert menu's group captions (board B5): the
 #. text blocks (heading, lists, quote), then the other blocks.
 #: crates/burrow/src/properties/types_menu.rs:38
-#: crates/burrow/src/editor/insert_menu.rs:208
+#: crates/burrow/src/editor/insert_menu.rs:209
 msgid "Text"
 msgstr ""
 
@@ -1005,9 +1005,9 @@ msgid "Next Match ({shortcut})"
 msgstr ""
 
 #: crates/burrow/src/app/window/find_bar.rs:276
-#: crates/burrow/src/editor/insert_menu.rs:307
-#: crates/burrow/src/editor/insert_menu.rs:436
-#: crates/burrow/src/editor/insert_menu.rs:972
+#: crates/burrow/src/editor/insert_menu.rs:308
+#: crates/burrow/src/editor/insert_menu.rs:441
+#: crates/burrow/src/editor/insert_menu.rs:986
 msgid "No matches"
 msgstr ""
 
@@ -1027,17 +1027,17 @@ msgid_plural "{total} matches"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/burrow/src/editor/attach.rs:277
+#: crates/burrow/src/editor/attach.rs:309
 msgid "Couldn't paste the image"
 msgstr ""
 
-#: crates/burrow/src/editor/attach.rs:330
-#: crates/burrow/src/editor/attach.rs:375
+#: crates/burrow/src/editor/attach.rs:362
+#: crates/burrow/src/editor/attach.rs:407
 #, rust-format
 msgid "Couldn't attach “{name}”"
 msgstr ""
 
-#: crates/burrow/src/editor/attach.rs:373
+#: crates/burrow/src/editor/attach.rs:405
 msgid "Couldn't save the pasted image"
 msgstr ""
 
@@ -1074,75 +1074,75 @@ msgstr ""
 
 #. Translators: the Esc key's hint in the Callout Type picker:
 #. it keeps the callout's type ("Keep Note").
-#: crates/burrow/src/editor/callout.rs:416
+#: crates/burrow/src/editor/callout.rs:479
 #, rust-format
 msgid "Keep {type}"
 msgstr ""
 
 #. Translators: insert menu items (board B5).
-#: crates/burrow/src/editor/insert_menu.rs:81
+#: crates/burrow/src/editor/insert_menu.rs:82
 msgid "Heading"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:82
+#: crates/burrow/src/editor/insert_menu.rs:83
 msgid "Bulleted List"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:83
+#: crates/burrow/src/editor/insert_menu.rs:84
 msgid "Numbered List"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:84
+#: crates/burrow/src/editor/insert_menu.rs:85
 msgid "Task List"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:85
+#: crates/burrow/src/editor/insert_menu.rs:86
 msgid "Quote"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:86
+#: crates/burrow/src/editor/insert_menu.rs:87
 msgid "Table"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:87
+#: crates/burrow/src/editor/insert_menu.rs:88
 msgid "Callout"
 msgstr ""
 
 #. Translators: an insert menu item offered when a callout type's
 #. name is typed after "/"; {type} is the type ("Warning Callout").
-#: crates/burrow/src/editor/insert_menu.rs:90
+#: crates/burrow/src/editor/insert_menu.rs:91
 #, rust-format
 msgid "{type} Callout"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:91
+#: crates/burrow/src/editor/insert_menu.rs:92
 msgid "Code Block"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:92
+#: crates/burrow/src/editor/insert_menu.rs:93
 msgid "Divider"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:93
+#: crates/burrow/src/editor/insert_menu.rs:94
 msgid "Image…"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:185
+#: crates/burrow/src/editor/insert_menu.rs:186
 msgid "Type to filter"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:210
+#: crates/burrow/src/editor/insert_menu.rs:211
 msgid "Blocks"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:911
+#: crates/burrow/src/editor/insert_menu.rs:925
 msgid "Images"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:917
+#: crates/burrow/src/editor/insert_menu.rs:931
 msgid "All Files"
 msgstr ""
 
-#: crates/burrow/src/editor/insert_menu.rs:923
+#: crates/burrow/src/editor/insert_menu.rs:937
 msgid "Insert Image"
 msgstr ""
