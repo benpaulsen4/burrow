@@ -2259,12 +2259,40 @@ with rabbit ears, in `design/icon/`).
   `100.`). The rule that an ordered item first at its new level starts at 1
   stays (CommonMark). Splices for all of it are one undo step with the
   edit. Lists that the edit did not touch keep their numbers. This replaces
-  "Later items aren't renumbered". Not done: deleting an item's line
-  (Backspace, cut, a selection typed over) does not renumber; those are
-  plain text edits with no single place to hook, so the list is left as the
-  user made it. The renumbering reads 400 lines either side of the cursor.
-  A list written with every item `1.` is renumbered 1, 2, 3 by Enter, Tab
-  and Shift+Tab (the whole-list rule, Ben 2026-12-01).
+  "Later items aren't renumbered". The renumbering reads 400 lines either
+  side of the cursor (of the edited lines, below). A list written with
+  every item `1.` is renumbered 1, 2, 3 by Enter, Tab and Shift+Tab (the
+  whole-list rule, Ben 2026-12-01). **Plain edits renumber too** (Ben,
+  2026-12-02, replacing "Not done: deleting an item's line does not
+  renumber"): any user edit that adds or removes a line break renumbers, by
+  the same rules, the ordered lists on the lines it changed and the lines
+  just above and below them: Backspace or Delete joining two lines, a
+  selection deleted, cut, typed or pasted over, text with line breaks
+  pasted or dropped, and an item deleted so its sub-items join the item
+  above. The splices are in the edit's own undo step, and the cursor stays
+  by the text it was at. An edit that deletes a list's first item(s)
+  keeps the list's start (Ben, 2026-12-02): its new first item takes the
+  old first item's number, width and delimiter, and the rest count on
+  (`1. a`, `2. b`, `3. c` without `1. a` is `1. b`, `2. c`; a sub-list
+  that loses `1. x` starts at `1.` again and stays a sub-list). This is for
+  deletions only; Enter, Tab and Shift+Tab keep their rules. Only the
+  list that lost its first item(s) and still has an item afterwards keeps
+  the start: a list deleted whole gives it to no other list (a later list
+  numbered `5.`, `6.` stays so), and a `1.` line in code, front matter or
+  a table is no list's first item. Two lists joined by deleting what was
+  between them keep the upper list's start.
+  GtkSourceView's move-lines and join-lines commands renumber the same
+  way. Dragging text within the note goes through the
+  same path but isn't checked headless. Not renumbered: undo and redo
+  (one Ctrl+Z brings back the old text and numbers exactly), loading or
+  reloading a note, Burrow's own edits (link rewrites, property edits),
+  and edits within one line, so a number typed by hand stays until a later
+  edit that adds or removes a line break next to it. Only lines the parser
+  reads as list items change: never a line in code, front matter or a
+  table, nor a line that only looks like an item (a `2.` line straight
+  after paragraph text, which CommonMark reads as that paragraph's text,
+  or a line in an HTML block), except a kept-start list's lines that read
+  as an item's text straight under it (the sub-list case above).
 - **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
   the middle of an item splits it (the spaces after the cursor go). Numbers
   keep their delimiter (`9.` → `10.`, `1)` → `2)`) and, with leading zeros,

@@ -203,6 +203,8 @@ struct Inner {
     callouts: callout::Callouts,
     /// ED-13: the insert menu.
     insert_menu: insert_menu::InsertMenu,
+    /// ED-17: renumbering ordered lists after plain edits (§20).
+    renumber: writing::Renumber,
 }
 
 impl Inner {
@@ -345,6 +347,7 @@ impl LiveEditor {
             tables,
             callouts,
             insert_menu,
+            renumber: writing::Renumber::default(),
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
@@ -597,6 +600,9 @@ impl LiveEditor {
                 b.stop_signal_emission_by_name("delete-range");
             }
         });
+        // ED-17: list starts a deletion takes first items from, read from
+        // the model before the recorder below marks it stale (§20).
+        Inner::install_deleted_starts(&inner);
         // PERF-01: note which lines each edit touches, before GTK applies
         // it. Connected after the guard, so a refused deletion is never
         // recorded.
@@ -627,6 +633,8 @@ impl LiveEditor {
                 i.note_edit(Edit::insert(at.line(), restyle::line_breaks(text)));
             }
         });
+        // ED-17: renumbering after edits that add or remove line breaks.
+        Inner::install_renumber(&inner);
         let w = Rc::downgrade(&inner);
         inner.view.connect_margin_changed(move |m| {
             if let Some(i) = w.upgrade() {
@@ -766,9 +774,12 @@ impl LiveEditor {
         if let Some(adj) = self.inner.view.vadjustment() {
             adj.set_value(0.0);
         }
-        b.begin_irreversible_action();
-        b.set_text(text);
-        b.end_irreversible_action();
+        // Loaded text is the file's: lists aren't renumbered (ED-17, §20).
+        self.inner.quietly(|| {
+            b.begin_irreversible_action();
+            b.set_text(text);
+            b.end_irreversible_action();
+        });
         self.inner.reparse_now();
         let first = self.first_body_pos();
         self.place_cursor(first);
@@ -817,16 +828,19 @@ impl LiveEditor {
         // ED-14: Burrow's edit isn't the user's change to a table.
         self.inner.forget_table_visit();
         self.inner.state.borrow_mut().undoing = true;
-        b.begin_user_action();
-        // Back to front, so earlier offsets stay valid.
-        for (s, e, new) in spans.into_iter().rev() {
-            let mut start = b.iter_at_offset(s);
-            let mut end = b.iter_at_offset(e);
-            b.delete(&mut start, &mut end);
-            let mut at = b.iter_at_offset(s);
-            b.insert(&mut at, new);
-        }
-        b.end_user_action();
+        // Burrow's edit: lists aren't renumbered (ED-17, §20).
+        self.inner.quietly(|| {
+            b.begin_user_action();
+            // Back to front, so earlier offsets stay valid.
+            for (s, e, new) in spans.into_iter().rev() {
+                let mut start = b.iter_at_offset(s);
+                let mut end = b.iter_at_offset(e);
+                b.delete(&mut start, &mut end);
+                let mut at = b.iter_at_offset(s);
+                b.insert(&mut at, new);
+            }
+            b.end_user_action();
+        });
         {
             let mut st = self.inner.state.borrow_mut();
             st.undoing = false;
@@ -884,21 +898,25 @@ impl LiveEditor {
         }
         // §6.1 G8: replacing tagged text is slow, so clear the tags first.
         b.remove_all_tags(&b.start_iter(), &b.end_iter());
-        if undoable {
-            // One user action: a single undo. Deleting everything is allowed
-            // through the front-matter guard (ED-05), which only refuses
-            // deletions that reach into part of it.
-            b.begin_user_action();
-            let (mut s, mut e) = b.bounds();
-            b.delete(&mut s, &mut e);
-            let mut at = b.start_iter();
-            b.insert(&mut at, text);
-            b.end_user_action();
-        } else {
-            b.begin_irreversible_action();
-            b.set_text(text);
-            b.end_irreversible_action();
-        }
+        // The text from disk is the file's: lists aren't renumbered (ED-17,
+        // §20).
+        self.inner.quietly(|| {
+            if undoable {
+                // One user action: a single undo. Deleting everything is
+                // allowed through the front-matter guard (ED-05), which only
+                // refuses deletions that reach into part of it.
+                b.begin_user_action();
+                let (mut s, mut e) = b.bounds();
+                b.delete(&mut s, &mut e);
+                let mut at = b.start_iter();
+                b.insert(&mut at, text);
+                b.end_user_action();
+            } else {
+                b.begin_irreversible_action();
+                b.set_text(text);
+                b.end_irreversible_action();
+            }
+        });
         self.inner.reparse_now();
         // §6.1 G3: `iter_at` clamps the old position to the new text.
         self.place_cursor(cursor);
