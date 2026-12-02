@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 23:08+1000\n"
+"POT-Creation-Date: 2026-12-02 23:18+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -43,7 +43,7 @@ msgstr ""
 
 #: crates/burrow/src/app/welcome.rs:60
 #: crates/burrow/src/app/quick_switcher.rs:252
-#: crates/burrow/src/app/shortcuts.rs:41
+#: crates/burrow/src/app/shortcuts.rs:79
 msgid "Notes"
 msgstr ""
 
@@ -289,6 +289,7 @@ msgid "A note with this name already exists"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:2345
+#: crates/burrow/src/app/shortcuts.rs:143
 #: crates/burrow/src/properties/rename.rs:66
 msgid "Rename"
 msgstr ""
@@ -461,7 +462,7 @@ msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:455
 #: crates/burrow/src/editor/complete.rs:494
-#: crates/burrow/src/app/shortcuts.rs:58
+#: crates/burrow/src/app/shortcuts.rs:97
 msgid "Link"
 msgstr ""
 
@@ -477,6 +478,7 @@ msgid "Insert"
 msgstr ""
 
 #: crates/burrow/src/editor/tables.rs:132
+#: crates/burrow/src/app/shortcuts.rs:122
 msgid "Next cell"
 msgstr ""
 
@@ -489,6 +491,7 @@ msgid "Previous"
 msgstr ""
 
 #: crates/burrow/src/editor/tables.rs:152
+#: crates/burrow/src/app/shortcuts.rs:124
 msgid "New row"
 msgstr ""
 
@@ -497,6 +500,7 @@ msgid "Ctrl+Shift+Enter"
 msgstr ""
 
 #: crates/burrow/src/editor/tables.rs:162
+#: crates/burrow/src/app/shortcuts.rs:126
 msgid "New column"
 msgstr ""
 
@@ -656,6 +660,7 @@ msgid "Shift+Enter"
 msgstr ""
 
 #: crates/burrow/src/app/quick_switcher.rs:292
+#: crates/burrow/src/app/shortcuts.rs:139
 msgid "Open in new window"
 msgstr ""
 
@@ -707,162 +712,162 @@ msgstr ""
 msgid "No Results"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:29
-msgid "General"
+#: crates/burrow/src/app/shortcuts.rs:41
+msgid "inside tables"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:31
-msgid "New window"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:32
-msgid "Quick switcher"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:33
-msgid "Search vault"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:34
-msgid "Preferences"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:35
-msgid "Keyboard shortcuts"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:36
-msgid "Close window"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:37
-msgid "Quit"
+#: crates/burrow/src/app/shortcuts.rs:42
+msgid "outside tables"
 msgstr ""
 
 #: crates/burrow/src/app/shortcuts.rs:43
+msgid "sidebar only"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:66
+msgid "General"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:68
+msgid "New window"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:69
+msgid "Quick switcher"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:70
+msgid "Search vault"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:71
+msgid "Preferences"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:72
+msgid "Keyboard shortcuts"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:73
+msgid "Close window"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:74
+msgid "Quit"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:81
 msgid "New note"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:44
+#: crates/burrow/src/app/shortcuts.rs:82
 msgid "Rename note"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:45
+#: crates/burrow/src/app/shortcuts.rs:83
 msgid "Show backlinks"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:46
+#: crates/burrow/src/app/shortcuts.rs:84
 msgid "Show Markdown syntax"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:47
+#: crates/burrow/src/app/shortcuts.rs:85
 msgid "Toggle sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:48 crates/burrow/src/app/tag_view.rs:458
+#: crates/burrow/src/app/shortcuts.rs:86 crates/burrow/src/app/tag_view.rs:458
 #: crates/burrow/src/app/tag_view.rs:459
 msgid "Back"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:49
+#: crates/burrow/src/app/shortcuts.rs:87
 msgid "Forward"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:53
+#: crates/burrow/src/app/shortcuts.rs:92
 msgid "Editing"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:55
+#: crates/burrow/src/app/shortcuts.rs:94
 msgid "Bold"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:56
+#: crates/burrow/src/app/shortcuts.rs:95
 msgid "Italic"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:57
+#: crates/burrow/src/app/shortcuts.rs:96
 msgid "Inline code"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:59
+#: crates/burrow/src/app/shortcuts.rs:98
 msgid "Strikethrough"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:60
+#: crates/burrow/src/app/shortcuts.rs:99
 msgid "Highlight"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:61
+#: crates/burrow/src/app/shortcuts.rs:100
 msgid "Toggle task"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:62
+#: crates/burrow/src/app/shortcuts.rs:101
 msgid "Follow link or tag at the cursor"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:64
+#: crates/burrow/src/app/shortcuts.rs:103
 msgid "Follow link or tag in a new window"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:67
-msgid "Indent list item (outside tables)"
+#: crates/burrow/src/app/shortcuts.rs:106
+msgid "Indent list item"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:68
-msgid "Outdent list item (outside tables)"
+#: crates/burrow/src/app/shortcuts.rs:108
+msgid "Outdent list item"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:69
+#: crates/burrow/src/app/shortcuts.rs:112
 msgid "Insert menu"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:70
+#: crates/burrow/src/app/shortcuts.rs:113
 #: crates/burrow/src/app/window/find_bar.rs:38
 msgid "Find in note"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:74
+#: crates/burrow/src/app/shortcuts.rs:114
+msgid "Next find match"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:115
+msgid "Previous find match"
+msgstr ""
+
+#: crates/burrow/src/app/shortcuts.rs:120
 msgid "Tables"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:76
-msgid "Next cell (inside tables)"
+#: crates/burrow/src/app/shortcuts.rs:123
+msgid "Previous cell"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:77
-msgid "Previous cell (inside tables)"
+#: crates/burrow/src/app/shortcuts.rs:130
+msgid "Leave table"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:78
-msgid "New row (inside tables)"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:80
-msgid "New column (inside tables)"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:83
-msgid "Leave table (inside tables)"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:87
+#: crates/burrow/src/app/shortcuts.rs:135
 msgid "Sidebar"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:89
-msgid "Open note (sidebar only)"
+#: crates/burrow/src/app/shortcuts.rs:137
+msgid "Open note"
 msgstr ""
 
-#: crates/burrow/src/app/shortcuts.rs:91
-msgid "Open in new window (sidebar only)"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:94
-msgid "Rename (sidebar only)"
-msgstr ""
-
-#: crates/burrow/src/app/shortcuts.rs:95
-msgid "Move to trash (sidebar only)"
+#: crates/burrow/src/app/shortcuts.rs:144
+msgid "Move to trash"
 msgstr ""
 
 #: crates/burrow/src/app/tag_view.rs:52

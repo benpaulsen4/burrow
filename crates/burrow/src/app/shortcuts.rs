@@ -16,16 +16,55 @@ use relm4::gtk;
 pub struct Entry {
     pub title: String,
     pub accel: &'static str,
+    #[allow(dead_code)] // read by the guard tests
+    pub scope: Scope,
+}
+
+/// Where a shortcut works. A scoped shortcut says so in its title.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
+    Anywhere,
+    InsideTables,
+    OutsideTables,
+    SidebarOnly,
+}
+
+/// A section's id (stable, not translated) and its rows.
+pub struct Section {
+    #[allow(dead_code)] // read by the guard tests
+    pub id: &'static str,
+    pub title: String,
+    pub entries: Vec<Entry>,
+}
+
+fn titled(title: String, scope: Scope) -> String {
+    let place = match scope {
+        Scope::Anywhere => return title,
+        Scope::InsideTables => gettext("inside tables"),
+        Scope::OutsideTables => gettext("outside tables"),
+        Scope::SidebarOnly => gettext("sidebar only"),
+    };
+    format!("{title} ({place})")
 }
 
 fn e(title: String, accel: &'static str) -> Entry {
-    Entry { title, accel }
+    scoped(title, accel, Scope::Anywhere)
+}
+
+fn scoped(title: String, accel: &'static str, scope: Scope) -> Entry {
+    Entry {
+        title: titled(title, scope),
+        accel,
+        scope,
+    }
 }
 
 /// Every shortcut of §14, by section.
-pub fn sections() -> Vec<(String, Vec<Entry>)> {
+pub fn sections() -> Vec<Section> {
+    let section = |id, title, entries| Section { id, title, entries };
     vec![
-        (
+        section(
+            "general",
             gettext("General"),
             vec![
                 e(gettext("New window"), "<Control><Shift>n"),
@@ -37,7 +76,8 @@ pub fn sections() -> Vec<(String, Vec<Entry>)> {
                 e(gettext("Quit"), "<Control>q"),
             ],
         ),
-        (
+        section(
+            "notes",
             gettext("Notes"),
             vec![
                 e(gettext("New note"), "<Control>n"),
@@ -49,7 +89,8 @@ pub fn sections() -> Vec<(String, Vec<Entry>)> {
                 e(gettext("Forward"), "<Alt>Right"),
             ],
         ),
-        (
+        section(
+            "editing",
             gettext("Editing"),
             vec![
                 e(gettext("Bold"), "<Control>b"),
@@ -64,35 +105,45 @@ pub fn sections() -> Vec<(String, Vec<Entry>)> {
                     gettext("Follow link or tag in a new window"),
                     "<Control><Alt>Return",
                 ),
-                e(gettext("Indent list item (outside tables)"), "Tab"),
-                e(gettext("Outdent list item (outside tables)"), "<Shift>Tab"),
+                scoped(gettext("Indent list item"), "Tab", Scope::OutsideTables),
+                scoped(
+                    gettext("Outdent list item"),
+                    "<Shift>Tab",
+                    Scope::OutsideTables,
+                ),
                 e(gettext("Insert menu"), "<Control>slash"),
                 e(gettext("Find in note"), "<Control>f"),
+                e(gettext("Next find match"), "<Control>g"),
+                e(gettext("Previous find match"), "<Control><Shift>g"),
             ],
         ),
-        (
+        section(
+            "tables",
             gettext("Tables"),
             vec![
-                e(gettext("Next cell (inside tables)"), "Tab"),
-                e(gettext("Previous cell (inside tables)"), "<Shift>Tab"),
-                e(gettext("New row (inside tables)"), "Return"),
-                e(
-                    gettext("New column (inside tables)"),
+                scoped(gettext("Next cell"), "Tab", Scope::InsideTables),
+                scoped(gettext("Previous cell"), "<Shift>Tab", Scope::InsideTables),
+                scoped(gettext("New row"), "Return", Scope::InsideTables),
+                scoped(
+                    gettext("New column"),
                     "<Control><Shift>Return",
+                    Scope::InsideTables,
                 ),
-                e(gettext("Leave table (inside tables)"), "Escape"),
+                scoped(gettext("Leave table"), "Escape", Scope::InsideTables),
             ],
         ),
-        (
+        section(
+            "sidebar",
             gettext("Sidebar"),
             vec![
-                e(gettext("Open note (sidebar only)"), "Return"),
-                e(
-                    gettext("Open in new window (sidebar only)"),
+                scoped(gettext("Open note"), "Return", Scope::SidebarOnly),
+                scoped(
+                    gettext("Open in new window"),
                     "<Shift>Return",
+                    Scope::SidebarOnly,
                 ),
-                e(gettext("Rename (sidebar only)"), "F2"),
-                e(gettext("Move to trash (sidebar only)"), "Delete"),
+                scoped(gettext("Rename"), "F2", Scope::SidebarOnly),
+                scoped(gettext("Move to trash"), "Delete", Scope::SidebarOnly),
             ],
         ),
     ]
@@ -101,9 +152,9 @@ pub fn sections() -> Vec<(String, Vec<Entry>)> {
 /// The dialog, over `parent`.
 pub fn present(parent: &impl gtk::prelude::IsA<gtk::Widget>) {
     let dialog = adw::ShortcutsDialog::new();
-    for (title, entries) in sections() {
-        let section = adw::ShortcutsSection::new(Some(&title));
-        for entry in entries {
+    for sec in sections() {
+        let section = adw::ShortcutsSection::new(Some(&sec.title));
+        for entry in sec.entries {
             section.add(adw::ShortcutsItem::new(&entry.title, entry.accel));
         }
         dialog.add(section);
@@ -141,11 +192,19 @@ mod tests {
     }
 
     fn dialog_accels() -> BTreeSet<&'static str> {
-        // `sections()` is rebuilt each call; the accelerators are 'static.
         sections()
             .into_iter()
-            .flat_map(|(_, v)| v.into_iter().map(|e| e.accel))
+            .flat_map(|s| s.entries.into_iter().map(|e| e.accel))
             .collect()
+    }
+
+    /// The scope a §14 row or a dialog row has: tables, sidebar, or neither.
+    /// A key bound twice (Tab, F2, Enter) is checked once per scope.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    enum Kind {
+        Tables,
+        Sidebar,
+        Other,
     }
 
     #[test]
@@ -170,10 +229,10 @@ mod tests {
         }
     }
 
-    /// Every key in §14's table (editor keys, sidebar keys, the window-level
-    /// ones the app doesn't set as accelerators) is in the dialog.
+    /// Every (scope, key) in §14's table is in the dialog under the same
+    /// scope: removing the Tables "Tab" row fails even though Editing has Tab.
     #[test]
-    fn every_spec_key_is_listed() {
+    fn every_spec_key_is_listed_in_its_scope() {
         let spec =
             include_str!("../../../../docs/superpowers/specs/2026-11-08-burrow-v1-design.md");
         let table = spec
@@ -183,28 +242,104 @@ mod tests {
             .split("\n\n- ")
             .next()
             .unwrap();
-        let listed: BTreeSet<String> = dialog_accels().into_iter().map(display).collect();
+        let listed: BTreeSet<(Kind, String)> = sections()
+            .into_iter()
+            .flat_map(|s| {
+                s.entries.into_iter().map(move |e| {
+                    let kind = match (s.id, e.scope) {
+                        ("tables", Scope::InsideTables) => Kind::Tables,
+                        ("sidebar", Scope::SidebarOnly) => Kind::Sidebar,
+                        _ => Kind::Other,
+                    };
+                    (kind, display(e.accel))
+                })
+            })
+            .collect();
         let mut seen = 0;
         for line in table.lines().filter(|l| l.starts_with("| ")).skip(2) {
-            let keys = line.split('|').nth(1).unwrap();
-            for key in keys.split(" / ").map(str::trim) {
+            let cols: Vec<&str> = line.split('|').collect();
+            let kind = if cols[3].contains("inside tables") {
+                Kind::Tables
+            } else if cols[3].contains("Sidebar tree") {
+                Kind::Sidebar
+            } else {
+                Kind::Other
+            };
+            for key in cols[1].split(" / ").map(str::trim) {
                 seen += 1;
-                assert!(listed.contains(key), "§14 key {key} is not in the dialog");
+                assert!(
+                    listed.contains(&(kind, key.to_string())),
+                    "§14 key {key} ({kind:?}) is not in the dialog under that scope"
+                );
             }
         }
         assert!(seen > 30, "the §14 table was not parsed ({seen} keys)");
     }
 
+    /// Scope comes from the row data, not from translated text.
     #[test]
-    fn every_title_names_its_place_when_scoped() {
-        for (section, entries) in sections() {
-            for entry in entries {
-                match section.as_str() {
-                    "Tables" => assert!(entry.title.ends_with("(inside tables)")),
-                    "Sidebar" => assert!(entry.title.ends_with("(sidebar only)")),
-                    _ => {}
+    fn scoped_rows_say_where_they_work() {
+        for s in sections() {
+            for e in &s.entries {
+                let expected = match s.id {
+                    "tables" => Scope::InsideTables,
+                    "sidebar" => Scope::SidebarOnly,
+                    _ if e.accel == "Tab" || e.accel == "<Shift>Tab" => Scope::OutsideTables,
+                    _ => Scope::Anywhere,
+                };
+                assert_eq!(e.scope, expected, "{} in {}", e.title, s.id);
+                if e.scope != Scope::Anywhere {
+                    assert!(e.title.contains('('), "{} names no place", e.title);
                 }
             }
         }
+    }
+
+    /// Accelerators are set in one place (`ACCELS`), and the dialog lists
+    /// that table. A second `set_accels_for_action`, or a shortcut controller
+    /// in a file not named here, fails: add its keys to `sections()` and the
+    /// allowlist.
+    #[test]
+    fn accelerators_are_set_only_from_the_listed_table() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &mut files);
+        let allowed_controllers = [("app/window/mod.rs", 3), ("dev/window.rs", 1)];
+        let (mut accels, mut other) = (0, Vec::new());
+        for f in files {
+            let rel = f
+                .strip_prefix(&src)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel == "app/shortcuts.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            accels += text.matches("set_accels_for_action").count();
+            let n = text.matches("ShortcutController::new").count();
+            let ok = allowed_controllers
+                .iter()
+                .find(|(p, _)| *p == rel)
+                .map_or(0, |(_, c)| *c);
+            if n != ok {
+                other.push(format!("{rel}: {n} shortcut controllers, {ok} allowed"));
+            }
+        }
+        assert_eq!(
+            accels, 1,
+            "set_accels_for_action must be called once, from ACCELS"
+        );
+        assert!(other.is_empty(), "{other:?}");
     }
 }

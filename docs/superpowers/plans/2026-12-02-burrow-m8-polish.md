@@ -150,23 +150,25 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
 - Modify `crates/burrow/src/app/mod.rs`, `po/POTFILES`, `po/burrow.pot`.
 
 **Interfaces other tasks rely on:**
-- `shortcuts::sections()`: a new shortcut anywhere must be added here. Task 2 adds nothing to `ACCELS` unless it sets an accelerator, and the Preferences row (`<Control>comma`) is already listed. If Task 2 sets `app.preferences` accelerators through `ACCELS`, the guard checks them.
+- `shortcuts::sections()` (returns `Section { id, title, entries }`, each `Entry { title, accel, scope }`): a new shortcut anywhere must be added here. The Preferences row (`<Control>comma`) is already listed; Task 2 adds its Preferences menu item and `app.preferences` with `<Control>comma` to `ACCELS` at merge, and the guard then checks it.
 - The menu change is one `app.append(...)` line.
 
 **Tests (crates/burrow/src/app/shortcuts.rs, `cargo test -p burrow shortcuts`):**
 - `every_app_accelerator_is_listed`: every accelerator in `app::ACCELS` is in `sections()`.
-- `every_spec_key_is_listed`: `include_str!`s the spec, parses §14's table, and requires every key in the first column (split on " / ") to be in the dialog, spelled as §14 spells it (`display()` turns `<Control><Shift>n` into `Ctrl+Shift+N`). This covers the editor keys the app doesn't set as accelerators.
-- `every_title_names_its_place_when_scoped`: Tables titles end "(inside tables)", Sidebar titles "(sidebar only)".
+- `every_spec_key_is_listed_in_its_scope`: `include_str!`s the spec, parses §14's table, and requires every (scope, key) pair (scope: tables, sidebar, other, from the Scope column) to be in the dialog under the same scope, spelled as §14 spells it (`display()` turns `<Control><Shift>n` into `Ctrl+Shift+N`). Covers the editor keys the app doesn't set as accelerators; removing the Tables "Next cell" row fails it although Editing still has Tab.
+- `scoped_rows_say_where_they_work`: checks the rows' `Scope` data (section ids, not translated text): Tables rows are `InsideTables`, Sidebar rows `SidebarOnly`, Editing's Tab and Shift+Tab `OutsideTables`, and every scoped row's title has a parenthesised place.
+- `accelerators_are_set_only_from_the_listed_table`: walks `src/`; exactly one `set_accels_for_action` (the `ACCELS` loop) and `ShortcutController::new` only in `app/window/mod.rs` (3) and `dev/window.rs` (1), so a new key binding outside the table fails until it is added to the dialog and the allowlist.
 - `display_matches_spec_spelling`.
+- Fix round 1 also adds Ctrl+G / Ctrl+Shift+G (find next / previous, ED-21) to §14 (corrected in §20) and to Editing.
 - Failed first: with the Show Markdown Syntax row removed, both guard tests fail (`win.show-syntax: accelerator <Control>m is not in the Keyboard Shortcuts dialog`; `§14 key Ctrl+M is not in the dialog`).
 
 **Commands:**
-- `cargo test -p burrow shortcuts`: 4 passed.
+- `cargo test -p burrow shortcuts`: 5 passed.
 - Under Xvfb (`BURROW_XVFB_CONTAINER=burrow-xvfb-t3 tools/xvfb/app.sh NAME "wait 2; size 1000,700; act shortcuts; wait 2; shot NAME" target/fixtures`): the dialog opens; `key ctrl+question` also opens it; the menu shows **Keyboard Shortcuts** with Ctrl+? beside it.
 
 **Rulings (controller, draft):** recorded in §20 (window action; sentence-case titles; scope suffixes; table-key titles from the B6 hints).
 
-**Deviations:** none from the brief. The menu item sits between Preferences (Task 2) and About, as D4 shows.
+**Deviations:** none from the brief. The menu item sits before About; Task 2's Preferences item goes above it, as D4 shows.
 
 ### Task 4: Accessibility pass (ED-23)
 
