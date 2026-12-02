@@ -143,16 +143,30 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
 **Requirements:**
 - **§14:** an `AdwShortcutsDialog` listing every shortcut in §14's table, opened with Ctrl+? and from **Keyboard Shortcuts** in the main menu (D4).
 
-**Files (expected):**
-- Create `crates/burrow/src/app/shortcuts.rs`: the dialog, from a `.ui` resource or `view!`, whichever libadwaita 1.10's API allows.
-- Add the action, the menu item and the accelerator.
-- **Guard unit test:** every accelerator set on the app (`set_accels_for_action`) and every editor key in §14 appears in the dialog. A shortcut added later without a dialog entry fails the test.
+**Files:**
+- Create `crates/burrow/src/app/shortcuts.rs`: `sections()` (the table of every shortcut, by section: General, Notes, Editing, Tables, Sidebar), `present(parent)` (builds `adw::ShortcutsDialog` / `ShortcutsSection` / `ShortcutsItem` from it) and the guard tests. libadwaita-rs 0.9 exposes all three types, so no `.ui` string is needed. The dialog is built in code, not `view!`, because its rows are data shared with the guard tests (one row per key), not static layout.
+- Modify `crates/burrow/src/app/app.rs`: the window accelerators move out of `run()` into `pub(super) const ACCELS` (so the test can read them) and gain `("win.shortcuts", &["<Control>question"])`.
+- Modify `crates/burrow/src/app/window/mod.rs`: the `win.shortcuts` action (opens the dialog over the window) and one menu item, **Keyboard Shortcuts**, in the last section before About.
+- Modify `crates/burrow/src/app/mod.rs`, `po/POTFILES`, `po/burrow.pot`.
 
-**Planning rulings (controller):**
-- **Sections:** General (windows, switcher, search, preferences, shortcuts, quit), Notes (new, rename, backlinks, Markdown syntax, sidebar, back and forward), Editing (formatting, task, links, insert menu, find), Tables, Sidebar.
-- **Shortcuts that work only in one place** say so in their title, for example "Indent list item (outside tables)".
+**Interfaces other tasks rely on:**
+- `shortcuts::sections()`: a new shortcut anywhere must be added here. Task 2 adds nothing to `ACCELS` unless it sets an accelerator, and the Preferences row (`<Control>comma`) is already listed. If Task 2 sets `app.preferences` accelerators through `ACCELS`, the guard checks them.
+- The menu change is one `app.append(...)` line.
 
-**Draft steps:** follow the standard steps below.
+**Tests (crates/burrow/src/app/shortcuts.rs, `cargo test -p burrow shortcuts`):**
+- `every_app_accelerator_is_listed`: every accelerator in `app::ACCELS` is in `sections()`.
+- `every_spec_key_is_listed`: `include_str!`s the spec, parses §14's table, and requires every key in the first column (split on " / ") to be in the dialog, spelled as §14 spells it (`display()` turns `<Control><Shift>n` into `Ctrl+Shift+N`). This covers the editor keys the app doesn't set as accelerators.
+- `every_title_names_its_place_when_scoped`: Tables titles end "(inside tables)", Sidebar titles "(sidebar only)".
+- `display_matches_spec_spelling`.
+- Failed first: with the Show Markdown Syntax row removed, both guard tests fail (`win.show-syntax: accelerator <Control>m is not in the Keyboard Shortcuts dialog`; `§14 key Ctrl+M is not in the dialog`).
+
+**Commands:**
+- `cargo test -p burrow shortcuts`: 4 passed.
+- Under Xvfb (`BURROW_XVFB_CONTAINER=burrow-xvfb-t3 tools/xvfb/app.sh NAME "wait 2; size 1000,700; act shortcuts; wait 2; shot NAME" target/fixtures`): the dialog opens; `key ctrl+question` also opens it; the menu shows **Keyboard Shortcuts** with Ctrl+? beside it.
+
+**Rulings (controller, draft):** recorded in §20 (window action; sentence-case titles; scope suffixes; table-key titles from the B6 hints).
+
+**Deviations:** none from the brief. The menu item sits between Preferences (Task 2) and About, as D4 shows.
 
 ### Task 4: Accessibility pass (ED-23)
 

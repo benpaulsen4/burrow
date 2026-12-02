@@ -2589,6 +2589,14 @@ with rabbit ears, in `design/icon/`).
   General, Notes, Editing, Tables and Sidebar; a shortcut that works only in
   one place says where. A unit test fails if an accelerator the app sets is
   missing from the dialog.
+  - (controller, draft) Built as `win.shortcuts` (a window action, so the
+    dialog opens over the window that asked) with `<Control>question`. Titles
+    are sentence case, as GNOME's own shortcut dialogs write them; a
+    Tables entry ends "(inside tables)", a Sidebar entry "(sidebar only)",
+    and the list-indent entries "(outside tables)". The table-key titles
+    follow the B6 hints (Next cell, Previous cell, New row, New column; Esc
+    is "Leave table"). A second unit test reads §14's table and fails if any
+    key in it is missing from the dialog.
 - **Accessibility** (controller, ED-23): an AT-SPI audit under Xvfb is the
   automated gate (names, roles, keyboard reach on every screen); Ben's Orca
   pass on his desktop is on the exit checklist.

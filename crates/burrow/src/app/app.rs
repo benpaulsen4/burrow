@@ -249,6 +249,23 @@ fn show_about() {
     dialog.present(relm4::main_application().active_window().as_ref());
 }
 
+/// The accelerators the application sets (spec §14). The Keyboard Shortcuts
+/// dialog lists each one; a unit test fails if one is missing there.
+pub(super) const ACCELS: &[(&str, &[&str])] = &[
+    ("app.quit", &["<Control>q"]),
+    ("win.new-window", &["<Control><Shift>n"]),
+    ("win.new-note", &["<Control>n"]),
+    ("win.quick-switcher", &["<Control>o"]),
+    ("win.search", &["<Control><Shift>f"]),
+    // Ctrl+G and Ctrl+Shift+G are a window shortcut (ED-21).
+    ("win.find", &["<Control>f"]),
+    ("win.show-syntax", &["<Control>m"]),
+    ("win.backlinks", &["<Control><Shift>b"]),
+    ("win.toggle-sidebar", &["F9"]),
+    ("window.close", &["<Control>w"]),
+    ("win.shortcuts", &["<Control>question"]),
+];
+
 /// Run the app (`burrow` with no arguments).
 pub fn run() -> gtk::glib::ExitCode {
     let app = relm4::main_adw_application();
@@ -269,19 +286,7 @@ pub fn run() -> gtk::glib::ExitCode {
         app.add_action(&about);
         vault_actions(app);
         // Window actions (spec §14); each window defines them.
-        for (action, accels) in [
-            ("app.quit", &["<Control>q"][..]),
-            ("win.new-window", &["<Control><Shift>n"]),
-            ("win.new-note", &["<Control>n"]),
-            ("win.quick-switcher", &["<Control>o"]),
-            ("win.search", &["<Control><Shift>f"]),
-            // Ctrl+G and Ctrl+Shift+G are a window shortcut (ED-21).
-            ("win.find", &["<Control>f"]),
-            ("win.show-syntax", &["<Control>m"]),
-            ("win.backlinks", &["<Control><Shift>b"]),
-            ("win.toggle-sidebar", &["F9"]),
-            ("window.close", &["<Control>w"]),
-        ] {
+        for (action, accels) in ACCELS {
             app.set_accels_for_action(action, accels);
         }
     });
