@@ -17571,7 +17571,7 @@ git add crates && git commit -m "feat(app): code block highlighting (ED-20)"  # 
 - [x] **Step 2: Verify.** `cargo test --workspace`, clippy and fmt; fidelity r1, spacing, home-server (`docs/spike/home-server.md`) and long-5000 (release) at 0 FAIL; the bench; PERF-05 (`cargo run --release -p burrow-core --example index_bench`); the leak probe; the pot.
 - [x] **Step 3: Final review** of the whole branch on the most capable model; one fix round, one scoped re-review.
 - [x] **Step 4: As built.** Append an "As built" section to this plan.
-- [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
+- [x] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist (exit: build a note using only the insert menu, paste screenshots into a note inside a folder, check spelling suggestions):**
 1. Insert menu: `/` on an empty line, Ctrl+/, Insert…; filter (`/warn`); every item, including Image… (images first, then All Files); Esc; Ctrl+A still selects all; keyboard only; compare with B5 and D4, light and dark.
@@ -17760,3 +17760,9 @@ Verification:
     | r1 | 404 | 0 |
 
   - Leak probe PASS; `index_bench` 0 FAIL.
+
+### Ben's checklist (2026-12-02)
+
+Passed. Round 1 (2026-12-01) issues were fixed in batches A, B and C; the
+re-check found deletions didn't renumber, fixed in D; Ben approved the merge
+on 2026-12-02.
