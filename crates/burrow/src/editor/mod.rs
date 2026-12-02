@@ -135,6 +135,9 @@ struct Inner {
     /// Width of a space in the body font, with the font and scale it was
     /// measured at; remeasured when either changes (or the monospace font does).
     space_width: RefCell<Option<(String, f32)>>,
+    /// The view's font and scale the code tab stops were measured for
+    /// (B3; empty: measure again).
+    code_tab_key: RefCell<String>,
     /// An idle overlay-positioning pass is queued.
     position_pending: Cell<bool>,
     /// An idle restyle-chunk handler is queued.
@@ -313,6 +316,7 @@ impl LiveEditor {
             space_tags: RefCell::default(),
             table_heights: RefCell::default(),
             space_width: RefCell::new(None),
+            code_tab_key: RefCell::new(String::new()),
             position_pending: Cell::new(false),
             chunks_pending: Cell::new(false),
             highlight_idle: Cell::new(false),
@@ -638,6 +642,7 @@ impl LiveEditor {
             if let Some(i) = w.upgrade() {
                 i.tags.set_monospace(&tags::monospace_family());
                 *i.space_width.borrow_mut() = None;
+                i.code_tab_key.borrow_mut().clear();
                 i.sync_code_tabs();
             }
         });
@@ -2132,11 +2137,19 @@ impl Inner {
 
     /// B3: code's tab stops every four characters of the code font, as
     /// measured in the view's font at code's scale.
-    fn sync_code_tabs(&self) {
+    /// Measured again only when the view's font or scale changed (a text
+    /// size or font setting, review Minor 3), or the monospace font did,
+    /// so the re-parse can call it on every edit.
+    pub(super) fn sync_code_tabs(&self) {
         let ctx = self.view.pango_context();
         let Some(mut fd) = ctx.font_description() else {
             return;
         };
+        let key = format!("{fd}@{}", self.view.scale_factor());
+        if *self.code_tab_key.borrow() == key {
+            return;
+        }
+        *self.code_tab_key.borrow_mut() = key;
         fd.set_family(&tags::monospace_family());
         let size = (fd.size() as f64 * Tags::CODE_SCALE).round() as i32;
         if fd.is_size_absolute() {

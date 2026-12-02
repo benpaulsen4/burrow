@@ -569,8 +569,17 @@ fn visit<'a>(
             if closed {
                 markers.push(src.whole_line(last));
             }
+            // Not on a fence that shares its line with a list marker
+            // (`- ```js`): the inset would move the bullet too.
             for f in &markers {
-                m.styles.push((Style::CodeFence, *f));
+                let line = src.line(f.start.line);
+                let col = crate::code_keys::fence_col(line).min(line.len());
+                if line[..col]
+                    .bytes()
+                    .all(|b| matches!(b, b' ' | b'\t' | b'>'))
+                {
+                    m.styles.push((Style::CodeFence, *f));
+                }
             }
             let inner_first = first + 1;
             let inner_last = if closed { last - 1 } else { last };

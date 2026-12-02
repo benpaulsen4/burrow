@@ -2415,32 +2415,48 @@ with rabbit ears, in `design/icon/`).
     and Tab are code's. That line has no character for a tag (§6.1 G14), so
     the view's own left margin, which no other line uses (every line has
     the body tag, whose margin is the text column), takes the code's inset
-    while that line is code.
+    while the note ends in a top-level unclosed fence, whether its last line
+    is empty yet or not. Setting the view's margin re-lays out the whole
+    note, so it changes only when such a fence opens or closes, never per
+    keystroke (review I3: toggling it per keystroke cost 75 ms a key on a
+    5,000-line note).
   - **A new code line has the code's inset on its own frame.** A closed
     block's code style runs through its last code line's line break, so an
     empty last code line (Enter at the end of the last line) is styled as
     code before GTK paints it.
   - **Revealed fences line up with the code** (`Style::CodeFence`: the
-    code's inset on each fence line, nothing else).
+    code's inset on each fence line, nothing else). Not on a fence that
+    shares its line with a list marker (`` - ```js ``): the inset would move
+    the bullet.
   - **Tab in code is four spaces** (Ben). On a code line (not a fence) Tab
     puts four spaces at the cursor, over a selection on one line, or before
     each line of a selection over several; Shift+Tab takes up to four
     leading spaces, or one leading tab, off the cursor's or each selected
     line (taken even when there's nothing to take). One undo step each. A
-    list-like line in code is code, not a list.
+    list-like line in code is code, not a list. In a list item or a quote
+    both work after the container's prefix (the item's indentation, the
+    `>` markers, up to the fence's column) and never touch it, so the block
+    stays in its container. A selection whose ends are in different blocks
+    isn't code's (GTK's Tab). A selection running onto the next line's start
+    indents its one line. Fenced blocks only: an indented code block's
+    indentation is what makes it code, so Tab there stays GTK's.
   - **A tab shows four columns wide** (Ben for code; controller for prose,
-    to match): code's tab stops are four characters of the code font;
-    prose uses GtkSourceView's tab width of 4.
+    to match): code's tab stops are four characters of the code font,
+    measured again when the view's font, scale or the monospace font
+    changes; prose uses GtkSourceView's tab width of 4 (it was 8, so a
+    tab-indented line in an existing note now sits half as deep).
   - **Typed text takes its token's look on the keystroke's frame**
     (controller, PERF-01). An edit of fewer than four lines inside a
     highlighted block re-highlights those lines in the re-parse before the
     paint: the block's code from its first line down to the edited lines
     goes through the engine (so they have their context, at most 150
-    lines; 2.6 ms p95 measured at the end of a 149-line block in a release
+    lines and 16 K characters; 2.6 ms p95 measured at the end of a 149-line block in a release
     build), and only the edited lines' tokens change. The whole block's
     pass still follows after the pause.
   - **The insert menu never opens in code,** closed or unclosed, and one
-    open closes if its line becomes code. "No matches" stays open while
+    open closes if its line becomes code or front matter (not a table row:
+    a `/` on the line after a table makes it one, and the menu stays, as
+    before). "No matches" stays open while
     typing, as ED-13's entry above says.
 
 ## 21. Revision history

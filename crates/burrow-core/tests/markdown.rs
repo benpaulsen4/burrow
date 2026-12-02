@@ -1044,6 +1044,11 @@ fn fence_lines_take_the_code_inset() {
     assert_eq!(fences("a\n\n```js\ncode\n```\n"), [2, 4]);
     assert_eq!(fences("```\ncode"), [0]);
     assert_eq!(fences("    indented\n"), [] as [i32; 0]);
+    // In a quote and in a list item, but not on the item's own line, where
+    // the inset would move the bullet (review Minor 2).
+    assert_eq!(fences("> ```\n> a\n> ```\n"), [0, 2]);
+    assert_eq!(fences("- x\n\n  ```\n  a\n  ```\n"), [2, 4]);
+    assert_eq!(fences("- ```js\n  a\n  ```\n"), [2]);
 }
 
 #[test]

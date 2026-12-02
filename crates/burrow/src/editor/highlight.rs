@@ -269,6 +269,10 @@ impl Highlighter {
 /// blocks are logged for v1.x.
 pub const MAX_LINES: i32 = 150;
 
+/// At most this many characters of a block go through the engine on a
+/// keystroke (`highlight_edited`); a longer stretch waits for the pause.
+const SYNC_HL_CHARS: i32 = 16 * 1024;
+
 /// How long typing in a block must pause before the block is highlighted
 /// again.
 const HIGHLIGHT_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
@@ -438,6 +442,14 @@ impl Inner {
     pub(super) fn highlight_edited(&self, first: i32, last: i32) {
         let block = {
             let st = self.state.borrow();
+            // Most edits aren't in code: skip listing the blocks for them.
+            if !st
+                .index
+                .elements(&st.model, first, first)
+                .any(|i| st.model.elements[i].kind.is_code_block())
+            {
+                return;
+            }
             blocks(&st.model)
                 .into_iter()
                 .find(|b| b.first <= first && last <= b.last)
@@ -448,6 +460,11 @@ impl Inner {
         };
         let s = self.iter(Pos::new(b.first, 0));
         let e = self.iter(Pos::new(last + 1, 0));
+        // Long lines (minified JSON, say) wait for the block's pass: the
+        // engine's cost follows the bytes, not the lines (review Minor 5).
+        if e.offset() - s.offset() > SYNC_HL_CHARS {
+            return;
+        }
         let code = self.buffer.text(&s, &e, true);
         let tokens = self
             .highlighter

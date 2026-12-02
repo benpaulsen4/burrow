@@ -514,6 +514,7 @@ impl Inner {
         };
         self.restyle_spans(&dirty);
         self.sync_tail_inset();
+        self.sync_code_tabs();
         self.note_highlights(&dirty, full);
         if let Some((a, b)) = edited {
             self.highlight_edited(a, b);
@@ -545,15 +546,24 @@ impl Inner {
     }
 
     /// B1, B4: the empty last line takes the code's inset when an unclosed
-    /// fence runs into it (no tag reaches that line, §6.1 G14).
+    /// fence runs into it (no tag reaches that line, §6.1 G14). Only that
+    /// line uses the view's own margin, so the inset stays while the note
+    /// ends in a top-level unclosed fence, whether or not its last line is
+    /// empty yet: setting the view's margin re-lays out the whole note, so
+    /// it changes only when such a fence opens or closes, never per
+    /// keystroke while code is typed at the note's end.
     fn sync_tail_inset(&self) {
-        let on = self.bare_end().is_some_and(|end| {
+        let end = self.buffer.line_count() - 1;
+        let on = {
             let st = self.state.borrow();
             st.index.elements(&st.model, end, end).any(|i| {
                 let e = &st.model.elements[i];
-                e.kind.is_code_block() && e.range.end.line == end
+                e.kind.is_code_block()
+                    && e.markers.len() == 1
+                    && e.parent.is_none()
+                    && e.range.end.line == end
             })
-        });
+        };
         self.view.set_tail_inset(on);
     }
 

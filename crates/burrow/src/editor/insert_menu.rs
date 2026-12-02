@@ -588,8 +588,10 @@ impl Inner {
             None => String::new(),
             Some(mark) => match self.slash_query(mark) {
                 // B6: a line that has become code (a fence typed above it)
-                // takes no block, so the menu goes.
-                Some((line, _, _)) if !self.takes_blocks(line) => {
+                // or front matter takes no block, so the menu goes. Not a
+                // table's: the `/` on the line after a table makes it a row,
+                // and the block still goes in after the table (ED-13).
+                Some((line, _, _)) if self.code_or_front(line) => {
                     m.close();
                     return;
                 }
@@ -682,11 +684,16 @@ impl Inner {
     /// Can a block go at `line`? Not in a code block, a table or the front
     /// matter (shown or hidden).
     fn takes_blocks(&self, line: i32) -> bool {
+        !(self.code_or_front(line) || self.line_kind(line).table)
+    }
+
+    /// Is `line` in a code block or the front matter (shown or hidden)?
+    fn code_or_front(&self, line: i32) -> bool {
         let k = self.line_kind(line);
         let front = self.state.borrow().front_range.is_some_and(|r| {
             r.start.line <= line && (line < r.end.line || r.end.col > 0 && line == r.end.line)
         });
-        !(k.plain || k.table || front)
+        k.plain || front
     }
 
     /// A `/` is being typed (no modifier but Shift). On a blank line where a

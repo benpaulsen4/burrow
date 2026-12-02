@@ -35,9 +35,9 @@ const LIST_WINDOW: i32 = 400;
 pub(super) struct LineKind {
     /// In a code block or the front matter: Enter and Tab are plain.
     pub(super) plain: bool,
-    /// A code line of a code block (not a fence): Tab indents by spaces
-    /// (B3).
-    pub(super) code: bool,
+    /// On a fenced block's code line (not a fence): that block's opening
+    /// fence line. Tab and Shift+Tab indent by spaces there (B3).
+    pub(super) code: Option<i32>,
     /// In a table (ED-14).
     pub(super) table: bool,
     /// In a quote or callout.
@@ -75,22 +75,11 @@ impl Inner {
         for si in st.index.styles(m, line, line) {
             let (style, r) = &m.styles[si];
             match style {
-                Style::CodeBlock => {
-                    k.plain = true;
-                    k.code = true;
-                }
+                Style::CodeBlock => k.plain = true,
                 Style::Quote | Style::Callout(_) => k.quote = true,
                 Style::ListMarker if r.start.line == line => k.markers.push(r.start.col),
                 _ => {}
             }
-        }
-        // A fence line is the block's, but not code.
-        if st
-            .index
-            .styles(m, line, line)
-            .any(|si| m.styles[si].0 == Style::CodeFence && m.styles[si].1.start.line == line)
-        {
-            k.code = false;
         }
         for ei in st.index.elements(m, line, line) {
             let el = &m.elements[ei];
@@ -98,7 +87,13 @@ impl Inner {
                 continue;
             }
             match el.kind {
-                k2 if k2.is_code_block() => k.plain = true,
+                k2 if k2.is_code_block() => {
+                    k.plain = true;
+                    // A fenced block's line that isn't one of its fences.
+                    if !el.markers.is_empty() && el.markers.iter().all(|f| f.start.line != line) {
+                        k.code = Some(el.range.start.line);
+                    }
+                }
                 ElementKind::Table => k.table = true,
                 // A task item's marker is its element's start (no
                 // `ListMarker` style).
@@ -331,8 +326,7 @@ impl Inner {
     fn indent_code(&self, back: bool) -> bool {
         use burrow_core::code_keys;
         let b = &self.buffer;
-        let sel = b.selection_bounds();
-        let (s, e) = sel.unwrap_or_else(|| {
+        let (s, e) = b.selection_bounds().unwrap_or_else(|| {
             let i = b.iter_at_mark(&b.get_insert());
             (i, i)
         });
@@ -342,35 +336,40 @@ impl Inner {
         } else {
             e.line()
         };
-        if !self.line_kind(first).code || (last != first && !self.line_kind(last).code) {
+        let Some(fence) = self.line_kind(first).code else {
+            return false;
+        };
+        // Both ends in the same block, so only its code lines move: never
+        // a fence, or prose between two blocks (review I1, Minor 1).
+        if last != first && self.line_kind(last).code != Some(fence) {
             return false;
         }
-        if !back && last == first {
-            let at = Pos::new(first, s.line_index());
-            let to = Pos::new(
-                first,
-                if e.line() == first {
-                    e.line_index()
-                } else {
-                    s.line_index()
-                },
-            );
+        let fence_text = self.line_text(fence);
+        // A block in a list item or quote: its prefix stays (review I1).
+        let prefix = |text: &str| code_keys::prefix_len(&fence_text, text);
+        if !back && s.line() == e.line() {
+            // At the cursor, or over a selection on one line, but never
+            // inside the container's prefix.
+            let p = prefix(&self.line_text(first));
+            let (a, z) = (s.line_index() as usize, e.line_index() as usize);
             self.splice_line(
                 first,
                 &edit::Splice {
-                    range: at.col as usize..to.col as usize,
+                    range: a.max(p)..z.max(p),
                     text: code_keys::CODE_INDENT.into(),
                 },
             );
             return true;
         }
+        // Several lines (a selection running onto the next line's start
+        // indents its one line, as editors do), or Shift+Tab.
         let owned: Vec<String> = (first..=last).map(|l| self.line_text(l)).collect();
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let n = lines.len() - 1;
+        let prefixes: Vec<usize> = lines.iter().map(|l| prefix(l)).collect();
         let splices = if back {
-            code_keys::outdent(&lines, 0, n)
+            code_keys::outdent(&lines, &prefixes)
         } else {
-            code_keys::indent(&lines, 0, n)
+            code_keys::indent(&lines, &prefixes)
         };
         self.splice_lines(first, &splices);
         // Taken even when nothing changes: GTK's Shift+Tab would act on

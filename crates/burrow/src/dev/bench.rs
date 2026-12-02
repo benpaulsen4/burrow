@@ -182,6 +182,54 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
     )
 }
 
+/// B1, B4, PERF-01: typing code at the end of the note in a fence that
+/// isn't closed yet (Ben's flow): Enter, then a character, alternately.
+/// Each is timed until the main loop reaches `DEFAULT_IDLE`, so GTK's
+/// re-validation of any lines the keystroke invalidated (§6.1 G17) is in
+/// the figure; the time until everything settles is reported too.
+fn typing_at_an_unclosed_end(ed: &LiveEditor, original: &str) -> bool {
+    let mut text = original.to_string();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("\n```js\nconst a = 1;");
+    ed.load(&text);
+    let b = ed.buffer().clone();
+    ed.place_cursor(Pos::new(b.line_count() - 1, i32::MAX));
+    let mut it = b.iter_at_mark(&b.get_insert());
+    ed.view().scroll_to_iter(&mut it, 0.0, true, 0.0, 0.5);
+    settle(ed);
+    let (mut keys, mut settles) = (Vec::new(), Vec::new());
+    for i in 0..24 {
+        let t = Instant::now();
+        b.begin_user_action();
+        b.insert(&mut b.end_iter(), if i % 2 == 0 { "\n" } else { "x" });
+        b.end_user_action();
+        let done = Rc::new(Cell::new(false));
+        let d = done.clone();
+        glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
+            d.set(true);
+            glib::ControlFlow::Break
+        });
+        let ctx = glib::MainContext::default();
+        while !done.get() {
+            ctx.iteration(true);
+        }
+        keys.push(t.elapsed().as_micros());
+        settle(ed);
+        settles.push(t.elapsed().as_micros());
+    }
+    let (median, p95) = stats(settles);
+    println!(
+        "info B1 typing at an unclosed fence at the note's end, until all idle work is done (ED-20's 150 ms pause before the block's highlight included): median {median:.2} ms, p95 {p95:.2} ms"
+    );
+    verdict(
+        "PERF-01 keystroke at an unclosed fence at the note's end",
+        warm(keys),
+        16.0,
+    )
+}
+
 /// The fenced blocks of `text` as (info string, code).
 fn fenced_blocks(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -425,6 +473,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         picks.len()
     );
     ok &= styled;
+    ok &= typing_at_an_unclosed_end(ed, original);
     ed.load(original);
     settle(ed);
 

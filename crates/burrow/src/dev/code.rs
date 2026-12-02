@@ -235,12 +235,79 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
         (tab - spaces).abs() <= 1,
         || format!("tab {tab} px, four spaces {spaces} px"),
     );
+    containers(ed, r);
     // Off code, Tab is GTK's (a fence line too).
     fresh(ed, "```py\nb\n```\n", Pos::new(0, 5));
     let taken = ed.key_press(Key::Tab, Mods::empty());
     r.check("Tab on a fence line is GTK's own", !taken, || {
         "taken".into()
     });
+}
+
+/// Whether the fenced block opening at `fence` is still one, ending at
+/// `last`, inside a container (a list item or a quote).
+fn block_in_container(ed: &LiveEditor, fence: i32, last: i32) -> bool {
+    ed.with_model(|m| {
+        m.elements.iter().any(|e| {
+            e.kind.is_code_block()
+                && e.range.start.line == fence
+                && e.range.end.line == last
+                && e.markers.len() == 2
+                && e.parent.is_some()
+        })
+    })
+}
+
+/// Review I1: in a list item or a quote, Tab and Shift+Tab work after the
+/// container's prefix, and the block stays in its container.
+fn containers(ed: &LiveEditor, r: &mut Report) {
+    let note = "- x\n\n  ```py\n  a\n      b\n  ```\n\nafter\n";
+    fresh(ed, note, Pos::new(3, 2));
+    let taken = key(ed, Key::ISO_Left_Tab, Mods::SHIFT_MASK, "");
+    let kept = ed.text() == note && block_in_container(ed, 2, 5);
+    ed.place_cursor(Pos::new(4, 7));
+    key(ed, Key::ISO_Left_Tab, Mods::SHIFT_MASK, "");
+    let out = ed.text();
+    ed.place_cursor(Pos::new(3, 0));
+    key(ed, Key::Tab, Mods::empty(), "\t");
+    r.check(
+        "in a list item, Shift+Tab never takes the item's indent, and Tab indents after it",
+        taken
+            && kept
+            && out == "- x\n\n  ```py\n  a\n  b\n  ```\n\nafter\n"
+            && ed.text() == "- x\n\n  ```py\n      a\n  b\n  ```\n\nafter\n"
+            && block_in_container(ed, 2, 5),
+        || format!("taken {taken}, kept {kept}; {out:?} then {:?}", ed.text()),
+    );
+    let note = "> [!note]\n> ```py\n> a\n> b\n> ```\n\nafter\n";
+    fresh(ed, note, Pos::new(2, 0));
+    let v = ed.view();
+    ed.buffer()
+        .select_range(&v.iter_at(Pos::new(2, 0)), &v.iter_at(Pos::new(3, 3)));
+    key(ed, Key::Tab, Mods::empty(), "\t");
+    let tabbed = ed.text();
+    let inside = block_in_container(ed, 1, 4);
+    key(ed, Key::ISO_Left_Tab, Mods::SHIFT_MASK, "");
+    r.check(
+        "in a callout, Tab and Shift+Tab over code lines keep the `> ` markers",
+        tabbed == "> [!note]\n> ```py\n>     a\n>     b\n> ```\n\nafter\n"
+            && inside
+            && ed.text() == note
+            && block_in_container(ed, 1, 4),
+        || format!("{tabbed:?} (in the callout: {inside}) then {:?}", ed.text()),
+    );
+    // A selection from one block's code into another's is not code's.
+    let note = "```\na\n```\n\npara\n\n```\nb\n```\n";
+    fresh(ed, note, Pos::new(1, 0));
+    let v = ed.view();
+    ed.buffer()
+        .select_range(&v.iter_at(Pos::new(1, 0)), &v.iter_at(Pos::new(7, 1)));
+    let taken = ed.key_press(Key::Tab, Mods::empty());
+    r.check(
+        "Tab over a selection from one block into another isn't code's",
+        !taken && ed.text() == note,
+        || format!("taken {taken}: {:?}", ed.text()),
+    );
 }
 
 /// B5: typing onto a highlighted token keeps its look on the same frame.
@@ -268,6 +335,21 @@ fn typing_into_tokens(ed: &LiveEditor, r: &mut Report) {
         ed.token_at(Pos::new(3, 0)) == Some(Cat::Keyword),
         || format!("{:?}", ed.token_at(Pos::new(3, 0))),
     );
+    // Inside a comment that started lines above (review Minor 7).
+    let note2 = "```js\n/* start\nmid\n*/\nlet x = 1;\n```\n";
+    fresh(ed, note2, Pos::new(2, 3));
+    typ(ed, " let");
+    let got: Vec<_> = (0..7).map(|c| ed.token_at(Pos::new(2, c))).collect();
+    r.check(
+        "text typed inside a comment opened lines above is a comment on its frame",
+        got.iter().all(|c| *c == Some(Cat::Comment)),
+        || format!("{got:?}"),
+    );
+    fresh(ed, note, Pos::new(1, 13));
+    typ(ed, "s here");
+    ed.place_cursor(Pos::new(2, 5));
+    key(ed, Key::Return, Mods::empty(), "\n");
+    typ(ed, "def");
     ed.drain_highlights();
     r.check(
         "the block's own pass agrees",
@@ -312,8 +394,24 @@ fn keystroke_in_a_long_block(ed: &LiveEditor, r: &mut Report) {
     }
 }
 
-/// B6: no insert menu in code, closed or not.
+/// B6: no insert menu in code, closed or not; one typed on the line after
+/// a table (which makes it a row) stays open (review I2).
 fn no_insert_menu(ed: &LiveEditor, r: &mut Report) {
+    fresh(ed, "| a | b |\n|---|---|\n| c | d |\n", Pos::new(3, 0));
+    typ(ed, "/");
+    pump(30);
+    ed.flush_insert_menu();
+    pump(30);
+    typ(ed, "co");
+    pump(30);
+    ed.flush_insert_menu();
+    pump(30);
+    let rows = ed.insert_menu_rows();
+    r.check(
+        "`/` on the line after a table opens the insert menu, and it stays open while filtering",
+        rows.as_ref().is_some_and(|(rows, _)| !rows.is_empty()) && ed.insert_menu_shown(),
+        || format!("{rows:?}, shown {}", ed.insert_menu_shown()),
+    );
     let cases = [
         (
             "unclosed, on the note's empty last line",
