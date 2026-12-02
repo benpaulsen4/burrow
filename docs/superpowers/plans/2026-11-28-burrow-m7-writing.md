@@ -17638,3 +17638,71 @@ Every ruling is in spec §20 under "Decided while planning milestone 7", with it
 - **PERF-05:** corpus fill 91 ms, 70.1 MB held; searches median 7.7–45.8 ms (target 150 ms).
 - **Leak probe:** 20 switches, 0 alive (buffer, view, scroller, header, properties, editor, find bar), on the sample vault with find open.
 - **pot:** 235 entries.
+
+### Ben's checklist, round 1 (2026-12-01): fixes
+
+Ben's report was fixed in three batches, each implemented in its own
+worktree, reviewed, fixed and merged into `m7-writing`. Every behaviour
+change is in spec §20 under "Ben's milestone 7 checklist, round 1".
+
+- **Batch A** (merge 87d2ce3: 638c4c9, 6feb52f, 472c1ef, b50b0f9):
+  - **Popover arrows (A1):** every arrowed popover is pointed through
+    `popover_anchor`, so its arrow sits 32 px in from the start edge. A
+    source-scan unit test and a runtime audit stop a new popover from
+    bypassing it.
+  - **`/` filter (A2):** finds callout types by alias (`/info`, `/error`).
+  - **Table hint (A3):** shows whenever the cursor is in a table.
+- **Batch B** (merge 089dd86: 5403983, f169cea), code blocks while typing:
+  - **Inset (B1):** new and empty last code lines take the code inset on
+    their own frame.
+  - **Fences (B2):** revealed fences line up with the code.
+  - **Tab (B3):** Tab is four spaces after any list or quote prefix, and
+    tabs show 4 columns wide in code and in prose (prose was 8).
+  - **Cursor at the end (B4):** an unclosed fence takes the note's empty
+    last line.
+  - **Typed text (B5):** keeps its token's look on the keystroke's frame,
+    through a synchronous re-highlight of up to 3 edited lines.
+  - **`/` menu (B6):** never opens in code.
+- **Batch C** (merge cd1833e: 3bc994f, 22b56ec, 915fa62):
+  - **Renumbering (C1):** ordered lists an Enter, Tab or Shift+Tab touched
+    are renumbered at each level.
+  - **Callout header (C2):** Enter and Tab on a callout header go to the
+    body.
+  - **Spell check language (C3):** starts in the system language, else an
+    installed dictionary of the same language (plain `en_US` before
+    `-large`).
+- **Also:**
+  - 4fc2e4c: the hidden-letter spell check skips notes that hide no
+    letters, which fixed eof-quote's FAIL.
+  - 75baddd: pot references refreshed.
+
+Known limits added:
+- Deleting an item's line (Backspace, cut, typing over) doesn't renumber.
+- Renumbering reads 400 lines on each side of the cursor.
+- The note's empty last line keeps the body font's height until its first
+  character is typed.
+- Empty code lines inside a block are about 6 px shorter than code lines.
+  This predates the round.
+- An indented (not fenced) code block keeps GTK's Tab.
+- MenuButton popovers are placed by GTK and are outside the guard.
+
+Verification on 75baddd:
+- fmt and clippy clean; `cargo test --workspace` 1157 passed.
+- Fidelity, 0 FAIL on every note:
+
+  | Note | PASS | SKIP |
+  |---|---|---|
+  | r1 | 394 | 0 |
+  | spacing | 340 | 9 |
+  | home-server | 371 | 2 |
+  | eof-quote | 309 | 18 |
+  | eof-callout | 315 | 16 |
+  | long-5000 (release) | 379 | 0 |
+
+- Release bench 19 PASS:
+  - keystroke p95 10.75 ms
+  - in a code block 10.39 ms
+  - at an unclosed fence at the note's end 9.28 ms (75.42 ms before the
+    review fix)
+  - with find open 12.19 ms
+- Leak probe PASS, `index_bench` 0 FAIL.
