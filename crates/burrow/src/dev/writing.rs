@@ -754,6 +754,49 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
         || format!("{joined:?} at {at:?}, undone {undone}"),
     );
 
+    // The first item deleted: the list keeps its start (Ben, 2026-12-02),
+    // and a sub-list stays one.
+    fresh(ed, note, Pos::new(0, 0), Pos::new(1, 0));
+    view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
+    let first = ed.text();
+    let first_undone = one_undo(ed, note);
+    let sub = "1. a\n   1. x\n   2. y\n2. b\n";
+    fresh(ed, sub, Pos::new(1, 0), Pos::new(2, 0));
+    view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
+    let sub_first = ed.text();
+    let sub_undone = one_undo(ed, sub);
+    r.check(
+        "deleting a list's first item keeps the list's start number, a sub-list's too, as one undo step (ED-17, §20)",
+        first == "1. b\n2. c\n"
+            && first_undone
+            && sub_first == "1. a\n   1. y\n2. b\n"
+            && sub_undone,
+        || format!("{first:?} undone {first_undone}, {sub_first:?} undone {sub_undone}"),
+    );
+
+    // GtkSourceView's move-lines and join-lines add and remove line
+    // breaks too.
+    fresh(ed, note, Pos::new(0, 2), Pos::new(0, 2));
+    view.emit_by_name::<()>("move-lines", &[&true]);
+    let moved = ed.text();
+    let moved_undone = one_undo(ed, note);
+    fresh(ed, note, Pos::new(0, 1), Pos::new(1, 1));
+    view.emit_by_name::<()>("join-lines", &[]);
+    let joined_lines = ed.text();
+    let joined_undone = one_undo(ed, note);
+    r.check(
+        "GtkSourceView's move-lines and join-lines renumber the list, one undo step each (ED-17, §20)",
+        moved == "1. b\n2. a\n3. c\n"
+            && moved_undone
+            && joined_lines == "1. a 2. b\n2. c\n"
+            && joined_undone,
+        || {
+            format!(
+                "{moved:?} undone {moved_undone}, {joined_lines:?} undone {joined_undone}"
+            )
+        },
+    );
+
     // Two items pasted mid-list.
     let cb = view.clipboard();
     cb.set_text("2. x\n3. y\n");

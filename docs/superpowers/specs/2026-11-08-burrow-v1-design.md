@@ -2270,16 +2270,24 @@ with rabbit ears, in `design/icon/`).
   selection deleted, cut, typed or pasted over, text with line breaks
   pasted or dropped, and an item deleted so its sub-items join the item
   above. The splices are in the edit's own undo step, and the cursor stays
-  by the text it was at. When the first item is deleted the list counts
-  from its new first item's number as it stands (`2. b`, `3. c` stay).
-  Not renumbered: undo and redo (one Ctrl+Z brings back the old text and
-  numbers exactly), loading or reloading a note, Burrow's own edits (link
-  rewrites, property edits), and edits within one line, so a number typed
-  by hand stays until a later edit that adds or removes a line break next
-  to it. Only lines the parser reads as list items change: never a line in
-  code, front matter or a table, nor a line that only looks like an item
-  (a `2.` line straight after paragraph text, which CommonMark reads as
-  that paragraph's text; deleting a sub-list's first item can leave one).
+  by the text it was at. An edit that deletes a list's first item(s)
+  keeps the list's start (Ben, 2026-12-02): its new first item takes the
+  old first item's number, width and delimiter, and the rest count on
+  (`1. a`, `2. b`, `3. c` without `1. a` is `1. b`, `2. c`; a sub-list
+  that loses `1. x` starts at `1.` again and stays a sub-list). This is for
+  deletions only; Enter, Tab and Shift+Tab keep their rules. Two lists
+  joined by deleting what was between them keep the upper list's start.
+  GtkSourceView's move-lines and join-lines commands renumber the same
+  way. Dragging text within the note goes through the
+  same path but isn't checked headless. Not renumbered: undo and redo
+  (one Ctrl+Z brings back the old text and numbers exactly), loading or
+  reloading a note, Burrow's own edits (link rewrites, property edits),
+  and edits within one line, so a number typed by hand stays until a later
+  edit that adds or removes a line break next to it. Only lines the parser
+  reads as list items change: never a line in code, front matter or a
+  table, nor a line that only looks like an item (a `2.` line straight
+  after paragraph text, which CommonMark reads as that paragraph's text),
+  except a list's new first item taking back its kept start.
 - **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
   the middle of an item splits it (the spaces after the cursor go). Numbers
   keep their delimiter (`9.` → `10.`, `1)` → `2)`) and, with leading zeros,

@@ -68,6 +68,9 @@ pub(super) struct Renumber {
     /// Where the edits that added or removed line breaks start (left
     /// gravity) and end (right gravity).
     marks: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
+    /// The starts of lists whose first item this user action deleted: the
+    /// lists keep them (Ben, 2026-12-02).
+    starts: RefCell<Vec<edit::ListStart>>,
 }
 
 impl Inner {
@@ -98,6 +101,7 @@ impl Inner {
                 && !i.renumber.busy.get()
             {
                 i.renumber.pending.set(false);
+                i.renumber.starts.borrow_mut().clear();
             }
         });
         // PERF-01: a keystroke in prose costs one scan of its text for a
@@ -116,6 +120,7 @@ impl Inner {
                 && let Some(i) = w.upgrade()
             {
                 i.note_break(b, s, e);
+                i.note_deleted_starts(s, e);
             }
         });
         // Before the default handler, which closes the undo group: the
@@ -151,6 +156,37 @@ impl Inner {
         if *e > b.iter_at_mark(hi) {
             b.move_mark(hi, e);
         }
+    }
+
+    /// Before a deletion over lines: the starts of the ordered lists whose
+    /// first item it deletes, so they keep them (Ben, 2026-12-02). Only
+    /// when a deleted line is an ordered item by its text (PERF-01).
+    fn note_deleted_starts(&self, s: &gtk::TextIter, e: &gtk::TextIter) {
+        let r = &self.renumber;
+        if r.busy.get()
+            || r.quiet.get() > 0
+            || self.state.try_borrow().map_or(true, |st| st.undoing)
+        {
+            return;
+        }
+        let (s, e) = if s <= e { (s, e) } else { (e, s) };
+        let ordered = (s.line()..=e.line()).any(|l| {
+            matches!(
+                edit::prefix(&self.line_text(l)).item,
+                Some(edit::Item {
+                    kind: edit::ItemKind::Ordered { .. },
+                    ..
+                })
+            )
+        });
+        if !ordered {
+            return;
+        }
+        let (lo, owned) = self.lines_around(s.line(), e.line());
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let at = |i: &gtk::TextIter| ((i.line() - lo) as usize, i.line_index() as usize);
+        let found = edit::deleted_starts(&lines, at(s), at(e));
+        r.starts.borrow_mut().extend(found);
     }
 
     /// The end of a user action that added or removed a line break:
@@ -193,18 +229,25 @@ impl Inner {
         }
         let (lo, owned) = self.lines_around(first, last);
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let splices = edit::renumber_edited(&lines, (first - lo) as usize, (last - lo) as usize);
+        let starts = r.starts.take();
+        let (splices, kept_lines) =
+            edit::renumber_edited(&lines, (first - lo) as usize, (last - lo) as usize, &starts);
         if splices.is_empty() {
             return;
         }
         // Only numbers the parser reads as list markers: never a line in
         // code, front matter or a table, nor text that only looks like an
-        // item (a paragraph's lazy line).
+        // item (a paragraph's lazy line). A list that keeps its start after
+        // its first item went is the exception: its new first sub-item
+        // reads as text until it has the start back.
         let kept: Vec<LineSplice> = splices
             .into_iter()
             .filter(|sp| {
                 let k = self.line_kind(lo + sp.line as i32);
-                !k.plain && !k.table && k.markers.contains(&(sp.range.start as i32))
+                !k.plain
+                    && !k.table
+                    && (k.markers.contains(&(sp.range.start as i32))
+                        || kept_lines.contains(&sp.line))
             })
             .collect();
         if kept.is_empty() {
