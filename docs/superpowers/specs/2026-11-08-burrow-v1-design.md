@@ -2293,6 +2293,11 @@ with rabbit ears, in `design/icon/`).
   after paragraph text, which CommonMark reads as that paragraph's text,
   or a line in an HTML block), except a kept-start list's lines that read
   as an item's text straight under it (the sub-list case above).
+  Known limits (review): a kept-start sub-list with a blank line before
+  its new first item isn't renumbered (it reads as text, as before); and a
+  deletion in the same main-loop turn as an earlier edit, before the
+  re-parse, finds no start to keep, so that list counts from its new
+  first item. One undo restores either.
 - **Enter continuing a list** (controller, Task 4 review, ED-17): Enter in
   the middle of an item splits it (the spaces after the cursor go). Numbers
   keep their delimiter (`9.` → `10.`, `1)` → `2)`) and, with leading zeros,

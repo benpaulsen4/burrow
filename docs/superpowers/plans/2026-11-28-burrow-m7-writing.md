@@ -17708,3 +17708,55 @@ Verification on 75baddd:
     review fix)
   - with find open 12.19 ms
 - Leak probe PASS, `index_bench` 0 FAIL.
+
+### Ben's re-check (2026-12-02): renumbering after deletions
+
+Ben confirmed every round 1 fix apart from one: deleting an item didn't
+renumber, and he asked for that to be fixed before continuing.
+
+Merge b087b65 (7b96011, 1ae9eaf, 2593db0) fixes it. Any user edit that adds
+or removes a line break renumbers the ordered lists around it:
+- Backspace or Delete joining two lines.
+- A selection deleted, cut, typed over or pasted over.
+- A paste or drop containing line breaks.
+- GtkSourceView's move-lines and join-lines.
+
+The renumbering is in the edit's own undo step. Undo, redo, note loads and
+Burrow's own edits don't trigger it.
+
+A deletion that removes a list's first item keeps the list's start (my
+ruling). Counting from the new first item showed `2.` and left a sub-list
+as plain text. Only the list that lost items keeps its start.
+
+Review fixes:
+- A kept start leaked onto a separate later list.
+- The work grew as roughly n³ with the list's length (about 1.1 s on a
+  4000-item list); it's now linear, about 0.2 ms.
+- HTML blocks were renumbered.
+
+Known limits (spec §20):
+- A kept-start sub-list after a blank line isn't renumbered.
+- A deletion before the re-parse in the same main-loop turn counts the list
+  from its new first item.
+- Dragging isn't checked headless.
+- The bench check "keystrokes set no image placeholder icon" fails about 2
+  runs in 3 on 784ada9 as well, so it predates this fix. It passed in this
+  round's runs.
+
+Verification:
+- On m7-fix-d (2593db0):
+  - fmt and clippy clean; 1167 tests pass.
+  - Fidelity: r1 404 PASS / 0 FAIL; long-5000 (release) 389 PASS / 0 FAIL.
+  - Release bench: all rows PASS, keystroke p95 8.7 and 10.3 ms.
+- On the merge:
+  - Fidelity, 0 FAIL on every note:
+
+    | Note | PASS | SKIP |
+    |---|---|---|
+    | spacing | 350 | 9 |
+    | home-server | 381 | 2 |
+    | eof-quote | 319 | 18 |
+    | eof-callout | 325 | 16 |
+    | r1 | 404 | 0 |
+
+  - Leak probe PASS; `index_bench` 0 FAIL.
