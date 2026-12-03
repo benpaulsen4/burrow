@@ -53,6 +53,49 @@ pub fn obsidian_folder_setting(app_json: &str) -> Option<String> {
     v.get("attachmentFolderPath")?.as_str().map(str::to_string)
 }
 
+/// Obsidian's attachment folder setting when `.obsidian/app.json` has a
+/// usable one: it is in force, and the vault preference isn't (ED-18).
+pub fn obsidian_override(obsidian_app_json: Option<&str>) -> Option<String> {
+    let s = obsidian_folder_setting(obsidian_app_json?)?;
+    parse_rule(&s).is_some().then_some(s)
+}
+
+/// Why a folder can't be the attachment folder (§12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderError {
+    /// It isn't the vault's folder or one inside it.
+    Outside,
+    /// It is, or is inside, a hidden folder (`.burrow`, `.git`, …), which
+    /// the vault never shows (VLT-01, VLT-02).
+    Hidden,
+    /// Its path isn't UTF-8, so the setting can't hold it.
+    NotUtf8,
+}
+
+/// The Attachment Folder preference for a folder chosen in the folder
+/// chooser (§12): vault-relative with `/` separators, or `/` for the
+/// vault's own folder. `vault` and `chosen` are absolute; the caller
+/// resolves symlinks first if it wants them followed.
+pub fn folder_setting(vault: &Path, chosen: &Path) -> Result<String, FolderError> {
+    let rel = chosen
+        .strip_prefix(vault)
+        .map_err(|_| FolderError::Outside)?;
+    let mut parts = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(n) if is_hidden_name(n) => return Err(FolderError::Hidden),
+            Component::Normal(n) => parts.push(n.to_str().ok_or(FolderError::NotUtf8)?),
+            Component::CurDir => {}
+            _ => return Err(FolderError::Outside),
+        }
+    }
+    Ok(if parts.is_empty() {
+        "/".to_string()
+    } else {
+        parts.join("/")
+    })
+}
+
 /// The rule in force: Obsidian's setting when `.obsidian/app.json` has a
 /// usable one, else the vault preference, else the default `attachments`.
 fn rule(setting: &str, obsidian_app_json: Option<&str>) -> Rule {
@@ -514,6 +557,47 @@ mod tests {
             folder("/v/A/n.md", "a/../../b", None),
             PathBuf::from("/v/attachments")
         );
+    }
+
+    #[test]
+    fn a_chosen_folder_becomes_a_vault_relative_setting() {
+        let setting = |p: &str| folder_setting(Path::new(V), Path::new(p));
+        assert_eq!(setting("/v/attachments").as_deref(), Ok("attachments"));
+        assert_eq!(setting("/v/Media/Files").as_deref(), Ok("Media/Files"));
+        assert_eq!(setting("/v/Media/Files/").as_deref(), Ok("Media/Files"));
+        // The vault's own folder is Obsidian's `/`.
+        assert_eq!(setting("/v").as_deref(), Ok("/"));
+        // Whatever is chosen, attachments then go there.
+        for p in ["/v/attachments", "/v/Media/Files", "/v"] {
+            let s = setting(p).unwrap();
+            assert_eq!(folder("/v/A/n.md", &s, None), PathBuf::from(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_folder_outside_the_vault_or_hidden_is_refused() {
+        let setting = |p: &str| folder_setting(Path::new(V), Path::new(p));
+        assert_eq!(setting("/elsewhere"), Err(FolderError::Outside));
+        assert_eq!(setting("/vault2/img"), Err(FolderError::Outside));
+        assert_eq!(setting("/v/../w"), Err(FolderError::Outside));
+        assert_eq!(setting("/v/.burrow"), Err(FolderError::Hidden));
+        assert_eq!(setting("/v/a/.git/x"), Err(FolderError::Hidden));
+    }
+
+    #[test]
+    fn obsidian_overrides_only_with_a_usable_setting() {
+        assert_eq!(obsidian_override(None), None);
+        assert_eq!(obsidian_override(Some("{}")), None);
+        assert_eq!(obsidian_override(Some("{not json")), None);
+        let json = r#"{"attachmentFolderPath": "../outside"}"#;
+        assert_eq!(obsidian_override(Some(json)), None);
+        let json = r#"{"attachmentFolderPath": "Media/Files"}"#;
+        assert_eq!(
+            obsidian_override(Some(json)).as_deref(),
+            Some("Media/Files")
+        );
+        let json = r#"{"attachmentFolderPath": "./"}"#;
+        assert_eq!(obsidian_override(Some(json)).as_deref(), Some("./"));
     }
 
     #[test]

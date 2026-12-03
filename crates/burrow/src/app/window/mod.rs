@@ -530,6 +530,7 @@ fn main_menu() -> gio::Menu {
     note.append_item(&rename);
     menu.append_section(None, &note);
     let app = gio::Menu::new();
+    app.append(Some(&gettext("Preferences")), Some("app.preferences"));
     app.append(Some(&gettext("About Burrow")), Some("app.about"));
     menu.append_section(None, &app);
     menu

@@ -110,6 +110,10 @@ mod imp {
         pub on_margin: RefCell<Option<MarginCallback>>,
         pub width: Cell<i32>,
         pub on_width: RefCell<Option<MarginCallback>>,
+        /// The view's font (description and scale) at the last allocation,
+        /// to tell when a font setting or the system font changed it.
+        pub font_key: RefCell<String>,
+        pub on_font: RefCell<Option<Box<dyn Fn()>>>,
         /// Callout icons by kind and scale: looked up once, not per draw.
         pub icon_cache: RefCell<Vec<(CalloutKind, i32, i32, gtk::IconPaintable)>>,
         /// The handler on the display's icon theme (it outlives the view)
@@ -159,6 +163,7 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.obj().check_font();
             self.obj().apply_margin(width);
             self.parent_size_allocate(width, height, baseline);
             if width != self.width.replace(width)
@@ -448,6 +453,38 @@ impl LiveView {
     /// inside allocation (so tags carrying margins can follow).
     pub fn connect_margin_changed(&self, f: impl Fn(i32) + 'static) {
         *self.imp().on_margin.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Called (from inside an allocation) when the view's font changed
+    /// since the last one: the editor font preference, the system font or
+    /// the text scale (§12, THEME-03). The first allocation sets the
+    /// baseline and doesn't call it.
+    pub fn connect_font_changed(&self, f: impl Fn() + 'static) {
+        *self.imp().on_font.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// A key for the font the view lays its text out in now.
+    pub fn font_key(&self) -> String {
+        let font = self
+            .pango_context()
+            .font_description()
+            .map(|d| d.to_string())
+            .unwrap_or_default();
+        format!("{font}@{}", self.scale_factor())
+    }
+
+    /// GTK applies a CSS font change at the next layout, which allocates
+    /// the view again (the text's height changes): that is where a new font
+    /// is seen. GTK has no signal for it (gtk4-rs has no `css_changed`).
+    fn check_font(&self) {
+        let key = self.font_key();
+        let old = self.imp().font_key.replace(key.clone());
+        if !old.is_empty()
+            && old != key
+            && let Some(f) = self.imp().on_font.borrow().as_ref()
+        {
+            f();
+        }
     }
 
     /// Called after an allocation that changed the view's width (the text

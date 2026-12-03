@@ -2585,6 +2585,34 @@ with rabbit ears, in `design/icon/`).
   - Spell Check off stops checking in every open editor and hides its
     language menu. Show Markdown Syntax is what new windows start with; it
     doesn't change open windows (Ctrl+M stays per window, Ben 2026-11-11).
+  - **Drafting Preferences** (controller, draft, Task 2; for Ben to rule on):
+    - Editor Font is an activatable row showing the font and a chevron, as
+      F1 draws it, that opens GTK's font chooser (`GtkFontDialog`).
+      `GtkFontDialogButton` draws a raised button labelled "Adwaita Sans
+      Regular 12" instead. A chosen face (bold, italic) applies as well as
+      the family and size.
+    - The editor font is the note's text only, tables included. The title
+      field, the properties block and the rest of the UI keep the system
+      font.
+    - With Use System Font on, the insensitive Editor Font row shows the
+      font that would apply when it is off: the one chosen, or the system
+      font at 12 pt.
+    - Attachment Folder must be in the vault and not hidden. Otherwise a
+      toast says "The attachment folder must be in the vault" or "The
+      attachment folder can't be a hidden folder", and nothing changes.
+      The vault's own folder is stored as Obsidian's `/`.
+    - When `.obsidian/app.json` sets the attachment folder (ED-18), the row
+      shows Obsidian's folder, is insensitive, and reads "Set in Obsidian's
+      settings".
+    - Use Obsidian Property Types off reads and writes `.burrow/types.json`
+      (PROP-03). With no file there, properties show their inferred types.
+    - If saving `.burrow/settings.json` fails, a toast in the dialog says
+      "Couldn't save the vault settings" and the row goes back to what is
+      saved.
+    - The dialog is 660 × 700, as drawn. In narrow windows it is
+      libadwaita's bottom sheet, with the page switcher at the bottom.
+    - Preferences is an app action (`app.preferences`, Ctrl+,). With no
+      vault open (the welcome window) it does nothing.
 - **Keyboard Shortcuts** (controller, §14): `AdwShortcutsDialog` in sections
   General, Notes, Editing, Tables and Sidebar; a shortcut that works only in
   one place says where. A unit test fails if an accelerator the app sets is

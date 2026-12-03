@@ -1,6 +1,7 @@
 //! Application lifecycle (VLT-03, VLT-04): startup, activation, quit, and
 //! which window shows when.
 
+use super::preferences::{Preferences, PrefsInit};
 use super::vault::Vault;
 use super::welcome::{Welcome, WelcomeMsg, pick_folder};
 use crate::i18n::gettext;
@@ -22,6 +23,10 @@ pub struct App {
     /// final save failed and the user kept the window): quit still covers
     /// them.
     retiring: Vec<Vault>,
+    /// §12: the Preferences dialog, while it may be open.
+    preferences: Option<Controller<Preferences>>,
+    /// §12, THEME-03: the editor font rule, following the settings.
+    _editor_font: Option<crate::editor::prefs::EditorFont>,
 }
 
 thread_local! {
@@ -43,10 +48,12 @@ pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
 impl App {
     fn new(settings: gio::Settings) -> Self {
         App {
+            _editor_font: crate::editor::prefs::EditorFont::install(&settings),
             settings,
             welcome: None,
             vault: None,
             retiring: Vec::new(),
+            preferences: None,
         }
     }
 
@@ -128,6 +135,8 @@ impl App {
             super::probe::run(&vault, n);
         }
         self.retiring.retain(Vault::has_windows);
+        // Its Vault page was the old vault's.
+        self.preferences = None;
         if let Some(old) = self.vault.replace(vault) {
             old.close_all();
             self.retiring.push(old);
@@ -135,6 +144,28 @@ impl App {
         if let Some(ctl) = self.welcome.take() {
             ctl.widget().destroy();
         }
+    }
+
+    /// §12: the Preferences dialog over the active window, for the open
+    /// vault. Shown again, not opened twice, while it is open.
+    fn show_preferences(&mut self) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        if let Some(ctl) = &self.preferences
+            && ctl.widget().root().is_some()
+        {
+            return;
+        }
+        let ctl = Preferences::builder()
+            .launch(PrefsInit {
+                settings: self.settings.clone(),
+                vault,
+            })
+            .detach();
+        ctl.widget()
+            .present(relm4::main_application().active_window().as_ref());
+        self.preferences = Some(ctl);
     }
 
     /// The open vault's folder, if one is open.
@@ -267,6 +298,9 @@ pub fn run() -> gtk::glib::ExitCode {
         let about = gio::SimpleAction::new("about", None);
         about.connect_activate(|_, _| show_about());
         app.add_action(&about);
+        let preferences = gio::SimpleAction::new("preferences", None);
+        preferences.connect_activate(|_, _| with_app(|a| a.show_preferences()));
+        app.add_action(&preferences);
         vault_actions(app);
         // Window actions (spec §14); each window defines them.
         for (action, accels) in [

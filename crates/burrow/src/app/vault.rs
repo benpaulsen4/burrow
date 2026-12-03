@@ -370,7 +370,7 @@ impl Vault {
             &vault_settings.attachment_folder,
             app_json.as_deref(),
         ));
-        let types = properties::read_types(&root);
+        let types = properties::read_types(&root, vault_settings.use_obsidian_property_types);
         Ok(Vault(Rc::new(RefCell::new(Inner {
             settings: vault_settings,
             state: state::load_state(&root),
@@ -443,6 +443,36 @@ impl Vault {
     /// The vault's own preferences (`.burrow/settings.json`).
     pub fn settings(&self) -> VaultSettings {
         self.0.borrow().settings.clone()
+    }
+
+    /// §12: the vault's preferences, changed in Preferences: written
+    /// atomically to `.burrow/settings.json` (nothing is written when they
+    /// are unchanged, FILE-03) and in force at once. A new attachment
+    /// folder is for new attachments only: nothing is moved, and the tree
+    /// shows the old folder again; a new property types file re-renders
+    /// open notes' properties if a type changed.
+    pub fn set_settings(&self, new: VaultSettings) -> io::Result<()> {
+        let (root, old) = {
+            let b = self.0.borrow();
+            (b.root.clone(), b.settings.clone())
+        };
+        if new == old {
+            return Ok(());
+        }
+        state::save_settings(&root, &new)?;
+        self.0.borrow_mut().settings = new.clone();
+        if new.attachment_folder != old.attachment_folder {
+            let app_json = std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok();
+            let tree = self.tree();
+            tree.set_attachments(burrow_core::attach::shared_folder(
+                &new.attachment_folder,
+                app_json.as_deref(),
+            ));
+        }
+        if new.use_obsidian_property_types != old.use_obsidian_property_types {
+            self.reload_types();
+        }
+        Ok(())
     }
 
     /// App-wide settings, so a window never needs `with_app` (that is
@@ -2561,6 +2591,94 @@ mod tests_support {
 mod tests {
     use super::tests_support::*;
     use super::*;
+
+    /// The tree's top-level names (the sidebar's first level).
+    use burrow_core::frontmatter::PropType;
+
+    fn top_names(v: &Vault) -> Vec<String> {
+        let root = v.tree().root().clone();
+        (0..root.n_items())
+            .map(|i| {
+                root.item(i)
+                    .and_downcast::<crate::app::sidebar::SidebarItem>()
+                    .unwrap()
+                    .name()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unchanged_vault_settings_write_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        v.set_settings(v.settings()).unwrap();
+        assert!(!dir.path().join(".burrow/settings.json").exists());
+    }
+
+    #[test]
+    fn vault_settings_are_saved_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        let mut s = v.settings();
+        s.new_notes_in = state::NewNotesIn::VaultRoot;
+        s.attachment_folder = "Media/img".into();
+        s.use_obsidian_property_types = false;
+        v.set_settings(s.clone()).unwrap();
+        assert_eq!(v.settings(), s);
+        assert_eq!(state::load_settings(dir.path()), s);
+        assert_eq!(vault_in(dir.path()).settings(), s);
+    }
+
+    #[test]
+    fn a_new_attachment_folder_moves_nothing_and_shows_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "attachments/pic.png", "png");
+        write(dir.path(), "Media/x.png", "png");
+        write(dir.path(), "a.md", "a");
+        let v = vault_in(dir.path());
+        assert_eq!(top_names(&v), ["Media", "a"]);
+        let mut s = v.settings();
+        s.attachment_folder = "Media".into();
+        v.set_settings(s).unwrap();
+        // The old folder is an ordinary folder now; the new one is left out.
+        assert_eq!(top_names(&v), ["attachments", "a"]);
+        assert!(dir.path().join("attachments/pic.png").is_file());
+    }
+
+    #[test]
+    fn obsidian_property_types_follow_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            ".obsidian/types.json",
+            r#"{"types": {"due": "date"}}"#,
+        );
+        write(
+            dir.path(),
+            ".burrow/types.json",
+            r#"{"types": {"due": "text"}}"#,
+        );
+        let v = vault_in(dir.path());
+        assert_eq!(v.property_type("due"), Some(PropType::Date));
+        let mut s = v.settings();
+        s.use_obsidian_property_types = false;
+        v.set_settings(s.clone()).unwrap();
+        assert_eq!(v.property_type("due"), Some(PropType::Text));
+        // Stored types go to Burrow's own file now.
+        v.set_property_type("size", PropType::Number).unwrap();
+        let burrow = std::fs::read_to_string(dir.path().join(".burrow/types.json")).unwrap();
+        assert!(burrow.contains("\"size\""), "{burrow}");
+        let obsidian = std::fs::read_to_string(dir.path().join(".obsidian/types.json")).unwrap();
+        assert!(!obsidian.contains("size"), "{obsidian}");
+        // Reopened, the vault reads the file the setting names.
+        assert_eq!(
+            vault_in(dir.path()).property_type("due"),
+            Some(PropType::Text)
+        );
+        s.use_obsidian_property_types = true;
+        v.set_settings(s).unwrap();
+        assert_eq!(v.property_type("due"), Some(PropType::Date));
+    }
 
     #[test]
     fn claims_are_one_per_note() {
