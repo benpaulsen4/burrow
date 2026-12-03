@@ -118,25 +118,208 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
 - **§14:** Ctrl+, and **Preferences** in the main menu (D4).
 - **THEME-03:** the system font by default, base size 12 pt.
 
-**Files (expected):**
-- Create `crates/burrow/src/app/preferences.rs`: a Relm4 component declared with `view!`.
-- Modify:
-  - `app/app.rs` or `window/mod.rs`: the action, the menu item, the accelerator.
-  - `editor/view.rs` and `editor/tags.rs`: line width and font from settings, live.
-  - `app/vault.rs`: save VaultSettings and tell windows.
-  - `burrow-core/src/vault/state.rs`: TDD for any new rule.
-  - `data/tech.benpaulsen.Burrow.gschema.xml`, only if a key is missing.
-- Fidelity checks: changing each setting updates an open editor; the vault settings round-trip.
-
 **Planning rulings (controller):**
 - **Every change applies at once** to every open window. Nothing needs a restart.
-- **Editor Font:** a `GtkFontDialogButton` choosing family and size. The size is the body size that the headings and code scale from (THEME-03's 12 pt is the default).
+- **Editor Font** chooses a family and a size. The size is the body size that the headings and code scale from (THEME-03's 12 pt is the default).
 - **Location** is read-only. Changing a vault's folder is Open Folder as Vault…, not this field.
 - **A new Attachment Folder** applies to new attachments only. Existing files aren't moved, and links aren't rewritten.
-- **Use Obsidian Property Types** switched off: properties show the types Burrow infers. Switched on: Obsidian's `.obsidian/types.json` wins (PROP-02). Open notes re-render.
+- **Use Obsidian Property Types:** off, properties show the types Burrow infers (or stored in `.burrow/types.json`, PROP-03). On, Obsidian's `.obsidian/types.json` wins. Open notes re-render.
 - **Spell Check off** stops checking in every open editor and hides the right-click language menu. Show Markdown Syntax doesn't change open windows (Ctrl+M stays per window).
+- **Draft rulings** for Ben are in spec §20, "Drafting Preferences": the Editor Font row, what the font reaches, refused attachment folders, Obsidian's folder, a failed save, the dialog's size, no vault open.
 
-**Draft steps:** follow the standard steps below.
+**Files:**
+- Create:
+  - `crates/burrow/src/app/preferences.rs`: the `Preferences` component (`#[relm4::component(pub)]`, root `adw::PreferencesDialog`, 660 × 700).
+  - `crates/burrow/src/editor/prefs.rs`: line-width nicks and labels, `font_css`, `font_label`, `system_font`, `current_font`, and `EditorFont`, the CSS provider that follows the font keys.
+  - `crates/burrow/src/dev/prefs.rs`: the fidelity checks.
+- Modify:
+  - `burrow-core/src/attach.rs`: `folder_setting`, `FolderError`, `obsidian_override`.
+  - `app/app.rs`: the `app.preferences` action, `App::show_preferences`, `EditorFont` installed at startup, the controller dropped on a vault switch.
+  - `app/window/mod.rs`: one menu item, "Preferences", before About Burrow.
+  - `app/vault.rs`: `Vault::set_settings`. `app/vault/properties.rs`: the types file follows the setting (the `USE_OBSIDIAN` constant is gone).
+  - `app/window/pane.rs`: each editor calls `follow_preferences`.
+  - `editor/view.rs`: `connect_font_changed`, `font_key`, and a font check in `size_allocate`. `editor/mod.rs`: `follow_preferences`, and `font_changed`, which clears the measured caches and restyles.
+  - `dev/fidelity.rs`, `dev/mod.rs`, `po/POTFILES`, `po/burrow.pot`.
+- `editor/tags.rs` is unchanged: tag scales already multiply the body font. The gschema is unchanged: every key existed.
+
+**Interfaces other tasks rely on:**
+- `app.preferences` (no parameter). Its accelerator `<Control>comma` is **not** registered on this branch. It goes into Task 3's `ACCELS` at merge, and in the Shortcuts dialog under General.
+- The main menu's last section is Preferences, then About Burrow. Task 3 adds Keyboard Shortcuts between them (D4).
+- `LiveEditor::follow_preferences(&gio::Settings)`. `LiveView::connect_font_changed(Fn())`, called when the view's font changes for any reason (the preference, the system font, the text scale).
+- `Vault::set_settings(VaultSettings) -> io::Result<()>`. It writes nothing when the settings are unchanged.
+- `PrefsMsg::FontChosen(pango::FontDescription)` and `PrefsMsg::AttachmentFolderChosen(PathBuf)` are what the choosers send. The fidelity checks send them directly.
+
+**How it works:**
+- The Editor page's rows are bound to GSettings (`settings.bind`). Line Width uses a nick ↔ index mapping, and the font label a mapping that shows "Family Size".
+- **The font:** GTK only sets a text view's font through CSS. `EditorFont` keeps a rule like `textview.burrow-editor { font-family: "Serif"; font-size: 18pt; font-weight: 400; font-style: normal; }` on a display provider at APPLICATION+1. With Use System Font on, or no font chosen, the rule is empty, and `style.css`'s 12 pt applies.
+- **Restyling after a font change:** GTK applies the new font at the next layout. `LiveView::size_allocate` compares the font key, and on a change the editor clears the table heights, the space width and the code tab key, then schedules a full restyle and an overlay pass. gtk4-rs has no `css_changed` vfunc.
+- **Vault settings:** `Vault::set_settings` saves atomically. Then:
+  - A new attachment folder updates the sidebar's hidden-attachments rule.
+  - A new Use Obsidian Property Types reloads the types file, which sends `PropertyTypesChanged` if a type changed.
+  - New notes and attachments read `vault.settings()` when they are made, so they follow at once.
+
+**Tests (written first; seen failing):**
+
+burrow-core, `attach.rs` (they failed to compile before the functions existed):
+
+```rust
+    #[test]
+    fn a_chosen_folder_becomes_a_vault_relative_setting() {
+        let setting = |p: &str| folder_setting(Path::new(V), Path::new(p));
+        assert_eq!(setting("/v/attachments").as_deref(), Ok("attachments"));
+        assert_eq!(setting("/v/Media/Files").as_deref(), Ok("Media/Files"));
+        assert_eq!(setting("/v/Media/Files/").as_deref(), Ok("Media/Files"));
+        // The vault's own folder is Obsidian's `/`.
+        assert_eq!(setting("/v").as_deref(), Ok("/"));
+        // Whatever is chosen, attachments then go there.
+        for p in ["/v/attachments", "/v/Media/Files", "/v"] {
+            let s = setting(p).unwrap();
+            assert_eq!(folder("/v/A/n.md", &s, None), PathBuf::from(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_folder_outside_the_vault_or_hidden_is_refused() {
+        let setting = |p: &str| folder_setting(Path::new(V), Path::new(p));
+        assert_eq!(setting("/elsewhere"), Err(FolderError::Outside));
+        assert_eq!(setting("/vault2/img"), Err(FolderError::Outside));
+        assert_eq!(setting("/v/../w"), Err(FolderError::Outside));
+        assert_eq!(setting("/v/.burrow"), Err(FolderError::Hidden));
+        assert_eq!(setting("/v/a/.git/x"), Err(FolderError::Hidden));
+    }
+
+    #[test]
+    fn obsidian_overrides_only_with_a_usable_setting() {
+        assert_eq!(obsidian_override(None), None);
+        assert_eq!(obsidian_override(Some("{}")), None);
+        assert_eq!(obsidian_override(Some("{not json")), None);
+        let json = r#"{"attachmentFolderPath": "../outside"}"#;
+        assert_eq!(obsidian_override(Some(json)), None);
+        let json = r#"{"attachmentFolderPath": "Media/Files"}"#;
+        assert_eq!(
+            obsidian_override(Some(json)).as_deref(),
+            Some("Media/Files")
+        );
+        let json = r#"{"attachmentFolderPath": "./"}"#;
+        assert_eq!(obsidian_override(Some(json)).as_deref(), Some("./"));
+    }
+```
+
+`app/vault.rs` (they failed to compile before `set_settings` existed):
+
+```rust
+    #[test]
+    fn unchanged_vault_settings_write_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        v.set_settings(v.settings()).unwrap();
+        assert!(!dir.path().join(".burrow/settings.json").exists());
+    }
+
+    #[test]
+    fn vault_settings_are_saved_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = vault_in(dir.path());
+        let mut s = v.settings();
+        s.new_notes_in = state::NewNotesIn::VaultRoot;
+        s.attachment_folder = "Media/img".into();
+        s.use_obsidian_property_types = false;
+        v.set_settings(s.clone()).unwrap();
+        assert_eq!(v.settings(), s);
+        assert_eq!(state::load_settings(dir.path()), s);
+        assert_eq!(vault_in(dir.path()).settings(), s);
+    }
+
+    #[test]
+    fn a_new_attachment_folder_moves_nothing_and_shows_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "attachments/pic.png", "png");
+        write(dir.path(), "Media/x.png", "png");
+        write(dir.path(), "a.md", "a");
+        let v = vault_in(dir.path());
+        assert_eq!(top_names(&v), ["Media", "a"]);
+        let mut s = v.settings();
+        s.attachment_folder = "Media".into();
+        v.set_settings(s).unwrap();
+        // The old folder is an ordinary folder now; the new one is left out.
+        assert_eq!(top_names(&v), ["attachments", "a"]);
+        assert!(dir.path().join("attachments/pic.png").is_file());
+    }
+
+    #[test]
+    fn obsidian_property_types_follow_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            ".obsidian/types.json",
+            r#"{"types": {"due": "date"}}"#,
+        );
+        write(
+            dir.path(),
+            ".burrow/types.json",
+            r#"{"types": {"due": "text"}}"#,
+        );
+        let v = vault_in(dir.path());
+        assert_eq!(v.property_type("due"), Some(PropType::Date));
+        let mut s = v.settings();
+        s.use_obsidian_property_types = false;
+        v.set_settings(s.clone()).unwrap();
+        assert_eq!(v.property_type("due"), Some(PropType::Text));
+        // Stored types go to Burrow's own file now.
+        v.set_property_type("size", PropType::Number).unwrap();
+        let burrow = std::fs::read_to_string(dir.path().join(".burrow/types.json")).unwrap();
+        assert!(burrow.contains("\"size\""), "{burrow}");
+        let obsidian = std::fs::read_to_string(dir.path().join(".obsidian/types.json")).unwrap();
+        assert!(!obsidian.contains("size"), "{obsidian}");
+        // Reopened, the vault reads the file the setting names.
+        assert_eq!(
+            vault_in(dir.path()).property_type("due"),
+            Some(PropType::Text)
+        );
+        s.use_obsidian_property_types = true;
+        v.set_settings(s).unwrap();
+        assert_eq!(v.property_type("due"), Some(PropType::Date));
+    }
+```
+
+`editor/prefs.rs` unit tests cover these:
+- line-width nicks round-trip
+- the system font needs no rule
+- a chosen font gives its family, its size in pt, and its weight and style
+- `font_label` falls back to 12 pt
+- CSS string escaping.
+
+Fidelity (`dev/prefs.rs`, run at the end of `fidelity::run`). It uses in-memory GSettings and a temporary vault; the dialog is presented over the dev window. The checks:
+- Preferences opens on its Editor page (F1)
+- Line Width in Preferences changes an open editor's column at once (ED-09)
+- the Line Width row follows its setting
+- Editor Font is insensitive while Use System Font is on (F1)
+- a chosen Editor Font is the open editor's body font at once (§12)
+- the body and headings scale from the chosen size (THEME-03)
+- a font change restyles the note: tags and overlays are a full restyle's
+- Use System Font goes back to the system font at 12 pt (THEME-03)
+- Spell Check off stops checking open editors and hides the menu (ED-22)
+- Show Markdown Syntax is saved for new windows and leaves open ones
+- the Vault page shows the vault's folder (F2)
+- Create New Notes In is saved and in force at once (§12)
+- Use Obsidian Property Types is saved and in force at once (PROP-03)
+- a chosen Attachment Folder is saved vault-relative and shown (ED-18)
+- a folder outside the vault or hidden is refused, and nothing changes
+- the vault settings round-trip through .burrow/settings.json
+- Obsidian's attachment folder shows, and the row can't change it (ED-18)
+
+With `follow_preferences` and the font check stubbed out, "Line Width … at once" and "a font change restyles the note" FAIL, and the rest of the run passes.
+
+**Commands and expected output:**
+- `cargo test --workspace`: all pass (burrow 407, burrow-core 433, …).
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- `BURROW_XVFB_CONTAINER=burrow-xvfb-t2 tools/xvfb/run.sh --fidelity target/fixtures/r1.md`: 421 PASS, 0 FAIL.
+- `BURROW_XVFB_CONTAINER=burrow-xvfb-t2 tools/xvfb/run.sh --release --bench target/fixtures/long-5000.md`: every line PASS (keystroke median 8.8 ms).
+- Screenshots: `tools/xvfb/app.sh` on a `tools/sample-vault.sh` vault, opened with `key ctrl+comma` (light, and dark with `BURROW_APP_ENV=ADW_DEBUG_COLOR_SCHEME=prefer-dark`; 1000, 480 and 360 wide). The 480 and 360 runs need the accelerator from the merge, or the menu.
+
+**Deviations:**
+- Editor Font is an activatable row (font and chevron, as F1 draws it) that opens `GtkFontDialog`, not a `GtkFontDialogButton`, whose raised "Adwaita Sans Regular 12" button doesn't match F1. A chosen face applies too.
+- New copy uses straight apostrophes, like the existing msgids (Task 5's copy review rules on quotes).
 
 ### Task 3: Keyboard Shortcuts dialog (§14)
 
