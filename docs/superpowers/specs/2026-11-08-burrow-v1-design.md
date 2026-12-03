@@ -2594,7 +2594,8 @@ with rabbit ears, in `design/icon/`).
       switches pages. Opening the search or the tag filter while narrow
       shows the sidebar page and leaves the saved wide choice alone.
     - Picking the note that is already open, Rename Note… or F2, New Note,
-      and an Alt+Left or Alt+Right step all show the note page. A narrow
+      find in note (Ctrl+F), and an Alt+Left or Alt+Right step all show the
+      note page. A narrow
       window left with no note (the note trashed or closed) shows the
       sidebar page. Opening another note after a trash stays on the page
       that was showing.
@@ -2617,6 +2618,10 @@ with rabbit ears, in `design/icon/`).
       - Wide windows are unchanged.
     - The backlinks sheet takes the keyboard focus as it opens (its first
       row), and gives it back where it was when it closes.
+    - Crossing 500 sp keeps the focus where it was (controller, last
+      minors). libadwaita drops it as the breakpoint applies; the window gives
+      it back once the widget is on screen again, unless something else has
+      the focus by then.
 - **Preferences apply at once** to every open window (controller, §12):
   - Editor Font chooses a family and a size; the size is the body size
     headings and code scale from (THEME-03's 12 pt is the default).

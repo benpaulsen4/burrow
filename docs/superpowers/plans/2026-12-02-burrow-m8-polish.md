@@ -84,10 +84,15 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
 **Files:**
 - Modify `crates/burrow/src/app/window/mod.rs`:
   - `MIN_WINDOW` width and height requests.
-  - Two breakpoints (`NARROW_SP` 600, `COMPACT_SP` 500). Both carry the setter `collapsed = true`, because only one breakpoint applies at a time (the last that matches).
-  - `Layout` (`Wide`, `Narrow`, `Compact`) is held in an `Rc<Cell<_>>`. The breakpoints set it in `apply`/`unapply`, then send `WinMsg::Layout`.
+  - The breakpoints, built by `breakpoint()`:
+    - `NARROW_SP` (600) is on the window, with the setter `collapsed = true`.
+    - `COMPACT_SP` (500) is on an `adw::BreakpointBin` (size request 300 × 300) around the sheet.
+    - A window applies only one breakpoint at a time. With both on the window, crossing 500 sp handed over between them and expanded the split view for a moment, which lost the focus.
+  - `LayoutCells` (narrow and compact cells) gives a `Layout` (`Wide`, `Narrow`, `Compact`). The breakpoints set it in `apply`/`unapply`, then send `WinMsg::Layout`.
+  - The bin's breakpoint unmaps its contents for a frame as it applies, so the focus drops. The focus is noted in the handler (`LayoutCells::note_focus`), and given back by `give_back_focus` (a tick callback, at most 10 frames, only onto a mapped widget, and only if the focus was dropped).
+  - `reveal_note_page` makes Ctrl+F show a narrow window's note page first. `TitleMoved` and the disk-banner refocus go through `PendingFocus::Body`.
   - The split view is created before `view!` (`local_ref`) and held in the model. `want_content: Option<bool>` replaces `reset_content`, and is applied after `update_view`.
-  - The `AdwBottomSheet` wraps the split view, inside the toast overlay.
+  - The `AdwBottomSheet` wraps the split view, inside the breakpoint bin, inside the toast overlay.
   - The note header's back arrow follows narrow (no longer `sidebar_shown`). The Hide Sidebar and Show Sidebar buttons hide while narrow.
   - A second `Breadcrumb` is the header's title widget while narrow.
   - New helpers: `show_note_page`, `reveal_sidebar` and `layout_changed`.
@@ -225,7 +230,7 @@ fn an_empty_or_unchecked_block_has_no_summary() {
    - It reads mapped pages, mapped buttons, the window surface's width, the summary label, and whether the sheet or the popover is open.
    - Before the change it gave 19 PASS / 28 FAIL. The window opened 798 px wide, so nothing paged.
    - Fix round 1 added checks that fail first. With the C1 guard disabled, the six C1 checks fail: the focus is in `BurrowLiveView`, and the typed text reaches the file. With the strong captures put back, the window-close check fails ("alive true").
-   - Its checks (63 in all; the three Esc checks run once each for search, the tag filter and the quick switcher):
+   - Its checks (70 in all; the three Esc checks run once each for search, the tag filter and the quick switcher):
   - minimum size is 360 × 360
   - opened narrow at 360 px
   - opened narrow on a note: the note page
@@ -248,6 +253,10 @@ fn an_empty_or_unchecked_block_has_no_summary() {
   - narrow: Esc from <search | the tag filter | the quick switcher> stays on the sidebar page
   - narrow: after Esc from <search | the tag filter | the quick switcher>, the focus is on the sidebar page
   - narrow: typing after Esc from <search | the tag filter | the quick switcher> doesn't reach the note
+  - narrow: Ctrl+F on the sidebar page shows the note page, find focused
+  - narrow: trash, then the next note, stays on the sidebar page
+  - narrow: trash, then the next note: the focus stays on the sidebar page
+  - narrow: typing after a trash doesn't reach any note
   - narrow: a quick switcher pick shows the note page, focused
   - narrow: a search result shows the note page
   - narrow: closing the search from the note page focuses the note
@@ -263,6 +272,9 @@ fn an_empty_or_unchecked_block_has_no_summary() {
   - 560 px: the full block
   - 560 px: backlinks open the popover
   - back under 500 sp: the block is folded again
+  - crossing 500 sp keeps the note body focused
+  - 560 px: a property value has the focus
+  - narrowing while a value is edited keeps the block open
   - 1000 px: sidebar and note side by side
   - 1000 px: no back arrow
   - 1000 px: the sidebar's Hide Sidebar button
@@ -293,7 +305,7 @@ cargo fmt --all --check
 cargo run -q -p burrow-core --example fixtures -- target/fixtures
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 BURROW_APP_ENV=BURROW_LAYOUT_PROBE=1 \
   tools/xvfb/app.sh layout "wait 30" tools/xvfb/vaults/Notes
-grep "LAYOUT PROBE" shots/layout.log                      # LAYOUT PROBE: 63 PASS / 0 FAIL -> PASS
+grep "LAYOUT PROBE" shots/layout.log                      # LAYOUT PROBE: 70 PASS / 0 FAIL -> PASS
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --fidelity target/fixtures/r1.md   # 404 PASS, 0 FAIL
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --release --bench target/fixtures/long-5000.md  # 19 PASS, 0 FAIL
 ```
@@ -324,6 +336,13 @@ Use `size W,H`, `act toggle-sidebar`, `act backlinks`, `act search` and `type re
   - Minor 6, the Tags row's extra line at about 615 px. It comes from the FlowBox's height-for-width, outside this task; logged.
   - Minor 8, the summary living in the `burrow` crate. Accepted, as a deviation.
   - Minor 4: the window opened narrow with no note has no probe check. A second window can't be opened at a set size before its first frame. A tag-result pick and a followed link also aren't driven; their paths share `open_at` with the picks that are.
+
+**Last minors** (re-review):
+- **N1:** Ctrl+F shows the note page. Its check failed first: the page stayed on the sidebar, and the hidden find entry had the focus.
+- **N2:** `TitleMoved` goes through `PendingFocus::Body`.
+- **N3:** checks for trash then next note, and for folding while a value is edited. The second exposed the 500 sp handover and the dropped focus, both fixed as above.
+- The expected summary follows the year (`summary_now`).
+- The 14 `AdwBottomSheet exceeds AdwBreakpointBin width: requested 549 px` warnings while the quick switcher is open at 360 px also show on round 1's code (`4d4ac7e`). They predate this change, and are not fixed.
 
 **Rulings** (spec §20, "Drafting Task 1 (controller, draft)"):
 - The summary row folds again below 500 sp. A find match unfolds it.

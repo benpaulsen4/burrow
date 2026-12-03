@@ -853,13 +853,15 @@ impl PropertiesBlock {
     /// WIN-04: the window is below 500 sp (`true`) or not. The block folds
     /// to its summary row; once the window is wider again, a tap that opened
     /// it is forgotten.
-    pub fn set_compact(&self, compact: bool) {
+    /// `focus` is where the focus was as the window crossed: in the block, a
+    /// value is being edited.
+    pub fn set_compact(&self, compact: bool, focus: Option<&gtk::Widget>) {
         if self.0.compact.replace(compact) == compact {
             return;
         }
         if !compact {
             self.0.unfolded.set(false);
-        } else if self.0.root.focus_child().is_some() {
+        } else if focus.is_some_and(|f| f.is_ancestor(&self.0.root)) {
             // A value being edited stays in view: the block stays open, as
             // if it had been tapped (§20).
             self.0.unfolded.set(true);

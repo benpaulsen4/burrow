@@ -39,9 +39,19 @@ pub fn requested() -> bool {
 const NOTE: &str = "Homelab/Home server setup.md";
 const OTHER: &str = "Homelab/NAS.md";
 const WIDE: &str = "Work/Wide table.md";
-/// G1's summary for the sample note (its date is in this year when the
-/// sample was made; another year would add the year, §20).
+/// G1's summary for the sample note, whose date is 2026-11-14.
 const SUMMARY: &str = "In progress · 2 tags · Due 14 Nov";
+
+/// The summary the row shows now: G1's in 2026; in any other year the date
+/// names its year (§20).
+fn summary_now() -> String {
+    let year = glib::DateTime::now_local().map_or(2026, |d| d.year());
+    if year == 2026 {
+        SUMMARY.to_string()
+    } else {
+        format!("{SUMMARY} 2026")
+    }
+}
 /// What the focus checks type, which must never reach the note's file.
 const TYPED: &str = "ZQZ";
 
@@ -226,6 +236,41 @@ impl Ctx {
         } else if let Some(e) = f.dynamic_cast_ref::<gtk::Editable>() {
             let mut at = e.position();
             e.insert_text(text, &mut at);
+        }
+    }
+
+    /// Whether any note in the vault, on disk, holds `text`.
+    fn vault_has(&self, text: &str) -> bool {
+        fn walk(dir: &std::path::Path, text: &str) -> bool {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    let p = e.path();
+                    if p.is_dir() {
+                        walk(&p, text)
+                    } else {
+                        p.extension().is_some_and(|x| x == "md")
+                            && std::fs::read_to_string(&p).is_ok_and(|t| t.contains(text))
+                    }
+                })
+        }
+        walk(&self.vault.root(), text)
+    }
+
+    /// The focus is in the properties block (a value's editor).
+    fn focus_in_properties(&self) -> bool {
+        self.focus().is_some_and(|f| {
+            std::iter::successors(Some(f), |w| w.parent())
+                .any(|w| w.has_css_class("properties-block"))
+        })
+    }
+
+    /// Put the focus on the sidebar page's tree, as a click in it would.
+    fn sidebar_focus_for_checks(&self) {
+        if let Some(l) = find::<gtk::ListView>(self.sidebar_page().upcast_ref()) {
+            l.grab_focus();
         }
     }
 
@@ -432,7 +477,6 @@ fn steps() -> Vec<Step> {
             "the quick switcher",
             |c| {
                 c.send(WinMsg::ToggleSidebar);
-                c.send(WinMsg::QuickSwitcher);
             },
             |c| {
                 if let Some(d) = c.win.visible_dialog() {
@@ -443,6 +487,9 @@ fn steps() -> Vec<Step> {
     ];
     for (what, open, close) in esc_cases {
         step(Box::new(move |c, _| open(c)));
+        if what == "the quick switcher" {
+            step(Box::new(|c, _| c.send(WinMsg::QuickSwitcher)));
+        }
         step(Box::new(move |c, _| close(c)));
         step(Box::new(move |c, r| {
             r.check(
@@ -476,6 +523,60 @@ fn steps() -> Vec<Step> {
             }
         }));
     }
+    // N1 (§20): Ctrl+F on the sidebar page shows the note page, the find
+    // bar's entry focused.
+    step(Box::new(|c, _| c.send(WinMsg::ToggleSidebar)));
+    step(Box::new(|c, _| c.send(WinMsg::Find)));
+    step(Box::new(|c, r| {
+        let in_entry = c.find_entry().is_some_and(|e| {
+            c.focus()
+                .is_some_and(|f| f.is_ancestor(&e) || f == e.upcast_ref::<gtk::Widget>().clone())
+        });
+        r.check(
+            "narrow: Ctrl+F on the sidebar page shows the note page, find focused",
+            c.pages() == "note" && in_entry,
+            || format!("{} {in_entry}", c.pages()),
+        );
+        if let Some(bar) = c
+            .find_entry()
+            .and_then(|e| e.ancestor(gtk::SearchBar::static_type()))
+            .and_then(|b| b.downcast::<gtk::SearchBar>().ok())
+        {
+            bar.set_search_mode(false);
+        }
+        // Trash, then the next note, from the sidebar page: the next note
+        // shows on the hidden page, and never takes the focus.
+        c.send(WinMsg::Open(PathBuf::from("Gift ideas.md")));
+    }));
+    step(Box::new(|c, _| c.send(WinMsg::ToggleSidebar)));
+    step(Box::new(|c, _| {
+        c.sidebar_focus_for_checks();
+        c.send(WinMsg::Trash(PathBuf::from("Gift ideas.md")));
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "narrow: trash, then the next note, stays on the sidebar page",
+            c.pages() == "sidebar",
+            || c.pages().into(),
+        );
+        r.check(
+            "narrow: trash, then the next note: the focus stays on the sidebar page",
+            c.focus_in_sidebar() && !c.focus_in_note(),
+            || format!("{:?}", c.focus().map(|f| f.type_().name())),
+        );
+        c.type_text(TYPED);
+    }));
+    step(Box::new(|_, _| {}));
+    step(Box::new(|_, _| {}));
+    step(Box::new(|_, _| {}));
+    step(Box::new(|c, r| {
+        r.check(
+            "narrow: typing after a trash doesn't reach any note",
+            !c.vault_has(TYPED),
+            || "a note on disk has the typed text".into(),
+        );
+        c.send(WinMsg::ToggleSidebar);
+    }));
     // Picks from the switcher and from a search result show the note page,
     // its body focused.
     step(Box::new(|c, _| {
@@ -520,7 +621,7 @@ fn steps() -> Vec<Step> {
         let s = c.summary_text();
         r.check(
             "compact: the summary row says G1's values",
-            s == SUMMARY,
+            s == summary_now(),
             || format!("{s:?}"),
         );
         r.check("compact: the rows are folded", !c.rows_shown(), String::new);
@@ -605,6 +706,56 @@ fn steps() -> Vec<Step> {
             "back under 500 sp: the block is folded again",
             c.summary().is_some() && !c.rows_shown(),
             || format!("rows {}, summary {}", c.rows_shown(), c.summary().is_some()),
+        );
+        c.resize(560, 640);
+    }));
+    // Crossing 500 sp keeps the focus where it was (the breakpoint bin
+    // drops it; the window gives it back).
+    step(Box::new(|c, _| {
+        if let Some(v) = find::<crate::editor::view::LiveView>(c.note_page().upcast_ref()) {
+            v.grab_focus();
+        }
+        c.resize(480, 640);
+    }));
+    step(Box::new(|c, r| {
+        let body = c
+            .focus()
+            .is_some_and(|f| f.is::<crate::editor::view::LiveView>());
+        r.check("crossing 500 sp keeps the note body focused", body, || {
+            format!("{:?}", c.focus().map(|f| f.type_().name()))
+        });
+        c.resize(560, 640);
+    }));
+    // A value being edited isn't folded away by narrowing (§20).
+    step(Box::new(|c, _| {
+        let entry = c
+            .mapped_with_class("property-list")
+            .first()
+            .and_then(find::<gtk::Text>);
+        if let Some(e) = entry {
+            e.grab_focus();
+        }
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "560 px: a property value has the focus",
+            c.focus_in_properties(),
+            || format!("{:?}", c.focus().map(|f| f.type_().name())),
+        );
+        c.resize(480, 640);
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "narrowing while a value is edited keeps the block open",
+            c.rows_shown() && c.summary().is_none() && c.focus_in_properties(),
+            || {
+                format!(
+                    "rows {}, summary {}, focus {}",
+                    c.rows_shown(),
+                    c.summary().is_some(),
+                    c.focus_in_properties()
+                )
+            },
         );
         c.resize(1000, 700);
     }));
