@@ -102,7 +102,7 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
   - `set_compact`, `unfold`, `folded` and `summary_text` (gettext and plurals).
   - The `folded` CSS class. A find match unfolds the block.
 - Modify `crates/burrow/src/properties/date.rs`: `short_date` (`%-e %b`) and `short_date_time`.
-- Modify `crates/burrow/src/app/window/find_bar.rs`: the entry is `width_chars` 6, `max_width_chars` 28, hexpand. Hidden, the bar used to hold the note page at 526 px.
+- Modify `crates/burrow/src/app/window/find_bar.rs`: the entry is `width_chars` 6 and `max_width_chars` 28, with no hexpand (hexpand would stretch it across the bar). Its natural width is M6's 28 characters; hidden, the bar used to hold the note page at 526 px.
 - Modify `crates/burrow/src/style.css`: `button.property-summary`, `.properties-block.folded + separator`, `.backlinks-sheet`.
 - Modify `crates/burrow/src/app/vault.rs`: `Vault::window_for_checks`.
 - Modify `crates/burrow/src/app/app.rs` and `crates/burrow/src/dev/mod.rs`: the probe hook.
@@ -122,7 +122,7 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
 
 **Tests (written first, seen failing):**
 
-1. Unit tests in `crates/burrow/src/properties/display.rs`. They failed to compile before `summary` existed; 4 pass now.
+1. Unit tests in `crates/burrow/src/properties/display.rs`. They failed to compile before `summary` existed (and, in fix round 1, before `Part::Date { key, iso }` and `short_date_has_year`). 7 pass now.
 
 ```rust
 fn parts(yaml: &str) -> Vec<Part> {
@@ -139,7 +139,10 @@ fn the_summary_is_the_first_three_non_empty_values_in_order() {
         [
             Part::Text("In progress".into()),
             Part::Count { tags: true, n: 2 },
-            Part::Date("2026-11-14".into()),
+            Part::Date {
+                key: "Due".into(),
+                iso: "2026-11-14".into()
+            },
         ]
     );
 }
@@ -167,7 +170,10 @@ fn the_summary_keeps_numbers_times_and_odd_values_as_written() {
         parts("size: 12\nat: 2026-11-14T09:30\n"),
         [
             Part::Text("12".into()),
-            Part::DateTime("2026-11-14T09:30".into())
+            Part::DateTime {
+                key: "At".into(),
+                iso: "2026-11-14T09:30".into()
+            }
         ]
     );
     // A value that doesn't fit its type, and one Burrow can't edit,
@@ -181,6 +187,34 @@ fn the_summary_keeps_numbers_times_and_odd_values_as_written() {
 }
 
 #[test]
+fn a_multi_line_value_is_one_line_in_the_summary() {
+    assert_eq!(
+        // A block scalar is read-only: its raw text, as its row shows it.
+        parts("notes: |\n  First line\n  second  line\n"),
+        [Part::Text("| First line second line".into())]
+    );
+}
+
+#[test]
+fn a_summary_date_says_its_key_as_the_row_does() {
+    assert_eq!(
+        parts("due date: 2026-11-14\n"),
+        [Part::Date {
+            key: "Due date".into(),
+            iso: "2026-11-14".into()
+        }]
+    );
+}
+
+#[test]
+fn a_short_date_names_the_year_only_when_it_isnt_this_one() {
+    assert!(!short_date_has_year("2026-11-14", 2026));
+    assert!(short_date_has_year("2024-11-14", 2026));
+    // Not a date: shown as written, no year to add.
+    assert!(!short_date_has_year("soon", 2026));
+}
+
+#[test]
 fn an_empty_or_unchecked_block_has_no_summary() {
     assert_eq!(parts("a:\nb: false\nc: \"\"\n"), []);
 }
@@ -190,7 +224,8 @@ fn an_empty_or_unchecked_block_has_no_summary() {
    - It drives window 1 through its sizes with `set_default_size`, and through its pages with `WinMsg`s and the header's real back button (`navigation.pop`).
    - It reads mapped pages, mapped buttons, the window surface's width, the summary label, and whether the sheet or the popover is open.
    - Before the change it gave 19 PASS / 28 FAIL. The window opened 798 px wide, so nothing paged.
-   - Its 47 checks:
+   - Fix round 1 added checks that fail first. With the C1 guard disabled, the six C1 checks fail: the focus is in `BurrowLiveView`, and the typed text reaches the file. With the strong captures put back, the window-close check fails ("alive true").
+   - Its checks (63 in all; the three Esc checks run once each for search, the tag filter and the quick switcher):
   - minimum size is 360 × 360
   - opened narrow at 360 px
   - opened narrow on a note: the note page
@@ -210,12 +245,20 @@ fn an_empty_or_unchecked_block_has_no_summary() {
   - narrow: search leaves the wide choice
   - narrow: closing the search, then F9: the note page
   - narrow: the tag filter shows the sidebar page
+  - narrow: Esc from <search | the tag filter | the quick switcher> stays on the sidebar page
+  - narrow: after Esc from <search | the tag filter | the quick switcher>, the focus is on the sidebar page
+  - narrow: typing after Esc from <search | the tag filter | the quick switcher> doesn't reach the note
+  - narrow: a quick switcher pick shows the note page, focused
+  - narrow: a search result shows the note page
+  - narrow: closing the search from the note page focuses the note
   - compact: the summary row says G1's values
   - compact: the rows are folded
   - compact: tapping the summary opens the block
   - compact: another note folds the block again
   - compact: backlinks open a bottom sheet
+  - compact: Ctrl+Shift+B puts the focus in the sheet
   - compact: the sheet lists the three linking notes
+  - compact: closing the sheet gives the focus back to the note
   - 560 px: still separate pages
   - 560 px: the full block
   - 560 px: backlinks open the popover
@@ -225,6 +268,7 @@ fn an_empty_or_unchecked_block_has_no_summary() {
   - 1000 px: the sidebar's Hide Sidebar button
   - 1000 px: the sidebar is 272 px
   - 1000 px: the backlinks popover opens
+  - 1000 px: the find bar's entry is M6's width
   - wide F9: the note alone
   - wide F9: no back arrow
   - wide F9: Show Sidebar in the note header
@@ -238,17 +282,18 @@ fn an_empty_or_unchecked_block_has_no_summary() {
   - 700 px: showing the sidebar keeps the width
   - after a wide note, the window shrinks to 360 px
   - 360 px: the note page fills the window
+  - a closed window's widgets are freed
 
 **Commands and expected output:**
 
 ```sh
-cargo test --workspace                                    # all pass (burrow: 401)
+cargo test --workspace                                    # all pass (1174 in the workspace)
 cargo clippy --workspace --all-targets -- -D warnings     # clean
 cargo fmt --all --check
 cargo run -q -p burrow-core --example fixtures -- target/fixtures
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 BURROW_APP_ENV=BURROW_LAYOUT_PROBE=1 \
   tools/xvfb/app.sh layout "wait 30" tools/xvfb/vaults/Notes
-grep "LAYOUT PROBE" shots/layout.log                      # LAYOUT PROBE: 47 PASS / 0 FAIL -> PASS
+grep "LAYOUT PROBE" shots/layout.log                      # LAYOUT PROBE: 63 PASS / 0 FAIL -> PASS
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --fidelity target/fixtures/r1.md   # 404 PASS, 0 FAIL
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --release --bench target/fixtures/long-5000.md  # 19 PASS, 0 FAIL
 ```
@@ -262,9 +307,28 @@ BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --release --bench target/
 
 Use `size W,H`, `act toggle-sidebar`, `act backlinks`, `act search` and `type restic`, then `wshot`.
 
+**Fix round 1** (review: 1 Critical, 2 Important, 10 Minor):
+- **C1:** `after_update` drops `Body` and `Title` focus while a narrow window shows its sidebar page, and calls `focus_sidebar_page` instead. That keeps a mapped focus on that page, or focuses the tree (`Sidebar::grab_focus`) or the search or tag page. This covers every source: `close_search`, `close_tag`, `QuickClosed`, and `show()` after a trash.
+- **I1:** `hexpand` is gone from the find entry.
+- **I2:** `create_popup_func` and the sheet's `open` notify capture each other weakly. A probe check closes a second window and checks that its sheet is freed.
+  - Leak probe (`BURROW_LEAK_PROBE=20 BURROW_LEAK_PROBE_FIND=the`, `target/m7-vault`): 20 switches, 0 alive, PASS.
+- **Summary dates:** `Part::Date { key, iso }` gives "Due 14 Nov". The year shows when it isn't this one (`short_date_has_year`). `Part::Text` folds whitespace, and the label is single-line.
+- **Minors fixed:**
+  - the chevron is dim and 14 px;
+  - narrowing while a value is edited unfolds the block;
+  - the sheet takes the focus on open and gives it back on close;
+  - translator comments;
+  - the `breakpoint()` helper;
+  - screenshots re-taken (`shots/f1-*`).
+- **Minors not fixed:**
+  - Minor 6, the Tags row's extra line at about 615 px. It comes from the FlowBox's height-for-width, outside this task; logged.
+  - Minor 8, the summary living in the `burrow` crate. Accepted, as a deviation.
+  - Minor 4: the window opened narrow with no note has no probe check. A second window can't be opened at a set size before its first frame. A tag-result pick and a followed link also aren't driven; their paths share `open_at` with the picks that are.
+
 **Rulings** (spec §20, "Drafting Task 1 (controller, draft)"):
 - The summary row folds again below 500 sp. A find match unfolds it.
-- Dates show as "14 Nov" (G1 draws "Due 14 Nov"). An all-empty block shows "N properties".
+- Dates show as "Due 14 Nov" (G1; PROP-01's wording differs, and the mockups set copy), with the year only when it isn't this one. An all-empty block shows "N properties". Multi-line values fold to one line.
+- C1: a narrow window's hidden note never takes the focus. Esc from the search, the tag filter or the switcher stays on the sidebar page. The sheet takes and returns the focus.
 - The narrow breadcrumb is centred as G1 draws it, with WIN-02's text.
 - A narrow window has no sidebar toggle buttons. Search and the tag filter show the sidebar page without touching the wide choice.
 - These show the note page: the open note picked again, F2 or Rename Note…, New Note, and history steps. An empty narrow window shows the sidebar page.
