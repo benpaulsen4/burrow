@@ -18,7 +18,7 @@ mod types_menu;
 use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor, popup_menu};
 use crate::editor::complete::Source;
 use crate::editor::links::Follow;
-use crate::i18n::gettext;
+use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::frontmatter::edit::{self, EditError, NewValue, Splice};
 use burrow_core::frontmatter::{Parsed, PropType, parse};
 use burrow_core::index::PropertyName;
@@ -199,6 +199,15 @@ struct Inner {
     /// has no use for.
     rule: gtk::Separator,
     list: gtk::Box,
+    /// PROP-01, G1: the summary row the block folds to in a narrow window,
+    /// and its text.
+    summary: gtk::Button,
+    summary_label: gtk::Label,
+    /// The window is below 500 sp (WIN-04): the block folds to its summary.
+    compact: Cell<bool>,
+    /// The summary was tapped: the full block shows until the window is
+    /// wide again (a new note is a new block, §20).
+    unfolded: Cell<bool>,
     /// PROP-01, PROP-04: Add property, under the rows.
     add: gtk::MenuButton,
     rows: RefCell<Vec<PropertyRow>>,
@@ -449,6 +458,7 @@ impl WeakBlock {
 impl PropertiesBlock {
     pub fn new() -> Self {
         let add_label = gettext("Add property");
+        let summary_tip = gettext("Show Properties");
         relm4::view! {
             root = gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
@@ -458,6 +468,33 @@ impl PropertiesBlock {
                 #[name = "rule"]
                 gtk::Separator {
                     set_orientation: gtk::Orientation::Horizontal,
+                },
+                // PROP-01, G1: below 500 sp, one row of up to three values
+                // and a chevron; tapping it opens the block in place.
+                #[name = "summary"]
+                gtk::Button {
+                    set_visible: false,
+                    set_has_frame: false,
+                    set_focus_on_click: false,
+                    set_tooltip_text: Some(&summary_tip),
+                    add_css_class: "property-summary",
+
+                    #[wrap(Some)]
+                    set_child = &gtk::Box {
+                        set_spacing: 8,
+
+                        #[name = "summary_label"]
+                        gtk::Label {
+                            set_xalign: 0.0,
+                            set_hexpand: true,
+                            set_single_line_mode: true,
+                            set_ellipsize: gtk::pango::EllipsizeMode::End,
+                        },
+                        gtk::Image {
+                            set_icon_name: Some("go-next-symbolic"),
+                            set_accessible_role: gtk::AccessibleRole::Presentation,
+                        },
+                    },
                 },
                 #[name = "list"]
                 gtk::Box {
@@ -491,6 +528,10 @@ impl PropertiesBlock {
             root,
             rule,
             list,
+            summary,
+            summary_label,
+            compact: Cell::new(false),
+            unfolded: Cell::new(false),
             add,
             rows: RefCell::default(),
             header_active: Cell::new(false),
@@ -509,6 +550,12 @@ impl PropertiesBlock {
             focus_before: RefCell::default(),
         }));
         block.install_actions();
+        let weak = block.downgrade();
+        block.0.summary.connect_clicked(move |button| {
+            if let Some(block) = weak.upgrade() {
+                block.unfold(button.has_focus());
+            }
+        });
         let weak = block.downgrade();
         block.0.add.set_create_popup_func(move |button| {
             if let Some(block) = weak.upgrade() {
@@ -803,6 +850,40 @@ impl PropertiesBlock {
         Ok(())
     }
 
+    /// WIN-04: the window is below 500 sp (`true`) or not. The block folds
+    /// to its summary row; once the window is wider again, a tap that opened
+    /// it is forgotten.
+    /// `focus` is where the focus was as the window crossed: in the block, a
+    /// value is being edited.
+    pub fn set_compact(&self, compact: bool, focus: Option<&gtk::Widget>) {
+        if self.0.compact.replace(compact) == compact {
+            return;
+        }
+        if !compact {
+            self.0.unfolded.set(false);
+        } else if focus.is_some_and(|f| f.is_ancestor(&self.0.root)) {
+            // A value being edited stays in view: the block stays open, as
+            // if it had been tapped (§20).
+            self.0.unfolded.set(true);
+        }
+        self.update_visibility();
+    }
+
+    /// The summary row was tapped: the full block, in place. From the
+    /// keyboard, focus goes to the first value, as the row it was on went.
+    fn unfold(&self, had_focus: bool) {
+        self.0.unfolded.set(true);
+        self.update_visibility();
+        if had_focus {
+            self.0.focus_near(0);
+        }
+    }
+
+    /// Whether the block shows as its summary row now.
+    fn folded(&self) -> bool {
+        self.0.compact.get() && !self.0.unfolded.get() && !self.faint()
+    }
+
     /// The header (the title, or anything in it) is hovered or has focus:
     /// a note without properties shows its faint Add property row (PROP-01).
     pub fn set_header_active(&self, active: bool) {
@@ -880,6 +961,10 @@ impl PropertiesBlock {
     /// is highlighted more strongly than the other matched rows; `None`
     /// for none.
     pub fn set_current_match(&self, key: Option<&str>) {
+        // A folded block opens to show the match (WIN-04).
+        if key.is_some() && self.folded() {
+            self.unfold(false);
+        }
         *self.0.current_match.borrow_mut() = key.map(str::to_string);
         self.show_matches();
     }
@@ -929,6 +1014,16 @@ impl PropertiesBlock {
             Parsed::Block(block) => display::rows(block, types),
             Parsed::Invalid { .. } | Parsed::None => Vec::new(),
         };
+        let text = summary_text(&display::summary(&models), models.len());
+        self.0.summary_label.set_label(&text);
+        // Translators: what a screen reader says for the narrow window's
+        // properties summary row, "Properties: In progress · 2 tags".
+        self.0
+            .summary
+            .update_property(&[gtk::accessible::Property::Label(&gettext_f(
+                "Properties: {summary}",
+                &[("summary", &text)],
+            ))]);
         self.update_rows(models);
         self.update_visibility();
     }
@@ -983,17 +1078,66 @@ impl PropertiesBlock {
         let add = can_add && (!faint || self.0.header_active.get());
         // The popover that is open keeps its button, whatever is hovered.
         let add = add || (can_add && self.0.add_open.get());
-        self.0.add.set_visible(add);
+        // PROP-01, G1: a narrow window shows the summary row instead.
+        let folded = self.folded();
+        self.0.summary.set_visible(folded);
+        // G1 has no rule under the summary row (style.css).
+        if folded {
+            self.0.root.add_css_class("folded");
+        } else {
+            self.0.root.remove_css_class("folded");
+        }
+        self.0.add.set_visible(add && !folded);
         if faint {
             self.0.root.add_css_class("faint");
         } else {
             self.0.root.remove_css_class("faint");
         }
         self.0.rule.set_visible(!faint);
-        self.0.list.set_visible(!faint);
+        self.0.list.set_visible(!faint && !folded);
         let content = !faint || add;
         self.0.root.set_visible(content && !self.0.raw.get());
     }
+}
+
+/// A date in the summary row after its key, "Due 14 Nov" (G1).
+fn keyed(key: &str, date: &str) -> String {
+    // Translators: a date property in the narrow window's properties
+    // summary: its name, then the date, "Due 14 Nov".
+    gettext_f("{key} {date}", &[("key", key), ("date", date)])
+}
+
+/// The summary row's text (PROP-01, G1): the values `display::summary`
+/// chose, in the locale, joined by " · ". A block whose values are all
+/// empty says how many properties it has.
+fn summary_text(parts: &[display::Part], rows: usize) -> String {
+    use display::Part;
+    if parts.is_empty() {
+        return ngettext_f(
+            "{n} property",
+            "{n} properties",
+            rows as u32,
+            &[("n", &rows.to_string())],
+        );
+    }
+    let said: Vec<String> = parts
+        .iter()
+        .map(|p| match p {
+            Part::Text(s) | Part::Key(s) => s.clone(),
+            Part::Count { tags: true, n } => {
+                ngettext_f("{n} tag", "{n} tags", *n as u32, &[("n", &n.to_string())])
+            }
+            Part::Count { tags: false, n } => {
+                ngettext_f("{n} item", "{n} items", *n as u32, &[("n", &n.to_string())])
+            }
+            Part::Date { key, iso } => keyed(key, &display::date_text(iso, &date::short_date)),
+            Part::DateTime { key, iso } => {
+                keyed(key, &display::date_time_text(iso, &date::short_date_time))
+            }
+        })
+        .collect();
+    // PROP-01's separator, as the spec writes it.
+    said.join(" · ")
 }
 
 #[cfg(test)]

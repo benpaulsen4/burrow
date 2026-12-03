@@ -8,6 +8,12 @@
 //! folder and the line that links, the link highlighted. A note that links
 //! more than once is listed once, with a snippet per link under its name.
 //!
+//! Below 500 sp (WIN-04, board G5) the same list opens in the window's
+//! bottom sheet instead: the window tells this component (`Msg::Compact`),
+//! and the list moves from the popover to the sheet. The button stays a
+//! menu button; with no popover it opens the sheet, and shows checked while
+//! the sheet is open, as G5 draws it.
+//!
 //! The window tells this component which note is shown (`Msg::Note`) and
 //! when the index changed (`Msg::Refresh`, from `WinMsg::IndexReady` and
 //! `WinMsg::IndexChanged`); it reads the vault's index itself. Opening a
@@ -373,6 +379,17 @@ pub struct Backlinks {
     open: bool,
     stale: bool,
     button: gtk::MenuButton,
+    /// The window's bottom sheet (G5), which this component fills and opens.
+    sheet: adw::BottomSheet,
+    /// The popover and the list in it (`view!`), kept while the list is in
+    /// the sheet.
+    popover: Option<gtk::Popover>,
+    panel: Option<gtk::Box>,
+    /// Below 500 sp: the list is in the sheet.
+    compact: bool,
+    /// Where the focus was when the sheet opened, to give it back when it
+    /// closes (a popover does this itself).
+    focus_before: Option<glib::WeakRef<gtk::Widget>>,
 }
 
 #[derive(Debug)]
@@ -394,6 +411,8 @@ pub enum Msg {
     Activate(i32),
     NewWindow(DynamicIndex),
     Opened(bool),
+    /// WIN-04: the window is below 500 sp: the sheet, not the popover.
+    Compact(bool),
 }
 
 /// The window opens `path` scrolled to `at`.
@@ -483,7 +502,8 @@ impl Backlinks {
 
 #[relm4::component(pub)]
 impl SimpleComponent for Backlinks {
-    type Init = Vault;
+    /// The vault, and the window's bottom sheet (G5).
+    type Init = (Vault, adw::BottomSheet);
     type Input = Msg;
     type Output = Open;
 
@@ -522,16 +542,19 @@ impl SimpleComponent for Backlinks {
             },
 
             #[wrap(Some)]
+            #[name = "popover"]
             set_popover = &gtk::Popover {
                 add_css_class: "backlinks",
                 connect_visible_notify[sender] => move |p| {
                     sender.input_sender().send(Msg::Opened(p.is_visible())).ok();
                 },
 
+                #[name = "panel"]
                 gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
                     // B4: the popover is 330 px wide.
                     set_width_request: 330,
+                    add_css_class: "backlinks-panel",
 
                     gtk::Label {
                         #[watch]
@@ -585,7 +608,11 @@ impl SimpleComponent for Backlinks {
         }
     }
 
-    fn init(vault: Vault, root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
+    fn init(
+        (vault, sheet): Self::Init,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
         let rows = FactoryVecDeque::<Row>::builder()
             .launch(gtk::ListBox::default())
             .forward(sender.input_sender(), |RowOut::NewWindow(i)| {
@@ -605,6 +632,11 @@ impl SimpleComponent for Backlinks {
             open: false,
             stale: false,
             button: root.clone(),
+            sheet: sheet.clone(),
+            popover: None,
+            panel: None,
+            compact: false,
+            focus_before: None,
         };
         let mut model = model;
         // THEME-01: the highlight's colours are read when a row is made.
@@ -618,6 +650,30 @@ impl SimpleComponent for Backlinks {
                 }));
         }
         let widgets = view_output!();
+        model.popover = Some(widgets.popover.clone());
+        model.panel = Some(widgets.panel.clone());
+        // G5: with no popover (below 500 sp), the button opens the sheet. A
+        // menu button calls this whenever it opens; with the popover in
+        // place there is nothing to do.
+        // Both weak: the button and the sheet would otherwise hold each
+        // other, and the window's whole widget tree with them.
+        let s = sheet.downgrade();
+        root.set_create_popup_func(move |b| {
+            if b.popover().is_none()
+                && b.is_active()
+                && let Some(s) = s.upgrade()
+            {
+                s.set_open(true);
+            }
+        });
+        let (b, s) = (root.downgrade(), sender.input_sender().clone());
+        sheet.connect_open_notify(move |sheet| {
+            let open = sheet.is_open();
+            if !open && let Some(b) = b.upgrade() {
+                b.set_active(false);
+            }
+            s.send(Msg::Opened(open)).ok();
+        });
         ComponentParts { model, widgets }
     }
 
@@ -633,7 +689,7 @@ impl SimpleComponent for Backlinks {
             Msg::Note(note) => {
                 self.note = note;
                 // A new note: the open popover would show the old one's.
-                self.button.popdown();
+                self.close();
                 self.reload(false);
             }
             Msg::Refresh if self.open => self.stale = true,
@@ -657,6 +713,9 @@ impl SimpleComponent for Backlinks {
             Msg::Popup => {}
             Msg::Opened(open) => {
                 self.open = open;
+                if self.compact {
+                    self.sheet_focus(open);
+                }
                 if !open && self.stale {
                     self.reload(true);
                 } else if !open && !self.pending.is_empty() {
@@ -664,6 +723,7 @@ impl SimpleComponent for Backlinks {
                     self.changed(&paths);
                 }
             }
+            Msg::Compact(compact) => self.set_compact(compact),
             Msg::Activate(i) => self.open_row(i as usize, false, &sender),
             Msg::NewWindow(index) => self.open_row(index.current_index(), true, &sender),
         }
@@ -678,8 +738,66 @@ impl Backlinks {
             at: row.entry.at,
             new_window,
         };
-        self.button.popdown();
+        self.close();
         sender.output(open).ok();
+    }
+
+    /// G5, ED-23: the sheet takes the keyboard focus as it opens (its first
+    /// row), and gives it back where it was when it closes, if that is still
+    /// on screen (a row that opened another note has moved it on).
+    fn sheet_focus(&mut self, open: bool) {
+        let window = self
+            .button
+            .root()
+            .and_then(|r| r.downcast::<gtk::Window>().ok());
+        if open {
+            self.focus_before = window
+                .as_ref()
+                .and_then(GtkWindowExt::focus)
+                .map(|f| f.downgrade());
+            self.rows
+                .widget()
+                .child_focus(gtk::DirectionType::TabForward);
+        } else if let Some(f) = self.focus_before.take().and_then(|w| w.upgrade())
+            && f.is_mapped()
+        {
+            f.grab_focus();
+        }
+    }
+
+    /// Close the popover or the sheet, whichever is open.
+    fn close(&self) {
+        self.button.popdown();
+        if self.sheet.is_open() {
+            self.sheet.set_open(false);
+        }
+    }
+
+    /// WIN-04, G5: move the list between the popover and the sheet. Whatever
+    /// was open closes first.
+    fn set_compact(&mut self, compact: bool) {
+        if self.compact == compact {
+            return;
+        }
+        self.compact = compact;
+        self.close();
+        let (Some(popover), Some(panel)) = (self.popover.clone(), self.panel.clone()) else {
+            return;
+        };
+        if compact {
+            self.button.set_popover(None::<&gtk::Popover>);
+            popover.set_child(None::<&gtk::Widget>);
+            // The sheet is the window's width.
+            panel.set_width_request(-1);
+            panel.add_css_class("backlinks-sheet");
+            self.sheet.set_sheet(Some(&panel));
+        } else {
+            self.sheet.set_sheet(None::<&gtk::Widget>);
+            panel.set_width_request(330);
+            panel.remove_css_class("backlinks-sheet");
+            popover.set_child(Some(&panel));
+            self.button.set_popover(Some(&popover));
+        }
     }
 }
 

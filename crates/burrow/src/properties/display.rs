@@ -121,6 +121,68 @@ fn shown(prop: &Prop, ty: PropType) -> Shown {
     }
 }
 
+/// One value of the narrow summary row (PROP-01, board G1). The row says
+/// it in the locale (`properties::summary_text`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Text, a number, or a value that doesn't fit its type: as written,
+    /// on one line (a block scalar's lines and runs of spaces fold).
+    Text(String),
+    /// A list: "N tags" for `tags`, "N items" for any other.
+    Count { tags: bool, n: usize },
+    /// `YYYY-MM-DD`: its key, as the row shows it, then the short date
+    /// ("Due 14 Nov", G1).
+    Date { key: String, iso: String },
+    /// `YYYY-MM-DDTHH:MM`: its key, then the short date and time.
+    DateTime { key: String, iso: String },
+    /// A checkbox that is checked: its key, as the row shows it.
+    Key(String),
+}
+
+/// How many values the summary row shows.
+pub const SUMMARY_PARTS: usize = 3;
+
+/// PROP-01's summary row: the first three non-empty values, in order. An
+/// unchecked checkbox and an empty list are empty.
+pub fn summary(rows: &[RowModel]) -> Vec<Part> {
+    rows.iter()
+        .filter_map(|row| {
+            let raw = |s: &str| {
+                let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+                (!line.is_empty()).then_some(Part::Text(line))
+            };
+            match &row.state {
+                RowState::Mismatch { raw: r, .. } | RowState::ReadOnly { raw: r } => raw(r),
+                RowState::Value(shown) => match shown {
+                    Shown::Empty | Shown::Check(false) => None,
+                    Shown::Text(s) | Shown::Number(s) => raw(s),
+                    Shown::Check(true) => Some(Part::Key(row.label.clone())),
+                    Shown::Date(s) => Some(Part::Date {
+                        key: row.label.clone(),
+                        iso: s.clone(),
+                    }),
+                    Shown::DateTime(s) => Some(Part::DateTime {
+                        key: row.label.clone(),
+                        iso: s.clone(),
+                    }),
+                    Shown::Chips(items) if items.is_empty() => None,
+                    Shown::Chips(items) => Some(Part::Count {
+                        tags: row.ty == PropType::Tags,
+                        n: items.len(),
+                    }),
+                },
+            }
+        })
+        .take(SUMMARY_PARTS)
+        .collect()
+}
+
+/// Whether the summary's short date for `iso` names its year: only when it
+/// isn't `this_year`, so "14 Nov" is always this year's (§20).
+pub fn short_date_has_year(iso: &str, this_year: i32) -> bool {
+    date_parts(iso.split('T').next().unwrap_or(iso)).is_some_and(|(y, _, _)| y != this_year)
+}
+
 /// A wikilink in a value (§20): where it shows, and where it points.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValueLink {
@@ -542,5 +604,99 @@ mod tests {
         let l = linked("[[#Top]]");
         assert_eq!(l.text, "#Top");
         assert_eq!(l.links, vec![link(0..4, "", Some("Top"), None)]);
+    }
+
+    fn parts(yaml: &str) -> Vec<Part> {
+        summary(&rows(&block(yaml), &none))
+    }
+
+    #[test]
+    fn the_summary_is_the_first_three_non_empty_values_in_order() {
+        let p = parts(
+            "status: In progress\ntags: [homelab, server]\nnotes:\ndue: 2026-11-14\nowner: Ben\n",
+        );
+        assert_eq!(
+            p,
+            [
+                Part::Text("In progress".into()),
+                Part::Count { tags: true, n: 2 },
+                Part::Date {
+                    key: "Due".into(),
+                    iso: "2026-11-14".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_summary_says_lists_as_counts_and_checkboxes_by_their_key() {
+        assert_eq!(
+            parts("parts: [a, b, c]\naliases: [Home]\n"),
+            [
+                Part::Count { tags: false, n: 3 },
+                Part::Count { tags: false, n: 1 }
+            ]
+        );
+        // A checkbox counts only when it is true, as its key (PROP-01's key
+        // display), and an empty list doesn't count.
+        assert_eq!(
+            parts("done: false\nordered parts: true\ntags: []\n"),
+            [Part::Key("Ordered parts".into())]
+        );
+    }
+
+    #[test]
+    fn the_summary_keeps_numbers_times_and_odd_values_as_written() {
+        assert_eq!(
+            parts("size: 12\nat: 2026-11-14T09:30\n"),
+            [
+                Part::Text("12".into()),
+                Part::DateTime {
+                    key: "At".into(),
+                    iso: "2026-11-14T09:30".into()
+                }
+            ]
+        );
+        // A value that doesn't fit its type, and one Burrow can't edit,
+        // show their text as written.
+        let types = |k: &str| (k == "due").then_some(PropType::Date);
+        assert_eq!(
+            summary(&rows(&block("due: soon\n"), &types)),
+            [Part::Text("soon".into())]
+        );
+        assert_eq!(parts("deep: {a: 1}\n"), [Part::Text("{a: 1}".into())]);
+    }
+
+    #[test]
+    fn a_multi_line_value_is_one_line_in_the_summary() {
+        assert_eq!(
+            // A block scalar is read-only: its raw text, as its row shows it.
+            parts("notes: |\n  First line\n  second  line\n"),
+            [Part::Text("| First line second line".into())]
+        );
+    }
+
+    #[test]
+    fn a_summary_date_says_its_key_as_the_row_does() {
+        assert_eq!(
+            parts("due date: 2026-11-14\n"),
+            [Part::Date {
+                key: "Due date".into(),
+                iso: "2026-11-14".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_short_date_names_the_year_only_when_it_isnt_this_one() {
+        assert!(!short_date_has_year("2026-11-14", 2026));
+        assert!(short_date_has_year("2024-11-14", 2026));
+        // Not a date: shown as written, no year to add.
+        assert!(!short_date_has_year("soon", 2026));
+    }
+
+    #[test]
+    fn an_empty_or_unchecked_block_has_no_summary() {
+        assert_eq!(parts("a:\nb: false\nc: \"\"\n"), []);
     }
 }

@@ -134,6 +134,9 @@ impl App {
         if let Some(n) = super::probe::requested() {
             super::probe::run(&vault, n);
         }
+        if crate::dev::layout::requested() {
+            crate::dev::layout::run(&vault);
+        }
         self.retiring.retain(Vault::has_windows);
         // Its Vault page was the old vault's. Closed first: a window of the
         // old vault can stay (a failed save), and the dialog on it would
