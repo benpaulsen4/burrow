@@ -165,6 +165,8 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     super::popovers::run(ed, &mut r);
     ed.load(original);
+    super::prefs::run(ed, &mut r);
+    ed.load(original);
     r
 }
 

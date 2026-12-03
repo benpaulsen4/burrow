@@ -13,6 +13,7 @@ mod insert_menu;
 pub mod links;
 mod overlays;
 pub mod palette;
+pub mod prefs;
 mod restyle;
 pub mod spell;
 mod tables;
@@ -156,6 +157,9 @@ struct Inner {
     /// editor: disconnected on drop, or each note switch leaks two (spike
     /// findings §6).
     style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// Handlers on the app's settings (`follow_preferences`), which outlive
+    /// every editor: disconnected on drop.
+    pref_handlers: RefCell<Option<(gtk::gio::Settings, Vec<glib::SignalHandlerId>)>>,
     /// The `value-changed` and `changed` handlers on the scroller's
     /// vertical adjustment, which the editor does not own: disconnected on
     /// drop and when the adjustment is replaced (spike findings §6).
@@ -261,6 +265,11 @@ impl Drop for Inner {
         for h in self.style_handlers.take() {
             sm.disconnect(h);
         }
+        if let Some((settings, handlers)) = self.pref_handlers.take() {
+            for h in handlers {
+                settings.disconnect(h);
+            }
+        }
         self.disconnect_adjustment();
     }
 }
@@ -327,6 +336,7 @@ impl LiveEditor {
             moved: Cell::new(0),
             me: RefCell::default(),
             style_handlers: RefCell::default(),
+            pref_handlers: RefCell::default(),
             adj_handlers: RefCell::default(),
             ending: Cell::new(None),
             link_resolver: RefCell::default(),
@@ -664,7 +674,41 @@ impl LiveEditor {
             }
         });
         inner.style_handlers.borrow_mut().push(h);
+        // §12, THEME-03: the editor font (or the system's) changed: what was
+        // measured in the old font is measured again, and the note restyled.
+        let w = Rc::downgrade(&inner);
+        inner.view.connect_font_changed(move || {
+            if let Some(i) = w.upgrade() {
+                i.font_changed();
+            }
+        });
         Self { inner }
+    }
+
+    /// §12, ED-09: follow the app's Line Width preference from now on, live.
+    /// The editor font is one rule for every editor (`prefs::EditorFont`);
+    /// spell check follows its key through `enable_spell_check`.
+    pub fn follow_preferences(&self, settings: &gtk::gio::Settings) {
+        let apply = {
+            let w = self.downgrade();
+            move |s: &gtk::gio::Settings| {
+                if let Some(ed) = w.upgrade() {
+                    ed.view()
+                        .set_line_width(prefs::line_width(&s.string("line-width")));
+                }
+            }
+        };
+        apply(settings);
+        let h = settings.connect_changed(Some("line-width"), move |s, _| apply(s));
+        let old = self
+            .inner
+            .pref_handlers
+            .replace(Some((settings.clone(), vec![h])));
+        if let Some((s, hs)) = old {
+            for h in hs {
+                s.disconnect(h);
+            }
+        }
     }
 
     pub fn downgrade(&self) -> WeakEditor {
@@ -1498,6 +1542,20 @@ impl Inner {
     fn unapply(&self, tag: &gtk::TextTag, r: Range) {
         self.buffer
             .remove_tag(tag, &self.iter(r.start), &self.iter(r.end));
+    }
+
+    /// The view's font changed (§12, THEME-03): table heights, the space
+    /// width and code's tab stops were measured in the old one. Called from
+    /// inside an allocation, so the restyle waits for an idle.
+    fn font_changed(&self) {
+        self.table_heights.borrow_mut().clear();
+        self.code_tab_key.borrow_mut().clear();
+        *self.space_width.borrow_mut() = None;
+        self.state.borrow_mut().full_restyle = true;
+        if let Some(me) = self.me.borrow().upgrade() {
+            Inner::schedule(&me);
+        }
+        self.schedule_position();
     }
 
     fn apply_palette(&self) {

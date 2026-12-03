@@ -12,12 +12,11 @@ use relm4::gtk::gio::{self, prelude::*};
 use std::path::Path;
 use std::rc::Rc;
 
-/// §20: "Use Obsidian Property Types" counts as on until Preferences exists.
-const USE_OBSIDIAN: bool = true;
-
-/// A malformed file reads as empty, and is left alone.
-pub(super) fn read_types(root: &Path) -> TypesFile {
-    load(&types_path(root, USE_OBSIDIAN)).unwrap_or_default()
+/// The types file in force: `.obsidian/types.json` when it exists and the
+/// vault's "Use Obsidian Property Types" is on (PROP-03, §12). A malformed
+/// file reads as empty, and is left alone.
+pub(super) fn read_types(root: &Path, use_obsidian: bool) -> TypesFile {
+    load(&types_path(root, use_obsidian)).unwrap_or_default()
 }
 
 /// Why a type couldn't be stored (PROP-03). `Malformed` means the types
@@ -48,7 +47,8 @@ impl Vault {
     /// every window. No note changes. A types file that can't be read is
     /// never overwritten.
     pub fn set_property_type(&self, key: &str, ty: PropType) -> Result<(), TypesSaveError> {
-        let stored = store_type(&self.root(), USE_OBSIDIAN, key, ty)?;
+        let use_obsidian = self.settings().use_obsidian_property_types;
+        let stored = store_type(&self.root(), use_obsidian, key, ty)?;
         if let Some(file) = stored {
             // The watcher would find this too, but a window shouldn't wait.
             // Replaced before the message, so the reload that follows the
@@ -97,8 +97,8 @@ impl Vault {
     }
 
     /// Windows hear about it only when a type really changed.
-    fn reload_types(&self) {
-        let types = read_types(&self.root());
+    pub(super) fn reload_types(&self) {
+        let types = read_types(&self.root(), self.settings().use_obsidian_property_types);
         if !replace_types(&mut self.0.borrow_mut(), types) {
             return;
         }
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn a_missing_file_reads_as_empty() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_types(dir.path()), TypesFile::default());
+        assert_eq!(read_types(dir.path(), true), TypesFile::default());
     }
 
     #[test]
@@ -131,7 +131,7 @@ mod tests {
         fs::create_dir(dir.path().join(".burrow")).unwrap();
         let path = dir.path().join(".burrow/types.json");
         fs::write(&path, "{not json").unwrap();
-        assert_eq!(read_types(dir.path()), TypesFile::default());
+        assert_eq!(read_types(dir.path(), true), TypesFile::default());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{not json");
     }
 
@@ -144,14 +144,20 @@ mod tests {
             r#"{"types": {"due": "text"}}"#,
         )
         .unwrap();
-        assert_eq!(read_types(dir.path()).get("due"), Some(PropType::Text));
+        assert_eq!(
+            read_types(dir.path(), true).get("due"),
+            Some(PropType::Text)
+        );
         fs::create_dir(dir.path().join(".obsidian")).unwrap();
         fs::write(
             dir.path().join(".obsidian/types.json"),
             r#"{"types": {"due": "date"}}"#,
         )
         .unwrap();
-        assert_eq!(read_types(dir.path()).get("due"), Some(PropType::Date));
+        assert_eq!(
+            read_types(dir.path(), true).get("due"),
+            Some(PropType::Date)
+        );
     }
 
     fn put(root: &Path, rel: &str, text: &str) -> std::path::PathBuf {

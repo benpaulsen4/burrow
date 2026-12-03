@@ -34,3 +34,5 @@ crates/burrow/src/app/window/find_bar.rs
 crates/burrow/src/editor/attach.rs
 crates/burrow/src/editor/callout.rs
 crates/burrow/src/editor/insert_menu.rs
+crates/burrow/src/app/preferences.rs
+crates/burrow/src/editor/prefs.rs

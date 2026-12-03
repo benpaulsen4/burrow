@@ -678,8 +678,10 @@ impl Pane {
                 let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
                 install_resolvers(&editor, vault, &link_from);
                 editor.set_completion(completion_source(vault, &link_from, &note_folder));
-                // ED-22: the app's settings (borrowed, then released).
-                editor.enable_spell_check(&vault.app_settings());
+                // ED-22, §12: the app's settings (borrowed, then released).
+                let settings = vault.app_settings();
+                editor.enable_spell_check(&settings);
+                editor.follow_preferences(&settings);
                 let view: gtk::TextView = editor.view().clone().upcast();
                 if read_only.is_some() {
                     view.set_editable(false);
