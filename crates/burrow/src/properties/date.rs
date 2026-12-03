@@ -100,6 +100,29 @@ pub(super) fn medium_date_time(
     ))
 }
 
+/// PROP-01's summary row (G1): the short date, without the year.
+pub(super) fn short_date(year: i32, month: u32, day: u32) -> Option<String> {
+    // Translators: a short date as GLib's g_date_time_format writes it,
+    // "14 Nov", in the narrow window's properties summary.
+    format_day(year, month, day, &gettext("%-e %b"))
+}
+
+/// PROP-01's summary row: the short date and the short time.
+pub(super) fn short_date_time(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+) -> Option<String> {
+    let time = short_time(hour, minute)?;
+    let day = short_date(year, month, day)?;
+    Some(gettext_f(
+        "{date}, {time}",
+        &[("date", &day), ("time", &time)],
+    ))
+}
+
 /// What the time entry shows for `value`: its time on the locale's clock,
 /// or nothing.
 fn time_text(value: &str) -> String {

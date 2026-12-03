@@ -23,8 +23,8 @@ use super::suggest;
 use super::switcher::{Switcher, SwitcherInit};
 use super::tag_view::{self, TagMsg, TagOut, TagView};
 use super::vault::{
-    FolderError, MoveError, MoveOutcome, RenameFailure, TrashError, UndoError, Vault, WinId,
-    failure_text, file_ident, missed_text, restored_size, skipped_text, undo_failure_text,
+    FolderError, MIN_WINDOW, MoveError, MoveOutcome, RenameFailure, TrashError, UndoError, Vault,
+    WinId, failure_text, file_ident, missed_text, restored_size, skipped_text, undo_failure_text,
     updated_text,
 };
 use super::vault_index::Status;
@@ -53,6 +53,22 @@ use std::time::Duration;
 
 /// NAV-01: the sidebar is 272 px wide.
 const SIDEBAR_WIDTH: f64 = 272.0;
+
+/// WIN-04: below this width the sidebar and the note are separate pages
+/// (G1, G3).
+const NARROW_SP: f64 = 600.0;
+/// WIN-04: below this width backlinks open in a bottom sheet (G5) and the
+/// properties block folds to its summary row (G1).
+const COMPACT_SP: f64 = 500.0;
+
+/// A breakpoint for windows narrower than `sp` (WIN-04).
+fn max_width(sp: f64) -> adw::BreakpointCondition {
+    adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        sp,
+        adw::LengthUnit::Sp,
+    )
+}
 
 pub struct WinInit {
     pub vault: Vault,
@@ -258,6 +274,28 @@ pub enum WinMsg {
     FindStep(bool),
     /// ED-13: Insert… (`win.insert`): the insert menu at the cursor.
     Insert,
+    /// WIN-04: a breakpoint applied or went: the window's `layout` says
+    /// which now.
+    Layout,
+}
+
+/// WIN-04: the window's width class, from its breakpoints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// 600 sp and wider: the sidebar beside the note (or hidden with F9).
+    #[default]
+    Wide,
+    /// Below 600 sp: the sidebar and the note are separate pages (G1, G3).
+    Narrow,
+    /// Below 500 sp: pages, and the backlinks sheet (G5) and the properties
+    /// summary row (G1).
+    Compact,
+}
+
+impl Layout {
+    fn paged(self) -> bool {
+        self != Layout::Wide
+    }
 }
 
 /// What the sidebar shows under its header (NAV-01, NAV-05, NAV-06). The
@@ -312,8 +350,16 @@ pub struct NoteWindow {
     /// Set when a note was just shown: it takes focus once the window has
     /// updated its widgets (the stack must show the pane first).
     focus: PendingFocus,
-    /// Set by F9: the split view shows its content page once it has updated.
-    reset_content: bool,
+    /// The split view (`view!`), held to read and set which page shows.
+    split: adw::NavigationSplitView,
+    /// The page the split view shows once the widgets have caught up: the
+    /// note (`true`) or the sidebar. Only a collapsed split view has pages.
+    want_content: Option<bool>,
+    /// WIN-04: the window's width class. Set by the breakpoints as they
+    /// apply (`Layout` follows), so `view!` never sees a stale value.
+    layout: Rc<Cell<Layout>>,
+    /// The width class `Layout` last acted on.
+    acted: Layout,
     /// FILE-04: the persistent "Couldn't save" toast while it is showing.
     save_toast: Rc<RefCell<Option<adw::Toast>>>,
     /// FILE-02: the pending autosave timeout. The timeout clears this itself
@@ -327,6 +373,8 @@ pub struct NoteWindow {
     /// ED-21: `win.find`, `win.find-next` and `win.find-previous`: on while
     /// a note that can be searched shows (§20).
     find: [gio::SimpleAction; 3],
+    /// F9's choice for a wide window (saved as `sidebar-shown`). A narrow
+    /// window has pages instead, and leaves it alone (§20).
     sidebar_shown: bool,
     raw: gio::SimpleAction,
     history: History,
@@ -545,211 +593,272 @@ impl Component for NoteWindow {
     view! {
         adw::ApplicationWindow {
             set_default_size: (width, height),
+            // WIN-04: 360 × 360. A window with breakpoints doesn't take its
+            // minimum from its content.
+            set_width_request: MIN_WINDOW,
+            set_height_request: MIN_WINDOW,
             // Kept current by `after_update`, which skips unchanged titles.
             set_title: Some(&model.title),
 
+            // WIN-04 (G1, G3): below 600 sp the sidebar and the note are
+            // separate pages. Only one breakpoint applies at a time (the
+            // last that matches), so the 500 sp one says everything this
+            // one does. The setter collapses the split view as a breakpoint
+            // applies, before the next frame; the window's `layout` is set
+            // then too, so `view!` agrees, and `Layout` does the rest.
+            add_breakpoint = adw::Breakpoint::new(max_width(NARROW_SP)) {
+                add_setter: (split, "collapsed", Some(&true.to_value())),
+                connect_apply[sender, layout = model.layout.clone()] => move |_| {
+                    layout.set(Layout::Narrow);
+                    sender.input_sender().send(WinMsg::Layout).ok();
+                },
+                connect_unapply[sender, layout = model.layout.clone()] => move |_| {
+                    layout.set(Layout::Wide);
+                    sender.input_sender().send(WinMsg::Layout).ok();
+                },
+            },
+            // WIN-04 (G1, G5): below 500 sp, also the backlinks sheet and
+            // the properties summary row.
+            add_breakpoint = adw::Breakpoint::new(max_width(COMPACT_SP)) {
+                add_setter: (split, "collapsed", Some(&true.to_value())),
+                connect_apply[sender, layout = model.layout.clone()] => move |_| {
+                    layout.set(Layout::Compact);
+                    sender.input_sender().send(WinMsg::Layout).ok();
+                },
+                connect_unapply[sender, layout = model.layout.clone()] => move |_| {
+                    layout.set(Layout::Wide);
+                    sender.input_sender().send(WinMsg::Layout).ok();
+                },
+            },
+
             #[local_ref]
             toasts -> adw::ToastOverlay {
+                // LINK-03, G5: the backlinks sheet, over the whole window.
+                // The backlinks component fills and opens it.
                 #[wrap(Some)]
-                #[name = "split"]
-                set_child = &adw::NavigationSplitView {
-                    set_min_sidebar_width: SIDEBAR_WIDTH,
-                    set_max_sidebar_width: SIDEBAR_WIDTH,
-                    set_show_content: true,
-                    // F9. NavigationSplitView can't hide its sidebar while it
-                    // is expanded; collapsing it and showing the content page
-                    // does (`update_with_view` shows the page).
-                    #[watch]
-                    set_collapsed: !model.sidebar_shown,
-
-                    // The sidebar page (A1): the toggle, the vault switcher
-                    // (D3) and New Note, then the tree. The search toggle is
-                    // M6's.
+                #[local_ref]
+                set_child = sheet -> adw::BottomSheet {
                     #[wrap(Some)]
-                    set_sidebar = &adw::NavigationPage {
-                        set_title: &vault_name,
-                        set_tag: Some("sidebar"),
+                    #[local_ref]
+                    set_content = split -> adw::NavigationSplitView {
+                        set_min_sidebar_width: SIDEBAR_WIDTH,
+                        set_max_sidebar_width: SIDEBAR_WIDTH,
+                        set_show_content: true,
+                        // F9. NavigationSplitView can't hide its sidebar while it
+                        // is expanded; collapsing it and showing the content page
+                        // does (`update_with_view` shows the page). Narrow, it is
+                        // collapsed into pages (WIN-04).
+                        #[watch]
+                        set_collapsed: model.layout.get().paged() || !model.sidebar_shown,
 
+                        // The sidebar page (A1): the toggle, the vault switcher
+                        // (D3) and New Note, then the tree. The search toggle is
+                        // M6's.
                         #[wrap(Some)]
-                        set_child = &adw::ToolbarView {
-                            add_top_bar = &adw::HeaderBar {
-                                // These don't take focus on a click: focus
-                                // leaving the tree puts its highlight back on
-                                // the open note, and New Note reads it
-                                // (NOTE-02), as Ctrl+N does.
-                                pack_start = &gtk::Button {
-                                    set_icon_name: "sidebar-show-symbolic",
-                                    set_tooltip_text: Some(&gettext("Hide Sidebar")),
-                                    set_action_name: Some("win.toggle-sidebar"),
-                                    set_focus_on_click: false,
-                                },
-                                pack_end = &gtk::Button {
-                                    set_icon_name: "document-edit-symbolic",
-                                    set_tooltip_text: Some(&gettext("New Note")),
-                                    set_action_name: Some("win.new-note"),
-                                    set_focus_on_click: false,
-                                },
-                                // NAV-05: between the vault switcher and New
-                                // Note (C1 to C4), on while the search shows.
-                                pack_end = &gtk::ToggleButton {
-                                    set_icon_name: "system-search-symbolic",
-                                    set_tooltip_text: Some(&gettext("Search")),
-                                    update_property: &[gtk::accessible::Property::Label(&gettext("Search"))],
-                                    set_focus_on_click: false,
-                                    #[watch]
-                                    #[block_signal(search_toggled)]
-                                    set_active: model.side == Side::Search,
-                                    connect_toggled[sender] => move |b| {
-                                        sender.input_sender().send(WinMsg::SearchToggled(b.is_active())).ok();
-                                    } @search_toggled,
-                                },
-                                set_title_widget: Some(model.switcher.widget()),
-                            },
-                            // The tree and its Tags section, or the search
-                            // page (NAV-05) or the tag filter (NAV-06) in
-                            // their place; the tree keeps its state meanwhile.
+                        set_sidebar = &adw::NavigationPage {
+                            set_title: &vault_name,
+                            set_tag: Some("sidebar"),
+
                             #[wrap(Some)]
-                            set_content = &gtk::Stack {
-                                add_named[Some(Side::Tree.name())] = &model.sidebar.widget().clone() {},
-                                add_named[Some(Side::Search.name())] = &model.search.widget().clone() {},
-                                add_named[Some(Side::Tag.name())] = &model.tags.widget().clone() {},
-                                #[watch]
-                                set_visible_child_name: model.side.name(),
+                            set_child = &adw::ToolbarView {
+                                add_top_bar = &adw::HeaderBar {
+                                    // These don't take focus on a click: focus
+                                    // leaving the tree puts its highlight back on
+                                    // the open note, and New Note reads it
+                                    // (NOTE-02), as Ctrl+N does.
+                                    // A narrow window has pages, and F9 (or the
+                                    // note's back arrow) moves between them (G3).
+                                    pack_start = &gtk::Button {
+                                        set_icon_name: "sidebar-show-symbolic",
+                                        set_tooltip_text: Some(&gettext("Hide Sidebar")),
+                                        set_action_name: Some("win.toggle-sidebar"),
+                                        set_focus_on_click: false,
+                                        #[watch]
+                                        set_visible: !model.layout.get().paged(),
+                                    },
+                                    pack_end = &gtk::Button {
+                                        set_icon_name: "document-edit-symbolic",
+                                        set_tooltip_text: Some(&gettext("New Note")),
+                                        set_action_name: Some("win.new-note"),
+                                        set_focus_on_click: false,
+                                    },
+                                    // NAV-05: between the vault switcher and New
+                                    // Note (C1 to C4), on while the search shows.
+                                    pack_end = &gtk::ToggleButton {
+                                        set_icon_name: "system-search-symbolic",
+                                        set_tooltip_text: Some(&gettext("Search")),
+                                        update_property: &[gtk::accessible::Property::Label(&gettext("Search"))],
+                                        set_focus_on_click: false,
+                                        #[watch]
+                                        #[block_signal(search_toggled)]
+                                        set_active: model.side == Side::Search,
+                                        connect_toggled[sender] => move |b| {
+                                            sender.input_sender().send(WinMsg::SearchToggled(b.is_active())).ok();
+                                        } @search_toggled,
+                                    },
+                                    set_title_widget: Some(model.switcher.widget()),
+                                },
+                                // The tree and its Tags section, or the search
+                                // page (NAV-05) or the tag filter (NAV-06) in
+                                // their place; the tree keeps its state meanwhile.
+                                #[wrap(Some)]
+                                set_content = &gtk::Stack {
+                                    add_named[Some(Side::Tree.name())] = &model.sidebar.widget().clone() {},
+                                    add_named[Some(Side::Search.name())] = &model.search.widget().clone() {},
+                                    add_named[Some(Side::Tag.name())] = &model.tags.widget().clone() {},
+                                    #[watch]
+                                    set_visible_child_name: model.side.name(),
+                                },
                             },
                         },
-                    },
 
-                    // The note page (WIN-02): the breadcrumb at the start,
-                    // the menu at the end.
-                    #[wrap(Some)]
-                    set_content = &adw::NavigationPage {
-                        // AdwNavigationPage wants a title; the note's
-                        // replaces this.
-                        #[watch]
-                        set_title: &model.title,
-                        set_tag: Some("content"),
-
+                        // The note page (WIN-02): the breadcrumb at the start,
+                        // the menu at the end.
                         #[wrap(Some)]
-                        set_child = &adw::ToolbarView {
-                            add_css_class: "view",
-
-                            // A1 and E5 draw the note page's header on the
-                            // page's own white.
-                            add_top_bar = &adw::HeaderBar {
-                                set_show_title: false,
-                                add_css_class: "flat",
-                                #[watch]
-                                set_show_back_button: model.sidebar_shown,
-                                pack_start = &gtk::Button {
-                                    set_icon_name: "sidebar-show-symbolic",
-                                    set_tooltip_text: Some(&gettext("Show Sidebar")),
-                                    set_action_name: Some("win.toggle-sidebar"),
-                                    #[watch]
-                                    set_visible: !model.sidebar_shown,
-                                },
-                                // Board A1's inset from the sidebar's edge;
-                                // after the sidebar toggle, the bar's own
-                                // spacing. Trims whole leading folders when
-                                // narrow, so the note's own folder stays.
-                                pack_start = &breadcrumb::Breadcrumb {
-                                    add_css_class: "dim-label",
-                                    set_valign: gtk::Align::Center,
-                                    #[watch]
-                                    set_margin_start: if model.sidebar_shown { 12 } else { 0 },
-                                    #[watch]
-                                    set_segments: &model.breadcrumb,
-                                },
-                                pack_end = &gtk::MenuButton {
-                                    set_icon_name: "open-menu-symbolic",
-                                    set_menu_model: Some(&main_menu()),
-                                    set_tooltip_text: Some(&gettext("Main Menu")),
-                                    set_primary: true,
-                                },
-                                // WIN-02: before the menu, to its left.
-                                pack_end = model.backlinks.widget(),
-                            },
+                        set_content = &adw::NavigationPage {
+                            // AdwNavigationPage wants a title; the note's
+                            // replaces this.
+                            #[watch]
+                            set_title: &model.title,
+                            set_tag: Some("content"),
 
                             #[wrap(Some)]
-                            set_content = &gtk::Stack {
-                                set_hhomogeneous: false,
-                                set_vhomogeneous: false,
+                            set_child = &adw::ToolbarView {
+                                add_css_class: "view",
 
-                                add_named[Some(Page::Note.name())] = &model.pane_bin.clone() {},
-
-                                // WIN-05, board E5: the empty state of an
-                                // empty vault.
-                                add_named[Some(Page::NoNotes.name())] = &adw::StatusPage {
-                                    set_icon_name: Some("text-x-generic-symbolic"),
-                                    add_css_class: "compact",
-                                    set_title: &gettext("No Notes Yet"),
-                                    set_description: Some(&model.empty_text),
-
+                                // A1 and E5 draw the note page's header on the
+                                // page's own white.
+                                add_top_bar = &adw::HeaderBar {
+                                    add_css_class: "flat",
+                                    // WIN-04: the back arrow to the sidebar page
+                                    // only in a narrow window; F9's collapsed
+                                    // wide window has the Show Sidebar button.
+                                    #[watch]
+                                    set_show_back_button: model.layout.get().paged(),
+                                    pack_start = &gtk::Button {
+                                        set_icon_name: "sidebar-show-symbolic",
+                                        set_tooltip_text: Some(&gettext("Show Sidebar")),
+                                        set_action_name: Some("win.toggle-sidebar"),
+                                        #[watch]
+                                        set_visible: !model.layout.get().paged() && !model.sidebar_shown,
+                                    },
+                                    // Board A1's inset from the sidebar's edge;
+                                    // after the sidebar toggle, the bar's own
+                                    // spacing. Trims whole leading folders when
+                                    // narrow, so the note's own folder stays.
+                                    pack_start = &breadcrumb::Breadcrumb {
+                                        add_css_class: "dim-label",
+                                        set_valign: gtk::Align::Center,
+                                        #[watch]
+                                        set_visible: !model.layout.get().paged(),
+                                        #[watch]
+                                        set_margin_start: if model.sidebar_shown { 12 } else { 0 },
+                                        #[watch]
+                                        set_segments: &model.breadcrumb,
+                                    },
+                                    // G1: a narrow note page has the breadcrumb
+                                    // in the middle, after the back arrow.
+                                    #[watch]
+                                    set_show_title: model.layout.get().paged(),
                                     #[wrap(Some)]
-                                    set_child = &gtk::Box {
-                                        set_orientation: gtk::Orientation::Vertical,
-                                        set_spacing: 18,
+                                    set_title_widget = &breadcrumb::Breadcrumb {
+                                        add_css_class: "dim-label",
+                                        set_valign: gtk::Align::Center,
+                                        #[watch]
+                                        set_segments: &model.breadcrumb,
+                                    },
+                                    pack_end = &gtk::MenuButton {
+                                        set_icon_name: "open-menu-symbolic",
+                                        set_menu_model: Some(&main_menu()),
+                                        set_tooltip_text: Some(&gettext("Main Menu")),
+                                        set_primary: true,
+                                    },
+                                    // WIN-02: before the menu, to its left.
+                                    pack_end = model.backlinks.widget(),
+                                },
 
-                                        gtk::Button {
-                                            set_label: &gettext("New Note"),
-                                            set_action_name: Some("win.new-note"),
-                                            // As the header's New Note.
-                                            set_focus_on_click: false,
-                                            add_css_class: "pill",
-                                            add_css_class: "suggested-action",
-                                            set_halign: gtk::Align::Center,
-                                            set_width_request: 220,
-                                        },
-                                        gtk::Box {
-                                            set_spacing: 6,
-                                            set_halign: gtk::Align::Center,
-                                            add_css_class: "dim-label",
+                                #[wrap(Some)]
+                                set_content = &gtk::Stack {
+                                    set_hhomogeneous: false,
+                                    set_vhomogeneous: false,
 
-                                            gtk::Label { set_label: &gettext("or press") },
-                                            gtk::Label {
-                                                set_label: &gettext("Ctrl"),
-                                                add_css_class: "keycap",
+                                    add_named[Some(Page::Note.name())] = &model.pane_bin.clone() {},
+
+                                    // WIN-05, board E5: the empty state of an
+                                    // empty vault.
+                                    add_named[Some(Page::NoNotes.name())] = &adw::StatusPage {
+                                        set_icon_name: Some("text-x-generic-symbolic"),
+                                        add_css_class: "compact",
+                                        set_title: &gettext("No Notes Yet"),
+                                        set_description: Some(&model.empty_text),
+
+                                        #[wrap(Some)]
+                                        set_child = &gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 18,
+
+                                            gtk::Button {
+                                                set_label: &gettext("New Note"),
+                                                set_action_name: Some("win.new-note"),
+                                                // As the header's New Note.
+                                                set_focus_on_click: false,
+                                                add_css_class: "pill",
+                                                add_css_class: "suggested-action",
+                                                set_halign: gtk::Align::Center,
+                                                set_width_request: 220,
                                             },
-                                            gtk::Label { set_label: "+" },
-                                            gtk::Label {
-                                                set_label: "N",
-                                                add_css_class: "keycap",
+                                            gtk::Box {
+                                                set_spacing: 6,
+                                                set_halign: gtk::Align::Center,
+                                                add_css_class: "dim-label",
+
+                                                gtk::Label { set_label: &gettext("or press") },
+                                                gtk::Label {
+                                                    set_label: &gettext("Ctrl"),
+                                                    add_css_class: "keycap",
+                                                },
+                                                gtk::Label { set_label: "+" },
+                                                gtk::Label {
+                                                    set_label: "N",
+                                                    add_css_class: "keycap",
+                                                },
                                             },
                                         },
                                     },
-                                },
 
-                                // A vault with notes, in a window with none
-                                // open: no Ctrl+N hint (Ben, 2026-11-12).
-                                add_named[Some(Page::NoneOpen.name())] = &adw::StatusPage {
-                                    set_icon_name: Some("text-x-generic-symbolic"),
-                                    add_css_class: "compact",
-                                    set_title: &gettext("No Note Open"),
-                                    set_description: Some(&gettext(
-                                        "Choose a note in the sidebar, or create a new one.",
-                                    )),
+                                    // A vault with notes, in a window with none
+                                    // open: no Ctrl+N hint (Ben, 2026-11-12).
+                                    add_named[Some(Page::NoneOpen.name())] = &adw::StatusPage {
+                                        set_icon_name: Some("text-x-generic-symbolic"),
+                                        add_css_class: "compact",
+                                        set_title: &gettext("No Note Open"),
+                                        set_description: Some(&gettext(
+                                            "Choose a note in the sidebar, or create a new one.",
+                                        )),
 
-                                    #[wrap(Some)]
-                                    set_child = &gtk::Box {
-                                        set_orientation: gtk::Orientation::Vertical,
-                                        set_spacing: 18,
+                                        #[wrap(Some)]
+                                        set_child = &gtk::Box {
+                                            set_orientation: gtk::Orientation::Vertical,
+                                            set_spacing: 18,
 
-                                        gtk::Button {
-                                            set_label: &gettext("New Note"),
-                                            set_action_name: Some("win.new-note"),
-                                            // As the header's New Note.
-                                            set_focus_on_click: false,
-                                            add_css_class: "pill",
-                                            add_css_class: "suggested-action",
-                                            set_halign: gtk::Align::Center,
-                                            set_width_request: 220,
+                                            gtk::Button {
+                                                set_label: &gettext("New Note"),
+                                                set_action_name: Some("win.new-note"),
+                                                // As the header's New Note.
+                                                set_focus_on_click: false,
+                                                add_css_class: "pill",
+                                                add_css_class: "suggested-action",
+                                                set_halign: gtk::Align::Center,
+                                                set_width_request: 220,
+                                            },
                                         },
                                     },
-                                },
 
-                                // After the pages: naming one before it is
-                                // added warns (`Child name not found`).
-                                #[watch]
-                                set_visible_child_name: model.page.name(),
+                                    // After the pages: naming one before it is
+                                    // added warns (`Child name not found`).
+                                    #[watch]
+                                    set_visible_child_name: model.page.name(),
+                                },
                             },
                         },
                     },
@@ -927,8 +1036,10 @@ impl Component for NoteWindow {
             glib::Propagation::Stop
         });
 
+        let sheet = adw::BottomSheet::new();
+        let split = adw::NavigationSplitView::new();
         let backlinks = backlinks::Backlinks::builder()
-            .launch(init.vault.clone())
+            .launch((init.vault.clone(), sheet.clone()))
             .forward(sender.input_sender(), WinMsg::OpenBacklink);
         let search = SearchView::builder()
             .launch(())
@@ -937,6 +1048,8 @@ impl Component for NoteWindow {
             .launch(())
             .forward(sender.input_sender(), WinMsg::TagEvent);
         let toasts = adw::ToastOverlay::new();
+        // `view!` places these by reference (`local_ref`).
+        let (sheet, split) = (&sheet, &split);
         let mut model = NoteWindow {
             id: init.id,
             empty_text: empty_description(&init.vault.root()),
@@ -949,7 +1062,10 @@ impl Component for NoteWindow {
             breadcrumb: Vec::new(),
             title: gettext("Burrow"),
             focus: PendingFocus::None,
-            reset_content: false,
+            split: split.clone(),
+            want_content: None,
+            layout: Rc::default(),
+            acted: Layout::Wide,
             save_toast: Rc::default(),
             autosave: Rc::default(),
             sidebar,
@@ -987,7 +1103,7 @@ impl Component for NoteWindow {
         }
         // The first show happened after the widgets were built: apply it.
         model.update_view(&mut widgets, sender.clone());
-        widgets.split.set_show_content(true);
+        split.set_show_content(true);
         model.after_update(&root);
         ComponentParts { model, widgets }
     }
@@ -1005,8 +1121,9 @@ impl Component for NoteWindow {
             return;
         }
         self.update_view(widgets, sender);
-        if std::mem::take(&mut self.reset_content) {
-            widgets.split.set_show_content(true);
+        // After `set_collapsed`: only a collapsed split view has pages.
+        if let Some(content) = self.want_content.take() {
+            self.split.set_show_content(content);
         }
         self.after_update(root);
     }
@@ -1249,7 +1366,13 @@ impl Component for NoteWindow {
             WinMsg::Title(..) => {}
             WinMsg::Back => self.step_history(true, &sender),
             WinMsg::Forward => self.step_history(false, &sender),
+            // F9: a narrow window switches pages; a wide one shows or hides
+            // its sidebar (§20).
+            WinMsg::ToggleSidebar if self.narrow() => {
+                self.want_content = Some(!self.split.shows_content());
+            }
             WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown, root),
+            WinMsg::Layout => self.layout_changed(),
             WinMsg::Edited => self.restart_autosave(&sender),
             WinMsg::Autosave => self.save_shown(Pane::autosave),
             WinMsg::RetrySave => {
@@ -1341,6 +1464,8 @@ impl NoteWindow {
     fn open_at(&mut self, rel: PathBuf, to: Option<Goto>, sender: &ComponentSender<Self>) -> bool {
         let cur = self.shown_rel();
         if cur.as_ref() == Some(&rel) {
+            // Picked again from the sidebar page: its page (WIN-04).
+            self.show_note_page();
             return false;
         }
         let (again, goto) = (rel.clone(), to.clone());
@@ -1366,6 +1491,7 @@ impl NoteWindow {
         }
         if self.show(rel, sender) {
             self.history.visit(cur.as_deref());
+            self.show_note_page();
             if let (Some(to), Some(p)) = (to, self.shown.borrow().as_ref()) {
                 p.go_to(to);
             }
@@ -1385,9 +1511,7 @@ impl NoteWindow {
     /// tree (the sidebar shows if it was hidden), its entry focused. Again
     /// while it is open: the entry takes focus, its text selected.
     fn open_search(&mut self, root: &adw::ApplicationWindow) {
-        if !self.sidebar_shown {
-            self.set_sidebar_shown(true, root);
-        }
+        self.reveal_sidebar(root);
         // The search takes the tag filter's place: the filter closes.
         if self.side == Side::Tag {
             self.close_tag();
@@ -1530,9 +1654,7 @@ impl NoteWindow {
         if tag.is_empty() {
             return;
         }
-        if !self.sidebar_shown {
-            self.set_sidebar_shown(true, root);
-        }
+        self.reveal_sidebar(root);
         if self.side == Side::Search {
             self.close_search();
         }
@@ -1617,6 +1739,7 @@ impl NoteWindow {
             self.revealed.extend(query.is_some().then_some(id));
         } else if self.shown_rel().as_ref() == Some(&path) {
             // Shown here: the matches again (an edit may have cleared them).
+            self.show_note_page();
             if let Some(p) = self.shown.borrow().as_ref() {
                 if let Some(q) = &query {
                     p.set_search(Some(&Query::parse(q)));
@@ -1924,7 +2047,15 @@ impl NoteWindow {
         // with no note to go to, the note isn't saved or asked about.
         let reachable =
             |rel: &Path| self.vault.visible(rel) && !self.vault.open_elsewhere(self.id, rel);
-        if self.vault.is_confirming() || !self.history.target(back, reachable) {
+        if self.vault.is_confirming() {
+            return;
+        }
+        if !self.history.target(back, reachable) {
+            // WIN-04: Alt+Left at the top of history, on a narrow window's
+            // note page, goes back to the sidebar page (§20).
+            if back && self.narrow() && self.split.shows_content() {
+                self.want_content = Some(false);
+            }
             return;
         }
         let redo = if back { WinMsg::Back } else { WinMsg::Forward };
@@ -1950,6 +2081,7 @@ impl NoteWindow {
             history.forward(cur.as_deref(), try_show);
         }
         self.history = history;
+        self.show_note_page();
     }
 
     /// FILE-02: opening another note saves this one first. True when the
@@ -2108,6 +2240,11 @@ impl NoteWindow {
             return;
         }
         self.show_empty();
+        // WIN-04: with no note left, a narrow window shows its sidebar page,
+        // where another is chosen (§20).
+        if self.narrow() {
+            self.want_content = Some(false);
+        }
     }
 
     /// NOTE-03: the note was written, so an auto-titled note's name follows
@@ -2202,6 +2339,7 @@ impl NoteWindow {
             Ok(rel) => {
                 if self.show(rel.clone(), sender) {
                     self.history.visit(cur.as_deref());
+                    self.show_note_page();
                 } else {
                     self.vault.delete_empty_note(&rel);
                 }
@@ -2871,6 +3009,11 @@ impl NoteWindow {
             return;
         }
         self.show_empty();
+        // WIN-04: with no note left, a narrow window shows its sidebar page,
+        // where another is chosen (§20).
+        if self.narrow() {
+            self.want_content = Some(false);
+        }
     }
 
     /// NAV-02: Show in Files. A note or folder is shown in its folder, the
@@ -3049,6 +3192,8 @@ impl NoteWindow {
                 .map(|v| new_note_folder(&v, &sidebar))
                 .unwrap_or_default()
         });
+        // WIN-04: below 500 sp the properties fold to their summary row.
+        pane.set_compact(self.acted == Layout::Compact);
         // NOTE-03: the note being left, if it is empty, goes once the new
         // one shows (a failed open leaves it in place).
         let blank = self.blank_current();
@@ -3086,6 +3231,7 @@ impl NoteWindow {
     fn focus_title(&mut self) {
         // Applied in `after_update`: the stack may not show the pane yet.
         self.focus = PendingFocus::Title;
+        self.show_note_page();
     }
 
     /// WIN-05: no note, so the empty state.
@@ -3139,14 +3285,66 @@ impl NoteWindow {
         }
     }
 
-    /// F9. The widgets follow `sidebar_shown`; a back button would open the
-    /// sidebar full-width (the narrow layout, WIN-04), so the toggle stands in
-    /// for it, and the content page shows again (`update_with_view`).
+    /// F9 in a wide window. The widgets follow `sidebar_shown`; a back
+    /// button would open the sidebar full-width (that is the narrow layout,
+    /// WIN-04), so the toggle stands in for it, and the content page shows
+    /// again (`update_with_view`).
     fn set_sidebar_shown(&mut self, shown: bool, root: &adw::ApplicationWindow) {
         self.sidebar_shown = shown;
-        self.reset_content = true;
+        self.want_content = Some(true);
         self.vault
             .set_window_geometry(self.id, root.default_size(), shown);
+    }
+
+    /// WIN-04: a note was picked (the tree, the switcher, search, the tag
+    /// filter, a link, history) or its title asked for: a narrow window
+    /// shows the note page. A wide one has the note in view already.
+    fn show_note_page(&mut self) {
+        self.want_content = Some(true);
+    }
+
+    /// The search or the tag filter opens: the sidebar shows. A narrow
+    /// window shows its sidebar page and leaves the wide choice alone; a
+    /// wide one shows its sidebar if F9 hid it.
+    fn reveal_sidebar(&mut self, root: &adw::ApplicationWindow) {
+        if self.narrow() {
+            self.want_content = Some(false);
+        } else if !self.sidebar_shown {
+            self.set_sidebar_shown(true, root);
+        }
+    }
+
+    /// WIN-04: the window crossed a breakpoint (§20).
+    /// - Crossing 600 sp: narrowing shows the note page if a note is open,
+    ///   else the sidebar page; that is also what a window opened narrow
+    ///   shows, as its breakpoint applies once it has a size. Widening goes
+    ///   back to the wide choice: with the sidebar hidden, the note fills the
+    ///   window again.
+    /// - Crossing 500 sp: the backlinks and the properties block follow.
+    fn layout_changed(&mut self) {
+        let (now, before) = (self.layout.get(), self.acted);
+        if now == before {
+            return;
+        }
+        self.acted = now;
+        if now.paged() != before.paged() {
+            self.want_content = Some(!now.paged() || self.shown.borrow().is_some());
+        }
+        let compact = now == Layout::Compact;
+        if compact != (before == Layout::Compact) {
+            if let Some(p) = self.shown.borrow().as_ref() {
+                p.set_compact(compact);
+            }
+            self.backlinks
+                .sender()
+                .send(backlinks::Msg::Compact(compact))
+                .ok();
+        }
+    }
+
+    /// The window is below 600 sp: separate pages.
+    fn narrow(&self) -> bool {
+        self.layout.get().paged()
     }
 }
 

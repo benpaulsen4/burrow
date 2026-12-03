@@ -913,6 +913,12 @@ impl Pane {
         *self.note_folder.borrow_mut() = Some(Box::new(f));
     }
 
+    /// WIN-04: the window is below 500 sp: the properties block folds to
+    /// its summary row (PROP-01, G1).
+    pub fn set_compact(&self, compact: bool) {
+        self.properties.set_compact(compact);
+    }
+
     /// LINK-05, VLT-07: what links resolve against changed, or the index
     /// became ready: restyle the wikilinks and re-find the images.
     pub fn links_changed(&self) {

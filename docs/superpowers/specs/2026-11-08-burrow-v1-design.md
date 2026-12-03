@@ -2574,6 +2574,33 @@ with rabbit ears, in `design/icon/`).
   - The properties summary row (below 500 sp, PROP-01) opens the full block
     in place when tapped, and stays open for that note until the window is
     wide again or another note opens (controller).
+  - Drafting Task 1 (controller, draft; each for Ben to rule on):
+    - "Wide again" for the summary row means 500 sp and wider. Going back
+      below 500 sp folds it again. A find-in-note match in a property opens
+      a folded block.
+    - The summary row's text: dates as "14 Nov" (PROP-01's short format,
+      no key). G1 draws "Due 14 Nov". Values that are all empty make
+      "N properties".
+    - The narrow note page puts the breadcrumb in the header's middle, as
+      G1 draws it, and keeps WIN-02's text: "Notes / Homelab" where it
+      fits (G1 shows "Homelab"). The wide header is unchanged.
+    - A narrow window has no sidebar toggle buttons (G3, G1). F9 still
+      switches pages. Opening the search or the tag filter while narrow
+      shows the sidebar page and leaves the saved wide choice alone.
+    - Picking the note that is already open, Rename Note… or F2, New Note,
+      and an Alt+Left or Alt+Right step all show the note page. A narrow
+      window left with no note (the note trashed or closed) shows the
+      sidebar page. Opening another note after a trash stays on the page
+      that was showing.
+    - The collapsed sidebar page uses libadwaita's own background, not
+      G3's sidebar grey (platform convention). The back button is
+      Adwaita's chevron, not G1's arrow.
+    - The backlinks button stays a menu button. Below 500 sp it has no
+      popover: it opens the sheet and shows as checked while the sheet is
+      open, as G5 draws it.
+    - The find bar's entry shrinks in a narrow window (28 characters at
+      most). Hidden, it held the note page at 526 px, so the window could
+      not go narrower than 798 px.
 - **Preferences apply at once** to every open window (controller, §12):
   - Editor Font chooses a family and a size; the size is the body size
     headings and code scale from (THEME-03's 12 pt is the default).

@@ -665,6 +665,14 @@ impl Vault {
         }
     }
 
+    /// The layout checks (`dev::layout`): window `win`'s widget, and the
+    /// sidebar flag it last stored for `state.json`.
+    pub fn window_for_checks(&self, win: WinId) -> Option<(adw::ApplicationWindow, bool)> {
+        let b = self.0.borrow();
+        let e = b.windows.get(&win)?;
+        Some((e.ctl.widget().clone(), e.sidebar_shown))
+    }
+
     /// The leak probe: how many search matches window `win`'s note holds
     /// (NAV-05).
     pub fn shown_search_hits(&self, win: WinId) -> usize {

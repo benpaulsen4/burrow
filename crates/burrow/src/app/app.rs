@@ -127,6 +127,9 @@ impl App {
         if let Some(n) = super::probe::requested() {
             super::probe::run(&vault, n);
         }
+        if crate::dev::layout::requested() {
+            crate::dev::layout::run(&vault);
+        }
         self.retiring.retain(Vault::has_windows);
         if let Some(old) = self.vault.replace(vault) {
             old.close_all();

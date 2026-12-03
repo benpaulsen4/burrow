@@ -121,6 +121,51 @@ fn shown(prop: &Prop, ty: PropType) -> Shown {
     }
 }
 
+/// One value of the narrow summary row (PROP-01, board G1). The row says
+/// it in the locale (`properties::summary_text`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Text, a number, or a value that doesn't fit its type: as written.
+    Text(String),
+    /// A list: "N tags" for `tags`, "N items" for any other.
+    Count { tags: bool, n: usize },
+    /// `YYYY-MM-DD`: the short date.
+    Date(String),
+    /// `YYYY-MM-DDTHH:MM`: the short date and time.
+    DateTime(String),
+    /// A checkbox that is checked: its key, as the row shows it.
+    Key(String),
+}
+
+/// How many values the summary row shows.
+pub const SUMMARY_PARTS: usize = 3;
+
+/// PROP-01's summary row: the first three non-empty values, in order. An
+/// unchecked checkbox and an empty list are empty.
+pub fn summary(rows: &[RowModel]) -> Vec<Part> {
+    rows.iter()
+        .filter_map(|row| {
+            let raw = |s: &str| (!s.trim().is_empty()).then(|| Part::Text(s.to_string()));
+            match &row.state {
+                RowState::Mismatch { raw: r, .. } | RowState::ReadOnly { raw: r } => raw(r),
+                RowState::Value(shown) => match shown {
+                    Shown::Empty | Shown::Check(false) => None,
+                    Shown::Text(s) | Shown::Number(s) => raw(s),
+                    Shown::Check(true) => Some(Part::Key(row.label.clone())),
+                    Shown::Date(s) => Some(Part::Date(s.clone())),
+                    Shown::DateTime(s) => Some(Part::DateTime(s.clone())),
+                    Shown::Chips(items) if items.is_empty() => None,
+                    Shown::Chips(items) => Some(Part::Count {
+                        tags: row.ty == PropType::Tags,
+                        n: items.len(),
+                    }),
+                },
+            }
+        })
+        .take(SUMMARY_PARTS)
+        .collect()
+}
+
 /// A wikilink in a value (§20): where it shows, and where it points.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValueLink {
@@ -542,5 +587,65 @@ mod tests {
         let l = linked("[[#Top]]");
         assert_eq!(l.text, "#Top");
         assert_eq!(l.links, vec![link(0..4, "", Some("Top"), None)]);
+    }
+
+    fn parts(yaml: &str) -> Vec<Part> {
+        summary(&rows(&block(yaml), &none))
+    }
+
+    #[test]
+    fn the_summary_is_the_first_three_non_empty_values_in_order() {
+        let p = parts(
+            "status: In progress\ntags: [homelab, server]\nnotes:\ndue: 2026-11-14\nowner: Ben\n",
+        );
+        assert_eq!(
+            p,
+            [
+                Part::Text("In progress".into()),
+                Part::Count { tags: true, n: 2 },
+                Part::Date("2026-11-14".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_summary_says_lists_as_counts_and_checkboxes_by_their_key() {
+        assert_eq!(
+            parts("parts: [a, b, c]\naliases: [Home]\n"),
+            [
+                Part::Count { tags: false, n: 3 },
+                Part::Count { tags: false, n: 1 }
+            ]
+        );
+        // A checkbox counts only when it is true, as its key (PROP-01's key
+        // display), and an empty list doesn't count.
+        assert_eq!(
+            parts("done: false\nordered parts: true\ntags: []\n"),
+            [Part::Key("Ordered parts".into())]
+        );
+    }
+
+    #[test]
+    fn the_summary_keeps_numbers_times_and_odd_values_as_written() {
+        assert_eq!(
+            parts("size: 12\nat: 2026-11-14T09:30\n"),
+            [
+                Part::Text("12".into()),
+                Part::DateTime("2026-11-14T09:30".into())
+            ]
+        );
+        // A value that doesn't fit its type, and one Burrow can't edit,
+        // show their text as written.
+        let types = |k: &str| (k == "due").then_some(PropType::Date);
+        assert_eq!(
+            summary(&rows(&block("due: soon\n"), &types)),
+            [Part::Text("soon".into())]
+        );
+        assert_eq!(parts("deep: {a: 1}\n"), [Part::Text("{a: 1}".into())]);
+    }
+
+    #[test]
+    fn an_empty_or_unchecked_block_has_no_summary() {
+        assert_eq!(parts("a:\nb: false\nc: \"\"\n"), []);
     }
 }

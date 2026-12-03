@@ -71,6 +71,24 @@ menubutton.property-add-button > button {
   font-weight: normal;
   color: rgb(from @view_fg_color r g b / 0.6);
 }
+/* PROP-01, G1: the narrow window's summary row. The values in the keys'
+   dim colour, level with the title's text (the button's padding hangs into
+   the margin, as Add property's does), and a chevron at the end. */
+button.property-summary {
+  min-height: 24px;
+  padding: 6px 8px;
+  margin: 4px -8px 4px -8px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: normal;
+}
+button.property-summary label {
+  color: rgb(from @view_fg_color r g b / 0.6);
+}
+/* G1: the header's rule under the block goes while it is folded. */
+.properties-block.folded + separator {
+  background: none;
+}
 menubutton.property-add-button > button:checked {
   background-color: alpha(currentColor, 0.1);
 }
@@ -435,6 +453,24 @@ popover.insert-menu box.complete-hints label.dim-label {
 /* B4's header (`.ph`) shares the rows' left edge. */
 popover.backlinks > contents > box > label {
   padding: 6px 10px 4px 10px;
+}
+/* G5: the same list in the narrow window's bottom sheet (LINK-03, WIN-04):
+   the rows as B4's, the header on their left edge, under the drag handle. */
+.backlinks-sheet {
+  padding: 22px 9px 12px 9px;
+}
+.backlinks-sheet > label {
+  padding: 6px 10px 6px 10px;
+}
+.backlinks-sheet list.navigation-sidebar {
+  padding: 0;
+  background: none;
+}
+.backlinks-sheet list.navigation-sidebar > row {
+  margin: 0;
+  min-height: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
 }
 
 /* The quick switcher (NAV-04, board C1): the entry inset in the card, rows
