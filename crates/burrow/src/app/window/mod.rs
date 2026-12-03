@@ -997,8 +997,14 @@ impl Component for NoteWindow {
         action("retry-save", || WinMsg::RetrySave);
         // Ctrl+? (§14): the Keyboard Shortcuts dialog, over this window.
         let shortcuts = gio::SimpleAction::new("shortcuts", None);
-        let w = root.clone();
-        shortcuts.connect_activate(move |_, _| crate::app::shortcuts::present(&w));
+        // Weak: the window owns the action, so a strong capture would keep
+        // every closed window alive.
+        let w = root.downgrade();
+        shortcuts.connect_activate(move |_, _| {
+            if let Some(w) = w.upgrade() {
+                crate::app::shortcuts::present(&w);
+            }
+        });
         root.add_action(&shortcuts);
         // On while a note shows.
         let rename = action("rename-note", || WinMsg::RenameNote);
