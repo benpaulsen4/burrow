@@ -61,13 +61,37 @@ const NARROW_SP: f64 = 600.0;
 /// properties block folds to its summary row (G1).
 const COMPACT_SP: f64 = 500.0;
 
-/// A breakpoint for windows narrower than `sp` (WIN-04).
-fn max_width(sp: f64) -> adw::BreakpointCondition {
-    adw::BreakpointCondition::new_length(
+/// WIN-04: the breakpoint for windows narrower than `sp`, whose width class
+/// is `class`. Only one breakpoint applies at a time (the last that
+/// matches), so each says everything: both collapse `split`. The setter
+/// collapses it as the breakpoint applies, before the next frame; `layout`
+/// is set then too, so `view!` agrees, and `WinMsg::Layout` does the rest.
+fn breakpoint(
+    sp: f64,
+    class: Layout,
+    split: &adw::NavigationSplitView,
+    layout: &Rc<Cell<Layout>>,
+    sender: &ComponentSender<NoteWindow>,
+) -> adw::Breakpoint {
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
         sp,
         adw::LengthUnit::Sp,
-    )
+    ));
+    bp.add_setter(split, "collapsed", Some(&true.to_value()));
+    for (applied, now) in [(true, class), (false, Layout::Wide)] {
+        let (layout, s) = (layout.clone(), sender.input_sender().clone());
+        let set = move |_: &adw::Breakpoint| {
+            layout.set(now);
+            s.send(WinMsg::Layout).ok();
+        };
+        if applied {
+            bp.connect_apply(set);
+        } else {
+            bp.connect_unapply(set);
+        }
+    }
+    bp
 }
 
 pub struct WinInit {
@@ -601,35 +625,11 @@ impl Component for NoteWindow {
             set_title: Some(&model.title),
 
             // WIN-04 (G1, G3): below 600 sp the sidebar and the note are
-            // separate pages. Only one breakpoint applies at a time (the
-            // last that matches), so the 500 sp one says everything this
-            // one does. The setter collapses the split view as a breakpoint
-            // applies, before the next frame; the window's `layout` is set
-            // then too, so `view!` agrees, and `Layout` does the rest.
-            add_breakpoint = adw::Breakpoint::new(max_width(NARROW_SP)) {
-                add_setter: (split, "collapsed", Some(&true.to_value())),
-                connect_apply[sender, layout = model.layout.clone()] => move |_| {
-                    layout.set(Layout::Narrow);
-                    sender.input_sender().send(WinMsg::Layout).ok();
-                },
-                connect_unapply[sender, layout = model.layout.clone()] => move |_| {
-                    layout.set(Layout::Wide);
-                    sender.input_sender().send(WinMsg::Layout).ok();
-                },
-            },
+            // separate pages (`breakpoint`).
+            add_breakpoint: breakpoint(NARROW_SP, Layout::Narrow, split, &model.layout, &sender),
             // WIN-04 (G1, G5): below 500 sp, also the backlinks sheet and
             // the properties summary row.
-            add_breakpoint = adw::Breakpoint::new(max_width(COMPACT_SP)) {
-                add_setter: (split, "collapsed", Some(&true.to_value())),
-                connect_apply[sender, layout = model.layout.clone()] => move |_| {
-                    layout.set(Layout::Compact);
-                    sender.input_sender().send(WinMsg::Layout).ok();
-                },
-                connect_unapply[sender, layout = model.layout.clone()] => move |_| {
-                    layout.set(Layout::Wide);
-                    sender.input_sender().send(WinMsg::Layout).ok();
-                },
-            },
+            add_breakpoint: breakpoint(COMPACT_SP, Layout::Compact, split, &model.layout, &sender),
 
             #[local_ref]
             toasts -> adw::ToastOverlay {
@@ -3273,6 +3273,14 @@ impl NoteWindow {
             root.set_title(Some(&self.title));
         }
         let focus = std::mem::replace(&mut self.focus, PendingFocus::None);
+        // WIN-04 (§20): a narrow window's note page may be off screen. Its
+        // editor never takes the focus then: what was typed would go into a
+        // note the user can't see, and be saved. The sidebar page keeps the
+        // focus it has, or its list takes it.
+        if focus != PendingFocus::None && self.narrow() && !self.split.shows_content() {
+            self.focus_sidebar_page(root);
+            return;
+        }
         if let Some(p) = self.shown.borrow().as_ref() {
             match focus {
                 PendingFocus::None => {}
@@ -3281,6 +3289,33 @@ impl NoteWindow {
                     p.header().title().grab_focus();
                     p.header().title().select_region(0, -1);
                 }
+            }
+        }
+    }
+
+    /// WIN-04: the focus for a narrow window's sidebar page, which shows.
+    /// A focused widget on it stays (the quick switcher gives the focus back
+    /// where it was); else the tree, or the search or tag page's first stop.
+    fn focus_sidebar_page(&self, root: &adw::ApplicationWindow) {
+        let page = self.split.sidebar();
+        let kept = gtk::prelude::GtkWindowExt::focus(root)
+            .is_some_and(|f| f.is_mapped() && page.as_ref().is_some_and(|p| f.is_ancestor(p)));
+        if kept {
+            return;
+        }
+        match self.side {
+            Side::Tree => {
+                self.sidebar.grab_focus();
+            }
+            Side::Search => {
+                self.search
+                    .widget()
+                    .child_focus(gtk::DirectionType::TabForward);
+            }
+            Side::Tag => {
+                self.tags
+                    .widget()
+                    .child_focus(gtk::DirectionType::TabForward);
             }
         }
     }

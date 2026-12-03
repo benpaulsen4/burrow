@@ -15,9 +15,13 @@
 //! the window's allocated width, the summary row's text, whether the sheet
 //! or the popover is open.
 
+use crate::app::quick_switcher::Choice;
+use crate::app::search_view::{self, SearchOut};
 use crate::app::sidebar::SidebarEvent;
+use crate::app::tag_view::TagOut;
 use crate::app::vault::{Vault, WinId};
 use crate::app::window::WinMsg;
+use crate::app::window::pane::Goto;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
@@ -35,7 +39,11 @@ pub fn requested() -> bool {
 const NOTE: &str = "Homelab/Home server setup.md";
 const OTHER: &str = "Homelab/NAS.md";
 const WIDE: &str = "Work/Wide table.md";
-const SUMMARY: &str = "In progress · 2 tags · 14 Nov";
+/// G1's summary for the sample note (its date is in this year when the
+/// sample was made; another year would add the year, §20).
+const SUMMARY: &str = "In progress · 2 tags · Due 14 Nov";
+/// What the focus checks type, which must never reach the note's file.
+const TYPED: &str = "ZQZ";
 
 #[derive(Default)]
 struct Report {
@@ -186,6 +194,54 @@ impl Ctx {
             .unwrap_or(0)
     }
 
+    fn focus(&self) -> Option<gtk::Widget> {
+        gtk::prelude::GtkWindowExt::focus(&self.win)
+    }
+
+    /// The focus is in the note page (its editor, title or properties).
+    fn focus_in_note(&self) -> bool {
+        self.focus()
+            .is_some_and(|f| f.is_ancestor(&self.note_page()))
+    }
+
+    /// The focus is on the sidebar page, on a widget on screen.
+    fn focus_in_sidebar(&self) -> bool {
+        self.focus()
+            .is_some_and(|f| f.is_mapped() && f.is_ancestor(&self.sidebar_page()))
+    }
+
+    /// The focus is in the open sheet.
+    fn focus_in_sheet(&self) -> bool {
+        let sheet = self.sheet().and_then(|s| s.sheet());
+        self.focus()
+            .is_some_and(|f| sheet.as_ref().is_some_and(|s| f.is_ancestor(s)))
+    }
+
+    /// Type `text` as a key press would: into the focused text view or
+    /// entry, whichever it is.
+    fn type_text(&self, text: &str) {
+        let Some(f) = self.focus() else { return };
+        if let Some(v) = f.downcast_ref::<gtk::TextView>() {
+            v.buffer().insert_interactive_at_cursor(text, true);
+        } else if let Some(e) = f.dynamic_cast_ref::<gtk::Editable>() {
+            let mut at = e.position();
+            e.insert_text(text, &mut at);
+        }
+    }
+
+    /// The sample note as it is on disk.
+    fn note_on_disk(&self) -> String {
+        std::fs::read_to_string(self.vault.root().join(NOTE)).unwrap_or_default()
+    }
+
+    /// The find bar's entry, if the note page has one.
+    fn find_entry(&self) -> Option<gtk::SearchEntry> {
+        all(self.note_page().upcast_ref())
+            .into_iter()
+            .find(|w| w.has_css_class("find-bar"))
+            .and_then(|bar| find::<gtk::SearchEntry>(&bar))
+    }
+
     fn sidebar_shown_saved(&self) -> Option<bool> {
         self.vault.window_for_checks(WinId(1)).map(|(_, s)| s)
     }
@@ -207,6 +263,8 @@ fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget) -> Option<T> {
 }
 
 type Step = Box<dyn FnOnce(&Ctx, &mut Report)>;
+/// Something a step does to the window.
+type Act = fn(&Ctx);
 
 /// The steps, each run `PAUSE` after the one before (time for a resize or a
 /// page change to be drawn).
@@ -356,6 +414,107 @@ fn steps() -> Vec<Step> {
         c.send(WinMsg::TagEvent(crate::app::tag_view::TagOut::Close));
         c.send(WinMsg::Sidebar(SidebarEvent::Open(PathBuf::from(NOTE))));
     }));
+    // C1 (§20): Esc from the search, the tag filter or the quick switcher
+    // on a narrow window's sidebar page stays there, focus on that page;
+    // typing never reaches the hidden note.
+    let esc_cases: [(&str, Act, Act); 3] = [
+        (
+            "search",
+            |c| c.send(WinMsg::SearchFor("restic".into())),
+            |c| c.send(WinMsg::SearchEvent(SearchOut::Close)),
+        ),
+        (
+            "the tag filter",
+            |c| c.send(WinMsg::ShowTag("homelab".into())),
+            |c| c.send(WinMsg::TagEvent(TagOut::Close)),
+        ),
+        (
+            "the quick switcher",
+            |c| {
+                c.send(WinMsg::ToggleSidebar);
+                c.send(WinMsg::QuickSwitcher);
+            },
+            |c| {
+                if let Some(d) = c.win.visible_dialog() {
+                    d.close();
+                }
+            },
+        ),
+    ];
+    for (what, open, close) in esc_cases {
+        step(Box::new(move |c, _| open(c)));
+        step(Box::new(move |c, _| close(c)));
+        step(Box::new(move |c, r| {
+            r.check(
+                &format!("narrow: Esc from {what} stays on the sidebar page"),
+                c.pages() == "sidebar",
+                || c.pages().into(),
+            );
+            r.check(
+                &format!("narrow: after Esc from {what}, the focus is on the sidebar page"),
+                c.focus_in_sidebar() && !c.focus_in_note(),
+                || format!("{:?}", c.focus().map(|f| f.type_().name())),
+            );
+            c.type_text(TYPED);
+        }));
+        // The autosave runs a second after an edit.
+        step(Box::new(|_, _| {}));
+        step(Box::new(|_, _| {}));
+        step(Box::new(|_, _| {}));
+        step(Box::new(move |c, r| {
+            r.check(
+                &format!("narrow: typing after Esc from {what} doesn't reach the note"),
+                !c.note_on_disk().contains(TYPED),
+                || "the note on disk has the typed text".into(),
+            );
+            c.send(WinMsg::ToggleSidebar);
+        }));
+        step(Box::new(|c, _| {
+            // Back on the note page for the next case.
+            if c.pages() != "note" {
+                c.send(WinMsg::ToggleSidebar);
+            }
+        }));
+    }
+    // Picks from the switcher and from a search result show the note page,
+    // its body focused.
+    step(Box::new(|c, _| {
+        c.send(WinMsg::ToggleSidebar);
+        c.send(WinMsg::QuickChoice(Choice::Open {
+            path: PathBuf::from(OTHER),
+            new_window: false,
+        }));
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "narrow: a quick switcher pick shows the note page, focused",
+            c.pages() == "note" && c.focus_in_note(),
+            || format!("{} {}", c.pages(), c.focus_in_note()),
+        );
+        c.send(WinMsg::SearchFor("restic".into()));
+    }));
+    step(Box::new(|c, _| {
+        c.send(WinMsg::SearchEvent(SearchOut::Open(search_view::Open {
+            path: PathBuf::from(NOTE),
+            to: Goto::Top,
+            new_window: false,
+        })));
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "narrow: a search result shows the note page",
+            c.pages() == "note",
+            || c.pages().into(),
+        );
+        c.send(WinMsg::SearchEvent(SearchOut::Close));
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "narrow: closing the search from the note page focuses the note",
+            c.pages() == "note" && c.focus_in_note(),
+            || format!("{} {}", c.pages(), c.focus_in_note()),
+        );
+    }));
     // G1: below 500 sp, the summary row.
     step(Box::new(|c, r| {
         let s = c.summary_text();
@@ -394,6 +553,11 @@ fn steps() -> Vec<Step> {
             c.sheet_open() && !c.popover_open(),
             || format!("sheet {}, popover {}", c.sheet_open(), c.popover_open()),
         );
+        r.check(
+            "compact: Ctrl+Shift+B puts the focus in the sheet",
+            c.focus_in_sheet(),
+            || format!("{:?}", c.focus().map(|f| f.type_().name())),
+        );
         let n = c.sheet_rows();
         r.check(
             "compact: the sheet lists the three linking notes",
@@ -401,6 +565,13 @@ fn steps() -> Vec<Step> {
             || format!("{n} rows"),
         );
         c.close_backlinks();
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "compact: closing the sheet gives the focus back to the note",
+            c.focus_in_note(),
+            || format!("{:?}", c.focus().map(|f| f.type_().name())),
+        );
         if let Some(b) = c.summary() {
             b.emit_clicked();
         }
@@ -463,6 +634,24 @@ fn steps() -> Vec<Step> {
             || format!("sheet {}, popover {}", c.sheet_open(), c.popover_open()),
         );
         c.close_backlinks();
+        c.send(WinMsg::Find);
+    }));
+    // I1: the find bar's entry keeps M6's width when wide (28 characters,
+    // about 312 px), the count and arrows beside it.
+    step(Box::new(|c, r| {
+        let w = c.find_entry().map_or(0, |e| e.width());
+        r.check(
+            "1000 px: the find bar's entry is M6's width",
+            (280..=340).contains(&w),
+            || format!("{w} px"),
+        );
+        if let Some(bar) = c
+            .find_entry()
+            .and_then(|e| e.ancestor(gtk::SearchBar::static_type()))
+            .and_then(|b| b.downcast::<gtk::SearchBar>().ok())
+        {
+            bar.set_search_mode(false);
+        }
         // F9 while wide hides the sidebar.
         c.send(WinMsg::ToggleSidebar);
     }));
@@ -544,6 +733,28 @@ fn steps() -> Vec<Step> {
             "360 px: the note page fills the window",
             w == c.win.width(),
             || format!("{w} of {}", c.win.width()),
+        );
+    }));
+    // I2: a closed window's widgets go, the sheet with them (the sheet and
+    // the backlinks button hold each other only weakly).
+    let gone: Rc<RefCell<Option<glib::WeakRef<adw::BottomSheet>>>> = Rc::default();
+    let (g1, g2) = (gone.clone(), gone.clone());
+    step(Box::new(move |c, _| {
+        let id = c.vault.new_window(Some(PathBuf::from("Shopping list.md")));
+        if let Some((w, _)) = c.vault.window_for_checks(id) {
+            *g1.borrow_mut() = find::<adw::BottomSheet>(w.upcast_ref()).map(|s| s.downgrade());
+        }
+        c.vault.send(id, WinMsg::Close);
+    }));
+    step(Box::new(|_, _| {}));
+    step(Box::new(|_, _| {}));
+    step(Box::new(move |_, r| {
+        let tracked = g2.borrow().is_some();
+        let alive = g2.borrow().as_ref().and_then(|w| w.upgrade()).is_some();
+        r.check(
+            "a closed window's widgets are freed",
+            tracked && !alive,
+            || format!("tracked {tracked}, alive {alive}"),
         );
     }));
     s

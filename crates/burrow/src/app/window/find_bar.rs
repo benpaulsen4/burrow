@@ -56,12 +56,13 @@ impl FindBar {
                     #[name = "entry"]
                     gtk::SearchEntry {
                         set_placeholder_text: Some(&placeholder),
-                        // 28 characters when there is room; a narrow window
-                        // (WIN-04, 360 px) squeezes it rather than the
-                        // window being held wider by a hidden bar.
+                        // 28 characters wide, as M6 drew it: its natural
+                        // width. A narrow window (WIN-04, 360 px) squeezes it
+                        // towards 6 rather than being held wider by the
+                        // hidden bar. No hexpand: the search bar's centre
+                        // box would stretch it across the bar.
                         set_width_chars: 6,
                         set_max_width_chars: 28,
-                        set_hexpand: true,
                         update_property: &[gtk::accessible::Property::Label(&placeholder)],
                     },
                     #[name = "count"]

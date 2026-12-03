@@ -487,6 +487,7 @@ impl PropertiesBlock {
                         gtk::Label {
                             set_xalign: 0.0,
                             set_hexpand: true,
+                            set_single_line_mode: true,
                             set_ellipsize: gtk::pango::EllipsizeMode::End,
                         },
                         gtk::Image {
@@ -858,6 +859,10 @@ impl PropertiesBlock {
         }
         if !compact {
             self.0.unfolded.set(false);
+        } else if self.0.root.focus_child().is_some() {
+            // A value being edited stays in view: the block stays open, as
+            // if it had been tapped (§20).
+            self.0.unfolded.set(true);
         }
         self.update_visibility();
     }
@@ -1009,6 +1014,8 @@ impl PropertiesBlock {
         };
         let text = summary_text(&display::summary(&models), models.len());
         self.0.summary_label.set_label(&text);
+        // Translators: what a screen reader says for the narrow window's
+        // properties summary row, "Properties: In progress · 2 tags".
         self.0
             .summary
             .update_property(&[gtk::accessible::Property::Label(&gettext_f(
@@ -1091,6 +1098,13 @@ impl PropertiesBlock {
     }
 }
 
+/// A date in the summary row after its key, "Due 14 Nov" (G1).
+fn keyed(key: &str, date: &str) -> String {
+    // Translators: a date property in the narrow window's properties
+    // summary: its name, then the date, "Due 14 Nov".
+    gettext_f("{key} {date}", &[("key", key), ("date", date)])
+}
+
 /// The summary row's text (PROP-01, G1): the values `display::summary`
 /// chose, in the locale, joined by " · ". A block whose values are all
 /// empty says how many properties it has.
@@ -1114,8 +1128,10 @@ fn summary_text(parts: &[display::Part], rows: usize) -> String {
             Part::Count { tags: false, n } => {
                 ngettext_f("{n} item", "{n} items", *n as u32, &[("n", &n.to_string())])
             }
-            Part::Date(s) => display::date_text(s, &date::short_date),
-            Part::DateTime(s) => display::date_time_text(s, &date::short_date_time),
+            Part::Date { key, iso } => keyed(key, &display::date_text(iso, &date::short_date)),
+            Part::DateTime { key, iso } => {
+                keyed(key, &display::date_time_text(iso, &date::short_date_time))
+            }
         })
         .collect();
     // PROP-01's separator, as the spec writes it.

@@ -100,8 +100,14 @@ pub(super) fn medium_date_time(
     ))
 }
 
-/// PROP-01's summary row (G1): the short date, without the year.
+/// PROP-01's summary row (G1): the short date, "14 Nov", with the year
+/// only when it isn't this one ("14 Nov 2024", §20).
 pub(super) fn short_date(year: i32, month: u32, day: u32) -> Option<String> {
+    let this_year = glib::DateTime::now_local().map_or(year, |d| d.year());
+    let iso = format!("{year:04}-{month:02}-{day:02}");
+    if display::short_date_has_year(&iso, this_year) {
+        return medium_date(year, month, day);
+    }
     // Translators: a short date as GLib's g_date_time_format writes it,
     // "14 Nov", in the narrow window's properties summary.
     format_day(year, month, day, &gettext("%-e %b"))
@@ -117,6 +123,7 @@ pub(super) fn short_date_time(
 ) -> Option<String> {
     let time = short_time(hour, minute)?;
     let day = short_date(year, month, day)?;
+    // Translators: a date and a time, "14 Nov, 09:30".
     Some(gettext_f(
         "{date}, {time}",
         &[("date", &day), ("time", &time)],

@@ -1737,6 +1737,11 @@ impl Sidebar {
         self.overlay.upcast_ref()
     }
 
+    /// Focus the tree: its focused row, as GTK's list keeps it.
+    pub fn grab_focus(&self) -> bool {
+        self.list.grab_focus()
+    }
+
     /// Open `dir` and the folders above it.
     pub fn expand_to(&self, dir: &Path) {
         let mut acc = PathBuf::new();

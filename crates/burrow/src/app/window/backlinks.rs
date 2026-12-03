@@ -387,6 +387,9 @@ pub struct Backlinks {
     panel: Option<gtk::Box>,
     /// Below 500 sp: the list is in the sheet.
     compact: bool,
+    /// Where the focus was when the sheet opened, to give it back when it
+    /// closes (a popover does this itself).
+    focus_before: Option<glib::WeakRef<gtk::Widget>>,
 }
 
 #[derive(Debug)]
@@ -633,6 +636,7 @@ impl SimpleComponent for Backlinks {
             popover: None,
             panel: None,
             compact: false,
+            focus_before: None,
         };
         let mut model = model;
         // THEME-01: the highlight's colours are read when a row is made.
@@ -651,16 +655,21 @@ impl SimpleComponent for Backlinks {
         // G5: with no popover (below 500 sp), the button opens the sheet. A
         // menu button calls this whenever it opens; with the popover in
         // place there is nothing to do.
-        let s = sheet.clone();
+        // Both weak: the button and the sheet would otherwise hold each
+        // other, and the window's whole widget tree with them.
+        let s = sheet.downgrade();
         root.set_create_popup_func(move |b| {
-            if b.popover().is_none() && b.is_active() {
+            if b.popover().is_none()
+                && b.is_active()
+                && let Some(s) = s.upgrade()
+            {
                 s.set_open(true);
             }
         });
-        let (b, s) = (root.clone(), sender.input_sender().clone());
+        let (b, s) = (root.downgrade(), sender.input_sender().clone());
         sheet.connect_open_notify(move |sheet| {
             let open = sheet.is_open();
-            if !open {
+            if !open && let Some(b) = b.upgrade() {
                 b.set_active(false);
             }
             s.send(Msg::Opened(open)).ok();
@@ -704,6 +713,9 @@ impl SimpleComponent for Backlinks {
             Msg::Popup => {}
             Msg::Opened(open) => {
                 self.open = open;
+                if self.compact {
+                    self.sheet_focus(open);
+                }
                 if !open && self.stale {
                     self.reload(true);
                 } else if !open && !self.pending.is_empty() {
@@ -728,6 +740,29 @@ impl Backlinks {
         };
         self.close();
         sender.output(open).ok();
+    }
+
+    /// G5, ED-23: the sheet takes the keyboard focus as it opens (its first
+    /// row), and gives it back where it was when it closes, if that is still
+    /// on screen (a row that opened another note has moved it on).
+    fn sheet_focus(&mut self, open: bool) {
+        let window = self
+            .button
+            .root()
+            .and_then(|r| r.downcast::<gtk::Window>().ok());
+        if open {
+            self.focus_before = window
+                .as_ref()
+                .and_then(GtkWindowExt::focus)
+                .map(|f| f.downgrade());
+            self.rows
+                .widget()
+                .child_focus(gtk::DirectionType::TabForward);
+        } else if let Some(f) = self.focus_before.take().and_then(|w| w.upgrade())
+            && f.is_mapped()
+        {
+            f.grab_focus();
+        }
     }
 
     /// Close the popover or the sheet, whichever is open.

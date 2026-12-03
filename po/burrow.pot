@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 23:30+1000\n"
+"POT-Creation-Date: 2026-12-03 23:02+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -136,60 +136,60 @@ msgstr ""
 msgid "{name}: {snippet}"
 msgstr ""
 
-#: crates/burrow/src/app/window/backlinks.rs:430
+#: crates/burrow/src/app/window/backlinks.rs:433
 msgid "Indexing backlinks"
 msgstr ""
 
-#: crates/burrow/src/app/window/backlinks.rs:439
-#: crates/burrow/src/app/window/backlinks.rs:559
+#: crates/burrow/src/app/window/backlinks.rs:442
+#: crates/burrow/src/app/window/backlinks.rs:562
 #, rust-format
 msgid "Linked from {n} note"
 msgid_plural "Linked from {n} notes"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/burrow/src/app/window/backlinks.rs:512
+#: crates/burrow/src/app/window/backlinks.rs:515
 msgid "Backlinks"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:509
+#: crates/burrow/src/app/window/mod.rs:533
 #: crates/burrow/src/app/folder_popover.rs:32
 #: crates/burrow/src/properties/mod.rs:134
 #: crates/burrow/src/properties/rename.rs:29
 msgid "This name is already taken"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:510
+#: crates/burrow/src/app/window/mod.rs:534
 msgid "This name can't be used"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:513
+#: crates/burrow/src/app/window/mod.rs:537
 #: crates/burrow/src/app/window/mod.rs:2533
 msgid "Couldn't create the folder"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:551
+#: crates/burrow/src/app/window/mod.rs:575
 #, rust-format
 msgid "Notes are plain Markdown files in {path}."
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:563
+#: crates/burrow/src/app/window/mod.rs:587
 msgid "New Window"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:565
+#: crates/burrow/src/app/window/mod.rs:589
 msgid "Show Markdown Syntax"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:573
+#: crates/burrow/src/app/window/mod.rs:597
 msgid "Insert…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:576
+#: crates/burrow/src/app/window/mod.rs:600
 msgid "Rename Note…"
 msgstr ""
 
-#: crates/burrow/src/app/window/mod.rs:581
+#: crates/burrow/src/app/window/mod.rs:605
 msgid "About Burrow"
 msgstr ""
 
@@ -806,26 +806,33 @@ msgstr ""
 msgid "Show Properties"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:1015
+#: crates/burrow/src/properties/mod.rs:1022
 #, rust-format
 msgid "Properties: {summary}"
 msgstr ""
 
-#: crates/burrow/src/properties/mod.rs:1101
+#. Translators: a date property in the narrow window's properties
+#. summary: its name, then the date, "Due 14 Nov".
+#: crates/burrow/src/properties/mod.rs:1105
+#, rust-format
+msgid "{key} {date}"
+msgstr ""
+
+#: crates/burrow/src/properties/mod.rs:1115
 #, rust-format
 msgid "{n} property"
 msgid_plural "{n} properties"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/burrow/src/properties/mod.rs:1112
+#: crates/burrow/src/properties/mod.rs:1126
 #, rust-format
 msgid "{n} tag"
 msgid_plural "{n} tags"
 msgstr[0] ""
 msgstr[1] ""
 
-#: crates/burrow/src/properties/mod.rs:1115
+#: crates/burrow/src/properties/mod.rs:1129
 #, rust-format
 msgid "{n} item"
 msgid_plural "{n} items"
@@ -859,7 +866,7 @@ msgid "Property type: {type}"
 msgstr ""
 
 #: crates/burrow/src/properties/row.rs:400
-#: crates/burrow/src/properties/date.rs:425
+#: crates/burrow/src/properties/date.rs:432
 #, rust-format
 msgid "{key}: {value}"
 msgstr ""
@@ -907,12 +914,12 @@ msgid "Checkbox"
 msgstr ""
 
 #: crates/burrow/src/properties/types_menu.rs:42
-#: crates/burrow/src/properties/date.rs:433
+#: crates/burrow/src/properties/date.rs:440
 msgid "Date"
 msgstr ""
 
 #: crates/burrow/src/properties/types_menu.rs:43
-#: crates/burrow/src/properties/date.rs:431
+#: crates/burrow/src/properties/date.rs:438
 msgid "Date & Time"
 msgstr ""
 
@@ -957,69 +964,69 @@ msgid "%-e %b %Y"
 msgstr ""
 
 #: crates/burrow/src/properties/date.rs:98
-#: crates/burrow/src/properties/date.rs:121
+#: crates/burrow/src/properties/date.rs:128
 #, rust-format
 msgid "{date}, {time}"
 msgstr ""
 
 #. Translators: a short date as GLib's g_date_time_format writes it,
 #. "14 Nov", in the narrow window's properties summary.
-#: crates/burrow/src/properties/date.rs:107
+#: crates/burrow/src/properties/date.rs:113
 msgid "%-e %b"
 msgstr ""
 
 #. Translators: a 12-hour clock's morning and afternoon, for a language
 #. whose locale has no words of its own: "4:45 AM", "4:45 PM".
-#: crates/burrow/src/properties/date.rs:147
+#: crates/burrow/src/properties/date.rs:154
 msgid "AM"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:147
+#: crates/burrow/src/properties/date.rs:154
 msgid "PM"
 msgstr ""
 
 #. Translators: a day in the date picker as a screen reader reads it, as
 #. GLib's g_date_time_format writes it: "Saturday 14 November 2026".
-#: crates/burrow/src/properties/date.rs:217
+#: crates/burrow/src/properties/date.rs:224
 msgid "%A %-e %B %Y"
 msgstr ""
 
 #. Translators: the date picker's month and year, as GLib's
 #. g_date_time_format writes them: "November 2026".
-#: crates/burrow/src/properties/date.rs:224
+#: crates/burrow/src/properties/date.rs:231
 msgid "%B %Y"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:230
+#: crates/burrow/src/properties/date.rs:237
 msgid "Selected, today"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:231
+#: crates/burrow/src/properties/date.rs:238
 msgid "Selected"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:232
-#: crates/burrow/src/properties/date.rs:678
+#: crates/burrow/src/properties/date.rs:239
+#: crates/burrow/src/properties/date.rs:685
 msgid "Today"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:344
+#: crates/burrow/src/properties/date.rs:351
 msgid "This isn't a time"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:677
+#: crates/burrow/src/properties/date.rs:684
 msgid "Previous Month"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:677
+#: crates/burrow/src/properties/date.rs:684
 msgid "Next Month"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:678
+#: crates/burrow/src/properties/date.rs:685
 msgid "Time"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:678
+#: crates/burrow/src/properties/date.rs:685
 msgid "Clear"
 msgstr ""
 
@@ -1041,7 +1048,7 @@ msgstr ""
 msgid "Next Match ({shortcut})"
 msgstr ""
 
-#: crates/burrow/src/app/window/find_bar.rs:281
+#: crates/burrow/src/app/window/find_bar.rs:282
 #: crates/burrow/src/editor/insert_menu.rs:308
 #: crates/burrow/src/editor/insert_menu.rs:441
 #: crates/burrow/src/editor/insert_menu.rs:986
@@ -1050,14 +1057,14 @@ msgstr ""
 
 #. Translators: find in note's count: the current match and how
 #. many there are in the note, e.g. "2 of 7".
-#: crates/burrow/src/app/window/find_bar.rs:285
+#: crates/burrow/src/app/window/find_bar.rs:286
 #, rust-format
 msgid "{current} of {total}"
 msgstr ""
 
 #. Translators: find in note's count when no match is current
 #. (the note was edited), e.g. "7 matches".
-#: crates/burrow/src/app/window/find_bar.rs:291
+#: crates/burrow/src/app/window/find_bar.rs:292
 #, rust-format
 msgid "{total} match"
 msgid_plural "{total} matches"

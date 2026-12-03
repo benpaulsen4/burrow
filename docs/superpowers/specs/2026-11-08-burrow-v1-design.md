@@ -2576,11 +2576,17 @@ with rabbit ears, in `design/icon/`).
     wide again or another note opens (controller).
   - Drafting Task 1 (controller, draft; each for Ben to rule on):
     - "Wide again" for the summary row means 500 sp and wider. Going back
-      below 500 sp folds it again. A find-in-note match in a property opens
-      a folded block.
-    - The summary row's text: dates as "14 Nov" (PROP-01's short format,
-      no key). G1 draws "Due 14 Nov". Values that are all empty make
-      "N properties".
+      below 500 sp folds it again. These open a folded block:
+      - a find-in-note match in a property;
+      - narrowing while a value is being edited (its editor stays in view).
+    - The summary row's text (controller, fix round 1):
+      - A date says its property name, then the date: "Due 14 Nov", with
+        the key shown as its row shows it. G1 sets this; PROP-01's wording
+        ("dates in the short format") doesn't mention the key, and the
+        mockups set copy.
+      - The year shows only when it isn't this year ("Due 14 Nov 2024").
+      - A multi-line value folds to one line.
+      - Values that are all empty make "N properties".
     - The narrow note page puts the breadcrumb in the header's middle, as
       G1 draws it, and keeps WIN-02's text: "Notes / Homelab" where it
       fits (G1 shows "Homelab"). The wide header is unchanged.
@@ -2600,7 +2606,17 @@ with rabbit ears, in `design/icon/`).
       open, as G5 draws it.
     - The find bar's entry shrinks in a narrow window (28 characters at
       most). Hidden, it held the note page at 526 px, so the window could
-      not go narrower than 798 px.
+      not go narrower than 798 px. A wide window keeps M6's 28-character
+      entry, centred.
+    - Focus in a narrow window (controller, fix round 1, C1). The note's
+      editor never takes the focus while the note page is off screen.
+      - Closing the search, the tag filter or the quick switcher with Esc
+        (no note chosen) stays on the sidebar page. The focus stays where it
+        was on that page, or goes to the file list.
+      - Choosing a note still shows the note page and focuses its body.
+      - Wide windows are unchanged.
+    - The backlinks sheet takes the keyboard focus as it opens (its first
+      row), and gives it back where it was when it closes.
 - **Preferences apply at once** to every open window (controller, §12):
   - Editor Font chooses a family and a size; the size is the body size
     headings and code scale from (THEME-03's 12 pt is the default).

@@ -82,8 +82,12 @@ button.property-summary {
   font-size: 14px;
   font-weight: normal;
 }
-button.property-summary label {
+button.property-summary label,
+button.property-summary image {
   color: rgb(from @view_fg_color r g b / 0.6);
+}
+button.property-summary image {
+  -gtk-icon-size: 14px;
 }
 /* G1: the header's rule under the block goes while it is folded. */
 .properties-block.folded + separator {
