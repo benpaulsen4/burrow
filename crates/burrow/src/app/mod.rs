@@ -12,6 +12,7 @@ pub mod probe;
 pub mod quick_switcher;
 pub mod search_service;
 pub mod search_view;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod suggest;
 pub mod switcher;

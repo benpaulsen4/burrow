@@ -1061,6 +1061,7 @@ size is 12 pt.
 | Ctrl+O | Quick switcher | Window |
 | Ctrl+Shift+F | Search vault | Window |
 | Ctrl+F | Find in note | Editor |
+| Ctrl+G / Ctrl+Shift+G | Next / previous find match (ED-21) | Editor |
 | Ctrl+/ | Insert menu | Editor (overrides GtkTextView's select-all binding) |
 | Ctrl+M | Show Markdown Syntax | Window |
 | Ctrl+Shift+B | Backlinks | Window |
@@ -2589,6 +2590,19 @@ with rabbit ears, in `design/icon/`).
   General, Notes, Editing, Tables and Sidebar; a shortcut that works only in
   one place says where. A unit test fails if an accelerator the app sets is
   missing from the dialog.
+  - (controller, draft) Built as `win.shortcuts` (a window action, so the
+    dialog opens over the window that asked) with `<Control>question`. Titles
+    are sentence case, as GNOME's own shortcut dialogs write them; a
+    Tables entry ends "(inside tables)", a Sidebar entry "(sidebar only)",
+    and the list-indent entries "(outside tables)". The table-key titles
+    follow the B6 hints (Next cell, Previous cell, New row, New column; Esc
+    is "Leave table"). A second unit test reads §14's table and fails if any
+    key in it is missing from the dialog.
+  - (controller, fix round) Correction of §14's table: ED-21's Ctrl+G and
+    Ctrl+Shift+G (next and previous find match) are real shortcuts, so
+    they now have a row (Editor) and a dialog entry under Editing. The
+    §14 guard checks each key under its scope (tables, sidebar, other), so a
+    key bound in two places needs both rows.
 - **Accessibility** (controller, ED-23): an AT-SPI audit under Xvfb is the
   automated gate (names, roles, keyboard reach on every screen); Ben's Orca
   pass on his desktop is on the exit checklist.

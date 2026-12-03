@@ -530,6 +530,7 @@ fn main_menu() -> gio::Menu {
     note.append_item(&rename);
     menu.append_section(None, &note);
     let app = gio::Menu::new();
+    app.append(Some(&gettext("Keyboard Shortcuts")), Some("win.shortcuts"));
     app.append(Some(&gettext("About Burrow")), Some("app.about"));
     menu.append_section(None, &app);
     menu
@@ -800,6 +801,11 @@ impl Component for NoteWindow {
         // in the window binds the key (§6.1 G16).
         action("search", || WinMsg::Search);
         action("retry-save", || WinMsg::RetrySave);
+        // Ctrl+? (§14): the Keyboard Shortcuts dialog, over this window.
+        let shortcuts = gio::SimpleAction::new("shortcuts", None);
+        let w = root.clone();
+        shortcuts.connect_activate(move |_, _| crate::app::shortcuts::present(&w));
+        root.add_action(&shortcuts);
         // On while a note shows.
         let rename = action("rename-note", || WinMsg::RenameNote);
         rename.set_enabled(false);
