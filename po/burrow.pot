@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 23:30+1000\n"
+"POT-Creation-Date: 2026-12-03 22:46+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,18 +18,18 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
-#: crates/burrow/src/app/app.rs:263 crates/burrow/src/app/quick_switcher.rs:303
+#: crates/burrow/src/app/app.rs:267 crates/burrow/src/app/quick_switcher.rs:303
 #: crates/burrow/src/editor/callout.rs:481
 msgid "Close"
 msgstr ""
 
-#: crates/burrow/src/app/app.rs:270 crates/burrow/src/app/welcome.rs:115
+#: crates/burrow/src/app/app.rs:274 crates/burrow/src/app/welcome.rs:115
 #: crates/burrow/src/app/window/mod.rs:951
 #: crates/burrow/src/app/window/mod.rs:3121
 msgid "Burrow"
 msgstr ""
 
-#: crates/burrow/src/app/app.rs:277
+#: crates/burrow/src/app/app.rs:281
 msgid "A native GNOME notes app for plain Markdown vaults"
 msgstr ""
 
@@ -178,7 +178,7 @@ msgid "New Window"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:517
-#: crates/burrow/src/app/preferences.rs:236
+#: crates/burrow/src/app/preferences.rs:258
 msgid "Show Markdown Syntax"
 msgstr ""
 
@@ -402,7 +402,7 @@ msgstr ""
 #: crates/burrow/src/app/context_menu.rs:105
 #: crates/burrow/src/app/context_menu.rs:136
 #: crates/burrow/src/app/context_menu.rs:170
-#: crates/burrow/src/app/preferences.rs:257
+#: crates/burrow/src/app/preferences.rs:279
 msgid "Show in Files"
 msgstr ""
 
@@ -1153,118 +1153,122 @@ msgstr ""
 msgid "Insert Image"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:93
+#: crates/burrow/src/app/preferences.rs:111
 msgid "Set in Obsidian's settings"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:95
+#: crates/burrow/src/app/preferences.rs:113
 msgid "Pasted and dropped files are saved here"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:106
+#: crates/burrow/src/app/preferences.rs:125
 msgid "Couldn't save the vault settings"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:115
-#: crates/burrow/src/app/preferences.rs:203
+#: crates/burrow/src/app/preferences.rs:135
+#: crates/burrow/src/app/preferences.rs:225
 msgid "Editor Font"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:151
-#: crates/burrow/src/app/preferences.rs:286
+#: crates/burrow/src/app/preferences.rs:171
+#: crates/burrow/src/app/preferences.rs:308
 msgid "Attachment Folder"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:188
+#: crates/burrow/src/app/preferences.rs:210
 msgid "Editor"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:192
+#: crates/burrow/src/app/preferences.rs:214
 msgid "Font"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:196
+#: crates/burrow/src/app/preferences.rs:218
 msgid "Use System Font"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:218
+#: crates/burrow/src/app/preferences.rs:240
 msgid "Layout"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:222
+#: crates/burrow/src/app/preferences.rs:244
 msgid "Line Width"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:223
+#: crates/burrow/src/app/preferences.rs:245
 msgid "How wide the text column can grow"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:228
+#: crates/burrow/src/app/preferences.rs:250
 msgid "Writing"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:232
+#: crates/burrow/src/app/preferences.rs:254
 msgid "Spell Check"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:237
+#: crates/burrow/src/app/preferences.rs:259
 msgid "Always show formatting marks such as ** and [[ ]]"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:243
+#: crates/burrow/src/app/preferences.rs:265
 msgid "Vault"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:247
+#: crates/burrow/src/app/preferences.rs:269
 msgid "Location"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:254
+#: crates/burrow/src/app/preferences.rs:276
 msgid "The folder this vault lives in"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:264
+#: crates/burrow/src/app/preferences.rs:286
 msgid "New Notes"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:268
+#: crates/burrow/src/app/preferences.rs:290
 msgid "Create New Notes In"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:270
+#: crates/burrow/src/app/preferences.rs:292
 msgid "Current Folder"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:271
+#: crates/burrow/src/app/preferences.rs:293
 msgid "Vault Root"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:282
+#: crates/burrow/src/app/preferences.rs:304
 msgid "Attachments"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:307
+#: crates/burrow/src/app/preferences.rs:329
 msgid "Compatibility"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:311
+#: crates/burrow/src/app/preferences.rs:333
 msgid "Use Obsidian Property Types"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:312
+#: crates/burrow/src/app/preferences.rs:334
 msgid "Read and save property types in .obsidian/types.json"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:380
+#: crates/burrow/src/app/preferences.rs:413
 msgid "The attachment folder must be in the vault"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:383
+#: crates/burrow/src/app/preferences.rs:416
 msgid "The attachment folder can't be a hidden folder"
 msgstr ""
 
-#: crates/burrow/src/app/preferences.rs:386
+#: crates/burrow/src/app/preferences.rs:419
 msgid "This folder's name can't be saved as a setting"
+msgstr ""
+
+#: crates/burrow/src/app/preferences.rs:422
+msgid "The attachment folder's name can't start or end with a space"
 msgstr ""
 
 #: crates/burrow/src/editor/prefs.rs:52

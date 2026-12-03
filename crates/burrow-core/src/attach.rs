@@ -70,6 +70,9 @@ pub enum FolderError {
     Hidden,
     /// Its path isn't UTF-8, so the setting can't hold it.
     NotUtf8,
+    /// The setting would start or end with white space, which is trimmed
+    /// when it is read (`parse_rule`): files would go to another folder.
+    OuterSpace,
 }
 
 /// The Attachment Folder preference for a folder chosen in the folder
@@ -89,10 +92,14 @@ pub fn folder_setting(vault: &Path, chosen: &Path) -> Result<String, FolderError
             _ => return Err(FolderError::Outside),
         }
     }
-    Ok(if parts.is_empty() {
+    let setting = parts.join("/");
+    if setting.trim() != setting {
+        return Err(FolderError::OuterSpace);
+    }
+    Ok(if setting.is_empty() {
         "/".to_string()
     } else {
-        parts.join("/")
+        setting
     })
 }
 
@@ -582,6 +589,21 @@ mod tests {
         assert_eq!(setting("/v/../w"), Err(FolderError::Outside));
         assert_eq!(setting("/v/.burrow"), Err(FolderError::Hidden));
         assert_eq!(setting("/v/a/.git/x"), Err(FolderError::Hidden));
+    }
+
+    #[test]
+    fn a_chosen_folder_whose_setting_would_be_trimmed_is_refused() {
+        let setting = |p: &str| folder_setting(Path::new(V), Path::new(p));
+        // The setting is read trimmed, so these would put files elsewhere.
+        assert_eq!(setting("/v/ img"), Err(FolderError::OuterSpace));
+        assert_eq!(setting("/v/img "), Err(FolderError::OuterSpace));
+        assert_eq!(setting("/v/ a/b"), Err(FolderError::OuterSpace));
+        assert_eq!(setting("/v/a/b\t"), Err(FolderError::OuterSpace));
+        // Spaces inside the setting are kept, and files go where chosen.
+        for p in ["/v/My Files", "/v/a/ b", "/v/a /b"] {
+            let s = setting(p).unwrap();
+            assert_eq!(folder("/v/A/n.md", &s, None), PathBuf::from(p), "{p}");
+        }
     }
 
     #[test]

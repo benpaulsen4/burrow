@@ -456,21 +456,25 @@ impl LiveView {
     }
 
     /// Called (from inside an allocation) when the view's font changed
-    /// since the last one: the editor font preference, the system font or
-    /// the text scale (§12, THEME-03). The first allocation sets the
-    /// baseline and doesn't call it.
+    /// since the last one: the editor font preference, the system font, the
+    /// display scale or the text scale (GNOME's Large Text, `gtk-xft-dpi`)
+    /// (§12, THEME-03). The first allocation sets the baseline and doesn't
+    /// call it.
     pub fn connect_font_changed(&self, f: impl Fn() + 'static) {
         *self.imp().on_font.borrow_mut() = Some(Box::new(f));
     }
 
-    /// A key for the font the view lays its text out in now.
+    /// A key for the font the view lays its text out in now: its
+    /// description, the display scale and the font resolution (the text
+    /// scale changes the resolution, not the description).
     pub fn font_key(&self) -> String {
         let font = self
             .pango_context()
             .font_description()
             .map(|d| d.to_string())
             .unwrap_or_default();
-        format!("{font}@{}", self.scale_factor())
+        let dpi = gtk::Settings::default().map_or(0, |s| s.gtk_xft_dpi());
+        format!("{font}@{}/{dpi}", self.scale_factor())
     }
 
     /// GTK applies a CSS font change at the next layout, which allocates

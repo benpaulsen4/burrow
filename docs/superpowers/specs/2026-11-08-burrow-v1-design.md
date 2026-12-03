@@ -2590,6 +2590,8 @@ with rabbit ears, in `design/icon/`).
       F1 draws it, that opens GTK's font chooser (`GtkFontDialog`).
       `GtkFontDialogButton` draws a raised button labelled "Adwaita Sans
       Regular 12" instead. A chosen face (bold, italic) applies as well as
+      the family and size. Known limit: with a Bold face, `**strong**`
+      text looks the same as the body. The alternative is to apply only
       the family and size.
     - The editor font is the note's text only, tables included. The title
       field, the properties block and the rest of the UI keep the system
@@ -2600,7 +2602,11 @@ with rabbit ears, in `design/icon/`).
     - Attachment Folder must be in the vault and not hidden. Otherwise a
       toast says "The attachment folder must be in the vault" or "The
       attachment folder can't be a hidden folder", and nothing changes.
-      The vault's own folder is stored as Obsidian's `/`.
+      The same goes for a folder whose setting would start or end with
+      a space ("The attachment folder's name can't start or end with a
+      space"): the setting is read trimmed, so files would go to another
+      folder. The vault's own folder is stored as Obsidian's `/`, and an
+      empty setting (Obsidian's included) shows as `/`.
     - When `.obsidian/app.json` sets the attachment folder (ED-18), the row
       shows Obsidian's folder, is insensitive, and reads "Set in Obsidian's
       settings".

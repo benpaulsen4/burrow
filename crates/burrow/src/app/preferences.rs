@@ -31,6 +31,17 @@ pub struct Preferences {
     /// ED-18: Obsidian's attachment folder, when `.obsidian/app.json` sets
     /// a usable one: it is in force, so the row shows it and can't change it.
     obsidian_folder: Option<String>,
+    /// Keeps Use System Font's subtitle current with the system font; the
+    /// GTK settings outlive the dialog, so it is disconnected on drop.
+    font_name_handler: Option<(gtk::Settings, glib::SignalHandlerId)>,
+}
+
+impl Drop for Preferences {
+    fn drop(&mut self) {
+        if let Some((s, h)) = self.font_name_handler.take() {
+            s.disconnect(h);
+        }
+    }
 }
 
 pub struct PrefsInit {
@@ -83,9 +94,16 @@ impl Preferences {
 
     /// The attachment folder in force, as the row shows it.
     fn attachment_label(&self) -> String {
-        self.obsidian_folder
+        let folder = self
+            .obsidian_folder
             .clone()
-            .unwrap_or_else(|| self.stored.attachment_folder.clone())
+            .unwrap_or_else(|| self.stored.attachment_folder.clone());
+        // An empty setting is the vault's own folder (ED-18), Obsidian's `/`.
+        if folder.trim().is_empty() {
+            "/".into()
+        } else {
+            folder
+        }
     }
 
     fn attachment_subtitle(&self) -> String {
@@ -338,13 +356,24 @@ impl Component for Preferences {
             stored: init.vault.settings(),
             vault: init.vault,
             obsidian_folder: attach::obsidian_override(app_json.as_deref()),
+            font_name_handler: None,
         };
         let line_widths = gtk::StringList::new(&[]);
         for w in prefs::LINE_WIDTHS {
             line_widths.append(&prefs::line_width_label(w));
         }
+        let mut model = model;
         let widgets = view_output!();
         bind_editor_settings(&init.settings, &widgets);
+        if let Some(gs) = gtk::Settings::default() {
+            let row = widgets.use_system_font.downgrade();
+            let h = gs.connect_gtk_font_name_notify(move |_| {
+                if let Some(row) = row.upgrade() {
+                    row.set_subtitle(&prefs::system_font().to_string());
+                }
+            });
+            model.font_name_handler = Some((gs, h));
+        }
         ComponentParts { model, widgets }
     }
 
@@ -389,6 +418,9 @@ impl Component for Preferences {
                             FolderError::NotUtf8 => {
                                 gettext("This folder's name can't be saved as a setting")
                             }
+                            FolderError::OuterSpace => gettext(
+                                "The attachment folder's name can't start or end with a space",
+                            ),
                         };
                         root.add_toast(adw::Toast::new(&text));
                     }

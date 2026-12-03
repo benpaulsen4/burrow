@@ -135,8 +135,12 @@ impl App {
             super::probe::run(&vault, n);
         }
         self.retiring.retain(Vault::has_windows);
-        // Its Vault page was the old vault's.
-        self.preferences = None;
+        // Its Vault page was the old vault's. Closed first: a window of the
+        // old vault can stay (a failed save), and the dialog on it would
+        // outlive its component.
+        if let Some(ctl) = self.preferences.take() {
+            ctl.widget().force_close();
+        }
         if let Some(old) = self.vault.replace(vault) {
             old.close_all();
             self.retiring.push(old);

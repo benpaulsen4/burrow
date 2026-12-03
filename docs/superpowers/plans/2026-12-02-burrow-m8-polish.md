@@ -125,7 +125,7 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
 - **A new Attachment Folder** applies to new attachments only. Existing files aren't moved, and links aren't rewritten.
 - **Use Obsidian Property Types:** off, properties show the types Burrow infers (or stored in `.burrow/types.json`, PROP-03). On, Obsidian's `.obsidian/types.json` wins. Open notes re-render.
 - **Spell Check off** stops checking in every open editor and hides the right-click language menu. Show Markdown Syntax doesn't change open windows (Ctrl+M stays per window).
-- **Draft rulings** for Ben are in spec §20, "Drafting Preferences": the Editor Font row, what the font reaches, refused attachment folders, Obsidian's folder, a failed save, the dialog's size, no vault open.
+- **Draft rulings** for Ben are in spec §20 (the Bold-face limit noted there), "Drafting Preferences": the Editor Font row, what the font reaches, refused attachment folders, Obsidian's folder, a failed save, the dialog's size, no vault open.
 
 **Files:**
 - Create:
@@ -133,8 +133,8 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
   - `crates/burrow/src/editor/prefs.rs`: line-width nicks and labels, `font_css`, `font_label`, `system_font`, `current_font`, and `EditorFont`, the CSS provider that follows the font keys.
   - `crates/burrow/src/dev/prefs.rs`: the fidelity checks.
 - Modify:
-  - `burrow-core/src/attach.rs`: `folder_setting`, `FolderError`, `obsidian_override`.
-  - `app/app.rs`: the `app.preferences` action, `App::show_preferences`, `EditorFont` installed at startup, the controller dropped on a vault switch.
+  - `burrow-core/src/attach.rs`: `folder_setting`, `FolderError` (`Outside`, `Hidden`, `NotUtf8`, `OuterSpace`), `obsidian_override`.
+  - `app/app.rs`: the `app.preferences` action, `App::show_preferences`, `EditorFont` installed at startup, the dialog force-closed and its controller dropped on a vault switch.
   - `app/window/mod.rs`: one menu item, "Preferences", before About Burrow.
   - `app/vault.rs`: `Vault::set_settings`. `app/vault/properties.rs`: the types file follows the setting (the `USE_OBSIDIAN` constant is gone).
   - `app/window/pane.rs`: each editor calls `follow_preferences`.
@@ -152,7 +152,7 @@ Each task is drafted by building it for real, test-first, on `m8-draft`, then it
 **How it works:**
 - The Editor page's rows are bound to GSettings (`settings.bind`). Line Width uses a nick ↔ index mapping, and the font label a mapping that shows "Family Size".
 - **The font:** GTK only sets a text view's font through CSS. `EditorFont` keeps a rule like `textview.burrow-editor { font-family: "Serif"; font-size: 18pt; font-weight: 400; font-style: normal; }` on a display provider at APPLICATION+1. With Use System Font on, or no font chosen, the rule is empty, and `style.css`'s 12 pt applies.
-- **Restyling after a font change:** GTK applies the new font at the next layout. `LiveView::size_allocate` compares the font key, and on a change the editor clears the table heights, the space width and the code tab key, then schedules a full restyle and an overlay pass. gtk4-rs has no `css_changed` vfunc.
+- **Restyling after a font change:** GTK applies the new font at the next layout. `LiveView::size_allocate` compares the font key (the description, the scale factor and `gtk-xft-dpi`, so Large Text counts), and on a change the editor clears the table heights, the space width and the code tab key, then schedules a full restyle and an overlay pass. gtk4-rs has no `css_changed` vfunc.
 - **Vault settings:** `Vault::set_settings` saves atomically. Then:
   - A new attachment folder updates the sidebar's hidden-attachments rule.
   - A new Use Obsidian Property Types reloads the types file, which sends `PropertyTypesChanged` if a type changed.
@@ -186,6 +186,21 @@ burrow-core, `attach.rs` (they failed to compile before the functions existed):
         assert_eq!(setting("/v/../w"), Err(FolderError::Outside));
         assert_eq!(setting("/v/.burrow"), Err(FolderError::Hidden));
         assert_eq!(setting("/v/a/.git/x"), Err(FolderError::Hidden));
+    }
+
+    #[test]
+    fn a_chosen_folder_whose_setting_would_be_trimmed_is_refused() {
+        let setting = |p: &str| folder_setting(Path::new(V), Path::new(p));
+        // The setting is read trimmed, so these would put files elsewhere.
+        assert_eq!(setting("/v/ img"), Err(FolderError::OuterSpace));
+        assert_eq!(setting("/v/img "), Err(FolderError::OuterSpace));
+        assert_eq!(setting("/v/ a/b"), Err(FolderError::OuterSpace));
+        assert_eq!(setting("/v/a/b\t"), Err(FolderError::OuterSpace));
+        // Spaces inside the setting are kept, and files go where chosen.
+        for p in ["/v/My Files", "/v/a/ b", "/v/a /b"] {
+            let s = setting(p).unwrap();
+            assert_eq!(folder("/v/A/n.md", &s, None), PathBuf::from(p), "{p}");
+        }
     }
 
     #[test]
@@ -299,14 +314,14 @@ Fidelity (`dev/prefs.rs`, run at the end of `fidelity::run`). It uses in-memory 
 - a font change restyles the note: tags and overlays are a full restyle's
 - Use System Font goes back to the system font at 12 pt (THEME-03)
 - Spell Check off stops checking open editors and hides the menu (ED-22)
-- Show Markdown Syntax is saved for new windows and leaves open ones
+- Show Markdown Syntax in Preferences saves what new windows start with
 - the Vault page shows the vault's folder (F2)
 - Create New Notes In is saved and in force at once (§12)
 - Use Obsidian Property Types is saved and in force at once (PROP-03)
 - a chosen Attachment Folder is saved vault-relative and shown (ED-18)
-- a folder outside the vault or hidden is refused, and nothing changes
+- a folder outside the vault, hidden, or named with outer spaces is refused, and nothing changes
 - the vault settings round-trip through .burrow/settings.json
-- Obsidian's attachment folder shows, and the row can't change it (ED-18)
+- Obsidian's attachment folder shows (Files/img; an empty setting shows `/`), and the row can't change it (ED-18)
 
 With `follow_preferences` and the font check stubbed out, "Line Width … at once" and "a font change restyles the note" FAIL, and the rest of the run passes.
 

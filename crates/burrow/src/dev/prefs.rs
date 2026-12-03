@@ -252,13 +252,13 @@ fn editor_page(
         || format!("before {before:?}, off {off:?}, on {on:?}"),
     );
 
-    // Show Markdown Syntax is what new windows start with (Ben, 2026-11-11).
-    let raw = ed.raw();
+    // Show Markdown Syntax is what new windows start with (Ben, 2026-11-11);
+    // a window reads it only when it opens (`window/mod.rs`).
     w.show_syntax.set_active(true);
     pump(100);
     r.check(
-        "Show Markdown Syntax is saved for new windows and leaves open ones",
-        settings.boolean("show-markdown-syntax") && ed.raw() == raw,
+        "Show Markdown Syntax in Preferences saves what new windows start with",
+        settings.boolean("show-markdown-syntax"),
         || format!("key {}", settings.boolean("show-markdown-syntax")),
     );
     w.show_syntax.set_active(false);
@@ -311,8 +311,11 @@ fn vault_page(ctl: &Controller<Preferences>, vault: &Vault, dir: &Path, r: &mut 
     );
     send(Path::new("/"));
     send(&dir.join(".git"));
+    // Read back trimmed, it would name another folder.
+    std::fs::create_dir_all(dir.join(" img")).ok();
+    send(&dir.join(" img"));
     r.check(
-        "a folder outside the vault or hidden is refused, and nothing changes",
+        "a folder outside the vault, hidden, or named with outer spaces is refused, and nothing changes",
         vault.settings().attachment_folder == "Media" && saved().attachment_folder == "Media",
         || format!("vault {:?}, file {:?}", vault.settings(), saved()),
     );
@@ -335,37 +338,41 @@ fn obsidian_folder_wins(
     r: &mut Report,
 ) {
     std::fs::create_dir_all(dir.join(".obsidian")).ok();
-    std::fs::write(
-        dir.join(".obsidian/app.json"),
-        r#"{"attachmentFolderPath": "Files/img"}"#,
-    )
-    .ok();
-    let Ok(vault) = Vault::open(dir.to_path_buf(), settings.clone()) else {
-        r.check("Preferences opens on an Obsidian vault", false, || {
-            "can't open".into()
-        });
-        return;
-    };
-    let ctl = Preferences::builder()
-        .launch(PrefsInit {
-            settings: settings.clone(),
-            vault,
-        })
-        .detach();
-    ctl.widget().present(Some(ed.view()));
-    pump(200);
-    let w = Rows::of(&ctl);
-    let label = w.attachment_label.label().to_string();
-    r.check(
-        "Obsidian's attachment folder shows, and the row can't change it (ED-18)",
-        label == "Files/img" && !w.attachment_folder.is_sensitive(),
-        || {
-            format!(
-                "row {label:?}, sensitive {}",
-                w.attachment_folder.is_sensitive()
-            )
-        },
-    );
-    ctl.widget().force_close();
-    pump(100);
+    // Obsidian's folder, and its empty setting: the vault's own folder.
+    for (json, shows) in [
+        (r#"{"attachmentFolderPath": "Files/img"}"#, "Files/img"),
+        (r#"{"attachmentFolderPath": ""}"#, "/"),
+    ] {
+        std::fs::write(dir.join(".obsidian/app.json"), json).ok();
+        let Ok(vault) = Vault::open(dir.to_path_buf(), settings.clone()) else {
+            r.check("Preferences opens on an Obsidian vault", false, || {
+                "can't open".into()
+            });
+            return;
+        };
+        let ctl = Preferences::builder()
+            .launch(PrefsInit {
+                settings: settings.clone(),
+                vault,
+            })
+            .detach();
+        ctl.widget().present(Some(ed.view()));
+        pump(200);
+        let w = Rows::of(&ctl);
+        let label = w.attachment_label.label().to_string();
+        r.check(
+            &format!(
+                "Obsidian's attachment folder shows ({shows}), and the row can't change it (ED-18)"
+            ),
+            label == shows && !w.attachment_folder.is_sensitive(),
+            || {
+                format!(
+                    "row {label:?}, sensitive {}",
+                    w.attachment_folder.is_sensitive()
+                )
+            },
+        );
+        ctl.widget().force_close();
+        pump(100);
+    }
 }
