@@ -89,6 +89,25 @@ mod tests {
     // The copy rules (spec §15, §20 "Decided while planning milestone 8"),
     // checked over the message catalogue `po/burrow.pot`.
 
+    /// The escapes a msgid or a Rust literal can hold.
+    fn unescape(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(o) => out.push(o),
+                None => {}
+            }
+        }
+        out
+    }
+
     /// Every msgid and plural msgid in the catalogue, unescaped.
     fn pot_msgids() -> Vec<String> {
         let pot =
@@ -99,9 +118,8 @@ mod tests {
         for line in pot.lines() {
             let continues = line.starts_with('"') && current.is_some();
             if line.starts_with("msgid ") || line.starts_with("msgid_plural ") || continues {
-                let quoted = line.rsplit_once(' ').map_or(line, |_| line);
-                let start = quoted.find('"').expect("a quoted string");
-                let text = quoted[start + 1..quoted.len() - 1].replace("\\\"", "\"");
+                let start = line.find('"').expect("a quoted string");
+                let text = unescape(&line[start + 1..line.len() - 1]);
                 match (&mut current, continues) {
                     (Some(c), true) => c.push_str(&text),
                     _ => {
@@ -226,8 +244,8 @@ mod tests {
     ];
 
     const SMALL_WORDS: &[&str] = &[
-        "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to",
-        "with",
+        "a", "an", "and", "as", "at", "but", "by", "for", "in", "nor", "of", "on", "or", "the",
+        "to", "up",
     ];
 
     /// Header capitalisation: every word capitalised but the articles,
@@ -331,6 +349,106 @@ mod tests {
             "// gettext(\"x\")\nuse crate::i18n::gettext;"
         ));
         assert!(!calls_gettext("pub fn gettext(msgid: &str) -> String {"));
+    }
+
+    /// The string literals that are msgids in the source: the first literal
+    /// argument of each gettext call, and both of an ngettext_f's.
+    fn source_msgids(src: &str) -> Vec<String> {
+        const CALLS: &[(&str, usize)] = &[
+            ("gettext", 1),
+            ("gettext_f", 1),
+            ("ngettext_f", 2),
+            ("pgettext", 2),
+        ];
+        let mut out = Vec::new();
+        for (name, count) in CALLS {
+            for (i, _) in src.match_indices(name) {
+                let before = src[..i].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    || src[..i].trim_end().ends_with("fn")
+                {
+                    continue;
+                }
+                let Some(mut rest) = src[i + name.len()..].trim_start().strip_prefix('(') else {
+                    continue;
+                };
+                for k in 0..*count {
+                    rest = rest.trim_start();
+                    if k > 0 {
+                        let Some(r) = rest.strip_prefix(',') else {
+                            break;
+                        };
+                        rest = r.trim_start();
+                    }
+                    let Some(body) = rest.strip_prefix('"') else {
+                        break;
+                    };
+                    let (mut end, mut esc) = (None, false);
+                    for (j, c) in body.char_indices() {
+                        if esc {
+                            esc = false;
+                        } else if c == '\\' {
+                            esc = true;
+                        } else if c == '"' {
+                            end = Some(j);
+                            break;
+                        }
+                    }
+                    let Some(end) = end else { break };
+                    // A `\` before a newline continues the literal, and its
+                    // leading blanks are dropped (Rust's rule).
+                    let raw = &body[..end];
+                    let mut text = String::new();
+                    let mut lines = raw.split("\\\n");
+                    text.push_str(lines.next().unwrap_or(""));
+                    for l in lines {
+                        text.push_str(l.trim_start());
+                    }
+                    out.push(unescape(&text));
+                    rest = &body[end + 1..];
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_gettext_literal_in_the_source_is_in_the_catalogue() {
+        // The pot rules above read the catalogue; this ties it to the code,
+        // so a stale pot (or a string xgettext can't see) can't bypass them.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let pot = pot_msgids();
+        let mut missing = Vec::new();
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !path.ends_with("src/i18n.rs")
+                {
+                    for m in source_msgids(&std::fs::read_to_string(&path).unwrap()) {
+                        if !pot.contains(&m) {
+                            missing.push(format!("{}: {m:?}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        missing.sort();
+        assert!(
+            missing.is_empty(),
+            "not in po/burrow.pot (run tools/i18n/update-pot.sh): {missing:#?}"
+        );
+        // The scanner itself.
+        assert_eq!(
+            source_msgids(
+                "x(&gettext(\"A\\\"b\")); ngettext_f(\"n\", \"ns\", 2, &[]); fn gettext(m: &str)"
+            ),
+            ["A\"b", "n", "ns"]
+        );
+        assert_eq!(source_msgids("gettext(\"a \\\n    b\")"), ["a b"]);
     }
 
     /// Whether the source has a call to one of the gettext functions.

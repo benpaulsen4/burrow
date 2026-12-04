@@ -763,64 +763,76 @@ A control (a button, check, switch, entry text, text view, list, activatable row
 
 **Tests (`i18n::tests`):**
 - `msgids_have_real_ellipses_and_typographic_quotes`: no `...`, `'` or `"` in any msgid of the pot, except `LITERAL_SYNTAX` (empty).
-- `button_menu_and_title_strings_use_header_case`: every string in `HEADER_CASE` is in the pot (a stale list fails) and passes `header_case_problem` (every word capitalised except a, an, and, as, at, by, for, from, in, of, on, or, the, to, with, unless first or last; `{placeholders}` skipped). The checker is itself tested.
+- `button_menu_and_title_strings_use_header_case`: every string in `HEADER_CASE` is in the pot (a stale list fails) and passes `header_case_problem` (every word capitalised except the HIG short words (a, an, and, as, at, but, by, for, in, nor, of, on, or, the, to, up), unless first or last; `{placeholders}` skipped). The checker is itself tested.
 - `every_source_file_that_calls_gettext_is_in_potfiles`: scans `crates/**/*.rs` for calls to gettext, gettext_f, ngettext(_f), pgettext, npgettext (ignores comments and definitions; skips `i18n.rs`), and that every POTFILES entry exists.
 
 **Changed strings (old to new):**
 | Old | New | Why |
 |---|---|---|
-| every msgid with `'` (77 uses: "Couldn't …", "can't", "isn't", "wasn't", "vault's", "Obsidian's", "doesn't" …) | same with ’ | §15, controller ruling |
+| the 51 msgids listed below | same with ’ | §15, controller ruling |
 | Note name | Note Name | accessible name of an entry names a control: header case |
 | Folder name | Folder Name | same |
 | Link suggestions | Link Suggestions | accessible name of a list |
 | Search results | Search Results | same |
+| Property name (rename popover entry, no placeholder) | Property Name (new msgid; the add popover keeps "Property name" as its placeholder) | accessible name of a control (review I-1) |
 
-**Kept, by rule:** "Move To…" (D1, D2 draw it), "Create note “…”", "Add property", "Choose/Link/Add alias" hint labels, "No notes yet" (E5), "No Notes Yet" (E5); "Search notes", "Filter folders", "Property name" (also visible placeholders: sentence case); Keyboard Shortcuts rows (Task 3). No wording changed.
+**Kept, by rule:** "Move To…" (D1, D2 draw it), "Create note “…”", "Add property", "Choose/Link/Add alias" hint labels, "No notes yet" (E5), "No Notes Yet" (E5); "Search notes", "Filter folders", "Property name" (the add popover's; all also visible placeholders: sentence case); Keyboard Shortcuts rows (Task 3). No wording changed.
 
 **Commands and results:**
-- `cargo test --workspace` all pass (burrow 422); clippy and fmt clean.
+- `cargo test --workspace` all pass (burrow 423); clippy and fmt clean.
 - fidelity r1: 422 PASS, 0 FAIL; a11y audit: vault 0 FAIL / 13 LIMIT, welcome and missing 0 FAIL / 1 LIMIT; layout probe 70 PASS / 0 FAIL.
 - Dev-check messages that quote the old apostrophes are developer text, not UI, and are unchanged.
-- Flagged, not done: `burrow-core` returns English callout names ("Warning", "Note") that the UI passes through gettext; "Property name" accessible name in `rename.rs` stays sentence case as it shares a msgid with a placeholder.
-
-### Task 6: Close out milestone 8
-
-- [ ] **Step 1: Merge** `m8-draft` into `m8-polish`.
-- [ ] **Step 2: Verify:**
-  - `cargo test --workspace`, clippy and fmt
-  - fidelity r1, spacing, home-server (`docs/spike/home-server.md`), eof-quote, eof-callout and long-5000 (release), all at 0 FAIL
-  - the bench
-  - PERF-05 (`cargo run --release -p burrow-core --example index_bench`)
-  - the leak probe
-  - the pot.
-- [ ] **Step 3: Final review** of the whole branch on the most capable model, then one fix round and one scoped re-review.
-- [ ] **Step 4: As built.** Append an "As built" section to this plan.
-- [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
-
-**Ben's checklist (exit):**
-1. Use Burrow in a narrow side window for a day:
-   - 360 and 480 px wide
-   - the tree page and the note page
-   - the back arrow and F9
-   - backlinks in the bottom sheet
-   - the properties summary row
-   - search and the tag filter.
-2. Dark mode on every screen, wide and narrow.
-3. Keyboard only:
-   - every control reached with Tab
-   - every popover and dialog opened and closed without the mouse
-   - the shortcuts dialog with Ctrl+?.
-4. Preferences:
-   - each Editor setting changes open notes at once
-   - each Vault setting is kept after a restart.
-5. Orca: read a note with links, a table and a callout. No `[[`, `**` or `|` is read aloud.
-
-## Standard draft steps (Tasks 1–5)
-
-- [ ] Read the spec sections and boards named in the task, the global constraints and §20.
-- [ ] Write failing tests first: burrow-core unit tests for pure rules, fidelity checks for GTK behaviour. Run them and see them fail.
-- [ ] Build the task. Run fmt, clippy, the tests, and fidelity r1 at 0 FAIL. Run the release bench if editor code changed.
-- [ ] Screenshot every changed screen under Xvfb (light and dark; 360, 480 and 1000 px where layout changed) and compare it with its board.
-- [ ] Record new rulings in spec §20 under "Decided while planning milestone 8", in the same commit as the code.
-- [ ] Commit, naming the requirement IDs.
-- [ ] Write the task's section here from the verified code: files, interfaces, the tests and their code, the commands with expected output, and any deviation.
+- Checked, fine: `burrow-core`'s English callout names exist only in test helpers; the UI passes gettext-backed labels.
+- `dev/a11y.rs` is in POTFILES because it calls `gettext("Reload")` to find the button; it may only reuse msgids the app already has (it adds none). A dev-only literal would reach translators, so don't add one there. A fourth test, `every_gettext_literal_in_the_source_is_in_the_catalogue`, scans the source for gettext literals and checks each is in the pot, so a stale pot fails (shown failing with a temporary `gettext("Couldn't do it...")`).
+- The msgids that changed (apostrophe):
+  - "A folder name can’t end with a dot"
+  - "A folder name can’t start with a dot"
+  - "A property name can’t have line breaks"
+  - "Burrow can’t edit this value. Use Show Markdown Syntax to change it."
+  - "Burrow couldn’t make this edit safely, so the note wasn’t changed"
+  - "“{char}” can’t be used in a folder name"
+  - "“{char}” can’t be used in a note title"
+  - "Couldn’t attach “{name}”"
+  - "Couldn’t create a note"
+  - "Couldn’t create the folder"
+  - "Couldn’t create the folder at {path}."
+  - "Couldn’t find “{name}”"
+  - "Couldn’t move “{name}”"
+  - "Couldn’t move “{name}” there"
+  - "Couldn’t move “{name}” to the trash"
+  - "Couldn’t open Files"
+  - "Couldn’t open “{name}”"
+  - "Couldn’t open the folder chooser."
+  - "Couldn’t paste the image"
+  - "Couldn’t read the vault’s links, so “{name}” wasn’t moved"
+  - "Couldn’t read the vault’s links, so “{name}” wasn’t renamed"
+  - "Couldn’t rename “{name}”"
+  - "Couldn’t rename the folder"
+  - "Couldn’t save “{name}”"
+  - "Couldn’t save the pasted image"
+  - "Couldn’t save the vault settings"
+  - "Couldn’t undo the move"
+  - "Couldn’t update links in “{name}”"
+  - "Doesn’t match the type {type}"
+  - "Links can’t be followed in this vault"
+  - "Links in {n} open note couldn’t be updated"
+  - +msgid_plural "Links in {n} open notes couldn’t be updated"
+  - "“{name}” couldn’t be saved."
+  - "Remote images aren’t loaded"
+  - "Set in Obsidian’s settings"
+  - "The attachment folder can’t be a hidden folder"
+  - "The attachment folder’s name can’t start or end with a space"
+  - "The property type couldn’t be saved"
+  - "The vault at {path} couldn’t be found."
+  - "The vault’s property types file isn’t valid, so the type wasn’t changed"
+  - "This folder’s name can’t be saved as a setting"
+  - "This front matter isn’t valid YAML, so it is shown as text."
+  - "This isn’t a number"
+  - "This isn’t a time"
+  - "This location has no trash. It can’t be undone."
+  - "This name can’t be used"
+  - "This name can’t be used for a property"
+  - "This note isn’t valid UTF-8 text, so Burrow won’t edit it."
+  - "This property has changed, so the edit wasn’t made"
+  - "This value can’t be written"
+  - "“{value}” isn’t a number, so {key} keeps its value"

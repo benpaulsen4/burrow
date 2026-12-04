@@ -123,7 +123,7 @@ Obsidian."
 
 **VLT-04** Burrow reopens the last vault on launch and restores its windows
 from `state.json`. If the vault folder is gone, it shows the welcome window
-(F3) with an error banner: "The vault at <path> couldn't be found."
+(F3) with an error banner: "The vault at <path> couldn’t be found."
 
 **VLT-05** Vault switcher (board **D3**): the vault name in the sidebar header
 opens a popover listing recent vaults (name and path, a check on the current
@@ -264,7 +264,7 @@ the name.
   1. Write every changed file to a temporary file first.
   2. Then rename them all into place.
   3. If any step fails, rename back the ones already done.
-  4. Show an error toast: "Couldn't update links in “Name”". The rename
+  4. Show an error toast: "Couldn’t update links in “Name”". The rename
      itself is then also reverted.
 - **Toast** (**E2**): "Updated links in N notes" with **Undo** (nothing is
   shown when N = 0).
@@ -301,15 +301,15 @@ the vault's folders).
   to Trash (destructive)]. N counts every file, not just notes. Once
   confirmed, the folder follows the same pending-trash flow and toast.
 - **If trashing fails** (some filesystems have no trash), Burrow asks: "Delete
-  “Name” Permanently?" / "This location has no trash. It can't be undone."
+  “Name” Permanently?" / "This location has no trash. It can’t be undone."
   [Cancel] [Delete (destructive)].
 - **Deleting the open note:** the window opens the most recently viewed
   other note, or the empty state (**E5**).
 
 **FILE-01 Encoding and line endings.**
 - **Encoding:** files must be valid UTF-8 with no NUL bytes. Any other file
-  opens **read-only** with an error banner, "This note isn't valid UTF-8 text,
-  so Burrow won't edit it.", and is never autosaved.
+  opens **read-only** with an error banner, "This note isn’t valid UTF-8 text,
+  so Burrow won’t edit it.", and is never autosaved.
 - **Byte-order mark:** a leading BOM is preserved byte-exactly (it stays in
   the buffer). Front-matter detection skips it.
 - **Line endings:** detected per file from the first line break. Saving makes
@@ -341,11 +341,11 @@ opening, indexing, revealing or hiding syntax, resolving links, and moving
 through a table (ED-14). This is enforced by tests (§17).
 
 **FILE-04 Failed saves.**
-- **Display:** a failed write shows a persistent toast, "Couldn't save
+- **Display:** a failed write shows a persistent toast, "Couldn’t save
   “Name”", with **Retry**. The note stays dirty and retries on the next
   edit.
 - **Leaving:** closing the window, switching vault, or quitting while any
-  note has a failed save asks first: "Unsaved Changes" / "“Name” couldn't be
+  note has a failed save asks first: "Unsaved Changes" / "“Name” couldn’t be
   saved." [Cancel] [Discard (destructive)] [Try Again (suggested)].
 
 ## 6. Editor: live rendering
@@ -482,7 +482,7 @@ Margins are at least 18 px at narrow sizes and 56 px on desktop.
     folders, as Obsidian does. `./` and `../` targets resolve against the
     linking note's folder, and one that lands outside the vault is
     refused with a toast. A target with an extension other than `.md`
-    (`[[diagram.png]]`) creates nothing and gets a "Couldn't find" toast.
+    (`[[diagram.png]]`) creates nothing and gets a "Couldn’t find" toast.
   - A web link opens with `gtk::UriLauncher`.
   - A relative link to a non-Markdown file opens with the default app.
 - **Tags:** a click on a tag opens the tag filter (**C3**).
@@ -512,7 +512,7 @@ Margins are at least 18 px at narrow sizes and 56 px on desktop.
 - **Missing or failed images:** a 240 × 60 placeholder with a broken-image
   icon and the file name.
 - **Remote images** (`http(s)://`) are **not fetched**, for privacy. They show
-  as a placeholder: a globe icon, the URL, and "Remote images aren't loaded".
+  as a placeholder: a globe icon, the URL, and "Remote images aren’t loaded".
 - **With the cursor on the image line,** the source line shows above the
   image.
 - **Raw HTML `<img>`** isn't rendered.
@@ -793,7 +793,7 @@ very top) is shown as the properties block in the note header (ED-24; boards
 
   An inferred type is never written.
 - **Mismatched values:** a value that doesn't fit its stored type shows as
-  raw text with a warning icon, and the tooltip "Doesn't match the type
+  raw text with a warning icon, and the tooltip "Doesn’t match the type
   Date" (or whichever type it is).
 
 **PROP-03 Where types are stored.** Obsidian's format is
@@ -1004,8 +1004,8 @@ area is a status page: "No Notes Yet" / "Notes are plain Markdown files in
 | Note deleted outside Burrow | Error banner [Keep Mine] [Close Note] | — |
 | Not valid UTF-8 | Error banner, read-only | — |
 | Too large (> 10 MB) | Info banner, read-only | — |
-| Save failed | Persistent toast "Couldn't save “Name”" [Retry]; dialog on leaving (FILE-04) | — |
-| Link rewrite failed | Toast "Couldn't update links in “Name”" | — |
+| Save failed | Persistent toast "Couldn’t save “Name”" [Retry]; dialog on leaving (FILE-04) | — |
+| Link rewrite failed | Toast "Couldn’t update links in “Name”" | — |
 | Vault folder missing at launch | Welcome window (F3) with an error banner | — |
 
 ## 12. Preferences (boards F1, F2)
@@ -1365,8 +1365,8 @@ with rabbit ears, in `design/icon/`).
 - **Each note opens in a fresh editor,** loaded after the first frame (G17).
 - **Welcome window errors:** "Create a Vault" is a save dialog suggesting
   `Notes` in `~/Documents`. If the folder can't be made, the banner says
-  "Couldn't create the folder at {path}." If the chooser itself fails (not
-  merely dismissed), it says "Couldn't open the folder chooser." A dismissed
+  "Couldn’t create the folder at {path}." If the chooser itself fails (not
+  merely dismissed), it says "Couldn’t open the folder chooser." A dismissed
   dialog is silent. Neither reuses the missing-vault message.
 - **A window with no note, in a vault that has notes** (New Window with every
   note open, or a note closed) shows a status page "No Note Open" /
@@ -1398,7 +1398,7 @@ with rabbit ears, in `design/icon/`).
   - **Switching vault or quitting asks per note,** each note that couldn't be
     saved in turn. Nothing is discarded unless every question was answered
     without Cancel. Cancel keeps the old vault and all its windows.
-  - **New copy:** a note that can't be read shows a toast "Couldn't open
+  - **New copy:** a note that can't be read shows a toast "Couldn’t open
     “Name”", and the window keeps its current note.
 - **Titles (Task 10, milestone 3).** Choices where NOTE-01 to NOTE-04 are
   silent:
@@ -1427,7 +1427,7 @@ with rabbit ears, in `design/icon/`).
   - **Leaving with an unresolved conflict asks.** A note with unsaved edits
     behind the changed-on-disk or deleted banner counts as unsaved: closing,
     switching note or vault, and quitting show Unsaved Changes ("“Name”
-    couldn't be saved."), because the user's text isn't on disk. Try Again
+    couldn’t be saved."), because the user's text isn't on disk. Try Again
     can't help there (saving again hits the same banner), so it keeps the
     window open with the banner showing, as Cancel does. A deleted note
     nobody edited leaves silently.
@@ -1466,7 +1466,7 @@ with rabbit ears, in `design/icon/`).
     that window lets go of it. Alt+Left and Alt+Right claim their keys in the
     capture phase, ahead of GtkSourceView's `move-words`.
   - **An unreadable note stays in the history** as skipped, and its
-    "Couldn't open" toast shows each time Back or Forward reaches it, since
+    "Couldn’t open" toast shows each time Back or Forward reaches it, since
     it may become readable again.
   - **Nothing to go to, nothing happens.** With no existing, free note in
     that direction (or while a leave confirmation is open) Back and Forward
@@ -1510,7 +1510,7 @@ with rabbit ears, in `design/icon/`).
   Obsidian does; a bare name still goes to the new-note location. `./` and
   `../` targets resolve against the note's folder, and one that would land
   outside the vault is refused with a toast. A target with an extension
-  other than `.md` gets a "Couldn't find" toast and creates nothing.
+  other than `.md` gets a "Couldn’t find" toast and creates nothing.
 - **Ctrl+click and middle-click follow a link even when it is active**
   (WIN-01): they open it in a new window. A plain click on an active link
   still only places the cursor (ED-10).
@@ -1528,8 +1528,8 @@ with rabbit ears, in `design/icon/`).
   explicit rename is refused ("Burrow is still reading the vault. Try again in
   a moment."), and the typed title stays in the field with that message
   inline. If the index worker failed, the move starts one new build and is
-  refused the same way; if there is still no index: "Couldn't read the
-  vault's links, so “Name” wasn't renamed" (a move says "wasn't moved").
+  refused the same way; if there is still no index: "Couldn’t read the
+  vault’s links, so “Name” wasn’t renamed" (a move says "wasn’t moved").
   There is no "Rename Anyway". Auto-title renames never rewrite and never
   toast (NOTE-03).
 - **The disk work runs on a worker** (review of Task 9A): planning and the
@@ -1558,7 +1558,7 @@ with rabbit ears, in `design/icon/`).
 - **Open panes Burrow never saves** (read-only, such as a note that isn't
   valid UTF-8, or one whose changes were discarded) are skipped and not
   counted, like closed notes Burrow doesn't edit (FILE-01).
-- **E2 counts only notes whose edits landed.** Undo is refused ("Couldn't
+- **E2 counts only notes whose edits landed.** Undo is refused ("Couldn’t
   undo the move") if what is at the target is no longer the item that was
   moved (same device and inode, or a note holding what Burrow last wrote
   there, since an autosave replaces the file), and is void once any later
@@ -1567,11 +1567,11 @@ with rabbit ears, in `design/icon/`).
   must be a real link in the note's current text, never the same characters in
   a code span or plain text.
 - **Failure copy.** A note that can't be written, or that changed on disk
-  since it was read: "Couldn't update links in “Name”" (the rename is
-  reverted). If the rollback itself failed for some file: "Couldn't update
+  since it was read: "Couldn’t update links in “Name”" (the rename is
+  reverted). If the rollback itself failed for some file: "Couldn’t update
   links in “Name”. The vault may be partly changed." (10 s instead of 5). A
-  refused rename on its own: "Couldn't rename “Name”"; if undoing the earlier
-  steps failed too: "Couldn't move “Name”. The vault may be partly changed."
+  refused rename on its own: "Couldn’t rename “Name”"; if undoing the earlier
+  steps failed too: "Couldn’t move “Name”. The vault may be partly changed."
 - **Undo toast copy.** "Updated links in N note(s)" stays up 10 s. Undo skips
   a note whose rewritten links no longer read as they did, and says
   "Undone. Links in N note(s) had changed since, so they were left as they
@@ -1579,7 +1579,7 @@ with rabbit ears, in `design/icon/`).
 - **Not rewritten:** a note over `LARGE_NOTE_BYTES` or not valid UTF-8
   (FILE-01: Burrow doesn't edit them). An open note whose edits are stuck
   behind a disk banner or that hasn't loaded yet fails the move with
-  "Couldn't update links in “Name”" if the index says it links to the item.
+  "Couldn’t update links in “Name”" if the index says it links to the item.
 - **Copy Link** (`win.copy-link`) copies `[[…]]` per LINK-06 from the vault
   root and shows no toast. Until the index is built it copies the vault path.
 - **Row actions have fixed names** for the menus (Task 10): `win.rename-folder`,
@@ -1666,7 +1666,7 @@ with rabbit ears, in `design/icon/`).
   straight to "Delete “Name” Permanently?" with no toast. If the trash call
   itself later says "not supported", the same question is asked then (Cancel
   keeps the item). Any other failure (permissions, full disk) brings the item
-  back with "Couldn't move “Name” to the trash". A folder is deleted
+  back with "Couldn’t move “Name” to the trash". A folder is deleted
   recursively. `BURROW_TRACE_NO_TRASH=1` makes every location look trashless,
   for checking the dialog where no such filesystem exists.
 - **E4 counts every file** at any depth (not folders, not following links)
@@ -1721,7 +1721,7 @@ with rabbit ears, in `design/icon/`).
 - **Final review fixes (2026-11-17).**
   - A link whose folder path has a hidden part (`[[.git/Notes]]`,
     `[[.burrow/Plan]]`, `[[Projects/.drafts/X]]`) never makes a note, whether
-    the folder exists or not: following it says "Couldn't create a note", like
+    the folder exists or not: following it says "Couldn’t create a note", like
     any title NOTE-04 refuses, and the autocomplete's create does nothing. A
     folder the link would make follows NOTE-04's rules too. Such a note would
     be open but invisible in the tree, and inside `.burrow/` it would break
@@ -1729,7 +1729,7 @@ with rabbit ears, in `design/icon/`).
   - While a move affects a pane (it renames the note, or rewrites its links in
     the buffer) the pane can't be left and its window can't be closed, saved or
     not: "Still updating links. Try again in a moment." If an open note's
-    rewrite still can't land, a toast says "Links in N open notes couldn't be
+    rewrite still can't land, a toast says "Links in N open notes couldn’t be
     updated"; nothing is dropped silently.
   - New note, a note made from a link or the autocomplete, and the auto-title
     rename are refused (or, for the retitle, wait) while a move runs. An empty
@@ -1737,7 +1737,7 @@ with rabbit ears, in `design/icon/`).
   - Undo of a move follows a rewritten note through renames made since; a
     rewritten note that is gone counts in "Links in N notes had changed since".
   - An item waiting for the trash can't be moved or renamed (a stale Move To…
-    dialog): "Couldn't move “Name” there".
+    dialog): "Couldn’t move “Name” there".
 - **Ben's checklist round (2026-11-17).**
   - **Tab completes in place (ED-16, Ben's ruling).** Tab fills the selected
     result's target (LINK-06) in where the typed part was, and leaves the
@@ -1835,14 +1835,14 @@ with rabbit ears, in `design/icon/`).
 - **Refused property edits say why in a toast, and the note isn't touched**
   (PROP-05, §15):
   - The note changed under the row: "This property has changed, so the edit
-    wasn't made".
-  - A value Burrow can't edit: "Burrow can't edit this value. Use Show Markdown
+    wasn’t made".
+  - A value Burrow can't edit: "Burrow can’t edit this value. Use Show Markdown
     Syntax to change it."
-  - A key it can't rename: "Burrow can't rename this property. Use Show
+  - A key it can't rename: "Burrow can’t rename this property. Use Show
     Markdown Syntax to change it."
-  - An edit that fails the safety check: "Burrow couldn't make this edit
-    safely, so the note wasn't changed".
-  - An invalid number when focus leaves: "“{value}” isn't a number, so {key}
+  - An edit that fails the safety check: "Burrow couldn’t make this edit
+    safely, so the note wasn’t changed".
+  - An invalid number when focus leaves: "“{value}” isn’t a number, so {key}
     keeps its value".
 - **A read-only value's key can be renamed** (PROP-01), because only the key's
   bytes change. A key given twice and a complex key can't be: which entry the
@@ -2650,19 +2650,19 @@ with rabbit ears, in `design/icon/`).
       font at 12 pt.
     - Attachment Folder must be in the vault and not hidden. Otherwise a
       toast says "The attachment folder must be in the vault" or "The
-      attachment folder can't be a hidden folder", and nothing changes.
+      attachment folder can’t be a hidden folder", and nothing changes.
       The same goes for a folder whose setting would start or end with
-      a space ("The attachment folder's name can't start or end with a
+      a space ("The attachment folder’s name can’t start or end with a
       space"): the setting is read trimmed, so files would go to another
       folder. The vault's own folder is stored as Obsidian's `/`, and an
       empty setting (Obsidian's included) shows as `/`.
     - When `.obsidian/app.json` sets the attachment folder (ED-18), the row
-      shows Obsidian's folder, is insensitive, and reads "Set in Obsidian's
+      shows Obsidian's folder, is insensitive, and reads "Set in Obsidian’s
       settings".
     - Use Obsidian Property Types off reads and writes `.burrow/types.json`
       (PROP-03). With no file there, properties show their inferred types.
     - If saving `.burrow/settings.json` fails, a toast in the dialog says
-      "Couldn't save the vault settings" and the row goes back to what is
+      "Couldn’t save the vault settings" and the row goes back to what is
       saved.
     - The dialog is 660 × 700, as drawn. In narrow windows it is
       libadwaita's bottom sheet, with the page switcher at the bottom.
@@ -2778,9 +2778,11 @@ with rabbit ears, in `design/icon/`).
     casing changed, so no message changed meaning.
   - The accessible names Task 4 left for this review: "Note Name" (the
     quick switcher's entry), "Folder Name" (the folder popover's entry),
-    "Link Suggestions" and "Search Results" (lists). The names that are
-    also a visible placeholder keep sentence case, as placeholders do:
-    "Search notes", "Filter folders", "Property name". "Move To…" stays as
+    "Link Suggestions" and "Search Results" (lists), and "Property Name"
+    (the rename popover's entry, which has no placeholder). The names that
+    are also a visible placeholder keep sentence case, as placeholders do:
+    "Search notes", "Filter folders", and "Property name" in the add
+    popover. "Move To…" stays as
     D1 and D2 draw it.
   - `po/POTFILES` lists every source file that calls gettext; a test
     fails if one is missing (`dev/a11y.rs` was).

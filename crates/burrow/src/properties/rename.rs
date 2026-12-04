@@ -78,7 +78,7 @@ pub fn build(init: Init) -> gtk::Popover {
             },
         }
     }
-    entry.update_property(&[gtk::accessible::Property::Label(&gettext("Property name"))]);
+    entry.update_property(&[gtk::accessible::Property::Label(&gettext("Property Name"))]);
     entry.update_relation(&[gtk::accessible::Relation::ErrorMessage(&[
         error.upcast_ref()
     ])]);
