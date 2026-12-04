@@ -981,9 +981,16 @@ impl LiveEditor {
             adj.set_value(value);
             // §6.1 G9: measuring the new lines moves the view again, so the
             // position is put back once GTK's validation idles have run.
-            let adj = adj.clone();
+            // Only while the view is still in a window: a note switched away
+            // from in between leaves the adjustment with the freed view's
+            // handler on it, and GTK aborts (as `note_header`'s idle, ED-23).
+            let (adj, view) = (adj.downgrade(), self.inner.view.downgrade());
             glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
-                adj.set_value(value);
+                if let (Some(adj), Some(view)) = (adj.upgrade(), view.upgrade())
+                    && view.root().is_some()
+                {
+                    adj.set_value(value);
+                }
                 glib::ControlFlow::Break
             });
         } else if top > 0 {

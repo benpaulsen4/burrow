@@ -511,7 +511,9 @@ fn expected(name: &str) -> Option<Expect> {
     let missing = std::env::var("BURROW_A11Y_RUN").as_deref() == Ok("missing");
     Some(match name {
         "wide window" => Window("properties-block"),
-        "editor text" | "editor text raw" | "image note" => Window("burrow-editor"),
+        "editor text" | "editor text raw" => Window("burrow-editor"),
+        // An image frame showing: the image note opened, with its images.
+        "image note" => Window("md-image"),
         "main menu"
         | "note context menu"
         | "folder context menu"

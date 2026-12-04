@@ -349,6 +349,11 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   (widget))`, or a segfault). The idle now runs only while the view is
   alive and in a window. Found by the accessibility audit (milestone 8),
   with GTK's accessibility off too.
+  `LiveEditor::replace_keeping_position` had the same idle (a reload that
+  keeps the position, such as a silent reload from disk, then a note
+  switch before GTK's validation idles ran): it now holds the adjustment
+  and the view weakly and runs only while the view is in a window. No
+  other idle or timeout in product code touches a scroll adjustment.
 
 - **A bottom margin on a line with hidden text crashes the app** (§6.1
   G11). Any pixel in the margin maps through
