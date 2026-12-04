@@ -777,6 +777,7 @@ impl Inner {
         // Keys: capture phase, so the popover sees them before the view.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.set_name(Some("burrow-keys"));
         let w = std::rc::Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, mods| match w.upgrade() {
             Some(i) if i.complete_key(key, mods) => glib::Propagation::Stop,

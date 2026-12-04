@@ -310,6 +310,10 @@ impl LiveEditor {
         // B3: a tab is four columns wide, in prose (GtkSourceView's own
         // stops) and in code (`sync_code_tabs`).
         view.set_tab_width(4);
+        // ED-23: a screen reader names the text it reads.
+        view.update_property(&[gtk::accessible::Property::Label(&crate::i18n::gettext(
+            "Note Text",
+        ))]);
         let complete = complete::Completion::new(view.upcast_ref());
         let tables = tables::Tables::new(view.upcast_ref());
         let callouts = callout::Callouts::new(view.upcast_ref());
@@ -400,6 +404,9 @@ impl LiveEditor {
         // sees keys before this one.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // Named, so the accessibility audit can press keys through it alone
+        // (`dev::a11y`).
+        keys.set_name(Some("burrow-keys"));
         let w = Rc::downgrade(&inner);
         keys.connect_key_pressed(move |_, key, code, mods| match w.upgrade() {
             Some(i) if i.editor_key(key, code, mods) => glib::Propagation::Stop,

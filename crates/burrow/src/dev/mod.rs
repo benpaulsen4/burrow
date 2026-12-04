@@ -1,6 +1,7 @@
 //! Developer modes for milestone 2 (`burrow --dev-open FILE`, …). Milestone 3
 //! replaces `--dev-open` with the vault UI; the others stay as test tools.
 
+pub mod a11y;
 pub mod args;
 pub mod attach;
 pub mod bench;

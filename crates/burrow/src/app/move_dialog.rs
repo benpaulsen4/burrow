@@ -113,6 +113,8 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) {
                     gtk::SearchEntry {
                         set_hexpand: true,
                         set_placeholder_text: Some(&gettext("Filter folders")),
+                        // A placeholder isn't a name (ED-23).
+                        update_property: &[gtk::accessible::Property::Label(&gettext("Filter folders"))],
                     },
                 },
 
@@ -157,6 +159,8 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) {
                     row = gtk::ListBoxRow {
                         set_selectable: !target.current,
                         set_activatable: !target.current,
+                        // The row, not its label, takes the focus (ED-23).
+                        update_property: &[gtk::accessible::Property::Label(&label)],
                         #[wrap(Some)]
                         set_child = &gtk::Box {
                             set_spacing: 8,

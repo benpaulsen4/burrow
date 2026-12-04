@@ -2688,6 +2688,64 @@ with rabbit ears, in `design/icon/`).
 - **Accessibility** (controller, ED-23): an AT-SPI audit under Xvfb is the
   automated gate (names, roles, keyboard reach on every screen); Ben's Orca
   pass on his desktop is on the exit checklist.
+  - Drafting Task 4 (controller, draft; each for Ben to rule on):
+    - The audit (`tools/xvfb/a11y-audit.sh`) opens 41 screens: the window
+      wide, 480 and 360 sp wide, its popovers and menus, the dialogs, the
+      sidebar's pages, find, a banner, a toast and the welcome window. A
+      control fails if it has no accessible name or Tab can't reach it.
+      Lists the arrow keys move in, and the editor's overlays and popovers
+      (which keep the focus in the text), count as reached.
+    - New accessible names, header-capitalised like tooltips: "Note Text"
+      (the editor), "Note Title" (the title field) and "Task" (a task's
+      checkbox, read with its state). A tree row is named by its name, and
+      a folder row has the description "Folder"; the Tags heading is
+      "Tags". Move To…'s filter entry reuses its placeholder ("Filter
+      folders"), as the find bar's does, and each folder row is named by
+      its label. The existing entry names in sentence case ("Note name",
+      "Folder name") are left for the copy review (Task 5).
+    - Ctrl+Tab and Ctrl+Shift+Tab leave the editor (GTK's keys): Tab
+      indents and moves between table cells, so the editor must never take
+      them. The audit checks a plain line, a list item and a table row.
+    - Known limits, GTK's or libadwaita's own (the audit lists them, with
+      the reason):
+      - Every menu item (GTK's `GtkModelButton`, in the main menu, the
+        context menus and libspelling's) has an empty accessible name over
+        AT-SPI: its label has the presentation role, so the labelled-by
+        relation names nothing. Burrow could name each item itself after
+        the menu pops up (from the item's text); that is a GTK workaround
+        (§6.1), offered and not built.
+      - The window's close button isn't a Tab stop (Ctrl+W closes).
+        GtkSearchBar's close button (find) has no name (Esc closes).
+        AdwShortcutsDialog's rows' list items have no name (the row
+        content is named) and its close button isn't a Tab stop (Esc).
+        AdwComboRow's selected-item display has no name (the combo box is
+        named).
+    - **The editor's accessible text (ED-23's open question).** GTK 4.24
+      leaves invisible text out of the text it gives a screen reader, so
+      no hidden marker is read. But its offsets don't agree: the character
+      count and whole text are the shown text only (383 characters for
+      the sample note's 614), while the caret offset and every offset a
+      screen reader passes back are buffer offsets, hidden text included.
+      Reading by line works (each line's content is right, hidden-only
+      lines are empty). Reading the word or character at the caret
+      doesn't: it is taken from the wrong place, shifted by the hidden
+      text before it (the probe: after "Fedora", the character read was
+      "r", the word "Server**"). `get_text(0, count)` stops short (255 of
+      383). Table cells aren't in the text at all (the table is a widget
+      of labels in it), and a task's state is only on its checkbox. With
+      Ctrl+M (nothing hidden) every offset agrees, and the Markdown is
+      read as written. No clean fix in Burrow; options for Ben:
+      1. Keep it for v1 as a known limit, report it to GTK, and say in the
+         help that Ctrl+M gives a screen reader consistent text (markers
+         included).
+      2. Burrow implements GTK's `GtkAccessibleText` on its text view:
+         the shown text, with one offset space mapped to and from the
+         buffer (cached per edit, computed only when a screen reader
+         asks), and table cells and task states written into it. Several
+         days, and a risk to text fidelity; no cost without a screen
+         reader.
+      The controller's suggestion is 1 for v1 and 2 later. Ben's Orca pass
+      (exit checklist) will show how much it matters.
 
 ## 21. Revision history
 

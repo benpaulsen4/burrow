@@ -420,6 +420,8 @@ impl NoteHeader {
             .has_frame(false)
             .css_classes(["note-title"])
             .build();
+        // ED-23: the entry has no visible label; a screen reader names it.
+        title.update_property(&[gtk::accessible::Property::Label(&gettext("Note Title"))]);
         let state = Rc::new(TitleState::default());
         // §6.1 G13: focus leaving the title drops its selection (keeping the cursor),
         // or the unfocused GtkText draws it as a grey box. Shift+Tab into

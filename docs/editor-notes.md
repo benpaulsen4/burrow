@@ -332,6 +332,14 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   front matter) are absent; revealed ones, like the `# ` of the heading
   under the cursor, are present. Orca and IME across hidden markers are on
   Ben's checklist.
+- **…but its offsets are buffer offsets** (ED-23, milestone 8's audit,
+  `tools/xvfb/a11y-audit.sh`, screen "editor text"). The character count
+  and `get_text(0, -1)` are the shown text; the caret offset, and the
+  offsets `get_text` and `get_string_at_offset` take, count hidden text
+  too. A line's content comes out right; the word and character at the
+  caret are read from the wrong place, and `get_text(0, count)` stops
+  short. In raw mode (Ctrl+M) all agree. Spec §20 (milestone 8) has the
+  options.
 
 - **A bottom margin on a line with hidden text crashes the app** (§6.1
   G11). Any pixel in the margin maps through

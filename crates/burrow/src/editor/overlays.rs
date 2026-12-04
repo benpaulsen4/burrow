@@ -381,6 +381,9 @@ impl Inner {
                 let button = gtk::CheckButton::new();
                 button.set_can_focus(false);
                 button.add_css_class("md-task");
+                // ED-23: its state is read with its name; Ctrl+Enter is its
+                // key (the text keeps the focus).
+                button.update_property(&[gtk::accessible::Property::Label(&gettext("Task"))]);
                 button.set_visible(false);
                 self.view.add_overlay(&button, 0, 0);
                 pools.tasks.push(TaskSlot {

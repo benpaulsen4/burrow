@@ -73,6 +73,9 @@ impl App {
         relm4::main_application().add_window(&window);
         self.welcome = Some(ctl);
         window.present();
+        if crate::dev::a11y::requested() {
+            crate::dev::a11y::run(None);
+        }
     }
 
     /// Open `root` as the vault and remember it (VLT-04): its windows
@@ -136,6 +139,9 @@ impl App {
         }
         if crate::dev::layout::requested() {
             crate::dev::layout::run(&vault);
+        }
+        if crate::dev::a11y::requested() {
+            crate::dev::a11y::run(Some(&vault));
         }
         self.retiring.retain(Vault::has_windows);
         // Its Vault page was the old vault's. Closed first: a window of the

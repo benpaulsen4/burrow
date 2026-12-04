@@ -986,6 +986,8 @@ fn bind_tag(li: &gtk::ListItem, entry: &TagEntry) {
     };
     tag_view::bind_tag_row(&row, entry);
     li.set_accessible_label(&tag_view::spoken(entry));
+    // A tree row's "Folder" doesn't stay on a tag row.
+    li.set_accessible_description("");
     li.set_selectable(true);
     li.set_focusable(true);
 }
@@ -996,7 +998,9 @@ fn bind_heading(li: &gtk::ListItem) {
     if li.child().and_downcast::<gtk::Label>().is_none() {
         li.set_child(Some(&tag_view::tags_heading()));
     }
-    li.set_property("accessible-label", None::<String>);
+    // Named as it reads, like every row (ED-23).
+    li.set_accessible_label(&gettext("Tags"));
+    li.set_accessible_description("");
     li.set_selectable(false);
     li.set_focusable(false);
 }
@@ -1005,6 +1009,8 @@ fn bind_heading(li: &gtk::ListItem) {
 struct Bound {
     widget: glib::WeakRef<gtk::TreeExpander>,
     name: glib::Binding,
+    /// The list item's accessible label, following the name.
+    spoken: glib::Binding,
     row: glib::WeakRef<gtk::TreeListRow>,
     handler: glib::SignalHandlerId,
 }
@@ -1281,9 +1287,9 @@ impl Sidebar {
             if li.child().and_downcast::<gtk::TreeExpander>().is_none() {
                 make_expander(li);
             }
-            // A tag row's label must not stay on a tree row (bind_tag); the
-            // tree's rows are named by their label.
-            li.set_property("accessible-label", None::<String>);
+            // The row's name is its label's (ED-23): the list item, not the
+            // label inside it, is what takes the focus and is read out. It
+            // also replaces a tag row's label (bind_tag).
             li.set_selectable(true);
             li.set_focusable(true);
             mark_heading_row(li, &tags_b.marked);
@@ -1311,6 +1317,15 @@ impl Sidebar {
                 .bind_property("name", &label, "label")
                 .sync_create()
                 .build();
+            let spoken = item
+                .bind_property("name", li, "accessible-label")
+                .sync_create()
+                .build();
+            li.set_accessible_description(&if item.is_folder() {
+                gettext("Folder")
+            } else {
+                String::new()
+            });
             let record = record_b.clone();
             let handler = row.connect_expanded_notify(move |r| record(r));
             bound_b.borrow_mut().insert(
@@ -1318,6 +1333,7 @@ impl Sidebar {
                 Bound {
                     widget: ex.downgrade(),
                     name,
+                    spoken,
                     row: row.downgrade(),
                     handler,
                 },
@@ -1342,6 +1358,7 @@ impl Sidebar {
             }
             if let Some(b) = bound_u.borrow_mut().remove(&(li.as_ptr() as usize)) {
                 b.name.unbind();
+                b.spoken.unbind();
                 if let Some(row) = b.row.upgrade() {
                     row.disconnect(b.handler);
                 }

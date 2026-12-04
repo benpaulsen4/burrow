@@ -36,3 +36,6 @@ crates/burrow/src/editor/callout.rs
 crates/burrow/src/editor/insert_menu.rs
 crates/burrow/src/app/preferences.rs
 crates/burrow/src/editor/prefs.rs
+crates/burrow/src/note_header.rs
+crates/burrow/src/app/window/notice.rs
+crates/burrow/src/editor/mod.rs
