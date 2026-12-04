@@ -29,7 +29,7 @@ case "$RUN" in
   missing) printf "[tech/benpaulsen/Burrow]\nlast-vault=%s\n" "'"'"'$H/Gone'"'"'" > "$H/config/glib-2.0/settings/keyfile" ;;
 esac'
   echo "== $RUN" | tee -a shots/a11y-audit.log
-  if ! podman exec "$C" sh -c "cd /src && env DISPLAY=:99 GDK_BACKEND=x11 GSK_RENDERER=cairo HOME=$H XDG_CONFIG_HOME=$H/config XDG_DATA_HOME=$H/data GSETTINGS_BACKEND=keyfile BURROW_A11Y_AUDIT=1 ${BURROW_A11Y_ENV:-} timeout 600 dbus-run-session -- python3 -I tools/xvfb/a11y-audit.py $TREE -- ./target-container/$PROFILE/burrow" >> shots/a11y-audit.log 2>&1; then
+  if ! podman exec "$C" sh -c "cd /src && env DISPLAY=:99 GDK_BACKEND=x11 GSK_RENDERER=cairo HOME=$H XDG_CONFIG_HOME=$H/config XDG_DATA_HOME=$H/data GSETTINGS_BACKEND=keyfile BURROW_A11Y_AUDIT=1 BURROW_A11Y_RUN=$RUN ${BURROW_A11Y_ENV:-} timeout 600 dbus-run-session -- python3 -I tools/xvfb/a11y-audit.py $TREE -- ./target-container/$PROFILE/burrow" >> shots/a11y-audit.log 2>&1; then
     STATUS=1
   fi
 done

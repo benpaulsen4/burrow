@@ -173,6 +173,15 @@ fn size_hint(s: &str) -> Option<SizeHint> {
     })
 }
 
+/// An image's alt text (ED-23): `s` without Obsidian's `|300` size hint;
+/// none when nothing but a size (or nothing) is left.
+fn image_alt(s: &str) -> Option<String> {
+    let s = SIZE_RE.find(s).map_or(s, |m| &s[..m.start()]);
+    let t = s.trim();
+    // An embed's alias that is only a size ("300x200") is a size, not text.
+    (!t.is_empty() && size_hint(&format!("|{t}")).is_none()).then(|| t.to_string())
+}
+
 fn list_depth<'a>(node: &'a AstNode<'a>) -> u8 {
     node.ancestors()
         .skip(1)
@@ -423,6 +432,7 @@ fn visit<'a>(
                             line: r.start.line,
                             source: ImageSource::Embed(target),
                             size,
+                            alt: alias.as_deref().and_then(image_alt),
                         });
                     } else if !standalone {
                         // ED-07: inline images show their source, styled as a link.
@@ -481,6 +491,7 @@ fn visit<'a>(
                     line: r.start.line,
                     source,
                     size: size_hint(alt),
+                    alt: image_alt(alt),
                 });
             } else {
                 // ED-07: inline images show their source, styled as a link.

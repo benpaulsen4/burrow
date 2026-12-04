@@ -41,20 +41,24 @@ for extra in ("SWITCH", "TOGGLE_SWITCH"):
         CONTROLS.add(getattr(R, extra))
 
 # Findings that are GTK's or libadwaita's own and can't be named from
-# Burrow: (screen pattern, finding pattern, reason).
+# Burrow: (screen pattern, finding pattern, reason[, how many a screen may
+# have: a second one is a FAIL]).
 LIMITS = [
     (r".", r"^unreached: GtkButton \.image-button\.close action window\.close$",
      "GTK's window controls are never Tab stops; Ctrl+W closes the window"),
-    (r".", r"^no name: menu item ",
+    (r".", r"^no name: menu item in a GTK menu",
      "GTK 4.24's GtkModelButton: its label has the presentation role, so "
-     "the item's labelled-by name is empty over AT-SPI (every GtkPopoverMenu)"),
+     "the item's labelled-by name is empty over AT-SPI (every GtkPopoverMenu); "
+     "whether Orca reads the label anyway is for Ben's Orca pass"),
     (r"^find$", r"^no name: button in ",
-     "GtkSearchBar's own close button has no name; Esc closes the find bar"),
+     "GtkSearchBar's own close button has no name; Esc closes the find bar",
+     1),
     (r"keyboard shortcuts", r"^no name: list item in dialog “Keyboard Shortcuts”",
      "AdwShortcutsDialog's rows: libadwaita names the row's content, not "
      "the list item around it"),
-    (r"keyboard shortcuts", r"^unreached: GtkButton \.image-button\.close action sheet\.close$",
-     "AdwShortcutsDialog's close button isn't a Tab stop; Esc closes it"),
+    (r"keyboard shortcuts|preferences", r"^unreached: GtkButton \.image-button\.close action sheet\.close$",
+     "an AdwDialog's own close button (Keyboard Shortcuts, Preferences) "
+     "isn't a Tab stop; Esc closes the dialog"),
     (r"preferences", r"^no name: list item in grouping “.*” > combo box “",
      "AdwComboRow's selected-item display: libadwaita's own list item; the "
      "combo box itself is named"),
@@ -109,6 +113,15 @@ def walk(acc, chain, out, depth=0):
         walk(c, chain + [(role_name(c), label(c))], out, depth + 1)
 
 
+def in_note_text(chain):
+    """Directly in the note's text (an image overlay), not in a popover's
+    list there (the insert menu's icons are its rows' decoration)."""
+    if ("text", "Note Text") not in chain:
+        return False
+    after = chain[len(chain) - chain[::-1].index(("text", "Note Text")):]
+    return all(r in ("panel", "filler") for r, _ in after)
+
+
 def audit_screen(app, screen, tree):
     app.clear_cache()
     nodes = []
@@ -126,6 +139,12 @@ def audit_screen(app, screen, tree):
         if tree:
             print(f"A11Y-TREE {screen}: {'  ' * len(chain)}{role_name(acc)} “{name}”"
                   + (f" ({desc})" if desc else ""))
+        # ED-23: an image in the note's text says what it is.
+        if role == R.IMAGE and in_note_text(chain):
+            checked += 1
+            if not name:
+                findings.append(f"no name: image in the note's text{where(chain)}")
+            continue
         if role == R.TEXT and not states(acc).contains(Atspi.StateType.EDITABLE):
             continue
         if role not in CONTROLS and role != R.TEXT:
@@ -146,7 +165,10 @@ def audit_screen(app, screen, tree):
             print(f"A11Y-DEBUG {role_name(acc)} rels={rels} attrs={acc.get_attributes()} children={sub(acc)}")
         if not name:
             extra = f" (description “{desc}”)" if desc else ""
-            findings.append(f"no name: {role_name(acc)}{extra}{where(chain)}")
+            # A menu's own item (with its label inside), for the GTK limit.
+            menu = (" in a GTK menu" if role == R.MENU_ITEM and acc.get_child_count() > 0
+                    and any(r == "menu" for r, _ in chain) else "")
+            findings.append(f"no name: {role_name(acc)}{menu}{extra}{where(chain)}")
     return checked, findings
 
 
@@ -196,9 +218,16 @@ def editor_text(app):
         print(f"A11Y-TEXT     [{a}, {b}) {c!r}")
 
 
+LIMIT_COUNTS = {}
+
+
 def limit_for(screen, finding):
-    for s, f, reason in LIMITS:
+    for i, (s, f, reason, *most) in enumerate(LIMITS):
         if re.search(s, screen) and re.search(f, finding):
+            n = LIMIT_COUNTS.get((i, screen), 0) + 1
+            LIMIT_COUNTS[(i, screen)] = n
+            if most and n > most[0]:
+                return None
             return reason
     return None
 
@@ -221,11 +250,19 @@ def main():
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                             stdout=subprocess.DEVNULL, text=True, bufsize=1)
     app = None
-    seen = set()
+    seen = {}
     fails, limits = [], []
+    expected, walked, ended = None, 0, False
     for line in proc.stderr:
         line = line.rstrip("\n")
-        if line.startswith("A11Y-KEYS "):
+        if "panicked" in line:
+            fails.append(line)
+            print(f"A11Y: FAIL the app panicked: {line}")
+        if ended:
+            continue
+        if line.startswith("A11Y-SCREENS "):
+            expected = int(line.split()[1])
+        elif line.startswith("A11Y-KEYS "):
             m = re.match(r"A11Y-KEYS (.*?) (UNREACHED|CLICK-ONLY|OVERLAY|ROUTED|checked) (.*)", line)
             if not m:
                 continue
@@ -237,6 +274,7 @@ def main():
             report(screen, finding, seen, fails, limits)
         elif line.startswith("A11Y-SCREEN "):
             screen = line[len("A11Y-SCREEN "):]
+            walked += 1
             if app is None:
                 app = find_app(proc.pid)
             if app is None:
@@ -258,32 +296,68 @@ def main():
             _, cur, hx = line.split(" ", 2)
             BUFFER[:] = [int(cur), bytes.fromhex(hx).decode("utf-8")]
         elif line == "A11Y-END":
-            break
-        elif "CRITICAL" in line or "panicked" in line or line.startswith("DEBUG"):
+            # Read on to the end: a panic while closing still counts.
+            ended = True
+        elif "CRITICAL" in line or line.startswith("DEBUG"):
             print(f"A11Y-LOG {line}")
+        elif line.strip():
+            # The app's own output, for the log (the summary greps A11Y).
+            print(f"APP {line}")
     try:
-        proc.wait(timeout=20)
+        code = proc.wait(timeout=20)
     except subprocess.TimeoutExpired:
         proc.kill()
+        code = "killed (no exit in 20 s)"
+    # A run that stopped early must not pass on the screens it did check.
+    for bad, why in [
+        (expected is None, "the app never said how many screens it has"),
+        (expected is not None and walked != expected,
+         f"{walked} of {expected} screens were walked"),
+        (not ended, "the app never finished (no A11Y-END)"),
+        (code != 0, f"the app exited with {code}"),
+    ]:
+        if bad:
+            fails.append(why)
+            print(f"A11Y: FAIL {why}")
+    also_on(seen, limits)
     verdict = "PASS" if not fails else "FAIL"
     print(f"A11Y AUDIT: {len(fails)} FAIL / {len(limits)} LIMIT -> {verdict}")
     return 0 if not fails else 1
 
 
 def report(screen, finding, seen, fails, limits):
-    if finding in seen:
+    """Print a finding once; a LIMIT seen again on other screens is listed
+    at the end (`also on`). Every occurrence is counted against its limit's
+    cap, so a second unnamed button where one is allowed fails."""
+    if finding.startswith(("overlay: ", "routed: ")):
+        if finding not in seen:
+            seen[finding] = [screen]
+            kind, what = finding.split(": ", 1)
+            print(f"A11Y: {kind.upper()} [{screen}] {what}")
         return
-    seen.add(finding)
     reason = limit_for(screen, finding)
     if reason:
+        if finding in seen:
+            if screen not in seen[finding]:
+                seen[finding].append(screen)
+            return
+        seen[finding] = [screen]
         limits.append(finding)
         print(f"A11Y: LIMIT [{screen}] {finding} ({reason})")
-    elif finding.startswith(("overlay: ", "routed: ")):
-        kind, what = finding.split(": ", 1)
-        print(f"A11Y: {kind.upper()} [{screen}] {what}")
-    else:
-        fails.append(finding)
-        print(f"A11Y: FAIL [{screen}] {finding}")
+        return
+    key = ("fail", finding)
+    if key in seen:
+        return
+    seen[key] = [screen]
+    fails.append(finding)
+    print(f"A11Y: FAIL [{screen}] {finding}")
+
+
+def also_on(seen, limits):
+    for finding in limits:
+        screens = seen.get(finding, [])
+        if len(screens) > 1:
+            print(f"A11Y: LIMIT also on {', '.join(screens[1:])}: {finding}")
 
 
 if __name__ == "__main__":

@@ -340,6 +340,15 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   caret are read from the wrong place, and `get_text(0, count)` stops
   short. In raw mode (Ctrl+M) all agree. Spec §20 (milestone 8) has the
   options.
+- **An idle that touches a scroll adjustment must check its view is still
+  shown.** `note_header::set_margin_keeping_view` resynced the adjustment
+  from an idle holding only the adjustment. When the note was switched in
+  between (the title focused, in a note with an image), the adjustment
+  outlived its text view, and the resync aborted in GTK
+  (`gtktextview.c: quantize_value: assertion failed (GTK_IS_WIDGET
+  (widget))`, or a segfault). The idle now runs only while the view is
+  alive and in a window. Found by the accessibility audit (milestone 8),
+  with GTK's accessibility off too.
 
 - **A bottom margin on a line with hidden text crashes the app** (§6.1
   G11). Any pixel in the margin maps through

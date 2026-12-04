@@ -285,9 +285,15 @@ fn set_margin_keeping_view(
     let target = value.min(f64::from(want));
     put_value(adj, target);
     // §6.1 G9: GTK measures the lines from idles that outrank this one.
-    let adj = adj.downgrade();
+    // Only while the view is still in a window: a note switched away from
+    // in between leaves the adjustment behind with the freed view's handler
+    // on it, and resyncing it then aborts in GTK (`quantize_value`; found by
+    // the accessibility audit, ED-23).
+    let (adj, view) = (adj.downgrade(), view.downgrade());
     glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
-        if let Some(adj) = adj.upgrade() {
+        if let (Some(adj), Some(view)) = (adj.upgrade(), view.upgrade())
+            && view.root().is_some()
+        {
             put_value(&adj, target);
         }
         glib::ControlFlow::Break

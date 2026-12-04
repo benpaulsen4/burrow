@@ -67,6 +67,8 @@ pub(super) struct ImageSlot {
     /// (`unbind_overlays`), and each image goes back to the slot that
     /// already shows it, so nothing in it changes (PERF-01).
     source: Option<ImageSource>,
+    /// What a screen reader is told the image is (ED-23), as last set.
+    spoken: String,
 }
 
 pub(super) struct TableSlot {
@@ -434,7 +436,11 @@ impl Inner {
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
-        let icon = gtk::Image::new();
+        // The placeholder's icon says nothing its file name beside it
+        // doesn't (ED-23): left out of the accessible tree.
+        let icon = gtk::Image::builder()
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
         // Labels that shrink to whatever room there is, so a long name never
         // widens the placeholder past its fixed size.
         let title = gtk::Label::builder()
@@ -482,6 +488,7 @@ impl Inner {
             placed: false,
             wi: None,
             source: None,
+            spoken: String::new(),
         }
     }
 
@@ -500,7 +507,7 @@ impl Inner {
                     s.rows = h;
                 }
             }
-            (Widget::Image { source, .. }, Slot::Image(k)) => {
+            (Widget::Image { source, alt, .. }, Slot::Image(k)) => {
                 // Remote sources are never fetched (ED-11), and a path is
                 // only ever a filesystem path (`images::resolve`).
                 let tex = match self.locate_image(source) {
@@ -556,6 +563,20 @@ impl Inner {
                     s.note.set_label(note);
                 }
                 s.note.set_visible(!note.is_empty());
+                // ED-23: the image's alt text, else its file name, for a
+                // screen reader (a placeholder shows the name as text). Set
+                // only when it changes: a re-bind runs on each keystroke
+                // (PERF-01).
+                let spoken = alt.as_deref().unwrap_or(&name);
+                if s.spoken != spoken {
+                    let picture = s.picture.clone();
+                    drop(pools);
+                    self.overlays.borrow_mut().images[k].spoken = spoken.to_string();
+                    picture.set_alternative_text(Some(spoken));
+                    // GTK reads the alternative text as the description;
+                    // the name is what is read first.
+                    picture.update_property(&[gtk::accessible::Property::Label(spoken)]);
+                }
             }
             _ => {}
         }

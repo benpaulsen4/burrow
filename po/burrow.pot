@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 10:01+1000\n"
+"POT-Creation-Date: 2026-12-04 11:07+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -422,19 +422,19 @@ msgstr ""
 msgid "Show in Files"
 msgstr ""
 
-#: crates/burrow/src/editor/overlays.rs:386
+#: crates/burrow/src/editor/overlays.rs:388
 msgid "Task"
 msgstr ""
 
-#: crates/burrow/src/editor/overlays.rs:518
+#: crates/burrow/src/editor/overlays.rs:525
 msgid "Remote images aren't loaded"
 msgstr ""
 
-#: crates/burrow/src/editor/overlays.rs:1161
+#: crates/burrow/src/editor/overlays.rs:1182
 msgid "This front matter isn't valid YAML, so it is shown as text."
 msgstr ""
 
-#: crates/burrow/src/editor/overlays.rs:1162
+#: crates/burrow/src/editor/overlays.rs:1183
 #: crates/burrow/src/editor/callout.rs:78
 msgid "Warning"
 msgstr ""
@@ -1504,7 +1504,7 @@ msgstr ""
 msgid "“{char}” can't be used in a note title"
 msgstr ""
 
-#: crates/burrow/src/note_header.rs:424
+#: crates/burrow/src/note_header.rs:430
 msgid "Note Title"
 msgstr ""
 

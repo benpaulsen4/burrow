@@ -1241,3 +1241,31 @@ fn a_table_knows_its_start_column_after_a_list_marker_or_quote() {
     // A tab after the marker: the column is a byte column, at the pipe.
     assert_eq!(col("-\t| a | b |\n\t|---|---|\n"), 2);
 }
+
+/// ED-23: an image's alt text, for a screen reader: the Markdown alt or the
+/// embed's alias, without Obsidian's size hint; none when only a size (or
+/// nothing) is given.
+#[test]
+fn images_keep_their_alt_text_without_the_size_hint() {
+    let alts: Vec<Option<String>> = parse(
+        "![Network diagram|380](a.png)\n\n![](b.png)\n\n![[c.png|Rack photo]]\n\n![[d.png|300x200]]\n\n![|200](e.png)\n\n![[f.png]]",
+    )
+    .widgets
+    .iter()
+    .filter_map(|w| match w {
+        Widget::Image { alt, .. } => Some(alt.clone()),
+        _ => None,
+    })
+    .collect();
+    assert_eq!(
+        alts,
+        [
+            Some("Network diagram".to_string()),
+            None,
+            Some("Rack photo".to_string()),
+            None,
+            None,
+            None,
+        ]
+    );
+}

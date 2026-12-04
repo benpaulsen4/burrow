@@ -2689,12 +2689,18 @@ with rabbit ears, in `design/icon/`).
   automated gate (names, roles, keyboard reach on every screen); Ben's Orca
   pass on his desktop is on the exit checklist.
   - Drafting Task 4 (controller, draft; each for Ben to rule on):
-    - The audit (`tools/xvfb/a11y-audit.sh`) opens 41 screens: the window
+    - The audit (`tools/xvfb/a11y-audit.sh`) opens 48 screens: the window
       wide, 480 and 360 sp wide, its popovers and menus, the dialogs, the
-      sidebar's pages, find, a banner, a toast and the welcome window. A
-      control fails if it has no accessible name or Tab can't reach it.
-      Lists the arrow keys move in, and the editor's overlays and popovers
-      (which keep the focus in the text), count as reached.
+      sidebar's pages, find, both disk banners, a toast and the welcome
+      window. A control fails if it has no accessible name or Tab can't
+      reach it, and so does an image in the note without a name. Lists the
+      arrow keys move in count as reached, and so do the editor's listed
+      overlays and popovers (a task's checkbox, the insert menu, the
+      callout picker, the link completion), which keep the focus in the
+      text; any other control in the text fails. A screen that doesn't
+      open its expected root, a crash, or a run that ends early fails.
+    - An image's accessible name is its alt text (Markdown) or alias
+      (embed), without the size hint; with none, its file name.
     - New accessible names, header-capitalised like tooltips: "Note Text"
       (the editor), "Note Title" (the title field) and "Task" (a task's
       checkbox, read with its state). A tree row is named by its name, and
@@ -2711,13 +2717,17 @@ with rabbit ears, in `design/icon/`).
       - Every menu item (GTK's `GtkModelButton`, in the main menu, the
         context menus and libspelling's) has an empty accessible name over
         AT-SPI: its label has the presentation role, so the labelled-by
-        relation names nothing. Burrow could name each item itself after
-        the menu pops up (from the item's text); that is a GTK workaround
-        (§6.1), offered and not built.
+        relation names nothing. Whether Orca reads the item's label anyway
+        (it often falls back to a menu item's text) is for Ben's Orca pass,
+        which decides before any workaround. Burrow could name each item
+        itself after the menu pops up (from the item's text); that is a GTK
+        workaround (§6.1), offered and not built, and it could make Orca
+        read an item twice if Orca already falls back.
       - The window's close button isn't a Tab stop (Ctrl+W closes).
         GtkSearchBar's close button (find) has no name (Esc closes).
         AdwShortcutsDialog's rows' list items have no name (the row
-        content is named) and its close button isn't a Tab stop (Esc).
+        content is named). An AdwDialog's own close button (Keyboard
+        Shortcuts, Preferences) isn't a Tab stop (Esc).
         AdwComboRow's selected-item display has no name (the combo box is
         named).
     - **The editor's accessible text (ED-23's open question).** GTK 4.24
@@ -2731,13 +2741,19 @@ with rabbit ears, in `design/icon/`).
       doesn't: it is taken from the wrong place, shifted by the hidden
       text before it (the probe: after "Fedora", the character read was
       "r", the word "Server**"). `get_text(0, count)` stops short (255 of
-      383). Table cells aren't in the text at all (the table is a widget
-      of labels in it), and a task's state is only on its checkbox. With
-      Ctrl+M (nothing hidden) every offset agrees, and the Markdown is
-      read as written. No clean fix in Burrow; options for Ben:
+      383). What the text doesn't carry: table cells (the table is a
+      widget of labels in it), a task's state (only on its checkbox, now
+      named "Task"), and images (an image's source is hidden; the image is
+      a separate accessible object, named from its alt text or file name,
+      that a screen reader meets in flat review but not in line reading).
+      On the line being edited the markers show, so they are read there,
+      by design (ED-03's reveal). With Show Markdown Syntax (nothing
+      hidden) every offset agrees, and the Markdown is read as written.
+      No clean fix in Burrow; options for Ben:
       1. Keep it for v1 as a known limit, report it to GTK, and say in the
-         help that Ctrl+M gives a screen reader consistent text (markers
-         included).
+         help that Preferences → Show Markdown Syntax gives a screen reader
+         consistent text in every new window (markers included); Ctrl+M
+         does it for one window only (Ben, 2026-11-11).
       2. Burrow implements GTK's `GtkAccessibleText` on its text view:
          the shown text, with one offset space mapped to and from the
          buffer (cached per edit, computed only when a screen reader

@@ -112,8 +112,12 @@ pub fn line_signatures(m: &Model, line_count: i32) -> Vec<u64> {
                     .hash(h)
             }),
             Widget::Image {
-                line, source, size, ..
-            } => each(*line, *line, &|h, _| (3u8, source, size).hash(h)),
+                line,
+                source,
+                size,
+                alt,
+                ..
+            } => each(*line, *line, &|h, _| (3u8, source, size, alt).hash(h)),
             Widget::Table {
                 first_line,
                 last_line,

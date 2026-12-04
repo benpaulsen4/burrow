@@ -164,6 +164,9 @@ pub enum Widget {
         line: i32,
         source: ImageSource,
         size: Option<SizeHint>,
+        /// The alt text (Markdown) or alias (embed), without the size hint
+        /// (ED-23): what a screen reader says for the image.
+        alt: Option<String>,
     },
     Table {
         element: usize,

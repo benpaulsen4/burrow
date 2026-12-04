@@ -35,6 +35,7 @@
 
 use crate::app::vault::{Vault, WinId};
 use crate::app::window::WinMsg;
+use crate::i18n::gettext;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
@@ -324,7 +325,12 @@ fn arrow_reach(root: &gtk::Widget, chain: &[gtk::Widget]) -> Vec<gtk::Widget> {
     };
     let start = top.focus();
     let mut out: Vec<gtk::Widget> = Vec::new();
-    for f in chain.iter().take(80) {
+    // Not from a text view: there the arrows move the cursor, never the
+    // focus.
+    let stops = chain.iter().filter(|f| {
+        !std::iter::successors(Some((*f).clone()), |p| p.parent()).any(|p| p.is::<gtk::TextView>())
+    });
+    for f in stops.take(80) {
         for dir in [D::Right, D::Down, D::Left, D::Up] {
             f.grab_focus();
             for _ in 0..4 {
@@ -346,6 +352,20 @@ fn arrow_reach(root: &gtk::Widget, chain: &[gtk::Widget]) -> Vec<gtk::Widget> {
         None => top.set_focus(None::<&gtk::Widget>),
     }
     out
+}
+
+/// The controls in the note's text whose keyboard equivalent ED-23 lists,
+/// tested by the fidelity checks: a task's checkbox (Ctrl+Enter), and the
+/// rows of the insert menu, the Callout Type picker and the link completion
+/// (the text keeps the focus and passes them Up, Down, Enter and Esc).
+fn keyboard_overlay(w: &gtk::Widget) -> bool {
+    w.has_css_class("md-task")
+        || std::iter::successors(w.parent(), |p| p.parent()).any(|p| {
+            p.is::<gtk::Popover>()
+                && ["insert-menu", "callout-picker", "wikilink-complete"]
+                    .iter()
+                    .any(|c| p.has_css_class(c))
+        })
 }
 
 /// Print what the keyboard can't reach on this screen.
@@ -393,11 +413,17 @@ fn keys_report(screen: &str, root: &gtk::Widget) {
                 continue;
             }
             controls += 1;
-            if in_text(w) && !w.is::<gtk::TextView>() {
+            if reached(w) || w.is::<gtk::TextView>() {
+            } else if in_text(w) && keyboard_overlay(w) {
                 eprintln!("A11Y-KEYS {screen} OVERLAY {}", describe(w));
-            } else if !reached(w) && routed(w) {
+            } else if in_text(w) {
+                eprintln!(
+                    "A11Y-KEYS {screen} UNREACHED a control in the note's text with no listed keyboard equivalent: {}",
+                    describe(w)
+                );
+            } else if routed(w) {
                 eprintln!("A11Y-KEYS {screen} ROUTED {}", describe(w));
-            } else if !reached(w) {
+            } else {
                 eprintln!("A11Y-KEYS {screen} UNREACHED {}", describe(w));
             }
         } else if has_click(w) && !internal_click(w) && w.can_target() {
@@ -422,6 +448,109 @@ fn keys_report(screen: &str, root: &gtk::Widget) {
         chain.len(),
         root.type_().name()
     );
+}
+
+/// The root a screen must have once it has opened (`expected`): a screen
+/// that didn't open would otherwise be audited as the window, and pass.
+#[derive(Clone, Copy, Debug)]
+enum Expect {
+    /// The window, with a widget showing that has this CSS class or type.
+    Window(&'static str),
+    /// The window, showing the first and not the second (a narrow page).
+    WindowNot(&'static str, &'static str),
+    /// The window, with the focus inside a widget with this class.
+    Focus(&'static str),
+    /// A popover (not a menu) with this class on it or inside it.
+    Popover(&'static str),
+    /// A popover menu (`GtkPopoverMenu`).
+    Menu,
+    /// A dialog with this CSS class, type name or title prefix.
+    Dialog(&'static str),
+    /// The open backlinks sheet.
+    Sheet,
+}
+
+/// Something showing under `w` with CSS class or type name `what`.
+fn showing(w: &gtk::Widget, what: &str) -> bool {
+    all(w).iter().any(|c| {
+        (c.has_css_class(what) || c.type_().name() == what) && c.is_mapped() && c.height() > 1
+    })
+}
+
+/// Whether `root` is what the screen expects.
+fn root_matches(root: &gtk::Widget, expect: Expect) -> bool {
+    match expect {
+        Expect::Window(what) => root.is::<gtk::Window>() && showing(root, what),
+        Expect::WindowNot(what, not) => {
+            root.is::<gtk::Window>() && showing(root, what) && !showing(root, not)
+        }
+        Expect::Focus(class) => {
+            root.is::<gtk::Window>()
+                && root.root().and_then(|r| r.focus()).is_some_and(|f| {
+                    std::iter::successors(Some(f), |p| p.parent()).any(|p| p.has_css_class(class))
+                })
+        }
+        Expect::Popover(class) => {
+            root.is::<gtk::Popover>()
+                && !root.is::<gtk::PopoverMenu>()
+                && all(root).iter().any(|c| c.has_css_class(class))
+        }
+        Expect::Menu => root.is::<gtk::PopoverMenu>(),
+        Expect::Dialog(what) => root.downcast_ref::<adw::Dialog>().is_some_and(|d| {
+            d.has_css_class(what) || d.type_().name() == what || d.title().starts_with(what)
+        }),
+        Expect::Sheet => {
+            std::iter::successors(root.parent(), |p| p.parent()).any(|p| p.is::<adw::BottomSheet>())
+        }
+    }
+}
+
+/// What each screen must show. A screen missing here fails.
+fn expected(name: &str) -> Option<Expect> {
+    use Expect::*;
+    let missing = std::env::var("BURROW_A11Y_RUN").as_deref() == Ok("missing");
+    Some(match name {
+        "wide window" => Window("properties-block"),
+        "editor text" | "editor text raw" | "image note" => Window("burrow-editor"),
+        "main menu"
+        | "note context menu"
+        | "folder context menu"
+        | "vault context menu"
+        | "editor context menu" => Menu,
+        "vault switcher" => Popover("vault-action"),
+        "backlinks popover" => Popover("backlinks"),
+        "property type menu" => Popover("type-list"),
+        "date picker" => Popover("date-picker"),
+        "add property" => Popover("property-add"),
+        "property rename" => Popover("property-rename"),
+        "rename folder" | "new folder" => Popover("folder-name"),
+        "insert menu" => Popover("insert-menu"),
+        "callout type picker" => Popover("callout-picker"),
+        "link completion" | "link property suggestions" => Popover("wikilink-complete"),
+        "tag suggestions" => Popover("chip-suggest"),
+        "table hint bar" => Popover("table-hints"),
+        "rename note" => Focus("note-title"),
+        "find" => Window("find-bar"),
+        "search" | "compact search" => Window("search-row"),
+        "tag filter" => Window("tag-filter"),
+        "quick switcher" | "quick switcher results" => Dialog("quick-switcher"),
+        "keyboard shortcuts" => Dialog("AdwShortcutsDialog"),
+        "preferences editor" | "preferences vault" | "compact preferences" => {
+            Dialog("AdwPreferencesDialog")
+        }
+        "move to" => Dialog("Move"),
+        "trash folder" | "delete permanently" | "unsaved changes" => Dialog("AdwAlertDialog"),
+        "toast" => Window("AdwToastWidget"),
+        "changed banner" | "deleted banner" => Window("note-banner"),
+        "narrow note page" => WindowNot("burrow-editor", "GtkListView"),
+        "narrow sidebar page" => WindowNot("GtkListView", "burrow-editor"),
+        "compact note page" => WindowNot("property-summary", "property-list"),
+        "compact properties unfolded" => WindowNot("property-list", "property-summary"),
+        "backlinks sheet" => Sheet,
+        "welcome window" if missing => Window("AdwBanner"),
+        "welcome window" => Window("welcome-description"),
+        _ => return None,
+    })
 }
 
 /// One screen: how to open it and how to close it again.
@@ -638,6 +767,16 @@ fn preferences_page(c: &Ctx, n: usize) {
     }
 }
 
+/// The Owner property's value entry (a text property).
+fn owner_entry(c: &Ctx) -> Option<gtk::Entry> {
+    let win = c.win()?;
+    all(win.upcast_ref())
+        .into_iter()
+        .filter(|w| w.has_css_class("property-entry"))
+        .filter_map(|w| w.downcast::<gtk::Entry>().ok())
+        .last()
+}
+
 fn open_note(c: &Ctx) {
     c.send(WinMsg::Open(PathBuf::from(NOTE)));
 }
@@ -678,6 +817,13 @@ fn screens() -> Vec<Screen> {
                 });
             },
             |c| c.send(WinMsg::SetRaw(false)),
+        ),
+        // ED-23: an image's alternative text (alt text, else the file
+        // name); the walker requires a name on every image in the text.
+        screen(
+            "image note",
+            |c| c.send(WinMsg::Open(PathBuf::from("Recipes/Bread.md"))),
+            open_note,
         ),
         screen(
             "main menu",
@@ -858,6 +1004,72 @@ fn screens() -> Vec<Screen> {
                 }
             },
         ),
+        // The text view's context menu, with libspelling's items (ED-22).
+        screen(
+            "editor context menu",
+            |c| {
+                cursor_after(c, "Running on");
+                if let Some(v) = note_view(c) {
+                    let _ = v.activate_action("menu.popup", None);
+                }
+            },
+            close_over,
+        ),
+        // The property row menu's Rename… (PROP-02).
+        screen(
+            "property rename",
+            |c| {
+                if let Some(win) = c.win()
+                    && let Some(row) = all(win.upcast_ref())
+                        .into_iter()
+                        .find(|w| w.has_css_class("property-row") && w.is_mapped())
+                {
+                    let _ = row.activate_action(
+                        "prop.rename",
+                        Some(&(0i32, b"status".to_vec()).to_variant()),
+                    );
+                }
+            },
+            close_over,
+        ),
+        // A text property's link suggestions (`[[` in its value, ED-16).
+        screen(
+            "link property suggestions",
+            |c| {
+                if let Some(e) = owner_entry(c) {
+                    e.grab_focus();
+                    e.set_text("[[Ne");
+                    e.set_position(-1);
+                    // A change with the cursor after `[[`, as typing makes.
+                    if let Some(t) = e.delegate() {
+                        t.emit_by_name::<()>("insert-at-cursor", &[&"t"]);
+                    }
+                }
+            },
+            |c| {
+                if let Some(e) = owner_entry(c) {
+                    e.set_text("Ben");
+                }
+                close_over(c);
+                if let Some(v) = note_view(c) {
+                    v.grab_focus();
+                }
+            },
+        ),
+        // The table hint bar (ED-14): labels only, never a stop.
+        screen(
+            "table hint bar",
+            // Tall enough for the bar under the table, which ends the note:
+            // a bar that wouldn't fit isn't shown.
+            |c| {
+                c.resize(1000, 1050);
+                cursor_after(c, "| Jellyfin");
+            },
+            |c| {
+                cursor_after(c, "Running on");
+                c.resize(1000, 700);
+            },
+        ),
         screen(
             "find",
             |c| c.send(WinMsg::FindFor("server".into())),
@@ -936,6 +1148,32 @@ fn screens() -> Vec<Screen> {
             |c| c.send(WinMsg::Trash(PathBuf::from("Gift ideas.md"))),
             nothing,
         ),
+        // VLT-08's conflict banner: an unsaved edit, and the file changed
+        // on disk. Reload (the banner's button) takes the disk's text.
+        screen(
+            "changed banner",
+            |c| {
+                let Some(v) = note_view(c) else { return };
+                let b = v.buffer();
+                b.insert(&mut b.end_iter(), "Typed here.\n");
+                let path = c.vault().root().join(NOTE);
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    let _ = std::fs::write(&path, format!("{text}Changed elsewhere.\n"));
+                }
+                c.send(WinMsg::ChangedOnDisk(PathBuf::from(NOTE)));
+            },
+            |c| {
+                if let Some(win) = c.win()
+                    && let Some(b) = all(win.upcast_ref())
+                        .into_iter()
+                        .filter(|w| w.is_mapped() && under(w, "note-banner"))
+                        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                        .find(|b| b.label().as_deref() == Some(gettext("Reload").as_str()))
+                {
+                    b.emit_clicked();
+                }
+            },
+        ),
         screen(
             "deleted banner",
             |c| c.send(WinMsg::DeletedOnDisk(PathBuf::from(NOTE))),
@@ -962,6 +1200,25 @@ fn screens() -> Vec<Screen> {
                 open_note(c);
             },
             nothing,
+        ),
+        // G1: the summary row unfolds the whole block in place.
+        screen(
+            "compact properties unfolded",
+            |c| {
+                if let Some(win) = c.win()
+                    && let Some(b) = all(win.upcast_ref())
+                        .into_iter()
+                        .filter(|w| w.has_css_class("property-summary") && w.is_mapped())
+                        .find_map(|w| w.downcast::<gtk::Button>().ok())
+                {
+                    b.emit_clicked();
+                }
+            },
+            // Another note folds it again (§20).
+            |c| {
+                c.send(WinMsg::Open(PathBuf::from("Homelab/NAS.md")));
+                open_note(c);
+            },
         ),
         screen(
             "backlinks sheet",
@@ -1012,6 +1269,8 @@ pub fn run(vault: Option<&Vault>) {
     } else {
         vec![screen("welcome window", nothing, nothing)]
     };
+    // The walker fails the run unless this many screens arrive.
+    eprintln!("A11Y-SCREENS {}", queue.len());
     let run = Rc::new(Run {
         ctx: Ctx {
             vault: vault.cloned(),
@@ -1044,6 +1303,14 @@ fn next(run: Rc<Run>) {
     (screen.open)(&run.ctx);
     glib::timeout_add_local_once(SETTLE, move || {
         let root = screen_root(&run.ctx);
+        match (&root, expected(screen.name)) {
+            (Some(r), Some(e)) if root_matches(r, e) => {}
+            (r, e) => eprintln!(
+                "A11Y-KEYS {} UNREACHED the screen didn't open: expected {e:?}, the root is {}",
+                screen.name,
+                r.as_ref().map_or("none".to_string(), describe)
+            ),
+        }
         // The AT-SPI walk first: the Tab walk moves the focus, and a popover
         // that follows the editor's focus (the link completion) would close.
         eprintln!("A11Y-SCREEN {}", screen.name);
