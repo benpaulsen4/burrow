@@ -709,10 +709,10 @@ A control (a button, check, switch, entry text, text view, list, activatable row
 *Failed first:* the first run (before the fixes) reported 27 FAIL on four screens, among them `no name: list item … grouping “Notes”` (tree rows), `no name: text … grouping “Home server setup”` (editor and title), `no name: check box` (tasks), and in Move To… `no name: entry` and `no name: list item`. The harness's false positives on that run (menu items as click-only, the date grid's days, chips, the focused-entry dialogs) were fixed in the harness, each checked against the widget's code.
 
 **Commands:**
-- `BURROW_XVFB_CONTAINER=burrow-xvfb-t4 tools/xvfb/a11y-audit.sh` (about 50 s):
+- `BURROW_XVFB_CONTAINER=burrow-xvfb-t4 tools/xvfb/a11y-audit.sh` (about a minute; 46 + 1 + 1 screens):
   ```
   == vault
-  A11Y AUDIT: 0 FAIL / 12 LIMIT -> PASS
+  A11Y AUDIT: 0 FAIL / 13 LIMIT -> PASS
   == welcome
   A11Y AUDIT: 0 FAIL / 1 LIMIT -> PASS
   == missing
@@ -729,7 +729,7 @@ A control (a button, check, switch, entry text, text view, list, activatable row
   A11Y-TEXT   char at caret: 'r' [415, 416); buffer there: ' '
   ```
   and in raw mode every offset agrees (614, 614; word 'Fedora ', char ' ').
-- `cargo test --workspace`: 1193 passed. Fidelity r1: 422 PASS, 0 FAIL. Release bench (long-5000): 19 PASS, 0 FAIL. Layout probe: 70 PASS / 0 FAIL (the tree rows' new binding is freed with a closed window).
+- `cargo test --workspace`: 1194 passed (fix round 1). Fidelity r1: 422 PASS, 0 FAIL. Release bench (long-5000): 19 PASS, 0 FAIL. Layout probe: 70 PASS / 0 FAIL (the tree rows' new binding is freed with a closed window).
 
 **Limits** (in `LIMITS`, each with its reason; GTK's or libadwaita's own):
 - Menu items (`GtkModelButton`) have no AT-SPI name in GTK 4.24: the label has the presentation role, so labelled-by names nothing. Every `GtkPopoverMenu` (the main menu, the context menus, libspelling's). A Burrow workaround is possible and offered to Ben, not built.
@@ -742,6 +742,15 @@ A control (a button, check, switch, entry text, text view, list, activatable row
 - Screenshots: no screen changed visually (accessible names and descriptions only), so none were taken.
 - The old `a11y-probe.sh` / `a11y-walk.py` (M2) are kept; the audit's "editor text" screen supersedes them.
 - The `po/POTFILES` fix goes beyond the task (three files with strings were missing); Task 5 should re-check the list.
+
+**Fix round 1** (review: spec FAIL on I1–I4, quality PASS):
+- **I1, the run must be whole:** the app prints `A11Y-SCREENS n` first; the walker fails a run that walks fewer screens, never prints `A11Y-END`, exits non-zero, or prints `panicked` (read to the end, after `A11Y-END` too). Shown failing with a forced `assert!` at screen 17 (`FAIL the app panicked`, `FAIL 16 of 46 screens were walked`, `FAIL the app never finished (no A11Y-END)`, `FAIL the app exited with -6`), then reverted.
+- **I2, each screen's root:** `dev::a11y::expected(name)` gives every screen an `Expect` (`Window(class)`, `WindowNot(shown, hidden)`, `Focus(class)`, `Popover(class)`, `Menu`, `Dialog(class, type or title)`, `Sheet`); a screen missing from it, or whose root doesn't match, prints `UNREACHED the screen didn't open: expected …, the root is …`. The welcome run expects the `AdwBanner` when `BURROW_A11Y_RUN=missing`. Shown failing with the date picker's button class renamed (`FAIL [date picker] unreached: the screen didn't open: expected Some(Popover("date-picker")), the root is AdwApplicationWindow …`), then reverted.
+- **I3, the missing screens**, all driven under Xvfb: "image note" (Recipes/Bread.md, now with `![A sourdough loaf|200](loaf.png)` and `![[loaf.png]]`), "editor context menu" (`menu.popup` on the text view: GTK's menu with libspelling's items), "property rename" (`prop.rename`), "link property suggestions" (`[[Net` in Owner's entry), "table hint bar" (the window made 1050 px tall: a bar that wouldn't fit under the table isn't shown), "compact properties unfolded" (the summary row clicked at 360 px), "changed banner" (an unsaved edit, the file changed on disk, then the banner's Reload). Left for Ben's Orca pass: libspelling's suggestions for a misspelt word (they fill on a right-click over the word, which needs a pointer; the menu around them is audited).
+- **I4, images:** `burrow-core` `Widget::Image` gains `alt: Option<String>` (the Markdown alt or the embed alias without Obsidian's size hint; `None` for a bare size or nothing; in the diff hash). Test `images_keep_their_alt_text_without_the_size_hint` (crates/burrow-core/tests/markdown.rs) failed to compile first (no `alt` field), passes now. The overlay sets the picture's alternative text and accessible label to the alt text, else the file name, only when it changes (the slot keeps `spoken`), so a keystroke's re-bind costs one string compare. The placeholder's icon has the presentation role. The walker fails an unnamed image directly in the note's text.
+- **A crash found on the way:** with the title focused in a note with an image, opening another note aborted in GTK (`quantize_value: assertion failed (GTK_IS_WIDGET (widget))`, or SIGSEGV), with GTK's accessibility off too. gdb: `note_header::set_margin_keeping_view`'s idle resynced an adjustment whose text view was gone. The idle now also holds the view weakly and runs only while it is in a window. Reproduced and checked with the audit (before: 4 of 46 screens; after: 46 of 46); `docs/editor-notes.md` records it.
+- **Minors:** M1 the find limit allows one unnamed button a screen (a second fails); M2 the menu-item limit needs a menu item with content under a `menu`; M3 a control in the note's text passes only if it is a task checkbox or a row of the insert menu, the callout picker or the link completion (`keyboard_overlay`), else it fails; M4 and M5 in §20 (Show Markdown Syntax as the lasting mode; the Orca pass decides on menu items before any workaround; images and the revealed caret line in the editor-text ruling); M6 a limit seen on several screens is printed once, then `LIMIT also on …`. Also from the stricter dedup: the AdwDialog close-button limit now names Preferences too (it was hidden before). The arrow-key reach no longer starts from a text view (there the arrows move the cursor). None skipped.
+- Numbers: audit `0 FAIL / 13 LIMIT` (vault, 46 screens), `0 FAIL / 1 LIMIT` (welcome, missing); `cargo test --workspace` 1194 passed; fidelity r1 422 PASS, 0 FAIL; release bench 19 PASS; layout probe 70 PASS / 0 FAIL.
 
 ### Task 5: Copy review (§15)
 
