@@ -638,22 +638,110 @@ With `follow_preferences` and the font check stubbed out, "Line Width … at onc
 - **ED-23:**
   - Every control can be reached from the keyboard.
   - The overlay widgets have keyboard equivalents.
-  - Screen readers read the rendered text without the hidden markers. This is still unverified; settle it now.
-- **Every screen:**
-  - main window, wide and narrow
-  - every popover and menu
-  - dialogs: Preferences, Keyboard Shortcuts, Move To…, rename, delete
-  - the welcome window, the quick switcher, search, the tag filter, find, banners and toasts.
+  - Screen readers read the rendered text without the hidden markers (settled below: the content is right, the offsets aren't; a ruling for Ben).
+- **Every screen:** the main window wide (1000 px), narrow (480) and compact (360); every popover and menu; Preferences (both pages, wide and narrow), Keyboard Shortcuts, Move To…, rename (note title, folder popover), new folder, the trash, delete-permanently and unsaved-changes dialogs; the welcome window (with and without the missing-vault banner), the quick switcher, search, the tag filter, find, the disk banner and a toast.
 
-**Files (expected):**
-- A dev mode or script that walks the AT-SPI tree under Xvfb. It adds `at-spi2-core` and python3-gi Atspi to `tools/xvfb/Containerfile` if missing. It reports controls with no name, icon-only buttons with no label, and widgets the keyboard can't reach (focus chain).
-- Fixes across the app.
-- A finding on the editor's accessible text: what GTK 4.24's `GtkTextView` `AccessibleText` exposes for invisible-tagged text, and a fix or a documented limit, brought to Ben as a ruling if it can't be fixed.
+**Files:**
+- Create `crates/burrow/src/dev/a11y.rs`: `requested()` (`BURROW_A11Y_AUDIT`), `run(Option<&Vault>)` and the screen list. Each screen opens, settles 700 ms, prints `A11Y-SCREEN name` and waits for a line on stdin (the AT-SPI walk); then the keyboard check (`keys_report`), the close, the next screen. With no vault it audits the welcome window.
+- Create `tools/xvfb/a11y-audit.py` (python-gobject's `Atspi`): runs Burrow, walks the showing AT-SPI tree per screen, fails unnamed controls, applies `LIMITS`, and on the "editor text" screens prints what the Text interface gives next to the buffer (`A11Y-BUFFER`, hex).
+- Create `tools/xvfb/a11y-audit.sh`: three runs (vault, welcome, missing) with a throwaway HOME, as `app.sh`; prints findings and one total per run; full log in `shots/a11y-audit.log`.
+- Modify `tools/xvfb/Containerfile`: `at-spi2-core python-gobject` (the image was rebuilt with `podman build --from localhost/burrow-spike-run -t localhost/burrow-spike-run tools/xvfb`; GTK stays 4.24.1, libadwaita 1.10.0).
+- Modify `crates/burrow/src/app/app.rs`: the audit's two hooks (after `restore_windows`, and when the welcome window shows).
+- Fixes:
+  - `app/sidebar.rs`: a tree row's list item is named by its name (a binding beside the label's, unbound with it); a folder row's description is "Folder"; the Tags heading is named "Tags"; a tag row clears the description.
+  - `editor/mod.rs`: the text view is named "Note Text"; its key controller is named `burrow-keys` (so is completion's, `editor/complete.rs`) for the audit's key presses.
+  - `note_header.rs`: the title field is named "Note Title".
+  - `editor/overlays.rs`: a task's checkbox is named "Task".
+  - `app/move_dialog.rs`: the filter entry is named by its placeholder, each folder row by its label.
+- Modify `po/POTFILES` (adds `note_header.rs`, `app/window/notice.rs`, `editor/mod.rs`: their strings, the disk banner's among them, were missing from the pot) and `po/burrow.pot`.
+- Modify the spec (§20 drafting rulings and the editor-text finding) and `docs/editor-notes.md`.
 
-**Planning rulings (controller):**
-- The automated audit is the gate. Ben's Orca pass on his desktop is on the exit checklist. Orca isn't run under Xvfb unless its debug output proves useful for the editor question.
+**Interfaces other tasks rely on:**
+- `tools/xvfb/a11y-audit.sh` is Task 6's accessibility gate: `A11Y AUDIT: 0 FAIL / … LIMIT -> PASS` for each of the three runs.
+- A new screen (a popover, a dialog) is added to `dev::a11y::screens()`; a new GTK internal that can't be named goes into `LIMITS` in `a11y-audit.py` with its reason.
+- The editor's capture-phase key controllers are named `burrow-keys`.
 
-**Draft steps:** follow the standard steps below.
+**The checks (the audit is the test):**
+
+*Names* (`a11y-audit.py`): every showing node with a control role (push/toggle button, check box, radio, menu items, entry, editable text, combo box, spin button, slider, link, page tab, list item, tree item, table cell, switch) must have a non-empty `get_name()`.
+
+*Keyboard* (`dev::a11y::keys_report`): the Tab chain is GTK's own focus moves from the screen's root (the open dialog, else the newest open popover, else the open bottom sheet, else the window), forward and back from the current focus, plus the arrow keys from each stop:
+
+```rust
+fn tab_chain(root: &gtk::Widget) -> Vec<gtk::Widget> {
+    let Some(top) = root.root() else {
+        return Vec::new();
+    };
+    let start = top.focus();
+    // Where the focus is now counts: a dialog's entry, focused as it opens,
+    // may be its only stop.
+    let mut seen: Vec<gtk::Widget> = start
+        .iter()
+        .filter(|f| *f == root || f.is_ancestor(root))
+        .cloned()
+        .collect();
+    for dir in [gtk::DirectionType::TabForward, gtk::DirectionType::TabBackward] {
+        if let Some(s) = &start {
+            s.grab_focus();
+        }
+        for _ in 0..400 {
+            if !root.child_focus(dir) {
+                break;
+            }
+            let Some(f) = top.focus() else { break };
+            if seen.contains(&f) {
+                break;
+            }
+            seen.push(f);
+        }
+    }
+    // ... the focus is put back
+    seen
+}
+```
+
+A control (a button, check, switch, entry text, text view, list, activatable row, `GtkModelButton`, a focusable widget with a click gesture) is reached if the focus lands on it or in it, or in a list, text view, date grid or chip box around it. Controls in the note's text are `OVERLAY` (their keys are ED-23's: Ctrl+Enter, Alt+Enter, the arrows; the insert menu, the completion and the callout picker keep the focus in the text). A non-focusable list beside a focused entry is `ROUTED` (quick switcher, tag suggestions). A click-gesture widget with no control in, around or beside it is `CLICK-ONLY`.
+
+*Leaving the text* (`leave_text_check`, screen "editor text"): Ctrl+Tab and Ctrl+Shift+Tab, pressed through the `burrow-keys` controllers on a plain line, a list item and a table row, must not be taken; plain Tab on a table row must be (proof the presses arrive).
+
+*Editor text* (`editor_text` in the walker, screens "editor text" and "editor text raw"): character count, `get_text(0, -1)` and `get_text(0, count)`, hidden Markdown counts, and the line, word and character at the caret beside the buffer's text at the same offsets; then the note line by line from 0, as Say All reads.
+
+*Failed first:* the first run (before the fixes) reported 27 FAIL on four screens, among them `no name: list item … grouping “Notes”` (tree rows), `no name: text … grouping “Home server setup”` (editor and title), `no name: check box` (tasks), and in Move To… `no name: entry` and `no name: list item`. The harness's false positives on that run (menu items as click-only, the date grid's days, chips, the focused-entry dialogs) were fixed in the harness, each checked against the widget's code.
+
+**Commands:**
+- `BURROW_XVFB_CONTAINER=burrow-xvfb-t4 tools/xvfb/a11y-audit.sh` (about 50 s):
+  ```
+  == vault
+  A11Y AUDIT: 0 FAIL / 12 LIMIT -> PASS
+  == welcome
+  A11Y AUDIT: 0 FAIL / 1 LIMIT -> PASS
+  == missing
+  A11Y AUDIT: 0 FAIL / 1 LIMIT -> PASS
+  ```
+  plus the `LIMIT`, `OVERLAY` and `ROUTED` lines. `--tree` prints every showing node; `--debug` an unnamed node's relations; `BURROW_A11Y_ENV=BURROW_A11Y_DEBUG=1` each Tab chain.
+- `grep A11Y-TEXT shots/a11y-audit.log` after a `vault` run (sample note, caret after "Install **Fedora"):
+  ```
+  A11Y-TEXT buffer 614 chars, 383 shown; cursor at 415 (278 shown before it), line 14
+  A11Y-TEXT AT-SPI: 383 characters, caret at 415
+  A11Y-TEXT   get_text(0, count) gives 255 characters; get_text(0, -1) gives 383
+  A11Y-TEXT   line at caret: 'Install **Fedora Server** on the SSD' [393, 429); buffer there: '- [x] Install **Fedora Server** on t'
+  A11Y-TEXT   word at caret: 'Server** ' [410, 419); buffer there: 'edora Ser'
+  A11Y-TEXT   char at caret: 'r' [415, 416); buffer there: ' '
+  ```
+  and in raw mode every offset agrees (614, 614; word 'Fedora ', char ' ').
+- `cargo test --workspace`: 1193 passed. Fidelity r1: 422 PASS, 0 FAIL. Release bench (long-5000): 19 PASS, 0 FAIL. Layout probe: 70 PASS / 0 FAIL (the tree rows' new binding is freed with a closed window).
+
+**Limits** (in `LIMITS`, each with its reason; GTK's or libadwaita's own):
+- Menu items (`GtkModelButton`) have no AT-SPI name in GTK 4.24: the label has the presentation role, so labelled-by names nothing. Every `GtkPopoverMenu` (the main menu, the context menus, libspelling's). A Burrow workaround is possible and offered to Ben, not built.
+- The window's close button isn't a Tab stop (Ctrl+W). GtkSearchBar's close button has no name (Esc). AdwShortcutsDialog's row list items have no name, and its close button isn't a Tab stop (Esc). AdwComboRow's selected-item display has no name (the combo box has).
+
+**Rulings (controller, draft):** in spec §20 under Accessibility: the audit's scope and rule; the new names and their capitalisation; Ctrl+Tab leaves the editor; the limits; **the editor's accessible text** (GTK leaves hidden text out of the content but mixes offset spaces: word and character at the caret are read from the wrong place, and table cells and task states aren't in the text). Options for Ben: (1) a known limit for v1, reported to GTK, with Ctrl+M as the consistent mode; (2) Burrow implements `GtkAccessibleText` on its view later. The controller suggests 1 now.
+
+**Deviations:**
+- The brief expected `at-spi2-core` to be added: it was already in the base image; `python-gobject` was added.
+- Screenshots: no screen changed visually (accessible names and descriptions only), so none were taken.
+- The old `a11y-probe.sh` / `a11y-walk.py` (M2) are kept; the audit's "editor text" screen supersedes them.
+- The `po/POTFILES` fix goes beyond the task (three files with strings were missing); Task 5 should re-check the list.
 
 ### Task 5: Copy review (§15)
 
