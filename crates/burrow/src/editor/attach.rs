@@ -306,7 +306,7 @@ impl Inner {
                     Ok(Some(t)) => i.attach_texture(t, spot),
                     _ => {
                         i.drop_spot(&spot);
-                        i.attach_notice(gettext("Couldn't paste the image"));
+                        i.attach_notice(gettext("Couldn’t paste the image"));
                     }
                 }
             });
@@ -359,7 +359,7 @@ impl Inner {
                 // finds it again.
                 Some(inside) if inside.to_str().is_none() => {
                     self.drop_spot(&spot);
-                    self.attach_notice(gettext_f("Couldn't attach “{name}”", &[("name", &name)]));
+                    self.attach_notice(gettext_f("Couldn’t attach “{name}”", &[("name", &name)]));
                     return;
                 }
                 Some(inside) => items.push(Item::InVault(inside)),
@@ -402,9 +402,9 @@ impl Inner {
                     let name = names.get(n).cloned().unwrap_or_default();
                     eprintln!("burrow: can't attach {name:?}: {e}");
                     i.attach_notice(if name.is_empty() {
-                        gettext("Couldn't save the pasted image")
+                        gettext("Couldn’t save the pasted image")
                     } else {
-                        gettext_f("Couldn't attach “{name}”", &[("name", &name)])
+                        gettext_f("Couldn’t attach “{name}”", &[("name", &name)])
                     });
                 }
             }

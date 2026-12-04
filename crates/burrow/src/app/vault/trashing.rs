@@ -560,7 +560,7 @@ impl Vault {
                 eprintln!("burrow: couldn't trash {}: {msg}", rel.display());
                 self.resync(rel);
                 self.say(gettext_f(
-                    "Couldn't move “{name}” to the trash",
+                    "Couldn’t move “{name}” to the trash",
                     &[("name", &item_label(rel))],
                 ));
             }

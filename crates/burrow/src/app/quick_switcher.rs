@@ -233,7 +233,7 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> 
                     // quick (PERF-05), and Enter must act on what is typed
                     // (the default 150 ms delay would leave stale rows).
                     set_search_delay: 0,
-                    update_property: &[gtk::accessible::Property::Label(&gettext("Note name"))],
+                    update_property: &[gtk::accessible::Property::Label(&gettext("Note Name"))],
                 },
 
                 #[name = "scroller"]

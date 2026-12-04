@@ -22,9 +22,9 @@ pub fn key_problem(name: &str, others: &[String]) -> Option<String> {
     if name.is_empty() {
         Some(gettext("Enter a name"))
     } else if name.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
-        Some(gettext("A property name can't have line breaks"))
+        Some(gettext("A property name can’t have line breaks"))
     } else if name == "<<" {
-        Some(gettext("This name can't be used for a property"))
+        Some(gettext("This name can’t be used for a property"))
     } else if others.iter().any(|k| same_key(k, name)) {
         Some(gettext("This name is already taken"))
     } else {
@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(key_problem("   ", &others).as_deref(), Some("Enter a name"));
         assert_eq!(
             key_problem("two\nlines", &others).as_deref(),
-            Some("A property name can't have line breaks")
+            Some("A property name can’t have line breaks")
         );
         assert_eq!(
             key_problem("status", &others).as_deref(),
@@ -174,7 +174,7 @@ mod tests {
         );
         assert_eq!(
             key_problem("<<", &others).as_deref(),
-            Some("This name can't be used for a property")
+            Some("This name can’t be used for a property")
         );
     }
 

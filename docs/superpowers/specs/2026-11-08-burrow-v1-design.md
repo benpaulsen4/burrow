@@ -2762,6 +2762,28 @@ with rabbit ears, in `design/icon/`).
          reader.
       The controller's suggestion is 1 for v1 and 2 later. Ben's Orca pass
       (exit checklist) will show how much it matters.
+- **Copy review** (controller, draft, §15; for Ben to rule on):
+  - Apostrophes are typographic (’) in every user-visible string, like the
+    quotes (“ ”) and ellipses (…); GNOME's HIG uses the Unicode characters.
+    The test over `po/burrow.pot` forbids `'`, `"` and `...` in a msgid,
+    except for a list of msgids that are code or file syntax shown
+    literally (empty today).
+  - Casing: a mockup wins where it draws a string. Elsewhere header case
+    for button labels, menu items, window, dialog and status-page titles,
+    preference row titles, icon-button tooltips and accessible names that
+    name a control; sentence case for body text, messages, toasts, banners,
+    descriptions, subtitles, placeholders, key-hint labels and full-sentence
+    tooltips. Keyboard Shortcuts row titles stay sentence case (Task 3).
+    Strings Ben already approved keep their wording: only punctuation and
+    casing changed, so no message changed meaning.
+  - The accessible names Task 4 left for this review: "Note Name" (the
+    quick switcher's entry), "Folder Name" (the folder popover's entry),
+    "Link Suggestions" and "Search Results" (lists). The names that are
+    also a visible placeholder keep sentence case, as placeholders do:
+    "Search notes", "Filter folders", "Property name". "Move To…" stays as
+    D1 and D2 draw it.
+  - `po/POTFILES` lists every source file that calls gettext; a test
+    fails if one is missing (`dev/a11y.rs` was).
 
 ## 21. Revision history
 

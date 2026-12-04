@@ -122,14 +122,14 @@ fn describe(model: &RowModel) -> (String, Option<String>) {
         RowState::Mismatch { raw, expected, .. } => (
             raw.clone(),
             Some(gettext_f(
-                "Doesn't match the type {type}",
+                "Doesn’t match the type {type}",
                 &[("type", &type_name(*expected))],
             )),
         ),
         RowState::ReadOnly { raw } => (
             raw.clone(),
             Some(gettext(
-                "Burrow can't edit this value. Use Show Markdown Syntax to change it.",
+                "Burrow can’t edit this value. Use Show Markdown Syntax to change it.",
             )),
         ),
     }

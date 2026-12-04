@@ -413,7 +413,7 @@ impl LinkPopover {
                         set_selection_mode: gtk::SelectionMode::Browse,
                         set_focusable: false,
                         add_css_class: "navigation-sidebar",
-                        update_property: &[gtk::accessible::Property::Label(&gettext("Link suggestions"))],
+                        update_property: &[gtk::accessible::Property::Label(&gettext("Link Suggestions"))],
                     },
 
                     gtk::Box {

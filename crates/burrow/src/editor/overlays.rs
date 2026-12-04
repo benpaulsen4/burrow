@@ -522,7 +522,7 @@ impl Inner {
                     }
                     ImageSource::Remote(url) => url.clone(),
                 };
-                let remote_note = gettext("Remote images aren't loaded");
+                let remote_note = gettext("Remote images aren’t loaded");
                 let (icon, note) = match &tex {
                     Some(Texture::Ready(_)) | Some(Texture::Loading) => ("", ""),
                     Some(Texture::Failed) => ("image-missing-symbolic", ""),
@@ -1179,7 +1179,7 @@ const FRONT_WARNING_SIZE: i32 = 16;
 /// The PROP-06 warning shown after the opening line of front matter that
 /// isn't valid: why it shows as text, as a tooltip and to a screen reader.
 pub(super) fn front_matter_warning() -> gtk::Image {
-    let message = gettext("This front matter isn't valid YAML, so it is shown as text.");
+    let message = gettext("This front matter isn’t valid YAML, so it is shown as text.");
     let label = gettext("Warning");
     relm4::view! {
         icon = gtk::Image {

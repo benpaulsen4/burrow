@@ -39,3 +39,4 @@ crates/burrow/src/editor/prefs.rs
 crates/burrow/src/note_header.rs
 crates/burrow/src/app/window/notice.rs
 crates/burrow/src/editor/mod.rs
+crates/burrow/src/dev/a11y.rs

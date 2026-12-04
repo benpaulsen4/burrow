@@ -902,7 +902,7 @@ impl Component for SearchView {
                         list_view -> gtk::ListView {
                             add_css_class: "navigation-sidebar",
                             add_css_class: "search-results",
-                            update_property: &[gtk::accessible::Property::Label(&gettext("Search results"))],
+                            update_property: &[gtk::accessible::Property::Label(&gettext("Search Results"))],
                             // Enter and Shift+Enter open the selected row
                             // (the rows aren't activatable: their own
                             // gesture opens them); Up on the first row goes

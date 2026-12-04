@@ -108,7 +108,7 @@ impl Preferences {
 
     fn attachment_subtitle(&self) -> String {
         if self.obsidian_folder.is_some() {
-            gettext("Set in Obsidian's settings")
+            gettext("Set in Obsidian’s settings")
         } else {
             gettext("Pasted and dropped files are saved here")
         }
@@ -122,7 +122,7 @@ impl Preferences {
             Err(e) => {
                 eprintln!("burrow: can't save the vault settings: {e}");
                 root.add_toast(adw::Toast::new(&gettext(
-                    "Couldn't save the vault settings",
+                    "Couldn’t save the vault settings",
                 )));
             }
         }
@@ -413,13 +413,13 @@ impl Component for Preferences {
                                 gettext("The attachment folder must be in the vault")
                             }
                             FolderError::Hidden => {
-                                gettext("The attachment folder can't be a hidden folder")
+                                gettext("The attachment folder can’t be a hidden folder")
                             }
                             FolderError::NotUtf8 => {
-                                gettext("This folder's name can't be saved as a setting")
+                                gettext("This folder’s name can’t be saved as a setting")
                             }
                             FolderError::OuterSpace => gettext(
-                                "The attachment folder's name can't start or end with a space",
+                                "The attachment folder’s name can’t start or end with a space",
                             ),
                         };
                         root.add_toast(adw::Toast::new(&text));

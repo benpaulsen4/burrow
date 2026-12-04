@@ -44,12 +44,12 @@ fn invalid_text(e: &TitleError) -> String {
                 c.to_string()
             };
             gettext_f(
-                "“{char}” can't be used in a folder name",
+                "“{char}” can’t be used in a folder name",
                 &[("char", &shown)],
             )
         }
-        TitleError::LeadingDot => gettext("A folder name can't start with a dot"),
-        TitleError::TrailingDotOrSpace => gettext("A folder name can't end with a dot"),
+        TitleError::LeadingDot => gettext("A folder name can’t start with a dot"),
+        TitleError::TrailingDotOrSpace => gettext("A folder name can’t end with a dot"),
         TitleError::TooLong => gettext("This name is too long"),
     }
 }
@@ -109,7 +109,7 @@ pub fn build(init: Init) -> gtk::Popover {
             },
         }
     }
-    entry.update_property(&[gtk::accessible::Property::Label(&gettext("Folder name"))]);
+    entry.update_property(&[gtk::accessible::Property::Label(&gettext("Folder Name"))]);
     entry.update_relation(&[gtk::accessible::Relation::ErrorMessage(&[
         error.upcast_ref()
     ])]);
@@ -240,11 +240,11 @@ mod tests {
         }
         assert_eq!(
             check_name("a/b", &none),
-            NameCheck::Error("“/” can't be used in a folder name".into())
+            NameCheck::Error("“/” can’t be used in a folder name".into())
         );
         assert_eq!(
             check_name(".x", &none),
-            NameCheck::Error("A folder name can't start with a dot".into())
+            NameCheck::Error("A folder name can’t start with a dot".into())
         );
     }
 }

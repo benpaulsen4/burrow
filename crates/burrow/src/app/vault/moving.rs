@@ -142,7 +142,7 @@ pub fn move_busy() -> io::Error {
 pub fn failure_text(e: &MoveError, what: &str, rename: bool) -> String {
     match e {
         MoveError::Links { name, unrestored } => {
-            let base = gettext_f("Couldn't update links in “{name}”", &[("name", name)]);
+            let base = gettext_f("Couldn’t update links in “{name}”", &[("name", name)]);
             if *unrestored {
                 // Honest: the rollback itself failed, so some files may hold
                 // the new links without the rename, or the reverse.
@@ -153,24 +153,24 @@ pub fn failure_text(e: &MoveError, what: &str, rename: bool) -> String {
         }
         MoveError::PartlyMoved { name } => format!(
             "{}. {}",
-            gettext_f("Couldn't move “{name}”", &[("name", name)]),
+            gettext_f("Couldn’t move “{name}”", &[("name", name)]),
             gettext("The vault may be partly changed.")
         ),
         MoveError::Indexing => gettext("Burrow is still reading the vault. Try again in a moment."),
         MoveError::NoIndex if rename => gettext_f(
-            "Couldn't read the vault's links, so “{name}” wasn't renamed",
+            "Couldn’t read the vault’s links, so “{name}” wasn’t renamed",
             &[("name", what)],
         ),
         MoveError::NoIndex => gettext_f(
-            "Couldn't read the vault's links, so “{name}” wasn't moved",
+            "Couldn’t read the vault’s links, so “{name}” wasn’t moved",
             &[("name", what)],
         ),
         MoveError::Busy => gettext("Still updating links. Try again in a moment."),
         MoveError::Taken => gettext("An item with this name already exists there"),
-        MoveError::Invalid => gettext_f("Couldn't move “{name}” there", &[("name", what)]),
-        MoveError::Changed => gettext("Couldn't undo the move"),
-        MoveError::Rename(_) if rename => gettext_f("Couldn't rename “{name}”", &[("name", what)]),
-        MoveError::Rename(_) => gettext_f("Couldn't move “{name}”", &[("name", what)]),
+        MoveError::Invalid => gettext_f("Couldn’t move “{name}” there", &[("name", what)]),
+        MoveError::Changed => gettext("Couldn’t undo the move"),
+        MoveError::Rename(_) if rename => gettext_f("Couldn’t rename “{name}”", &[("name", what)]),
+        MoveError::Rename(_) => gettext_f("Couldn’t move “{name}”", &[("name", what)]),
     }
 }
 
@@ -178,7 +178,7 @@ pub fn failure_text(e: &MoveError, what: &str, rename: bool) -> String {
 pub fn undo_failure_text(e: &MoveError) -> String {
     match e {
         MoveError::Links { .. } | MoveError::PartlyMoved { .. } => failure_text(e, "", false),
-        _ => gettext("Couldn't undo the move"),
+        _ => gettext("Couldn’t undo the move"),
     }
 }
 
@@ -199,8 +199,8 @@ pub fn skipped_text(skipped: usize) -> Option<String> {
 pub fn missed_text(missed: usize) -> Option<String> {
     (missed > 0).then(|| {
         ngettext_f(
-            "Links in {n} open note couldn't be updated",
-            "Links in {n} open notes couldn't be updated",
+            "Links in {n} open note couldn’t be updated",
+            "Links in {n} open notes couldn’t be updated",
             missed as u32,
             &[("n", &missed.to_string())],
         )
@@ -1321,7 +1321,7 @@ mod tests {
         assert!(v.root().join("Old.md").is_file());
         assert_eq!(
             failure_text(&e, "Old", true),
-            "Couldn't read the vault's links, so “Old” wasn't renamed"
+            "Couldn’t read the vault’s links, so “Old” wasn’t renamed"
         );
         // With a worker channel the status goes back to Building: the usual
         // "still reading" refusal.
@@ -1424,7 +1424,7 @@ mod tests {
         write(&v.root(), "New.md", "someone else's\n");
         let e = v.undo_move_now(out.undo.as_ref().unwrap()).unwrap_err();
         assert!(matches!(e, MoveError::Changed), "{e:?}");
-        assert_eq!(undo_failure_text(&e), "Couldn't undo the move");
+        assert_eq!(undo_failure_text(&e), "Couldn’t undo the move");
         assert_eq!(read(&v, "New.md"), "someone else's\n");
         assert_eq!(read(&v, "A.md"), "[[New]] x\n");
     }
@@ -1733,7 +1733,7 @@ mod tests {
         assert_eq!(read(&v, "A.md"), "[[Old]]\n");
         assert_eq!(
             failure_text(&e, "Old", true),
-            "Couldn't rename “Old”".to_string()
+            "Couldn’t rename “Old”".to_string()
         );
     }
 
@@ -1862,7 +1862,7 @@ mod tests {
         };
         assert_eq!(
             failure_text(&e, "x", true),
-            "Couldn't update links in “Plan”"
+            "Couldn’t update links in “Plan”"
         );
         let e = MoveError::Links {
             name: "Plan".into(),
@@ -1870,16 +1870,16 @@ mod tests {
         };
         assert_eq!(
             failure_text(&e, "x", true),
-            "Couldn't update links in “Plan”. The vault may be partly changed."
+            "Couldn’t update links in “Plan”. The vault may be partly changed."
         );
         let e = MoveError::PartlyMoved { name: "Old".into() };
         assert_eq!(
             failure_text(&e, "x", true),
-            "Couldn't move “Old”. The vault may be partly changed."
+            "Couldn’t move “Old”. The vault may be partly changed."
         );
         assert_eq!(
             undo_failure_text(&MoveError::Busy),
-            "Couldn't undo the move"
+            "Couldn’t undo the move"
         );
         assert_eq!(updated_text(1), "Updated links in 1 note");
         assert_eq!(updated_text(3), "Updated links in 3 notes");

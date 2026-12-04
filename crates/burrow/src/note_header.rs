@@ -126,7 +126,7 @@ fn refused_message(refused: &[char]) -> String {
         })
         .collect();
     gettext_f(
-        "“{char}” can't be used in a note title",
+        "“{char}” can’t be used in a note title",
         &[("char", &names.join(" "))],
     )
 }

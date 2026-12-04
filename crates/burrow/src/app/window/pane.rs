@@ -94,7 +94,7 @@ fn show_read_only(banner: &adw::Banner, read_only: Option<ReadOnly>) {
     match read_only {
         Some(ReadOnly::NotUtf8) => {
             banner.set_title(&gettext(
-                "This note isn't valid UTF-8 text, so Burrow won't edit it.",
+                "This note isn’t valid UTF-8 text, so Burrow won’t edit it.",
             ));
             banner.add_css_class("error");
             banner.set_revealed(true);
@@ -588,9 +588,9 @@ fn install_property_lookup(
 fn types_error_text(e: &TypesError) -> String {
     match e {
         TypesError::Malformed => {
-            gettext("The vault's property types file isn't valid, so the type wasn't changed")
+            gettext("The vault’s property types file isn’t valid, so the type wasn’t changed")
         }
-        TypesError::Io(_) => gettext("The property type couldn't be saved"),
+        TypesError::Io(_) => gettext("The property type couldn’t be saved"),
     }
 }
 

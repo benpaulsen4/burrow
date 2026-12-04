@@ -754,20 +754,34 @@ A control (a button, check, switch, entry text, text view, list, activatable row
 
 ### Task 5: Copy review (§15)
 
-**Requirements:**
-- **§15:**
-  - Header capitalisation for buttons and menu items, sentence case for body text.
-  - Real ellipses (…) and typographic quotes (“ ”).
-  - Every string through gettext.
-- **The mockups' wording, where they draw a string.**
+**Requirements:** §15 header case for buttons and menu items, sentence case for body text; real ellipses and typographic quotes; every string through gettext; the mockups' wording wins where they draw a string.
 
-**Files (expected):**
-- A unit test over `po/burrow.pot`: no `...` or straight quotes in msgids, plus the header-capitalisation rule for strings marked as menu items or buttons (by msgctxt or a list).
-- String fixes across the app.
-- A regenerated `po/burrow.pot`.
-- A table in the task's section: every changed string, old → new, and why.
+**Files:**
+- `crates/burrow/src/i18n.rs`: three tests (below), added first; all three failed against the old code.
+- `po/POTFILES` (+ `dev/a11y.rs`, which calls gettext), `po/burrow.pot` (regenerated, 323 entries), spec §20 ("Copy review").
+- 16 source files: 77 straight apostrophes in msgids became ’; four accessible names re-cased. Tests that assert on the English text were updated (`moving.rs`, `rename.rs`, `properties/mod.rs`, `folder_popover.rs`).
 
-**Draft steps:** follow the standard steps below.
+**Tests (`i18n::tests`):**
+- `msgids_have_real_ellipses_and_typographic_quotes`: no `...`, `'` or `"` in any msgid of the pot, except `LITERAL_SYNTAX` (empty).
+- `button_menu_and_title_strings_use_header_case`: every string in `HEADER_CASE` is in the pot (a stale list fails) and passes `header_case_problem` (every word capitalised except a, an, and, as, at, by, for, from, in, of, on, or, the, to, with, unless first or last; `{placeholders}` skipped). The checker is itself tested.
+- `every_source_file_that_calls_gettext_is_in_potfiles`: scans `crates/**/*.rs` for calls to gettext, gettext_f, ngettext(_f), pgettext, npgettext (ignores comments and definitions; skips `i18n.rs`), and that every POTFILES entry exists.
+
+**Changed strings (old to new):**
+| Old | New | Why |
+|---|---|---|
+| every msgid with `'` (77 uses: "Couldn't …", "can't", "isn't", "wasn't", "vault's", "Obsidian's", "doesn't" …) | same with ’ | §15, controller ruling |
+| Note name | Note Name | accessible name of an entry names a control: header case |
+| Folder name | Folder Name | same |
+| Link suggestions | Link Suggestions | accessible name of a list |
+| Search results | Search Results | same |
+
+**Kept, by rule:** "Move To…" (D1, D2 draw it), "Create note “…”", "Add property", "Choose/Link/Add alias" hint labels, "No notes yet" (E5), "No Notes Yet" (E5); "Search notes", "Filter folders", "Property name" (also visible placeholders: sentence case); Keyboard Shortcuts rows (Task 3). No wording changed.
+
+**Commands and results:**
+- `cargo test --workspace` all pass (burrow 422); clippy and fmt clean.
+- fidelity r1: 422 PASS, 0 FAIL; a11y audit: vault 0 FAIL / 13 LIMIT, welcome and missing 0 FAIL / 1 LIMIT; layout probe 70 PASS / 0 FAIL.
+- Dev-check messages that quote the old apostrophes are developer text, not UI, and are unchanged.
+- Flagged, not done: `burrow-core` returns English callout names ("Warning", "Note") that the UI passes through gettext; "Property name" accessible name in `rename.rs` stays sentence case as it shares a msgid with a placeholder.
 
 ### Task 6: Close out milestone 8
 

@@ -595,10 +595,10 @@ fn folder_error_text(e: &FolderError) -> String {
     match e {
         FolderError::Busy => failure_text(&MoveError::Busy, "", false),
         FolderError::Taken => gettext("This name is already taken"),
-        FolderError::Invalid => gettext("This name can't be used"),
+        FolderError::Invalid => gettext("This name can’t be used"),
         FolderError::Io(e) => {
             eprintln!("burrow: can't create the folder: {e}");
-            gettext("Couldn't create the folder")
+            gettext("Couldn’t create the folder")
         }
     }
 }
@@ -1880,7 +1880,7 @@ impl NoteWindow {
                 plan @ Plan::Web(_) => plan,
                 _ => {
                     self.toast(match self.vault.index_status() {
-                        Status::Failed => gettext("Links can't be followed in this vault"),
+                        Status::Failed => gettext("Links can’t be followed in this vault"),
                         _ => gettext("Still indexing this vault. Try again in a moment."),
                     });
                     return;
@@ -1897,7 +1897,7 @@ impl NoteWindow {
                 self.launch(gtk::FileLauncher::new(Some(&file)), root, name);
             }
             Plan::Missing(url) => {
-                self.toast(gettext_f("Couldn't find “{name}”", &[("name", &url)]));
+                self.toast(gettext_f("Couldn’t find “{name}”", &[("name", &url)]));
             }
             Plan::Note { path, heading } => self.follow_note(path, heading, f.new_window, sender),
             Plan::Create { folder, title } => {
@@ -1931,7 +1931,7 @@ impl NoteWindow {
                 eprintln!("burrow: can't open {name}: {e}");
                 toasts.add_toast(
                     adw::Toast::builder()
-                        .title(gettext_f("Couldn't open “{name}”", &[("name", &name)]))
+                        .title(gettext_f("Couldn’t open “{name}”", &[("name", &name)]))
                         .use_markup(false)
                         .build(),
                 );
@@ -2008,7 +2008,7 @@ impl NoteWindow {
                 .as_deref()
                 .is_some_and(|d| !follow::can_name_folders(d))
         {
-            self.toast(gettext("Couldn't create a note"));
+            self.toast(gettext("Couldn’t create a note"));
             return;
         }
         // §20: no note is made while a move runs.
@@ -2036,7 +2036,7 @@ impl NoteWindow {
             }
             Err(e) => {
                 eprintln!("burrow: can't create {title}: {e}");
-                self.toast(gettext("Couldn't create a note"));
+                self.toast(gettext("Couldn’t create a note"));
                 return;
             }
         };
@@ -2129,7 +2129,7 @@ impl NoteWindow {
                             WinMsg::QuickChoice(again)
                         });
                     }
-                    _ => self.toast(gettext("Couldn't create a note")),
+                    _ => self.toast(gettext("Couldn’t create a note")),
                 }
             }
         }
@@ -2450,7 +2450,7 @@ impl NoteWindow {
                 eprintln!("burrow: can't create a note in {}: {e}", folder.display());
                 self.toasts.add_toast(
                     adw::Toast::builder()
-                        .title(gettext("Couldn't create a note"))
+                        .title(gettext("Couldn’t create a note"))
                         .use_markup(false)
                         .build(),
                 );
@@ -2583,7 +2583,7 @@ impl NoteWindow {
                     return Ok(());
                 }
                 let Some(vault) = vault.upgrade() else {
-                    return Err(gettext("Couldn't rename the folder"));
+                    return Err(gettext("Couldn’t rename the folder"));
                 };
                 // Where the folder is now: another window may have moved it.
                 let from = row.rel();
@@ -2632,7 +2632,7 @@ impl NoteWindow {
             siblings,
             commit: Box::new(move |name| {
                 let Some(vault) = vault.upgrade() else {
-                    return Err(gettext("Couldn't create the folder"));
+                    return Err(gettext("Couldn’t create the folder"));
                 };
                 match vault.create_folder(&ph.parent(), name) {
                     Ok(rel) => {
@@ -2826,7 +2826,7 @@ impl NoteWindow {
             RenameFailure::Invalid(_) | RenameFailure::Taken => None,
             RenameFailure::Io(e) => {
                 eprintln!("burrow: can't rename {}: {e}", rel.display());
-                Some(gettext_f("Couldn't rename “{name}”", &[("name", &name)]))
+                Some(gettext_f("Couldn’t rename “{name}”", &[("name", &name)]))
             }
             RenameFailure::Indexing => Some(failure_text(&MoveError::Indexing, &name, true)),
             RenameFailure::Busy => Some(failure_text(&MoveError::Busy, &name, true)),
@@ -2954,7 +2954,7 @@ impl NoteWindow {
                     // be read.
                     eprintln!("burrow: can't read {}: {e}", abs.display());
                     self.toast(gettext_f(
-                        "Couldn't move “{name}” to the trash",
+                        "Couldn’t move “{name}” to the trash",
                         &[("name", &name)],
                     ));
                     return;
@@ -3137,7 +3137,7 @@ impl NoteWindow {
                 && !e.matches(gtk::DialogError::Dismissed)
             {
                 eprintln!("burrow: can't show the item in Files: {e}");
-                tx.send(WinMsg::Toast(gettext("Couldn't open Files"))).ok();
+                tx.send(WinMsg::Toast(gettext("Couldn’t open Files"))).ok();
             }
         };
         if rel.as_os_str().is_empty() {
@@ -3169,7 +3169,7 @@ impl NoteWindow {
             return;
         }
         let toast = adw::Toast::builder()
-            .title(gettext_f("Couldn't save “{name}”", &[("name", name)]))
+            .title(gettext_f("Couldn’t save “{name}”", &[("name", name)]))
             .use_markup(false)
             .button_label(gettext("Retry"))
             .action_name("win.retry-save")
@@ -3264,7 +3264,7 @@ impl NoteWindow {
                 self.toasts.add_toast(
                     adw::Toast::builder()
                         .title(gettext_f(
-                            "Couldn't open “{name}”",
+                            "Couldn’t open “{name}”",
                             &[("name", &stem(&rel))],
                         ))
                         .use_markup(false)

@@ -68,7 +68,7 @@ pub fn pick_folder(
             Err(e) if e.matches(gtk::DialogError::Dismissed) => return,
             Err(e) => {
                 eprintln!("burrow: folder chooser failed: {e}");
-                on_error(gettext("Couldn't open the folder chooser."));
+                on_error(gettext("Couldn’t open the folder chooser."));
                 return;
             }
         };
@@ -76,7 +76,7 @@ pub fn pick_folder(
         if create && let Err(e) = std::fs::create_dir_all(&path) {
             eprintln!("burrow: can't create {}: {e}", path.display());
             on_error(gettext_f(
-                "Couldn't create the folder at {path}.",
+                "Couldn’t create the folder at {path}.",
                 &[("path", &path.to_string_lossy())],
             ));
             return;
@@ -215,7 +215,7 @@ impl SimpleComponent for Welcome {
             }
             WelcomeMsg::Error(text) => self.show_error(&text),
             WelcomeMsg::Missing(p) => self.show_error(&gettext_f(
-                "The vault at {path} couldn't be found.",
+                "The vault at {path} couldn’t be found.",
                 &[("path", &p.to_string_lossy())],
             )),
         }

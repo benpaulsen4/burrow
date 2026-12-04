@@ -30,7 +30,7 @@ fn choice_for(response: &str) -> UnsavedChoice {
 pub async fn unsaved_changes(parent: &impl IsA<gtk::Widget>, name: &str) -> UnsavedChoice {
     let dialog = adw::AlertDialog::builder()
         .heading(gettext("Unsaved Changes"))
-        .body(gettext_f("“{name}” couldn't be saved.", &[("name", name)]))
+        .body(gettext_f("“{name}” couldn’t be saved.", &[("name", name)]))
         .close_response("cancel")
         .default_response("retry")
         .build();
@@ -73,7 +73,7 @@ fn folder_body(files: u64) -> String {
 pub async fn delete_permanently(parent: &impl IsA<gtk::Widget>, name: &str) -> bool {
     let dialog = adw::AlertDialog::builder()
         .heading(gettext_f("Delete “{name}” Permanently?", &[("name", name)]))
-        .body(gettext("This location has no trash. It can't be undone."))
+        .body(gettext("This location has no trash. It can’t be undone."))
         .close_response("cancel")
         .default_response("cancel")
         .build();

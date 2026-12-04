@@ -85,4 +85,278 @@ mod tests {
             "Updated links in 3 notes"
         );
     }
+
+    // The copy rules (spec §15, §20 "Decided while planning milestone 8"),
+    // checked over the message catalogue `po/burrow.pot`.
+
+    /// Every msgid and plural msgid in the catalogue, unescaped.
+    fn pot_msgids() -> Vec<String> {
+        let pot =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../po/burrow.pot"))
+                .expect("po/burrow.pot (run tools/i18n/update-pot.sh)");
+        let mut out = Vec::new();
+        let mut current: Option<String> = None;
+        for line in pot.lines() {
+            let continues = line.starts_with('"') && current.is_some();
+            if line.starts_with("msgid ") || line.starts_with("msgid_plural ") || continues {
+                let quoted = line.rsplit_once(' ').map_or(line, |_| line);
+                let start = quoted.find('"').expect("a quoted string");
+                let text = quoted[start + 1..quoted.len() - 1].replace("\\\"", "\"");
+                match (&mut current, continues) {
+                    (Some(c), true) => c.push_str(&text),
+                    _ => {
+                        out.extend(current.take());
+                        current = Some(text);
+                    }
+                }
+            } else {
+                out.extend(current.take());
+            }
+        }
+        out.extend(current);
+        out.retain(|m| !m.is_empty());
+        out
+    }
+
+    /// Msgids allowed to hold a straight `'` or `"` or `...`: text that is
+    /// code or file syntax shown literally, never prose. None today.
+    const LITERAL_SYNTAX: &[&str] = &[];
+
+    #[test]
+    fn msgids_have_real_ellipses_and_typographic_quotes() {
+        let mut bad = Vec::new();
+        for m in pot_msgids() {
+            if LITERAL_SYNTAX.contains(&m.as_str()) {
+                continue;
+            }
+            if m.contains("...") || m.contains('\'') || m.contains('"') {
+                bad.push(m);
+            }
+        }
+        assert!(bad.is_empty(), "use … ’ “ ” (spec §15) in: {bad:#?}");
+    }
+
+    /// Strings that label a button, a menu item, a dialog or window title, a
+    /// status-page title, a preference row, an icon button's tooltip or the
+    /// accessible name of a control: header capitalisation (§15).
+    const HEADER_CASE: &[&str] = &[
+        "Close",
+        "Create a Vault",
+        "Create",
+        "Open Existing Folder…",
+        "Welcome to Burrow",
+        "Unsaved Changes",
+        "Cancel",
+        "Discard",
+        "Try Again",
+        "Move to Trash",
+        "Delete",
+        "Backlinks",
+        "New Window",
+        "Show Markdown Syntax",
+        "Insert…",
+        "Rename Note…",
+        "Preferences",
+        "Keyboard Shortcuts",
+        "About Burrow",
+        "Hide Sidebar",
+        "New Note",
+        "Search",
+        "Show Sidebar",
+        "Main Menu",
+        "No Notes Yet",
+        "No Note Open",
+        "No Results",
+        "No Notes",
+        "Rename",
+        "Undo",
+        "Retry",
+        "New Folder",
+        "Tags",
+        "Switch Vault",
+        "Vaults",
+        "Open Folder as Vault…",
+        "New Vault…",
+        "Show in Files",
+        "Open in New Window",
+        "Copy Link",
+        "Rename…",
+        "Move To…",
+        "Rename Property…",
+        "Remove Property",
+        "Show Properties",
+        "Date & Time",
+        "Previous Month",
+        "Next Month",
+        "Apply",
+        "Callout Type",
+        "Keep Mine",
+        "Reload",
+        "Close Note",
+        "Note Text",
+        "Note Title",
+        "Note Name",
+        "Folder Name",
+        "Link Suggestions",
+        "Search Results",
+        "Insert Image",
+        "All Files",
+        "Editor Font",
+        "Attachment Folder",
+        "Use System Font",
+        "Line Width",
+        "Spell Check",
+        "Create New Notes In",
+        "Current Folder",
+        "Vault Root",
+        "Use Obsidian Property Types",
+        "Bulleted List",
+        "Numbered List",
+        "Task List",
+        "Code Block",
+        "Image…",
+        "Quick Switcher",
+        "{type} Callout",
+        "Keep {type}",
+        "Move “{name}” to Trash?",
+        "Delete “{name}” Permanently?",
+        "Move “{name}”",
+        "Previous Match ({shortcut})",
+        "Next Match ({shortcut})",
+    ];
+
+    const SMALL_WORDS: &[&str] = &[
+        "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to",
+        "with",
+    ];
+
+    /// Header capitalisation: every word capitalised but the articles,
+    /// conjunctions and short prepositions, which stay lower case unless
+    /// first or last. `{placeholders}` are skipped.
+    fn header_case_problem(s: &str) -> Option<String> {
+        let words: Vec<&str> = s.split_whitespace().collect();
+        for (i, w) in words.iter().enumerate() {
+            let core = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '{' && c != '}');
+            let Some(first) = core.chars().next() else {
+                continue;
+            };
+            if core.starts_with('{') || !first.is_alphabetic() {
+                continue;
+            }
+            let small = SMALL_WORDS.contains(&core.to_lowercase().as_str())
+                && i != 0
+                && i != words.len() - 1;
+            let capital = first.is_uppercase();
+            if small == capital {
+                return Some(format!("{core:?} in {s:?}"));
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn button_menu_and_title_strings_use_header_case() {
+        let pot = pot_msgids();
+        let mut missing = Vec::new();
+        let mut bad = Vec::new();
+        for s in HEADER_CASE {
+            if !pot.iter().any(|m| m == s) {
+                missing.push(*s);
+            } else if let Some(p) = header_case_problem(s) {
+                bad.push(p);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "not in the catalogue (stale list): {missing:?}"
+        );
+        assert!(bad.is_empty(), "header case (§15): {bad:#?}");
+        // The checker itself: it flags what it should.
+        assert!(header_case_problem("Move to Trash").is_none());
+        assert!(header_case_problem("Open Folder as Vault…").is_none());
+        assert!(header_case_problem("Create New Notes In").is_none());
+        assert!(header_case_problem("Move To Trash").is_some());
+        assert!(header_case_problem("Open in new window").is_some());
+        assert!(header_case_problem("Note name").is_some());
+    }
+
+    #[test]
+    fn every_source_file_that_calls_gettext_is_in_potfiles() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let potfiles = std::fs::read_to_string(root.join("po/POTFILES")).unwrap();
+        let listed: Vec<&str> = potfiles
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut missing = Vec::new();
+        let mut stack = vec![root.join("crates")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let rel = path
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    // i18n.rs defines the wrappers; its own calls are the
+                    // gettext-rs ones, not catalogue strings.
+                    if rel.ends_with("burrow/src/i18n.rs") {
+                        continue;
+                    }
+                    if calls_gettext(&std::fs::read_to_string(&path).unwrap())
+                        && !listed.contains(&rel.as_str())
+                    {
+                        missing.push(rel);
+                    }
+                }
+            }
+        }
+        missing.sort();
+        assert!(missing.is_empty(), "add to po/POTFILES: {missing:#?}");
+        for l in &listed {
+            assert!(
+                root.join(l).is_file(),
+                "po/POTFILES lists a missing file: {l}"
+            );
+        }
+        // The detector sees calls and ignores comments and definitions.
+        assert!(calls_gettext("let a = gettext(\"x\");"));
+        assert!(calls_gettext("i18n::ngettext_f(\"a\", \"b\", 1, &[])"));
+        assert!(calls_gettext("pgettext(\"c\", \"x\")"));
+        assert!(!calls_gettext(
+            "// gettext(\"x\")\nuse crate::i18n::gettext;"
+        ));
+        assert!(!calls_gettext("pub fn gettext(msgid: &str) -> String {"));
+    }
+
+    /// Whether the source has a call to one of the gettext functions.
+    fn calls_gettext(src: &str) -> bool {
+        const NAMES: &[&str] = &[
+            "gettext",
+            "gettext_f",
+            "ngettext",
+            "ngettext_f",
+            "pgettext",
+            "npgettext",
+        ];
+        src.lines().any(|line| {
+            let line = line.trim_start();
+            if line.starts_with("//") {
+                return false;
+            }
+            NAMES.iter().any(|name| {
+                line.match_indices(name).any(|(i, _)| {
+                    let before = line[..i].chars().next_back();
+                    let after = line[i + name.len()..].trim_start();
+                    let word_start = !before.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    let defines = line[..i].trim_end().ends_with("fn");
+                    word_start && after.starts_with('(') && !defines
+                })
+            })
+        })
+    }
 }

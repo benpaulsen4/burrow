@@ -348,7 +348,7 @@ impl Picker {
         self.time
             .update_state(&[gtk::accessible::State::Invalid(state)]);
         let why = if invalid {
-            gettext("This isn't a time")
+            gettext("This isn’t a time")
         } else {
             String::new()
         };

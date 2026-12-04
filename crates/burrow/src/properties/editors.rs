@@ -246,10 +246,10 @@ impl FieldState {
         let text = self.entry.text().to_string();
         let Some(value) = value_for(mode, &text) else {
             match how {
-                Commit::Enter => self.set_invalid(Some(&gettext("This isn't a number"))),
+                Commit::Enter => self.set_invalid(Some(&gettext("This isn’t a number"))),
                 Commit::Leave => {
                     self.host.notice(gettext_f(
-                        "“{value}” isn't a number, so {key} keeps its value",
+                        "“{value}” isn’t a number, so {key} keeps its value",
                         &[("value", &text), ("key", &self.label)],
                     ));
                     self.restore();
@@ -481,7 +481,7 @@ impl TextField {
 
     pub fn refused(&self) {
         self.0
-            .set_invalid(Some(&gettext("This value can't be written")));
+            .set_invalid(Some(&gettext("This value can’t be written")));
     }
 }
 

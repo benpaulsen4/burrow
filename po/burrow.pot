@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 11:07+1000\n"
+"POT-Creation-Date: 2026-12-04 11:32+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -52,12 +52,12 @@ msgid "Open Existing Folder…"
 msgstr ""
 
 #: crates/burrow/src/app/welcome.rs:71
-msgid "Couldn't open the folder chooser."
+msgid "Couldn’t open the folder chooser."
 msgstr ""
 
 #: crates/burrow/src/app/welcome.rs:79
 #, rust-format
-msgid "Couldn't create the folder at {path}."
+msgid "Couldn’t create the folder at {path}."
 msgstr ""
 
 #: crates/burrow/src/app/welcome.rs:148
@@ -72,7 +72,7 @@ msgstr ""
 
 #: crates/burrow/src/app/welcome.rs:218
 #, rust-format
-msgid "The vault at {path} couldn't be found."
+msgid "The vault at {path} couldn’t be found."
 msgstr ""
 
 #: crates/burrow/src/app/dialogs.rs:32
@@ -81,7 +81,7 @@ msgstr ""
 
 #: crates/burrow/src/app/dialogs.rs:33
 #, rust-format
-msgid "“{name}” couldn't be saved."
+msgid "“{name}” couldn’t be saved."
 msgstr ""
 
 #: crates/burrow/src/app/dialogs.rs:37 crates/burrow/src/app/dialogs.rs:56
@@ -125,7 +125,7 @@ msgid "Delete “{name}” Permanently?"
 msgstr ""
 
 #: crates/burrow/src/app/dialogs.rs:76
-msgid "This location has no trash. It can't be undone."
+msgid "This location has no trash. It can’t be undone."
 msgstr ""
 
 #: crates/burrow/src/app/dialogs.rs:81
@@ -161,12 +161,12 @@ msgid "This name is already taken"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:598
-msgid "This name can't be used"
+msgid "This name can’t be used"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:601
 #: crates/burrow/src/app/window/mod.rs:2635
-msgid "Couldn't create the folder"
+msgid "Couldn’t create the folder"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:639
@@ -260,7 +260,7 @@ msgid "Still updating links. Try again in a moment."
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:1883
-msgid "Links can't be followed in this vault"
+msgid "Links can’t be followed in this vault"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:1884
@@ -269,7 +269,7 @@ msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:1900
 #, rust-format
-msgid "Couldn't find “{name}”"
+msgid "Couldn’t find “{name}”"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:1911
@@ -280,14 +280,14 @@ msgstr ""
 #: crates/burrow/src/app/window/mod.rs:1934
 #: crates/burrow/src/app/window/mod.rs:3267
 #, rust-format
-msgid "Couldn't open “{name}”"
+msgid "Couldn’t open “{name}”"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:2011
 #: crates/burrow/src/app/window/mod.rs:2039
 #: crates/burrow/src/app/window/mod.rs:2132
 #: crates/burrow/src/app/window/mod.rs:2453
-msgid "Couldn't create a note"
+msgid "Couldn’t create a note"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:2468
@@ -301,7 +301,7 @@ msgid "Rename"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:2586
-msgid "Couldn't rename the folder"
+msgid "Couldn’t rename the folder"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:2774
@@ -311,7 +311,7 @@ msgstr ""
 #: crates/burrow/src/app/window/mod.rs:2829
 #: crates/burrow/src/app/vault/moving.rs:172
 #, rust-format
-msgid "Couldn't rename “{name}”"
+msgid "Couldn’t rename “{name}”"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:2879
@@ -322,7 +322,7 @@ msgstr ""
 #: crates/burrow/src/app/window/mod.rs:2957
 #: crates/burrow/src/app/vault/trashing.rs:563
 #, rust-format
-msgid "Couldn't move “{name}” to the trash"
+msgid "Couldn’t move “{name}” to the trash"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:2995
@@ -346,12 +346,12 @@ msgid "“{name}” is already in the trash. You can restore it from Files."
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:3140
-msgid "Couldn't open Files"
+msgid "Couldn’t open Files"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:3172
 #, rust-format
-msgid "Couldn't save “{name}”"
+msgid "Couldn’t save “{name}”"
 msgstr ""
 
 #: crates/burrow/src/app/window/mod.rs:3174
@@ -359,7 +359,7 @@ msgid "Retry"
 msgstr ""
 
 #: crates/burrow/src/app/window/pane.rs:97
-msgid "This note isn't valid UTF-8 text, so Burrow won't edit it."
+msgid "This note isn’t valid UTF-8 text, so Burrow won’t edit it."
 msgstr ""
 
 #: crates/burrow/src/app/window/pane.rs:103
@@ -371,12 +371,12 @@ msgid "The vault is closed"
 msgstr ""
 
 #: crates/burrow/src/app/window/pane.rs:591
-msgid "The vault's property types file isn't valid, so the type wasn't changed"
+msgid "The vault’s property types file isn’t valid, so the type wasn’t changed"
 msgstr ""
 
 #: crates/burrow/src/app/window/pane.rs:593
 #: crates/burrow/src/properties/mod.rs:387
-msgid "The property type couldn't be saved"
+msgid "The property type couldn’t be saved"
 msgstr ""
 
 #: crates/burrow/src/app/sidebar.rs:114
@@ -427,11 +427,11 @@ msgid "Task"
 msgstr ""
 
 #: crates/burrow/src/editor/overlays.rs:525
-msgid "Remote images aren't loaded"
+msgid "Remote images aren’t loaded"
 msgstr ""
 
 #: crates/burrow/src/editor/overlays.rs:1182
-msgid "This front matter isn't valid YAML, so it is shown as text."
+msgid "This front matter isn’t valid YAML, so it is shown as text."
 msgstr ""
 
 #: crates/burrow/src/editor/overlays.rs:1183
@@ -453,7 +453,7 @@ msgid "Create note “{title}”"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:416
-msgid "Link suggestions"
+msgid "Link Suggestions"
 msgstr ""
 
 #: crates/burrow/src/editor/complete.rs:430
@@ -542,7 +542,7 @@ msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:145
 #, rust-format
-msgid "Couldn't update links in “{name}”"
+msgid "Couldn’t update links in “{name}”"
 msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:149
@@ -553,7 +553,7 @@ msgstr ""
 #: crates/burrow/src/app/vault/moving.rs:156
 #: crates/burrow/src/app/vault/moving.rs:173
 #, rust-format
-msgid "Couldn't move “{name}”"
+msgid "Couldn’t move “{name}”"
 msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:159
@@ -562,12 +562,12 @@ msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:161
 #, rust-format
-msgid "Couldn't read the vault's links, so “{name}” wasn't renamed"
+msgid "Couldn’t read the vault’s links, so “{name}” wasn’t renamed"
 msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:165
 #, rust-format
-msgid "Couldn't read the vault's links, so “{name}” wasn't moved"
+msgid "Couldn’t read the vault’s links, so “{name}” wasn’t moved"
 msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:169
@@ -576,12 +576,12 @@ msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:170
 #, rust-format
-msgid "Couldn't move “{name}” there"
+msgid "Couldn’t move “{name}” there"
 msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:171
 #: crates/burrow/src/app/vault/moving.rs:181
-msgid "Couldn't undo the move"
+msgid "Couldn’t undo the move"
 msgstr ""
 
 #: crates/burrow/src/app/vault/moving.rs:189
@@ -595,8 +595,8 @@ msgstr[1] ""
 
 #: crates/burrow/src/app/vault/moving.rs:202
 #, rust-format
-msgid "Links in {n} open note couldn't be updated"
-msgid_plural "Links in {n} open notes couldn't be updated"
+msgid "Links in {n} open note couldn’t be updated"
+msgid_plural "Links in {n} open notes couldn’t be updated"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -614,15 +614,15 @@ msgstr ""
 
 #: crates/burrow/src/app/folder_popover.rs:47
 #, rust-format
-msgid "“{char}” can't be used in a folder name"
+msgid "“{char}” can’t be used in a folder name"
 msgstr ""
 
 #: crates/burrow/src/app/folder_popover.rs:51
-msgid "A folder name can't start with a dot"
+msgid "A folder name can’t start with a dot"
 msgstr ""
 
 #: crates/burrow/src/app/folder_popover.rs:52
-msgid "A folder name can't end with a dot"
+msgid "A folder name can’t end with a dot"
 msgstr ""
 
 #: crates/burrow/src/app/folder_popover.rs:53
@@ -630,7 +630,7 @@ msgid "This name is too long"
 msgstr ""
 
 #: crates/burrow/src/app/folder_popover.rs:112
-msgid "Folder name"
+msgid "Folder Name"
 msgstr ""
 
 #: crates/burrow/src/app/move_dialog.rs:45
@@ -670,7 +670,7 @@ msgid "Go to a note"
 msgstr ""
 
 #: crates/burrow/src/app/quick_switcher.rs:236
-msgid "Note name"
+msgid "Note Name"
 msgstr ""
 
 #: crates/burrow/src/app/quick_switcher.rs:281
@@ -727,7 +727,7 @@ msgid "Search notes"
 msgstr ""
 
 #: crates/burrow/src/app/search_view.rs:905
-msgid "Search results"
+msgid "Search Results"
 msgstr ""
 
 #: crates/burrow/src/app/search_view.rs:937
@@ -944,36 +944,36 @@ msgid "This location has no trash"
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:133
-msgid "This property has changed, so the edit wasn't made"
+msgid "This property has changed, so the edit wasn’t made"
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:136
 #: crates/burrow/src/properties/rename.rs:27
-msgid "This name can't be used for a property"
+msgid "This name can’t be used for a property"
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:138
 #: crates/burrow/src/properties/editors.rs:484
-msgid "This value can't be written"
+msgid "This value can’t be written"
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:140
 msgid ""
-"Burrow can't add a property here. Use Show Markdown Syntax to change it."
+"Burrow can’t add a property here. Use Show Markdown Syntax to change it."
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:143
 msgid ""
-"Burrow can't rename this property. Use Show Markdown Syntax to change it."
+"Burrow can’t rename this property. Use Show Markdown Syntax to change it."
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:146
 #: crates/burrow/src/properties/row.rs:132
-msgid "Burrow can't edit this value. Use Show Markdown Syntax to change it."
+msgid "Burrow can’t edit this value. Use Show Markdown Syntax to change it."
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:149
-msgid "Burrow couldn't make this edit safely, so the note wasn't changed"
+msgid "Burrow couldn’t make this edit safely, so the note wasn’t changed"
 msgstr ""
 
 #: crates/burrow/src/properties/mod.rs:460
@@ -1027,7 +1027,7 @@ msgstr ""
 
 #: crates/burrow/src/properties/row.rs:125
 #, rust-format
-msgid "Doesn't match the type {type}"
+msgid "Doesn’t match the type {type}"
 msgstr ""
 
 #: crates/burrow/src/properties/row.rs:144
@@ -1054,7 +1054,7 @@ msgid "Enter a name"
 msgstr ""
 
 #: crates/burrow/src/properties/rename.rs:25
-msgid "A property name can't have line breaks"
+msgid "A property name can’t have line breaks"
 msgstr ""
 
 #: crates/burrow/src/properties/rename.rs:81
@@ -1106,12 +1106,12 @@ msgid "Aliases"
 msgstr ""
 
 #: crates/burrow/src/properties/editors.rs:249
-msgid "This isn't a number"
+msgid "This isn’t a number"
 msgstr ""
 
 #: crates/burrow/src/properties/editors.rs:252
 #, rust-format
-msgid "“{value}” isn't a number, so {key} keeps its value"
+msgid "“{value}” isn’t a number, so {key} keeps its value"
 msgstr ""
 
 #: crates/burrow/src/properties/chips.rs:209
@@ -1189,7 +1189,7 @@ msgid "Today"
 msgstr ""
 
 #: crates/burrow/src/properties/date.rs:351
-msgid "This isn't a time"
+msgid "This isn’t a time"
 msgstr ""
 
 #: crates/burrow/src/properties/date.rs:684
@@ -1246,17 +1246,17 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: crates/burrow/src/editor/attach.rs:309
-msgid "Couldn't paste the image"
+msgid "Couldn’t paste the image"
 msgstr ""
 
 #: crates/burrow/src/editor/attach.rs:362
 #: crates/burrow/src/editor/attach.rs:407
 #, rust-format
-msgid "Couldn't attach “{name}”"
+msgid "Couldn’t attach “{name}”"
 msgstr ""
 
 #: crates/burrow/src/editor/attach.rs:405
-msgid "Couldn't save the pasted image"
+msgid "Couldn’t save the pasted image"
 msgstr ""
 
 #. Translators: a callout type, in the Callout Type picker; also the
@@ -1366,7 +1366,7 @@ msgid "Insert Image"
 msgstr ""
 
 #: crates/burrow/src/app/preferences.rs:111
-msgid "Set in Obsidian's settings"
+msgid "Set in Obsidian’s settings"
 msgstr ""
 
 #: crates/burrow/src/app/preferences.rs:113
@@ -1374,7 +1374,7 @@ msgid "Pasted and dropped files are saved here"
 msgstr ""
 
 #: crates/burrow/src/app/preferences.rs:125
-msgid "Couldn't save the vault settings"
+msgid "Couldn’t save the vault settings"
 msgstr ""
 
 #: crates/burrow/src/app/preferences.rs:135
@@ -1472,15 +1472,15 @@ msgid "The attachment folder must be in the vault"
 msgstr ""
 
 #: crates/burrow/src/app/preferences.rs:416
-msgid "The attachment folder can't be a hidden folder"
+msgid "The attachment folder can’t be a hidden folder"
 msgstr ""
 
 #: crates/burrow/src/app/preferences.rs:419
-msgid "This folder's name can't be saved as a setting"
+msgid "This folder’s name can’t be saved as a setting"
 msgstr ""
 
 #: crates/burrow/src/app/preferences.rs:422
-msgid "The attachment folder's name can't start or end with a space"
+msgid "The attachment folder’s name can’t start or end with a space"
 msgstr ""
 
 #: crates/burrow/src/editor/prefs.rs:52
@@ -1501,7 +1501,7 @@ msgstr ""
 
 #: crates/burrow/src/note_header.rs:129
 #, rust-format
-msgid "“{char}” can't be used in a note title"
+msgid "“{char}” can’t be used in a note title"
 msgstr ""
 
 #: crates/burrow/src/note_header.rs:430
@@ -1521,6 +1521,7 @@ msgid "This note was deleted by another app."
 msgstr ""
 
 #: crates/burrow/src/app/window/notice.rs:150
+#: crates/burrow/src/dev/a11y.rs:1173
 msgid "Reload"
 msgstr ""
 

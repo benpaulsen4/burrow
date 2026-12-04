@@ -130,23 +130,23 @@ pub fn refusal_text(refusal: &Refusal, edit: &PropEdit) -> String {
     let rename = matches!(edit, PropEdit::Rename { .. });
     let add = matches!(edit, PropEdit::Add { .. });
     match refusal {
-        Refusal::Stale => gettext("This property has changed, so the edit wasn't made"),
+        Refusal::Stale => gettext("This property has changed, so the edit wasn’t made"),
         Refusal::Core(EditError::KeyTaken) => gettext("This name is already taken"),
         Refusal::Core(EditError::BadInput) if rename || add => {
-            gettext("This name can't be used for a property")
+            gettext("This name can’t be used for a property")
         }
-        Refusal::Core(EditError::BadInput) => gettext("This value can't be written"),
+        Refusal::Core(EditError::BadInput) => gettext("This value can’t be written"),
         Refusal::Core(EditError::NotEditable) if add => {
-            gettext("Burrow can't add a property here. Use Show Markdown Syntax to change it.")
+            gettext("Burrow can’t add a property here. Use Show Markdown Syntax to change it.")
         }
         Refusal::Core(EditError::NotEditable) if rename => {
-            gettext("Burrow can't rename this property. Use Show Markdown Syntax to change it.")
+            gettext("Burrow can’t rename this property. Use Show Markdown Syntax to change it.")
         }
         Refusal::Core(EditError::NotEditable) => {
-            gettext("Burrow can't edit this value. Use Show Markdown Syntax to change it.")
+            gettext("Burrow can’t edit this value. Use Show Markdown Syntax to change it.")
         }
         Refusal::Core(EditError::Unsafe) => {
-            gettext("Burrow couldn't make this edit safely, so the note wasn't changed")
+            gettext("Burrow couldn’t make this edit safely, so the note wasn’t changed")
         }
     }
 }
@@ -384,7 +384,7 @@ impl Host {
     pub(crate) fn set_type(&self, key: &str, ty: PropType) -> Result<(), String> {
         match self.lookup() {
             Some(l) => (l.set_type)(key, ty),
-            None => Err(gettext("The property type couldn't be saved")),
+            None => Err(gettext("The property type couldn’t be saved")),
         }
     }
 
@@ -1331,11 +1331,11 @@ mod tests {
         );
         assert_eq!(
             refusal_text(&Refusal::Core(EditError::BadInput), &e),
-            "This name can't be used for a property"
+            "This name can’t be used for a property"
         );
         assert!(
             refusal_text(&Refusal::Core(EditError::NotEditable), &e)
-                .starts_with("Burrow can't add a property here")
+                .starts_with("Burrow can’t add a property here")
         );
     }
 }
