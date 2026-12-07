@@ -857,16 +857,16 @@ A control (a button, check, switch, entry text, text view, list, activatable row
 
 ### Task 6: Close out milestone 8
 
-- [ ] **Step 1: Merge** `m8-draft` into `m8-polish`.
-- [ ] **Step 2: Verify:**
+- [x] **Step 1: Merge** `m8-draft` into `m8-polish`.
+- [x] **Step 2: Verify:**
   - `cargo test --workspace`, clippy and fmt
   - fidelity r1, spacing, home-server (`docs/spike/home-server.md`), eof-quote, eof-callout and long-5000 (release), all at 0 FAIL
   - the bench
   - PERF-05 (`cargo run --release -p burrow-core --example index_bench`)
   - the leak probe
   - the pot.
-- [ ] **Step 3: Final review** of the whole branch on the most capable model, then one fix round and one scoped re-review.
-- [ ] **Step 4: As built.** Append an "As built" section to this plan.
+- [x] **Step 3: Final review** of the whole branch on the most capable model, then one fix round and one scoped re-review.
+- [x] **Step 4: As built.** Append an "As built" section to this plan.
 - [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist (exit):**
@@ -889,10 +889,66 @@ A control (a button, check, switch, entry text, text view, list, activatable row
 
 ## Standard draft steps (Tasks 1–5)
 
-- [ ] Read the spec sections and boards named in the task, the global constraints and §20.
-- [ ] Write failing tests first: burrow-core unit tests for pure rules, fidelity checks for GTK behaviour. Run them and see them fail.
-- [ ] Build the task. Run fmt, clippy, the tests, and fidelity r1 at 0 FAIL. Run the release bench if editor code changed.
-- [ ] Screenshot every changed screen under Xvfb (light and dark; 360, 480 and 1000 px where layout changed) and compare it with its board.
-- [ ] Record new rulings in spec §20 under "Decided while planning milestone 8", in the same commit as the code.
-- [ ] Commit, naming the requirement IDs.
-- [ ] Write the task's section here from the verified code: files, interfaces, the tests and their code, the commands with expected output, and any deviation.
+- [x] Read the spec sections and boards named in the task, the global constraints and §20.
+- [x] Write failing tests first: burrow-core unit tests for pure rules, fidelity checks for GTK behaviour. Run them and see them fail.
+- [x] Build the task. Run fmt, clippy, the tests, and fidelity r1 at 0 FAIL. Run the release bench if editor code changed.
+- [x] Screenshot every changed screen under Xvfb (light and dark; 360, 480 and 1000 px where layout changed) and compare it with its board.
+- [x] Record new rulings in spec §20 under "Decided while planning milestone 8", in the same commit as the code.
+- [x] Commit, naming the requirement IDs.
+- [x] Write the task's section here from the verified code: files, interfaces, the tests and their code, the commands with expected output, and any deviation.
+
+## As built
+
+### Commits by task
+| Task | Commits |
+|---|---|
+| 0 Planning decisions, skeleton | f0f1526 |
+| 1 Adaptive layout | 31cc789, a655d76, bad1fca, 4d4ac7e, 4b725a2; merge ea6cbc3 |
+| 2 Preferences | 001767d, 0cf1f2b, 041a2a9; merge dd5d733 (with `app.preferences` added to `ACCELS`) |
+| 3 Keyboard Shortcuts | 9fed37e, 4a48dec, 24d992d; merge 17677e5 |
+| Stage A integration | d1d7679 (the shortcuts action held its window strongly) |
+| 4 Accessibility | 6f5d139, 47b4a54, 45a6b4b, 671db78, c6cce11 |
+| 5 Copy review | 214f45c, 493de53 |
+| 6 Close out | 878c1fd (approval, plan tail restored), aff4dcd, e5544ab, dedc772, e2f4f78, f72ca84, d83d981, this commit |
+
+### How it differs from the original plan
+- **Drafted from code.** As in milestones 3 to 7, every task was built and reviewed on `m8-draft`, and this plan records that code. Execution was a fast-forward of `m8-polish` to `m8-draft` plus Task 6.
+- **Stage A ran in parallel** (Tasks 1, 2 and 3 in worktrees), then Tasks 4 and 5 in order on the merged branch.
+- **A leak only the merge showed (d1d7679).** Task 3's `win.shortcuts` action captured its window strongly. Each task passed alone; Task 1's closed-window check failed once both were merged. The action now holds the window weakly.
+- **The narrow-width root cause.** The window could not go below about 800 px (Ben's milestone 3 complaint) because the hidden find bar held the note page at 526 px. Its entry now shrinks.
+- **Summary row text lives in the `burrow` crate** (`properties::display`), next to the row models, not in `burrow-core`.
+- **Two crashes fixed beyond the plan (Task 4).** An idle in `note_header::set_margin_keeping_view`, and one in `editor::replace_keeping_position`, could run after the note's view was gone (opening another note with the title focused; a reload then a note switch). Both now run only while the view is in a window (`docs/editor-notes.md`).
+- **Three source files were missing from `po/POTFILES`** (the disk banner's strings among them). A test now fails if a file that calls gettext is missing, and another fails if a source literal isn't in the pot.
+- **The plan's tail was lost and restored.** Task 5's fix commit (493de53) dropped Task 6, Ben's checklist and the standard draft steps; 878c1fd put them back unchanged.
+- **Close-out fix (aff4dcd).** Task 2's font-scale check looked for r1's sample lines and failed on the other fixtures ("body 0 → 0"); it now skips a note without them.
+
+### Rulings
+Every ruling is in spec §20 under "Decided while planning milestone 8"; Ben approved the drafted ones on 2026-12-07. He is most likely to notice:
+- **Narrow windows:** separate sidebar and note pages below 600 sp; the backlinks sheet and the properties summary row below 500 sp. A summary date reads "Due 14 Nov" (G1). The breadcrumb is centred and keeps "Notes / Homelab" where it fits. libadwaita's own background and back chevron.
+- **Focus:** the note body never takes the focus while its page is hidden. Esc from search, the tag filter or the quick switcher stays on the sidebar page. Each window keeps its own focus across 500 sp.
+- **Preferences:** Editor Font is a row that opens GTK's font chooser, and a chosen face applies (with a Bold face, `**strong**` looks like the body). The font is the note's text only. Use Obsidian Property Types off uses `.burrow/types.json`. One Preferences dialog: Ctrl+, from another window brings its window forward.
+- **Keyboard Shortcuts:** sentence-case titles with scope suffixes; Ctrl+G and Ctrl+Shift+G added to §14. Ctrl+? while it's shown presents it again.
+- **Accessibility:** the editor's accessible text is option 1 for v1 (a known limit; Show Markdown Syntax gives consistent text). Menu items' empty names wait for Ben's Orca pass.
+- **Copy:** typographic ’ everywhere; mockups, then the HIG, for casing.
+
+### Final review (Task 6 Step 3)
+- **Verdict:** ready to merge; no Critical or Important issues, 9 Minor.
+- **Fixed (e5544ab, dedc772, e2f4f78, f72ca84):** focus kept per window across 500 sp, with a fallback when the dropped widget stays off screen; one Keyboard Shortcuts dialog; Ctrl+, brings Preferences forward; the closed-window check now closes a window that was compact, opened the sheet, Keyboard Shortcuts and Preferences; the font check builds no strings per allocation; the audit fails when it finds no note text; doc drift.
+- **Left:** an invalid or newer `.burrow/settings.json` is replaced on the first change in Preferences (documented v1 behaviour).
+- **Re-review:** no blocking findings. Its minors (Preferences really over the closing window, two-window checks that can fail, §20's wording on libadwaita's focus at 600 sp) are fixed in d83d981.
+
+### Known limits
+- **Screen readers:** the editor's word and character at the caret are read from the wrong place when markers are hidden; table cells, task states and images aren't in its text (§20). Menu items have empty accessible names over AT-SPI (GTK 4.24). A few libadwaita controls aren't Tab stops or are unnamed; the audit lists all 13 with their reasons.
+- **Warnings:** the intermittent "snapshot GtkGizmo without a current allocation" (the note scroller's scrollbar) still shows; "AdwBottomSheet exceeds AdwBreakpointBin width" warnings while the quick switcher is open at 360 px; both predate milestone 8.
+- **Not driven automatically** (on Ben's checklist): libspelling's suggestions on a right-click; Ctrl+, from a second window under Mutter's focus-stealing prevention; Orca itself.
+- **Bench flake:** "keystrokes set no image placeholder icon" fails now and then, as before milestone 8; it passed in the final run.
+
+### Final verification (d83d981)
+- **Checks:** `cargo fmt --check`, clippy `-D warnings` and `cargo test --workspace` (1,198 tests) are clean.
+- **Fidelity:** r1 422/0, spacing 367/0, home-server 398/0, eof-quote 336/0, eof-callout 342/0, long-5000 (release) 407/0.
+- **Bench (release, long-5000):** 19 PASS. Keystroke median 7.5 ms, p95 9.3 ms; with find open p95 10.6 ms; in a code block p95 8.7 ms; open, first screen styled median 24.8 ms; no icon sets.
+- **PERF-05:** 7 PASS (heading-phrase search median 21.7 ms; target 150 ms).
+- **Leak probe:** 20 switches, 0 alive.
+- **Layout probe:** 83 PASS / 0 FAIL.
+- **Accessibility audit:** 0 FAIL in all three runs (13, 1 and 1 known limits).
+- **pot:** 324 msgids; references regenerated.
