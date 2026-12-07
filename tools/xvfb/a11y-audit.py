@@ -177,14 +177,15 @@ BUFFER = []
 
 def editor_text(app):
     """ED-23: what AT-SPI's Text interface gives for the note's text: is
-    hidden Markdown in it, and do its offsets agree with the caret?"""
+    hidden Markdown in it, and do its offsets agree with the caret? False
+    when there is no note text to read."""
     app.clear_cache()
     nodes = []
     walk(app, [], nodes)
     views = [a for a, _ in nodes if a.get_role() == R.TEXT and label(a) == "Note Text"]
     if not views:
         print("A11Y-TEXT no note text found")
-        return
+        return False
     t = views[0]
     n = Atspi.Text.get_character_count(t)
     text = Atspi.Text.get_text(t, 0, n)
@@ -216,6 +217,7 @@ def editor_text(app):
           f"(buffer {len(buf)} characters, count {n})")
     for a, b, c in lines:
         print(f"A11Y-TEXT     [{a}, {b}) {c!r}")
+    return True
 
 
 LIMIT_COUNTS = {}
@@ -283,7 +285,9 @@ def main():
             else:
                 if screen.startswith("editor text"):
                     print(f"A11Y-TEXT == {screen}")
-                    editor_text(app)
+                    if not editor_text(app):
+                        fails.append(f"[{screen}] no note text found")
+                        print(f"A11Y: FAIL [{screen}] no note text found")
                 checked, findings = audit_screen(app, screen, tree)
                 print(f"A11Y: {screen}: names: checked {checked} controls")
                 for f in findings:
