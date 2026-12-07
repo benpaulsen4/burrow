@@ -2623,6 +2623,12 @@ with rabbit ears, in `design/icon/`).
       minors). libadwaita drops it as the breakpoint applies; the window gives
       it back once the widget is on screen again, unless something else has
       the focus by then.
+      - (controller, final review) Each window keeps its own focus: the
+        window that crossed, active or not. If the widget stays off screen
+        (the properties summary row as the window widens past 500 sp), the
+        shown page's own focus takes it: the note's body when the note page
+        shows, or the sidebar page's focus as above. Never a hidden note's
+        body.
 - **Preferences apply at once** to every open window (controller, §12):
   - Editor Font chooses a family and a size; the size is the body size
     headings and code scale from (THEME-03's 12 pt is the default).
@@ -2669,6 +2675,11 @@ with rabbit ears, in `design/icon/`).
       libadwaita's bottom sheet, with the page switcher at the bottom.
     - Preferences is an app action (`app.preferences`, Ctrl+,). With no
       vault open (the welcome window) it does nothing.
+    - (controller, final review) There is one Preferences dialog, over the
+      window it opened in. Ctrl+, again, in any window, brings that window
+      forward with the dialog on it. The dialog doesn't move to the other
+      window and no second one opens: bringing the existing window forward
+      is how GNOME apps treat a single app-wide dialog, and it's simpler.
 - **Keyboard Shortcuts** (controller, §14): `AdwShortcutsDialog` in sections
   General, Notes, Editing, Tables and Sidebar; a shortcut that works only in
   one place says where. A unit test fails if an accelerator the app sets is
@@ -2686,6 +2697,8 @@ with rabbit ears, in `design/icon/`).
     they now have a row (Editor) and a dialog entry under Editing. The
     §14 guard checks each key under its scope (tables, sidebar, other), so a
     key bound in two places needs both rows.
+  - (controller, final review) Ctrl+? while the dialog is already shown
+    over that window leaves that one; it never stacks a second.
 - **Accessibility** (controller, ED-23): an AT-SPI audit under Xvfb is the
   automated gate (names, roles, keyboard reach on every screen); Ben's Orca
   pass on his desktop is on the exit checklist.

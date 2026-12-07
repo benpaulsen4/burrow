@@ -9,7 +9,10 @@
 //!   through libspelling's adapter (`editor::spell`). Show Markdown Syntax
 //!   is what new windows start with; open windows keep their own (Ctrl+M).
 //! - **Vault:** each change goes through `Vault::set_settings`, which writes
-//!   the file atomically and tells the vault's windows.
+//!   the file atomically. A new attachment folder goes to the shared tree,
+//!   and a change to the property types is sent to the vault's windows
+//!   (`PropertyTypesChanged`). Nothing else is sent: new notes and
+//!   attachments read the settings when they are made.
 
 use super::vault::Vault;
 use crate::editor::prefs;

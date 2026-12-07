@@ -294,7 +294,20 @@ fn an_empty_or_unchecked_block_has_no_summary() {
   - 700 px: showing the sidebar keeps the width
   - after a wide note, the window shrinks to 360 px
   - 360 px: the note page fills the window
-  - a closed window's widgets are freed
+  - Two windows (final review m1 to m4, m6), window 1 at 560 px on the sample note, Preferences opened over it, window 2 opened on `Homelab/NAS.md` at 480 px:
+    - two windows: the second is active
+    - Ctrl+, in another window brings Preferences forward (window 1 active again, still one dialog)
+    - an inactive window crossing 500 sp keeps its own body focused
+    - an inactive window crossing 500 sp leaves the other window's focus
+    - 1000 px: the tree has the focus
+    - narrowing from the tree with a note open: the note page, focused
+    - 480 px: the summary row has the focus
+    - widening past 500 sp from the summary row: the body takes the focus
+    - window 2 (compact): backlinks open the sheet
+    - Ctrl+? twice: one Keyboard Shortcuts dialog
+  - a closed window's widgets are freed: window 2, after it was compact, opened and closed its sheet, had Keyboard Shortcuts (twice) and Preferences over it. Both the window and its sheet must be gone.
+
+*Final review fixes, failed first:* before the fixes the probe printed `FAIL Ctrl+, in another window brings Preferences forward: over window 1 true, window 1 active false`, `FAIL an inactive window crossing 500 sp keeps its own body focused: Some("AdwGizmo")`, `FAIL widening past 500 sp from the summary row: the body takes the focus: Some("AdwGizmo")` and `FAIL Ctrl+? twice: one Keyboard Shortcuts dialog: 2 dialogs`. The review's own m2 scenario (wide, the tree focused, then narrow) passes before and after: the navigation view moves the focus into the note page as it shows. The summary row is the case where the widget stays off screen. The freed check fails (`sheet alive true, window alive true`) with a strong capture of the window put back for one run in `shortcuts::present`. The old check never pressed Ctrl+? in the closed window, so it couldn't have seen that capture.
 
 **Commands and expected output:**
 
@@ -304,8 +317,8 @@ cargo clippy --workspace --all-targets -- -D warnings     # clean
 cargo fmt --all --check
 cargo run -q -p burrow-core --example fixtures -- target/fixtures
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 BURROW_APP_ENV=BURROW_LAYOUT_PROBE=1 \
-  tools/xvfb/app.sh layout "wait 30" tools/xvfb/vaults/Notes
-grep "LAYOUT PROBE" shots/layout.log                      # LAYOUT PROBE: 70 PASS / 0 FAIL -> PASS
+  tools/xvfb/app.sh layout "wait 60" tools/xvfb/vaults/Notes
+grep "LAYOUT PROBE" shots/layout.log                      # LAYOUT PROBE: 80 PASS / 0 FAIL -> PASS (70 before the final review's checks)
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --fidelity target/fixtures/r1.md   # 404 PASS, 0 FAIL
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --release --bench target/fixtures/long-5000.md  # 19 PASS, 0 FAIL
 ```
@@ -402,12 +415,12 @@ Use `size W,H`, `act toggle-sidebar`, `act backlinks`, `act search` and `type re
   - `app/window/mod.rs`: one menu item, "Preferences", before About Burrow.
   - `app/vault.rs`: `Vault::set_settings`. `app/vault/properties.rs`: the types file follows the setting (the `USE_OBSIDIAN` constant is gone).
   - `app/window/pane.rs`: each editor calls `follow_preferences`.
-  - `editor/view.rs`: `connect_font_changed`, `font_key`, and a font check in `size_allocate`. `editor/mod.rs`: `follow_preferences`, and `font_changed`, which clears the measured caches and restyles.
+  - `editor/view.rs`: `connect_font_changed`, `font_key`, and a font check in `size_allocate`. After the final review (m5), the check compares a `(FontDescription, scale, DPI)` tuple and formats no string on each allocation (PERF-01). `editor/mod.rs`: `follow_preferences`, and `font_changed`, which clears the measured caches and restyles.
   - `dev/fidelity.rs`, `dev/mod.rs`, `po/POTFILES`, `po/burrow.pot`.
 - `editor/tags.rs` is unchanged: tag scales already multiply the body font. The gschema is unchanged: every key existed.
 
 **Interfaces other tasks rely on:**
-- `app.preferences` (no parameter). Its accelerator `<Control>comma` is **not** registered on this branch. It goes into Task 3's `ACCELS` at merge, and in the Shortcuts dialog under General.
+- `app.preferences` (no parameter), with `<Control>comma` in `ACCELS` (app.rs; added when Tasks 2 and 3 merged) and in the Shortcuts dialog under General. While the dialog is open, Ctrl+, in any window presents the window it is over (`show_preferences`; §20, final review).
 - The main menu's last section is Preferences, then About Burrow. Task 3 adds Keyboard Shortcuts between them (D4).
 - `LiveEditor::follow_preferences(&gio::Settings)`. `LiveView::connect_font_changed(Fn())`, called when the view's font changes for any reason (the preference, the system font, the text scale).
 - `Vault::set_settings(VaultSettings) -> io::Result<()>`. It writes nothing when the settings are unchanged.
@@ -612,7 +625,7 @@ With `follow_preferences` and the font check stubbed out, "Line Width … at onc
 - Modify `crates/burrow/src/app/mod.rs`, `po/POTFILES`, `po/burrow.pot`.
 
 **Interfaces other tasks rely on:**
-- `shortcuts::sections()` (returns `Section { id, title, entries }`, each `Entry { title, accel, scope }`): a new shortcut anywhere must be added here. The Preferences row (`<Control>comma`) is already listed; Task 2 adds its Preferences menu item and `app.preferences` with `<Control>comma` to `ACCELS` at merge, and the guard then checks it.
+- `shortcuts::sections()` (returns `Section { id, title, entries }`, each `Entry { title, accel, scope }`): a new shortcut anywhere must be added here. The Preferences row (`<Control>comma`) is already listed; Task 2's Preferences menu item and `app.preferences` with `<Control>comma` went into `ACCELS` at the merge, and the guard checks it.
 - The menu change is one `app.append(...)` line.
 
 **Tests (crates/burrow/src/app/shortcuts.rs, `cargo test -p burrow shortcuts`):**
@@ -631,6 +644,8 @@ With `follow_preferences` and the font check stubbed out, "Line Width … at onc
 **Rulings (controller, draft):** recorded in §20 (window action; sentence-case titles; scope suffixes; table-key titles from the B6 hints).
 
 **Deviations:** none from the brief. The menu item sits before About; Task 2's Preferences item goes above it, as D4 shows.
+
+**Final review (m4):** `present(parent: &adw::ApplicationWindow)` returns early if a Keyboard Shortcuts dialog is already presented over `parent` (anywhere in its widget tree, so also under Preferences). Ctrl+? pressed again never stacks a second one. The layout probe checks it ("Ctrl+? twice: one Keyboard Shortcuts dialog"; 2 dialogs before the fix).
 
 ### Task 4: Accessibility pass (ED-23)
 
@@ -704,7 +719,7 @@ A control (a button, check, switch, entry text, text view, list, activatable row
 
 *Leaving the text* (`leave_text_check`, screen "editor text"): Ctrl+Tab and Ctrl+Shift+Tab, pressed through the `burrow-keys` controllers on a plain line, a list item and a table row, must not be taken; plain Tab on a table row must be (proof the presses arrive).
 
-*Editor text* (`editor_text` in the walker, screens "editor text" and "editor text raw"): character count, `get_text(0, -1)` and `get_text(0, count)`, hidden Markdown counts, and the line, word and character at the caret beside the buffer's text at the same offsets; then the note line by line from 0, as Say All reads.
+*Editor text* (`editor_text` in the walker, screens "editor text" and "editor text raw"): character count, `get_text(0, -1)` and `get_text(0, count)`, hidden Markdown counts, and the line, word and character at the caret beside the buffer's text at the same offsets; then the note line by line from 0, as Say All reads. A screen with no "Note Text" node is a FAIL (`[editor text] no note text found`; final review m7). With the label it looks for misspelt for one run, the old walker passed (`0 FAIL`) and the new one fails both screens.
 
 *Failed first:* the first run (before the fixes) reported 27 FAIL on four screens, among them `no name: list item … grouping “Notes”` (tree rows), `no name: text … grouping “Home server setup”` (editor and title), `no name: check box` (tasks), and in Move To… `no name: entry` and `no name: list item`. The harness's false positives on that run (menu items as click-only, the date grid's days, chips, the focused-entry dialogs) were fixed in the harness, each checked against the widget's code.
 
