@@ -109,26 +109,37 @@ fn breakpoint(
 
 /// WIN-04: what the breakpoints say, set as they apply, so `view!` never
 /// sees a stale value.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LayoutCells {
     narrow: Cell<bool>,
     compact: Cell<bool>,
+    /// The window whose breakpoints these are. Weak: the window owns them.
+    window: glib::WeakRef<gtk::Window>,
     /// The focus as the 500 sp breakpoint applied or went, to give back.
     focus: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
 }
 
 impl LayoutCells {
-    /// Note the focus of the active window: the breakpoint's. The first one
-    /// noted holds until `take_focus`.
+    fn new(window: &impl IsA<gtk::Window>) -> Self {
+        LayoutCells {
+            narrow: Cell::new(false),
+            compact: Cell::new(false),
+            window: window.upcast_ref::<gtk::Window>().downgrade(),
+            focus: RefCell::new(None),
+        }
+    }
+
+    /// Note this window's focus, active or not: a window that isn't active
+    /// crosses a breakpoint too (restored narrow, or resized by a tiling
+    /// extension). The first one noted holds until `take_focus`.
     fn note_focus(&self) {
         if self.focus.borrow().is_some() {
             return;
         }
-        let window = gtk::Window::list_toplevels()
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Window>().ok())
-            .find(|w| w.is_active());
-        let focus = window.and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
+        let focus = self
+            .window
+            .upgrade()
+            .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
         *self.focus.borrow_mut() = focus.map(|f| f.downgrade());
     }
 
@@ -363,6 +374,9 @@ pub enum WinMsg {
     /// WIN-04: a breakpoint applied or went: the window's `layout` says
     /// which now.
     Layout,
+    /// WIN-04: the focus the 500 sp breakpoint dropped couldn't go back:
+    /// the shown page's own focus takes it (`focus_fallback`).
+    FocusFallback,
 }
 
 /// WIN-04: the window's width class, from its breakpoints.
@@ -1161,7 +1175,7 @@ impl Component for NoteWindow {
             focus: PendingFocus::None,
             split: split.clone(),
             want_content: None,
-            layout: Rc::default(),
+            layout: Rc::new(LayoutCells::new(&root)),
             acted: Layout::Wide,
             refocus: None,
             save_toast: Rc::default(),
@@ -1202,7 +1216,7 @@ impl Component for NoteWindow {
         // The first show happened after the widgets were built: apply it.
         model.update_view(&mut widgets, sender.clone());
         split.set_show_content(true);
-        model.after_update(&root);
+        model.after_update(&root, &sender);
         ComponentParts { model, widgets }
     }
 
@@ -1218,12 +1232,12 @@ impl Component for NoteWindow {
             // The window is gone (`Close`): nothing to update.
             return;
         }
-        self.update_view(widgets, sender);
+        self.update_view(widgets, sender.clone());
         // After `set_collapsed`: only a collapsed split view has pages.
         if let Some(content) = self.want_content.take() {
             self.split.set_show_content(content);
         }
-        self.after_update(root);
+        self.after_update(root, &sender);
     }
 
     fn update(&mut self, msg: WinMsg, sender: ComponentSender<Self>, root: &Self::Root) {
@@ -1475,6 +1489,7 @@ impl Component for NoteWindow {
             }
             WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown, root),
             WinMsg::Layout => self.layout_changed(),
+            WinMsg::FocusFallback => self.focus_fallback(root),
             WinMsg::Edited => self.restart_autosave(&sender),
             WinMsg::Autosave => self.save_shown(Pane::autosave),
             WinMsg::RetrySave => {
@@ -3371,7 +3386,7 @@ impl NoteWindow {
     }
 
     /// Runs once the widgets have caught up with the model.
-    fn after_update(&mut self, root: &adw::ApplicationWindow) {
+    fn after_update(&mut self, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
         // Only when it differs: set_title notifies even for the same text.
         if root.title().as_deref() != Some(self.title.as_str()) {
             root.set_title(Some(&self.title));
@@ -3382,7 +3397,10 @@ impl NoteWindow {
         if let Some(w) = self.refocus.take()
             && focus == PendingFocus::None
         {
-            give_back_focus(root, &w);
+            let s = sender.input_sender().clone();
+            give_back_focus(root, &w, move || {
+                s.send(WinMsg::FocusFallback).ok();
+            });
         }
         // WIN-04 (§20): a narrow window's note page may be off screen. Its
         // editor never takes the focus then: what was typed would go into a
@@ -3400,6 +3418,29 @@ impl NoteWindow {
                     p.header().title().grab_focus();
                     p.header().title().select_region(0, -1);
                 }
+            }
+        }
+    }
+
+    /// WIN-04: the focus the 500 sp breakpoint dropped couldn't go back
+    /// (its widget stayed off screen: the summary row as the window widened,
+    /// a page that went). If nothing has taken it since, the shown page's
+    /// own focus takes it: a narrow window's sidebar page as
+    /// `focus_sidebar_page` says, else the note's body (only while the note
+    /// page is on screen, §20), else the tree.
+    fn focus_fallback(&self, root: &adw::ApplicationWindow) {
+        if !focus_dropped(root) {
+            return;
+        }
+        if self.narrow() && !self.split.shows_content() {
+            self.focus_sidebar_page(root);
+            return;
+        }
+        let note_shown = self.split.content().is_some_and(|p| p.is_mapped());
+        match self.shown.borrow().as_ref() {
+            Some(p) if note_shown => p.grab_focus(),
+            _ => {
+                self.sidebar.grab_focus();
             }
         }
     }
@@ -3512,31 +3553,34 @@ const REFOCUS_FRAMES: u32 = 10;
 /// WIN-04: as the 500 sp breakpoint bin applies a breakpoint, it unmaps its
 /// contents for a frame, and the focus falls to the bottom sheet's handle.
 /// Once `w` is mapped again, it takes the focus back, unless something
-/// else has taken it meanwhile. A widget that stays off screen (a page that
-/// went, C1) is left alone after `REFOCUS_FRAMES` frames.
-fn give_back_focus(root: &adw::ApplicationWindow, w: &gtk::Widget) {
+/// else has taken it meanwhile. If `w` is still off screen after
+/// `REFOCUS_FRAMES` frames (the summary row as the window widened, a page
+/// that went, C1), `fallback` runs instead.
+fn give_back_focus(root: &adw::ApplicationWindow, w: &gtk::Widget, fallback: impl Fn() + 'static) {
     let (weak, win) = (w.downgrade(), root.downgrade());
     let frames = Cell::new(0);
     root.add_tick_callback(move |_, _| {
         frames.set(frames.get() + 1);
-        let (Some(w), Some(win)) = (weak.upgrade(), win.upgrade()) else {
+        let Some(win) = win.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        if !w.is_mapped() {
-            return if frames.get() < REFOCUS_FRAMES {
-                glib::ControlFlow::Continue
-            } else {
-                glib::ControlFlow::Break
-            };
-        }
-        let now = gtk::prelude::GtkWindowExt::focus(&win);
-        // Dropped: no focus, or the sheet's handle (a gizmo).
-        let dropped = now.as_ref().is_none_or(|f| f.type_().name() == "AdwGizmo");
-        if dropped {
-            w.grab_focus();
+        match weak.upgrade() {
+            Some(w) if w.is_mapped() => {
+                if focus_dropped(&win) {
+                    w.grab_focus();
+                }
+            }
+            _ if frames.get() < REFOCUS_FRAMES => return glib::ControlFlow::Continue,
+            _ => fallback(),
         }
         glib::ControlFlow::Break
     });
+}
+
+/// The window's focus was dropped: none, or the bottom sheet's handle (a
+/// gizmo) where the breakpoint bin left it.
+fn focus_dropped(win: &adw::ApplicationWindow) -> bool {
+    gtk::prelude::GtkWindowExt::focus(win).is_none_or(|f| f.type_().name() == "AdwGizmo")
 }
 
 /// NOTE-02: where a new note goes: the sidebar's folder, or the root.

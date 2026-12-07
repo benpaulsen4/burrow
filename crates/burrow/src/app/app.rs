@@ -165,9 +165,15 @@ impl App {
         let Some(vault) = self.vault.clone() else {
             return;
         };
+        // One dialog, app-wide. Ctrl+, again (in any window) brings the
+        // window it is over forward, rather than moving or stacking it (§20,
+        // final review).
         if let Some(ctl) = &self.preferences
-            && ctl.widget().root().is_some()
+            && let Some(root) = ctl.widget().root()
         {
+            if let Some(w) = root.downcast_ref::<gtk::Window>() {
+                w.present();
+            }
             return;
         }
         let ctl = Preferences::builder()

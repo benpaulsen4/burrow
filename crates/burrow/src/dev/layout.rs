@@ -7,7 +7,7 @@
 //!
 //! ```sh
 //! BURROW_XVFB_CONTAINER=burrow-xvfb-t1 BURROW_APP_ENV=BURROW_LAYOUT_PROBE=1 \
-//!   tools/xvfb/app.sh layout "wait 40" tools/xvfb/vaults/Notes
+//!   tools/xvfb/app.sh layout "wait 60" tools/xvfb/vaults/Notes
 //! grep LAYOUT shots/layout.log
 //! ```
 //!
@@ -305,6 +305,27 @@ fn all(w: &gtk::Widget) -> Vec<gtk::Widget> {
 
 fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget) -> Option<T> {
     all(w).into_iter().find_map(|w| w.downcast::<T>().ok())
+}
+
+/// The dialogs of type `T` presented over `win`.
+fn dialogs<T: IsA<gtk::Widget>>(win: &adw::ApplicationWindow) -> usize {
+    all(win.upcast_ref()).iter().filter(|w| w.is::<T>()).count()
+}
+
+/// The second window the two-window checks open, held weakly.
+#[derive(Default)]
+struct Two {
+    id: Option<WinId>,
+    win: Option<glib::WeakRef<adw::ApplicationWindow>>,
+    sheet: Option<glib::WeakRef<adw::BottomSheet>>,
+    /// Its focus as window 1 crosses 500 sp.
+    focus: Option<glib::WeakRef<gtk::Widget>>,
+}
+
+impl Two {
+    fn window(&self) -> Option<adw::ApplicationWindow> {
+        self.win.as_ref().and_then(|w| w.upgrade())
+    }
 }
 
 type Step = Box<dyn FnOnce(&Ctx, &mut Report)>;
@@ -886,26 +907,199 @@ fn steps() -> Vec<Step> {
             || format!("{w} of {}", c.win.width()),
         );
     }));
-    // I2: a closed window's widgets go, the sheet with them (the sheet and
-    // the backlinks button hold each other only weakly).
-    let gone: Rc<RefCell<Option<glib::WeakRef<adw::BottomSheet>>>> = Rc::default();
-    let (g1, g2) = (gone.clone(), gone.clone());
+    // Two windows (final review m1 to m4, m6). Window 2 is narrow and has
+    // the sheet, Keyboard Shortcuts and Preferences used before it closes;
+    // its widgets must still go (I2: the sheet and the backlinks button hold
+    // each other only weakly; every closure on a window holds it weakly).
+    let two: Rc<RefCell<Two>> = Rc::default();
+    let t = two.clone();
     step(Box::new(move |c, _| {
-        let id = c.vault.new_window(Some(PathBuf::from("Shopping list.md")));
+        // Preferences over window 1 (Ctrl+, there).
+        c.win.present();
+        c.send(WinMsg::Open(PathBuf::from(NOTE)));
+        c.resize(560, 640);
+        relm4::main_application().activate_action("preferences", None);
+        let id = c.vault.new_window(Some(PathBuf::from(OTHER)));
+        let mut t = t.borrow_mut();
+        t.id = Some(id);
         if let Some((w, _)) = c.vault.window_for_checks(id) {
-            *g1.borrow_mut() = find::<adw::BottomSheet>(w.upcast_ref()).map(|s| s.downgrade());
+            t.sheet = find::<adw::BottomSheet>(w.upcast_ref()).map(|s| s.downgrade());
+            t.win = Some(w.downgrade());
+            w.set_default_size(480, 640);
+            w.present();
         }
-        c.vault.send(id, WinMsg::Close);
+    }));
+    let t = two.clone();
+    step(Box::new(move |c, r| {
+        let Some(w2) = t.borrow().window() else {
+            r.check("a second window opens", false, String::new);
+            return;
+        };
+        r.check(
+            "two windows: the second is active",
+            w2.is_active() && !c.win.is_active(),
+            || format!("first {}, second {}", c.win.is_active(), w2.is_active()),
+        );
+        // m3: Ctrl+, in window 2 while Preferences is open over window 1.
+        relm4::main_application().activate_action("preferences", None);
+    }));
+    let t = two.clone();
+    step(Box::new(move |c, r| {
+        let prefs = c
+            .win
+            .visible_dialog()
+            .is_some_and(|d| d.is::<adw::PreferencesDialog>());
+        r.check(
+            "Ctrl+, in another window brings Preferences forward",
+            prefs && c.win.is_active() && dialogs::<adw::PreferencesDialog>(&c.win) == 1,
+            || {
+                format!(
+                    "over window 1 {prefs}, window 1 active {}, {} dialogs",
+                    c.win.is_active(),
+                    dialogs::<adw::PreferencesDialog>(&c.win)
+                )
+            },
+        );
+        if let Some(d) = c.win.visible_dialog() {
+            d.close();
+        }
+        // m1: window 1 crosses 500 sp, its body focused, while window 2 is
+        // the active one.
+        if let Some(v) = find::<crate::editor::view::LiveView>(c.note_page().upcast_ref()) {
+            v.grab_focus();
+        }
+        let w2 = t.borrow().window();
+        if let Some(w2) = w2 {
+            w2.present();
+            t.borrow_mut().focus = gtk::prelude::GtkWindowExt::focus(&w2).map(|f| f.downgrade());
+        }
+    }));
+    step(Box::new(|c, _| c.resize(480, 640)));
+    let t = two.clone();
+    step(Box::new(move |c, r| {
+        let body = c
+            .focus()
+            .is_some_and(|f| f.is::<crate::editor::view::LiveView>());
+        r.check(
+            "an inactive window crossing 500 sp keeps its own body focused",
+            body,
+            || format!("{:?}", c.focus().map(|f| f.type_().name())),
+        );
+        let now = t
+            .borrow()
+            .window()
+            .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
+        let before = t.borrow().focus.as_ref().and_then(|f| f.upgrade());
+        r.check(
+            "an inactive window crossing 500 sp leaves the other window's focus",
+            now == before,
+            || format!("{before:?} -> {now:?}"),
+        );
+        // m2: wide, the tree focused, a note open; then narrow.
+        c.resize(1000, 700);
+    }));
+    step(Box::new(|c, _| {
+        c.sidebar_focus_for_checks();
+        c.win.present();
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "1000 px: the tree has the focus",
+            c.focus_in_sidebar(),
+            || format!("{:?}", c.focus().map(|f| f.type_().name())),
+        );
+        c.resize(480, 640);
+    }));
+    step(Box::new(|c, r| {
+        r.check(
+            "narrowing from the tree with a note open: the note page, focused",
+            c.pages() == "note" && c.focus_in_note(),
+            || format!("{} {:?}", c.pages(), c.focus().map(|f| f.type_().name())),
+        );
+        // m2: the summary row has the focus, and goes as the window widens
+        // past 500 sp: the note page's own focus, the body, takes it.
+        if let Some(b) = c.summary() {
+            b.grab_focus();
+        }
+    }));
+    step(Box::new(|c, r| {
+        let on_row = c
+            .focus()
+            .is_some_and(|f| f.has_css_class("property-summary"));
+        r.check("480 px: the summary row has the focus", on_row, || {
+            format!("{:?}", c.focus().map(|f| f.type_().name()))
+        });
+        c.resize(560, 640);
+    }));
+    step(Box::new(|c, r| {
+        let body = c
+            .focus()
+            .is_some_and(|f| f.is::<crate::editor::view::LiveView>());
+        r.check(
+            "widening past 500 sp from the summary row: the body takes the focus",
+            body,
+            || format!("{:?}", c.focus().map(|f| f.type_().name())),
+        );
+    }));
+    let t = two.clone();
+    step(Box::new(move |c, _| {
+        // m6: window 2, compact, opens and closes its sheet.
+        if let Some(id) = t.borrow().id {
+            c.vault.send(id, WinMsg::ShowBacklinks);
+        }
+    }));
+    let t = two.clone();
+    step(Box::new(move |_, r| {
+        let Some(w2) = t.borrow().window() else {
+            return;
+        };
+        let open = find::<adw::BottomSheet>(w2.upcast_ref()).is_some_and(|s| s.is_open());
+        r.check(
+            "window 2 (compact): backlinks open the sheet",
+            open,
+            String::new,
+        );
+        if let Some(s) = find::<adw::BottomSheet>(w2.upcast_ref()) {
+            s.set_open(false);
+        }
+        // m4: Ctrl+? twice over window 2.
+        for _ in 0..2 {
+            WidgetExt::activate_action(&w2, "win.shortcuts", None).ok();
+        }
+    }));
+    let t = two.clone();
+    step(Box::new(move |c, r| {
+        let Some(w2) = t.borrow().window() else {
+            return;
+        };
+        let n = dialogs::<adw::ShortcutsDialog>(&w2);
+        r.check(
+            "Ctrl+? twice: one Keyboard Shortcuts dialog",
+            n == 1,
+            || format!("{n} dialogs"),
+        );
+        // Preferences over window 2 too, then it closes with it.
+        relm4::main_application().activate_action("preferences", None);
+        while let Some(d) = w2.visible_dialog() {
+            if !d.close() {
+                d.force_close();
+            }
+        }
+        if let Some(id) = t.borrow().id {
+            c.vault.send(id, WinMsg::Close);
+        }
     }));
     step(Box::new(|_, _| {}));
     step(Box::new(|_, _| {}));
     step(Box::new(move |_, r| {
-        let tracked = g2.borrow().is_some();
-        let alive = g2.borrow().as_ref().and_then(|w| w.upgrade()).is_some();
+        let t = two.borrow();
+        let tracked = t.sheet.is_some() && t.win.is_some();
+        let sheet = t.sheet.as_ref().and_then(|w| w.upgrade()).is_some();
+        let win = t.window().is_some();
         r.check(
             "a closed window's widgets are freed",
-            tracked && !alive,
-            || format!("tracked {tracked}, alive {alive}"),
+            tracked && !sheet && !win,
+            || format!("tracked {tracked}, sheet alive {sheet}, window alive {win}"),
         );
     }));
     s

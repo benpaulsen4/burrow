@@ -149,8 +149,13 @@ pub fn sections() -> Vec<Section> {
     ]
 }
 
-/// The dialog, over `parent`.
-pub fn present(parent: &impl gtk::prelude::IsA<gtk::Widget>) {
+/// The dialog, over `parent`. If it is shown over `parent` already (Ctrl+?
+/// pressed again: window accelerators still reach a window under a
+/// dialog), that one stays, alone.
+pub fn present(parent: &adw::ApplicationWindow) {
+    if shown_over(parent.upcast_ref()) {
+        return;
+    }
     let dialog = adw::ShortcutsDialog::new();
     for sec in sections() {
         let section = adw::ShortcutsSection::new(Some(&sec.title));
@@ -160,6 +165,19 @@ pub fn present(parent: &impl gtk::prelude::IsA<gtk::Widget>) {
         dialog.add(section);
     }
     dialog.present(Some(parent));
+}
+
+/// A Keyboard Shortcuts dialog is presented over `w` (a dialog is in its
+/// window's widget tree, under another dialog or not).
+fn shown_over(w: &gtk::Widget) -> bool {
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if c.is::<adw::ShortcutsDialog>() || shown_over(&c) {
+            return true;
+        }
+        child = c.next_sibling();
+    }
+    false
 }
 
 #[cfg(test)]
