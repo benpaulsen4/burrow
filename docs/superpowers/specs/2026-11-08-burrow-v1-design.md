@@ -2575,7 +2575,7 @@ with rabbit ears, in `design/icon/`).
   - The properties summary row (below 500 sp, PROP-01) opens the full block
     in place when tapped, and stays open for that note until the window is
     wide again or another note opens (controller).
-  - Drafting Task 1 (controller, draft; each for Ben to rule on):
+  - Drafting Task 1 (controller; approved by Ben, 2026-12-07):
     - "Wide again" for the summary row means 500 sp and wider. Going back
       below 500 sp folds it again. These open a folded block:
       - a find-in-note match in a property;
@@ -2634,7 +2634,8 @@ with rabbit ears, in `design/icon/`).
   - Spell Check off stops checking in every open editor and hides its
     language menu. Show Markdown Syntax is what new windows start with; it
     doesn't change open windows (Ctrl+M stays per window, Ben 2026-11-11).
-  - **Drafting Preferences** (controller, draft, Task 2; for Ben to rule on):
+  - **Drafting Preferences** (controller, Task 2; approved by Ben,
+    2026-12-07):
     - Editor Font is an activatable row showing the font and a chevron, as
       F1 draws it, that opens GTK's font chooser (`GtkFontDialog`).
       `GtkFontDialogButton` draws a raised button labelled "Adwaita Sans
@@ -2672,7 +2673,7 @@ with rabbit ears, in `design/icon/`).
   General, Notes, Editing, Tables and Sidebar; a shortcut that works only in
   one place says where. A unit test fails if an accelerator the app sets is
   missing from the dialog.
-  - (controller, draft) Built as `win.shortcuts` (a window action, so the
+  - (controller; approved by Ben, 2026-12-07) Built as `win.shortcuts` (a window action, so the
     dialog opens over the window that asked) with `<Control>question`. Titles
     are sentence case, as GNOME's own shortcut dialogs write them; a
     Tables entry ends "(inside tables)", a Sidebar entry "(sidebar only)",
@@ -2688,7 +2689,7 @@ with rabbit ears, in `design/icon/`).
 - **Accessibility** (controller, ED-23): an AT-SPI audit under Xvfb is the
   automated gate (names, roles, keyboard reach on every screen); Ben's Orca
   pass on his desktop is on the exit checklist.
-  - Drafting Task 4 (controller, draft; each for Ben to rule on):
+  - Drafting Task 4 (controller; approved by Ben, 2026-12-07):
     - The audit (`tools/xvfb/a11y-audit.sh`) opens 48 screens: the window
       wide, 480 and 360 sp wide, its popovers and menus, the dialogs, the
       sidebar's pages, find, both disk banners, a toast and the welcome
@@ -2760,9 +2761,9 @@ with rabbit ears, in `design/icon/`).
          asks), and table cells and task states written into it. Several
          days, and a risk to text fidelity; no cost without a screen
          reader.
-      The controller's suggestion is 1 for v1 and 2 later. Ben's Orca pass
-      (exit checklist) will show how much it matters.
-- **Copy review** (controller, draft, §15; for Ben to rule on):
+      Ben (2026-12-07): option 1 for v1, option 2 later. His Orca pass (exit
+      checklist) will show how much it matters.
+- **Copy review** (controller, §15; approved by Ben, 2026-12-07):
   - Apostrophes are typographic (’) in every user-visible string, like the
     quotes (“ ”) and ellipses (…); GNOME's HIG uses the Unicode characters.
     The test over `po/burrow.pot` forbids `'`, `"` and `...` in a msgid,

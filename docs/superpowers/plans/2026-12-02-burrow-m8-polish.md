@@ -836,3 +836,45 @@ A control (a button, check, switch, entry text, text view, list, activatable row
   - "This property has changed, so the edit wasn’t made"
   - "This value can’t be written"
   - "“{value}” isn’t a number, so {key} keeps its value"
+
+### Task 6: Close out milestone 8
+
+- [ ] **Step 1: Merge** `m8-draft` into `m8-polish`.
+- [ ] **Step 2: Verify:**
+  - `cargo test --workspace`, clippy and fmt
+  - fidelity r1, spacing, home-server (`docs/spike/home-server.md`), eof-quote, eof-callout and long-5000 (release), all at 0 FAIL
+  - the bench
+  - PERF-05 (`cargo run --release -p burrow-core --example index_bench`)
+  - the leak probe
+  - the pot.
+- [ ] **Step 3: Final review** of the whole branch on the most capable model, then one fix round and one scoped re-review.
+- [ ] **Step 4: As built.** Append an "As built" section to this plan.
+- [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
+
+**Ben's checklist (exit):**
+1. Use Burrow in a narrow side window for a day:
+   - 360 and 480 px wide
+   - the tree page and the note page
+   - the back arrow and F9
+   - backlinks in the bottom sheet
+   - the properties summary row
+   - search and the tag filter.
+2. Dark mode on every screen, wide and narrow.
+3. Keyboard only:
+   - every control reached with Tab
+   - every popover and dialog opened and closed without the mouse
+   - the shortcuts dialog with Ctrl+?.
+4. Preferences:
+   - each Editor setting changes open notes at once
+   - each Vault setting is kept after a restart.
+5. Orca: read a note with links, a table and a callout. No `[[`, `**` or `|` is read aloud.
+
+## Standard draft steps (Tasks 1–5)
+
+- [ ] Read the spec sections and boards named in the task, the global constraints and §20.
+- [ ] Write failing tests first: burrow-core unit tests for pure rules, fidelity checks for GTK behaviour. Run them and see them fail.
+- [ ] Build the task. Run fmt, clippy, the tests, and fidelity r1 at 0 FAIL. Run the release bench if editor code changed.
+- [ ] Screenshot every changed screen under Xvfb (light and dark; 360, 480 and 1000 px where layout changed) and compare it with its board.
+- [ ] Record new rulings in spec §20 under "Decided while planning milestone 8", in the same commit as the code.
+- [ ] Commit, naming the requirement IDs.
+- [ ] Write the task's section here from the verified code: files, interfaces, the tests and their code, the commands with expected output, and any deviation.
