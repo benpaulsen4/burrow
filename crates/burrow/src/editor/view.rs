@@ -112,7 +112,8 @@ mod imp {
         pub on_width: RefCell<Option<MarginCallback>>,
         /// The view's font (description and scale) at the last allocation,
         /// to tell when a font setting or the system font changed it.
-        pub font_key: RefCell<String>,
+        /// Compared, not formatted, on every allocation (PERF-01).
+        pub font_key: RefCell<Option<super::FontKey>>,
         pub on_font: RefCell<Option<Box<dyn Fn()>>>,
         /// Callout icons by kind and scale: looked up once, not per draw.
         pub icon_cache: RefCell<Vec<(CalloutKind, i32, i32, gtk::IconPaintable)>>,
@@ -190,6 +191,9 @@ mod imp {
         }
     }
 }
+
+/// What `check_font` compares: the font, the scale factor and the DPI.
+pub type FontKey = (Option<pango::FontDescription>, i32, i32);
 
 glib::wrapper! {
     pub struct LiveView(ObjectSubclass<imp::LiveView>)
@@ -467,14 +471,14 @@ impl LiveView {
     /// A key for the font the view lays its text out in now: its
     /// description, the display scale and the font resolution (the text
     /// scale changes the resolution, not the description).
-    pub fn font_key(&self) -> String {
-        let font = self
-            .pango_context()
-            .font_description()
-            .map(|d| d.to_string())
-            .unwrap_or_default();
+    /// The view's font, scale and DPI now.
+    fn font_key(&self) -> FontKey {
         let dpi = gtk::Settings::default().map_or(0, |s| s.gtk_xft_dpi());
-        format!("{font}@{}/{dpi}", self.scale_factor())
+        (
+            self.pango_context().font_description(),
+            self.scale_factor(),
+            dpi,
+        )
     }
 
     /// GTK applies a CSS font change at the next layout, which allocates
@@ -482,9 +486,11 @@ impl LiveView {
     /// is seen. GTK has no signal for it (gtk4-rs has no `css_changed`).
     fn check_font(&self) {
         let key = self.font_key();
-        let old = self.imp().font_key.replace(key.clone());
-        if !old.is_empty()
-            && old != key
+        if self.imp().font_key.borrow().as_ref() == Some(&key) {
+            return;
+        }
+        let old = self.imp().font_key.replace(Some(key));
+        if old.is_some()
             && let Some(f) = self.imp().on_font.borrow().as_ref()
         {
             f();
