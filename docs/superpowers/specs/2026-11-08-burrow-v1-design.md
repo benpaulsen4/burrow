@@ -2624,11 +2624,19 @@ with rabbit ears, in `design/icon/`).
       it back once the widget is on screen again, unless something else has
       the focus by then.
       - (controller, final review) Each window keeps its own focus: the
-        window that crossed, active or not. If the widget stays off screen
-        (the properties summary row as the window widens past 500 sp), the
-        shown page's own focus takes it: the note's body when the note page
-        shows, or the sidebar page's focus as above. Never a hidden note's
-        body.
+        window that crossed, active or not.
+      - (controller, final review) Burrow puts the focus in the note body
+        only when the widget it gives back stays off screen. The one case is
+        the properties summary row, which goes as the window widens past
+        500 sp: the note's body takes the focus then. On a narrow window
+        showing its sidebar page, the sidebar page's focus as above takes
+        it instead. Never a hidden note's body.
+      - (controller, final review) Otherwise the shown page's own focus
+        stands. Narrowing past 600 sp shows the note page, and libadwaita
+        moves the focus into it: to what last had the focus on that page
+        (the body, if the note was being edited), or a header button.
+        Burrow leaves it there. Typing from the tree was never going into
+        the note.
 - **Preferences apply at once** to every open window (controller, §12):
   - Editor Font chooses a family and a size; the size is the body size
     headings and code scale from (THEME-03's 12 pt is the default).

@@ -471,7 +471,6 @@ impl LiveView {
     /// A key for the font the view lays its text out in now: its
     /// description, the display scale and the font resolution (the text
     /// scale changes the resolution, not the description).
-    /// The view's font, scale and DPI now.
     fn font_key(&self) -> FontKey {
         let dpi = gtk::Settings::default().map_or(0, |s| s.gtk_xft_dpi());
         (

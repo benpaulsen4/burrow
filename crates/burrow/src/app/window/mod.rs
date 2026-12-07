@@ -3429,7 +3429,7 @@ impl NoteWindow {
     /// `focus_sidebar_page` says, else the note's body (only while the note
     /// page is on screen, §20), else the tree.
     fn focus_fallback(&self, root: &adw::ApplicationWindow) {
-        if !focus_dropped(root) {
+        if self.closed || !focus_dropped(root) {
             return;
         }
         if self.narrow() && !self.split.shows_content() {

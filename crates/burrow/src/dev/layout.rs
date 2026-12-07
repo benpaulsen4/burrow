@@ -25,7 +25,7 @@ use crate::app::window::pane::Goto;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -312,13 +312,22 @@ fn dialogs<T: IsA<gtk::Widget>>(win: &adw::ApplicationWindow) -> usize {
     all(win.upcast_ref()).iter().filter(|w| w.is::<T>()).count()
 }
 
+/// Close every dialog over `win`.
+fn close_dialogs(win: &adw::ApplicationWindow) {
+    while let Some(d) = win.visible_dialog() {
+        if !d.close() {
+            d.force_close();
+        }
+    }
+}
+
 /// The second window the two-window checks open, held weakly.
 #[derive(Default)]
 struct Two {
     id: Option<WinId>,
     win: Option<glib::WeakRef<adw::ApplicationWindow>>,
     sheet: Option<glib::WeakRef<adw::BottomSheet>>,
-    /// Its focus as window 1 crosses 500 sp.
+    /// Where its focus moved as window 1's breakpoint applied.
     focus: Option<glib::WeakRef<gtk::Widget>>,
 }
 
@@ -970,11 +979,51 @@ fn steps() -> Vec<Step> {
         }
         let w2 = t.borrow().window();
         if let Some(w2) = w2 {
+            if let Some(v) = find::<crate::editor::view::LiveView>(w2.upcast_ref()) {
+                v.grab_focus();
+            }
             w2.present();
-            t.borrow_mut().focus = gtk::prelude::GtkWindowExt::focus(&w2).map(|f| f.downgrade());
         }
     }));
-    step(Box::new(|c, _| c.resize(480, 640)));
+    let t = two.clone();
+    step(Box::new(move |c, r| {
+        let Some(w2) = t.borrow().window() else {
+            return;
+        };
+        r.check(
+            "window 1 is inactive as it crosses 500 sp",
+            !c.win.is_active() && w2.is_active(),
+            || format!("first {}, second {}", c.win.is_active(), w2.is_active()),
+        );
+        // As window 1's breakpoint applies, window 2's focus moves (to its
+        // back arrow). Window 1 must never pull it back to the widget that
+        // had it then (the old code noted the active window's focus, and
+        // gave that back).
+        // The window's own bin and the 500 sp one inside it: either will do.
+        let fired = Rc::new(Cell::new(false));
+        for bin in all(c.win.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::BreakpointBin>().ok())
+        {
+            let (weak, two, fired) = (w2.downgrade(), t.clone(), fired.clone());
+            bin.connect_current_breakpoint_notify(move |_| {
+                let Some(w2) = weak.upgrade() else { return };
+                if fired.replace(true) {
+                    return;
+                }
+                let back = all(w2.upcast_ref()).into_iter().find(|w| {
+                    w.downcast_ref::<gtk::Button>()
+                        .is_some_and(|b| b.action_name().as_deref() == Some("navigation.pop"))
+                        && w.is_mapped()
+                });
+                if let Some(b) = back {
+                    b.grab_focus();
+                    two.borrow_mut().focus = Some(b.downgrade());
+                }
+            });
+        }
+        c.resize(480, 640);
+    }));
     let t = two.clone();
     step(Box::new(move |c, r| {
         let body = c
@@ -989,13 +1038,21 @@ fn steps() -> Vec<Step> {
             .borrow()
             .window()
             .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
-        let before = t.borrow().focus.as_ref().and_then(|f| f.upgrade());
+        let moved_to = t.borrow().focus.as_ref().and_then(|f| f.upgrade());
         r.check(
             "an inactive window crossing 500 sp leaves the other window's focus",
-            now == before,
-            || format!("{before:?} -> {now:?}"),
+            moved_to.is_some() && now == moved_to,
+            || {
+                format!(
+                    "moved to {:?}, now {:?}",
+                    moved_to.as_ref().map(|f| f.type_().name()),
+                    now.as_ref().map(|f| f.type_().name())
+                )
+            },
         );
-        // m2: wide, the tree focused, a note open; then narrow.
+        // Wide, the tree focused, a note open; then narrow (§20): libadwaita
+        // shows the note page and moves the focus to what last had it there,
+        // the body (focused above); Burrow leaves it.
         c.resize(1000, 700);
     }));
     step(Box::new(|c, _| {
@@ -1012,8 +1069,10 @@ fn steps() -> Vec<Step> {
     }));
     step(Box::new(|c, r| {
         r.check(
-            "narrowing from the tree with a note open: the note page, focused",
-            c.pages() == "note" && c.focus_in_note(),
+            "narrowing from the tree with a note open: the note page's last focus, the body",
+            c.pages() == "note"
+                && c.focus()
+                    .is_some_and(|f| f.is::<crate::editor::view::LiveView>()),
             || format!("{} {:?}", c.pages(), c.focus().map(|f| f.type_().name())),
         );
         // m2: the summary row has the focus, and goes as the window widens
@@ -1068,7 +1127,7 @@ fn steps() -> Vec<Step> {
         }
     }));
     let t = two.clone();
-    step(Box::new(move |c, r| {
+    step(Box::new(move |_, r| {
         let Some(w2) = t.borrow().window() else {
             return;
         };
@@ -1078,13 +1137,31 @@ fn steps() -> Vec<Step> {
             n == 1,
             || format!("{n} dialogs"),
         );
-        // Preferences over window 2 too, then it closes with it.
+        close_dialogs(&w2);
+        // Preferences over window 2 too (Ctrl+, there), then it closes with
+        // the dialog on it.
+        w2.present();
+    }));
+    let t = two.clone();
+    step(Box::new(move |_, r| {
+        let Some(w2) = t.borrow().window() else {
+            return;
+        };
+        r.check("window 2 is active for Ctrl+,", w2.is_active(), String::new);
         relm4::main_application().activate_action("preferences", None);
-        while let Some(d) = w2.visible_dialog() {
-            if !d.close() {
-                d.force_close();
-            }
-        }
+    }));
+    let t = two.clone();
+    step(Box::new(move |c, r| {
+        let Some(w2) = t.borrow().window() else {
+            return;
+        };
+        r.check(
+            "Ctrl+, in window 2: Preferences over window 2",
+            w2.visible_dialog()
+                .is_some_and(|d| d.is::<adw::PreferencesDialog>()),
+            || format!("{:?}", w2.visible_dialog().map(|d| d.type_().name())),
+        );
+        close_dialogs(&w2);
         if let Some(id) = t.borrow().id {
             c.vault.send(id, WinMsg::Close);
         }

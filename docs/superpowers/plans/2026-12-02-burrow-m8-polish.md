@@ -297,17 +297,20 @@ fn an_empty_or_unchecked_block_has_no_summary() {
   - Two windows (final review m1 to m4, m6), window 1 at 560 px on the sample note, Preferences opened over it, window 2 opened on `Homelab/NAS.md` at 480 px:
     - two windows: the second is active
     - Ctrl+, in another window brings Preferences forward (window 1 active again, still one dialog)
+    - window 1 is inactive as it crosses 500 sp
     - an inactive window crossing 500 sp keeps its own body focused
-    - an inactive window crossing 500 sp leaves the other window's focus
+    - an inactive window crossing 500 sp leaves the other window's focus. As window 1's breakpoint changes, a handler on its breakpoint bins moves window 2's focus to its back arrow, and window 2 must still have it afterwards. The old code noted the active window's focus and gave that widget back, which pulled window 2's focus back to its body.
     - 1000 px: the tree has the focus
-    - narrowing from the tree with a note open: the note page, focused
+    - narrowing from the tree with a note open: the note page's last focus, the body (libadwaita restores it as the note page shows; §20)
     - 480 px: the summary row has the focus
     - widening past 500 sp from the summary row: the body takes the focus
     - window 2 (compact): backlinks open the sheet
     - Ctrl+? twice: one Keyboard Shortcuts dialog
-  - a closed window's widgets are freed: window 2, after it was compact, opened and closed its sheet, had Keyboard Shortcuts (twice) and Preferences over it. Both the window and its sheet must be gone.
+    - window 2 is active for Ctrl+, (presented after the Shortcuts dialog closes)
+    - Ctrl+, in window 2: Preferences over window 2
+  - a closed window's widgets are freed: window 2, after it was compact, opened and closed its sheet, and had Keyboard Shortcuts (twice) and then Preferences over it. Both the window and its sheet must be gone.
 
-*Final review fixes, failed first:* before the fixes the probe printed `FAIL Ctrl+, in another window brings Preferences forward: over window 1 true, window 1 active false`, `FAIL an inactive window crossing 500 sp keeps its own body focused: Some("AdwGizmo")`, `FAIL widening past 500 sp from the summary row: the body takes the focus: Some("AdwGizmo")` and `FAIL Ctrl+? twice: one Keyboard Shortcuts dialog: 2 dialogs`. The review's own m2 scenario (wide, the tree focused, then narrow) passes before and after: the navigation view moves the focus into the note page as it shows. The summary row is the case where the widget stays off screen. The freed check fails (`sheet alive true, window alive true`) with a strong capture of the window put back for one run in `shortcuts::present`. The old check never pressed Ctrl+? in the closed window, so it couldn't have seen that capture.
+*Final review fixes, failed first:* before the fixes the probe printed `FAIL Ctrl+, in another window brings Preferences forward: over window 1 true, window 1 active false`, `FAIL an inactive window crossing 500 sp keeps its own body focused: Some("AdwGizmo")`, `FAIL widening past 500 sp from the summary row: the body takes the focus: Some("AdwGizmo")` and `FAIL Ctrl+? twice: one Keyboard Shortcuts dialog: 2 dialogs`. The review's own m2 scenario (wide, the tree focused, then narrow) never drops the focus: the navigation view moves it into the note page as that page shows. It goes to what last had the focus there, a header toggle in the first runs and the body once the m1 fix kept the body focused. The check is pinned to the body. With the old per-active-window recording put back for one run, three checks fail: "keeps its own body focused" (`AdwGizmo`), "leaves the other window's focus" (`moved to GtkButton, now BurrowLiveView`), and the narrowing check (`GtkToggleButton`). The summary row is the case where the widget stays off screen. The freed check fails (`sheet alive true, window alive true`) with a strong capture of the window put back for one run in `shortcuts::present`. The old check never pressed Ctrl+? in the closed window, so it couldn't have seen that capture.
 
 **Commands and expected output:**
 
@@ -318,7 +321,7 @@ cargo fmt --all --check
 cargo run -q -p burrow-core --example fixtures -- target/fixtures
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 BURROW_APP_ENV=BURROW_LAYOUT_PROBE=1 \
   tools/xvfb/app.sh layout "wait 60" tools/xvfb/vaults/Notes
-grep "LAYOUT PROBE" shots/layout.log                      # LAYOUT PROBE: 80 PASS / 0 FAIL -> PASS (70 before the final review's checks)
+grep "LAYOUT PROBE" shots/layout.log                      # LAYOUT PROBE: 83 PASS / 0 FAIL -> PASS (70 before the final review's checks)
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --fidelity target/fixtures/r1.md   # 404 PASS, 0 FAIL
 BURROW_XVFB_CONTAINER=burrow-xvfb-t1 tools/xvfb/run.sh --release --bench target/fixtures/long-5000.md  # 19 PASS, 0 FAIL
 ```
