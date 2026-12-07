@@ -159,8 +159,9 @@ fn editor_page(
     // The font (THEME-03): insensitive while Use System Font is on, then the
     // chosen family and size are the body's, and headings scale from it.
     let sensitive_before = w.font_row.is_sensitive();
-    let body_before = line_height(ed, "Some ").unwrap_or(0);
-    let h1_before = line_height(ed, "# Heading 1").unwrap_or(0);
+    // r1's sample lines; another fixture may have neither.
+    let body_before = line_height(ed, "Some ");
+    let h1_before = line_height(ed, "# Heading 1");
     let pts_before = body_points(ed);
     w.use_system_font.set_active(false);
     pump(100);
@@ -185,8 +186,8 @@ fn editor_page(
         .font_description()
         .and_then(|d| d.family().map(|f| f.to_string()));
     let pts = body_points(ed);
-    let body = line_height(ed, "Some ").unwrap_or(0);
-    let h1 = line_height(ed, "# Heading 1").unwrap_or(0);
+    let body = line_height(ed, "Some ");
+    let h1 = line_height(ed, "# Heading 1");
     r.check(
         "a chosen Editor Font is the open editor's body font at once (§12)",
         stored == "Serif 18"
@@ -199,11 +200,18 @@ fn editor_page(
             )
         },
     );
-    r.check(
-        "the body and headings scale from the chosen size (THEME-03)",
-        body > body_before && h1 > h1_before,
-        || format!("body {body_before} → {body}, H1 {h1_before} → {h1}"),
-    );
+    let scaled = "the body and headings scale from the chosen size (THEME-03)";
+    match (body_before, body, h1_before, h1) {
+        (Some(body_before), Some(body), Some(h1_before), Some(h1)) => {
+            r.check(scaled, body > body_before && h1 > h1_before, || {
+                format!("body {body_before} → {body}, H1 {h1_before} → {h1}")
+            })
+        }
+        _ => r.skip(
+            scaled,
+            "no “Some …” body line or “# Heading 1” in this note",
+        ),
+    }
     // What the font change restyled and placed is what a full restyle
     // gives: the pill gaps, code's tab stops and table heights were
     // measured in the old font.
@@ -224,11 +232,11 @@ fn editor_page(
     w.use_system_font.set_active(true);
     pump(600);
     let pts = body_points(ed);
-    let body_back = line_height(ed, "Some ").unwrap_or(0);
+    let body_back = line_height(ed, "Some ");
     r.check(
         "Use System Font goes back to the system font at 12 pt (THEME-03)",
         pts == pts_before && body_back == body_before && !w.font_row.is_sensitive(),
-        || format!("{pts} pt, body line {body_back} (was {body_before})"),
+        || format!("{pts} pt, body line {body_back:?} (was {body_before:?})"),
     );
 
     // Spell Check (ED-22): off stops checking an open editor and hides its
