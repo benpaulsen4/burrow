@@ -255,10 +255,13 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> 
 
                 gtk::Separator {},
 
-                // C1's footer: the keys, as B3's.
-                gtk::Box {
+                // C1's footer: the keys, as B3's. They wrap onto a second
+                // line in a narrow window (WIN-04) rather than widen the
+                // dialog past it.
+                adw::WrapBox {
                     add_css_class: "complete-hints",
-                    set_spacing: 18,
+                    set_child_spacing: 18,
+                    set_line_spacing: 6,
 
                     gtk::Box {
                         set_spacing: 6,

@@ -867,7 +867,7 @@ A control (a button, check, switch, entry text, text view, list, activatable row
   - the pot.
 - [x] **Step 3: Final review** of the whole branch on the most capable model, then one fix round and one scoped re-review.
 - [x] **Step 4: As built.** Append an "As built" section to this plan.
-- [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
+- [x] **Step 5: Ben's checklist.** Hand it to Ben, in fish. Anything he reports is fixed or logged before the merge.
 
 **Ben's checklist (exit):**
 1. Use Burrow in a narrow side window for a day:
@@ -939,7 +939,7 @@ Every ruling is in spec §20 under "Decided while planning milestone 8"; Ben app
 
 ### Known limits
 - **Screen readers:** the editor's word and character at the caret are read from the wrong place when markers are hidden; table cells, task states and images aren't in its text (§20). Menu items have empty accessible names over AT-SPI (GTK 4.24). A few libadwaita controls aren't Tab stops or are unnamed; the audit lists all 13 with their reasons.
-- **Warnings:** the intermittent "snapshot GtkGizmo without a current allocation" (the note scroller's scrollbar) still shows; "AdwBottomSheet exceeds AdwBreakpointBin width" warnings while the quick switcher is open at 360 px; both predate milestone 8.
+- **Warnings:** the intermittent "snapshot GtkGizmo without a current allocation" (the note scroller's scrollbar) still shows; it predates milestone 8.
 - **Not driven automatically** (on Ben's checklist): libspelling's suggestions on a right-click; Ctrl+, from a second window under Mutter's focus-stealing prevention; Orca itself.
 - **Bench flake:** "keystrokes set no image placeholder icon" fails now and then, as before milestone 8; it passed in the final run.
 
@@ -952,3 +952,7 @@ Every ruling is in spec §20 under "Decided while planning milestone 8"; Ben app
 - **Layout probe:** 83 PASS / 0 FAIL.
 - **Accessibility audit:** 0 FAIL in all three runs (13, 1 and 1 known limits).
 - **pot:** 324 msgids; references regenerated.
+
+### Ben's checklist (2026-12-08)
+- **Found:** the quick switcher ran past the right edge of a narrow window. Its footer of key hints wanted 549 px on one line, which also caused the "AdwBottomSheet exceeds AdwBreakpointBin width" warnings at 360 px. The hints now wrap onto a second line (an `AdwWrapBox`); a wide window still shows them on one line, as C1. The layout probe gained "narrow: the quick switcher fits the window" (84/0; it fails on the old footer: 549 px in a 350 px window).
+- Nothing else was reported.

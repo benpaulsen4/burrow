@@ -519,6 +519,17 @@ fn steps() -> Vec<Step> {
         step(Box::new(move |c, _| open(c)));
         if what == "the quick switcher" {
             step(Box::new(|c, _| c.send(WinMsg::QuickSwitcher)));
+            // Its footer of key hints wraps rather than widen it past a
+            // narrow window (WIN-04).
+            step(Box::new(|c, r| {
+                let child = c.win.visible_dialog().and_then(|d| d.child());
+                let min = child.map(|w| w.measure(gtk::Orientation::Horizontal, -1).0);
+                r.check(
+                    "narrow: the quick switcher fits the window",
+                    min.is_some_and(|m| m <= c.win.width()),
+                    || format!("needs {min:?} px, the window is {} px", c.win.width()),
+                );
+            }));
         }
         step(Box::new(move |c, _| close(c)));
         step(Box::new(move |c, r| {

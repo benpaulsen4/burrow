@@ -496,10 +496,10 @@ dialog.quick-switcher list.navigation-sidebar > row {
 dialog.quick-switcher list.navigation-sidebar > separator {
   margin: 6px 4px;
 }
-dialog.quick-switcher box.complete-hints {
+dialog.quick-switcher .complete-hints {
   margin: 10px 18px 12px 18px;
 }
-dialog.quick-switcher box.complete-hints label.dim-label {
+dialog.quick-switcher .complete-hints label.dim-label {
   font-size: 13px;
 }
 
