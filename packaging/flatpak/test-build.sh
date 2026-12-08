@@ -28,18 +28,20 @@ for f in applications/$app_id.desktop metainfo/$app_id.metainfo.xml \
 done
 [ -e "$exp/icons/hicolor/scalable/actions" ] && bad "actions icons must not be exported"
 
-# Permissions.
-meta=$build/metadata
-perm() { grep -Eq "^$1=.*$2" "$meta" || bad "metadata lacks $1 $2"; }
-perm filesystems 'home;'
-perm sockets 'wayland;'
-perm sockets 'fallback-x11;'
-grep -q '^shared=ipc;$' "$meta" || bad "metadata lacks shared=ipc;"
-grep -q '^devices=dri;$' "$meta" || bad "metadata lacks devices=dri;"
-grep -Eq '^shared=.*network' "$meta" && bad "metadata grants network"
+# Permissions: exactly these and nothing else. METADATA_FILE lets the
+# mutation checks point at an edited copy.
+meta=${METADATA_FILE:-$build/metadata}
+context=$(sed -n '/^\[Context\]$/,/^\[/p' "$meta" | sed -e '/^\[/d' -e '/^$/d')
+for line in 'shared=ipc;' 'devices=dri;' 'filesystems=home;'; do
+    echo "$context" | grep -qxF "$line" || bad "metadata lacks exactly $line"
+done
+echo "$context" | grep -qxE 'sockets=(wayland;fallback-x11|fallback-x11;wayland);' \
+    || bad "metadata lacks exactly sockets wayland and fallback-x11"
+[ "$(echo "$context" | wc -l)" -eq 4 ] || bad "unexpected [Context] entries: $context"
+grep -Eq '^\[(Session|System) Bus Policy\]' "$meta" && bad "metadata has a bus policy section"
 
 # Linking.
-ldd=$(flatpak build "$build" sh -c 'ldd /app/bin/burrow')
+ldd=$(flatpak build "$build" sh -c 'ldd /app/bin/burrow') || { bad "ldd failed in the sandbox"; ldd=; }
 echo "$ldd" | grep -q 'not found' && bad "unresolved libraries: $(echo "$ldd" | grep 'not found')"
 echo "$ldd" | grep -E 'libspelling-1' | grep -q ' /app/lib/' || bad "libspelling-1 is not from /app/lib"
 echo "$ldd" | grep -E 'libgtksourceview-5' | grep -q ' /usr/lib' || bad "libgtksourceview-5 is not from /usr/lib"
