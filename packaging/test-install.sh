@@ -15,20 +15,7 @@ expected=$tmp.expected
 actual=$tmp.actual
 trap 'rm -rf "$tmp" "$expected" "$actual"' EXIT
 
-{
-    echo usr/bin/burrow
-    echo "usr/share/applications/$app_id.desktop"
-    echo "usr/share/metainfo/$app_id.metainfo.xml"
-    echo "usr/share/glib-2.0/schemas/$app_id.gschema.xml"
-    echo "usr/share/icons/hicolor/scalable/apps/$app_id.svg"
-    echo "usr/share/icons/hicolor/symbolic/apps/$app_id-symbolic.svg"
-    for f in data/icons/hicolor/scalable/actions/*.svg; do
-        echo "usr/share/icons/hicolor/scalable/actions/$(basename "$f")"
-    done
-    sed -e '/^#/d' -e '/^[[:space:]]*$/d' po/LINGUAS | while read -r lang; do
-        echo "usr/share/locale/$lang/LC_MESSAGES/burrow.mo"
-    done
-} | LC_ALL=C sort > "$expected"
+packaging/installed-files.sh | sed 's|^|usr/|' | LC_ALL=C sort > "$expected"
 (cd "$tmp" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$actual"
 
 if ! diff -u "$expected" "$actual"; then
