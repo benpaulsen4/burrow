@@ -15,7 +15,7 @@ use std::path::PathBuf;
 pub const DOMAIN: &str = "burrow";
 
 /// Where compiled catalogues live: `$BURROW_LOCALEDIR` at runtime (dev runs,
-/// tests), else the install prefix's, baked in at build time (meson will set
+/// tests), else the install prefix's, baked in at build time (the Makefile sets
 /// it), else the Flatpak default.
 fn locale_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("BURROW_LOCALEDIR") {

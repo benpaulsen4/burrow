@@ -2,3 +2,6 @@
 /target-container
 /shots
 *.swp
+/build
+/dist
+/vendor

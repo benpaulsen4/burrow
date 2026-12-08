@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Burrow
+Comment=Write and link notes in plain Markdown files
+Exec=burrow
+Icon=tech.benpaulsen.Burrow
+Terminal=false
+StartupNotify=true
+Categories=Office;TextTools;GTK;
+Keywords=notes;markdown;wiki;links;vault;obsidian;

@@ -19,8 +19,8 @@ pub const APP_ID: &str = "tech.benpaulsen.Burrow";
 
 /// Burrow's own icons (`data/icons`), while they sit in the source tree:
 /// a build run from the checkout (the app and the developer modes alike).
-/// An installed build finds them in the hicolor theme, and the source path
-/// isn't there (milestone 9's Flatpak installs them).
+/// An installed build finds them in the hicolor theme (`make install` puts
+/// them there), and the source path isn't there.
 pub fn add_source_icons(display: &relm4::gtk::gdk::Display) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons");
     if std::path::Path::new(dir).is_dir() {

@@ -2809,6 +2809,30 @@ with rabbit ears, in `design/icon/`).
   - `po/POTFILES` lists every source file that calls gettext; a test
     fails if one is missing (`dev/a11y.rs` was).
 
+**Decided while planning milestone 9 (2026-12-08):**
+- **Flatpak only** (Ben, VLT-09, §3): x86_64 and arm64. No AppImage, no
+  distro packages in v1.
+- **Published to the shared Flatpak repository** at flatpak.benpaulsen.tech,
+  beside Punchcard (Ben). The first release is v0.1.0.
+- **An interim icon, plus a symbolic variant** (Ben): the shipped app icon
+  is the existing one, and `tech.benpaulsen.Burrow-symbolic.svg` is a
+  single-colour silhouette of it.
+- **No `MimeType=` in the desktop file** (plan ruling): Burrow opens
+  vaults, not single files, so "Open With Burrow" on a `.md` file would have
+  nothing sensible to do (§4).
+- **Burrow never writes `benpaulsen.flatpakrepo`** (plan ruling): that file
+  belongs to Punchcard's workflow; Burrow uploads only `burrow.flatpakref`.
+- **Publishing checks that nobody published in between** (plan ruling): the
+  upload refuses to run if the bucket's `repo/summary` changed after it was
+  downloaded, so two apps publishing at once can't delete each other's
+  objects.
+- **Claude never launches the Flatpak, and CI doesn't** (plan ruling):
+  automated checks inspect the build's files and libraries; Ben launches it
+  on his checklist.
+- **Desktop and metainfo strings aren't translated in v1**: they are not in
+  the pot, and `po/LINGUAS` is empty. `make install` installs a `.mo` for
+  each code `LINGUAS` lists, so adding a language needs no packaging change.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
