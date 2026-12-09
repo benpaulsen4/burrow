@@ -29,7 +29,7 @@ icondir := $(datadir)/icons/hicolor
 # The translations to install: po/LINGUAS, without comments and blank lines.
 LINGUAS := $(shell sed -e '/^[[:space:]]*\#/d' -e '/^[[:space:]]*$$/d' po/LINGUAS)
 
-.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check
+.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check ci-fidelity container-fidelity
 
 # i18n.rs bakes the locale directory in from BURROW_LOCALEDIR (build.rs
 # reruns when it changes), so a new PREFIX rebuilds.
@@ -109,6 +109,29 @@ image-rebuild:
 # Burrow's GTK tests need a display.
 container-check: image
 	$(CONTAINER_RUN) xvfb-run -a dbus-run-session -- make check
+
+# The fidelity checks (§17) on a virtual display, as tools/xvfb/run.sh runs
+# them. Run it where Xvfb and dbus exist: `make container-fidelity`.
+FIDELITY_DIR := build/fixtures
+FIDELITY_FILES := $(FIDELITY_DIR)/r1.md $(FIDELITY_DIR)/spacing.md docs/spike/home-server.md \
+	$(FIDELITY_DIR)/eof-quote.md $(FIDELITY_DIR)/eof-callout.md $(FIDELITY_DIR)/long-5000.md
+
+ci-fidelity:
+	$(CARGO) run -q --locked -p burrow-core --example fixtures -- $(FIDELITY_DIR)
+	$(CARGO) build --release --locked -p burrow
+	mkdir -p $(HOME)/.config/gtk-4.0
+	printf '[Settings]\ngtk-decoration-layout=:close\n' > $(HOME)/.config/gtk-4.0/settings.ini
+	fail=0; for f in $(FIDELITY_FILES); do \
+		n=$$(basename $$f .md); echo "== $$n"; \
+		xvfb-run -a -s '-screen 0 1100x1100x24' env GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSK_RENDERER=cairo \
+			TZ=$${TZ:-UTC} timeout 300 dbus-run-session -- \
+			$(TARGET_DIR)/release/burrow --fidelity $$f > build/fidelity-$$n.log 2>&1 || fail=1; \
+		echo "$$n: $$(grep -c '^PASS' build/fidelity-$$n.log) pass, $$(grep -c '^FAIL' build/fidelity-$$n.log) fail, $$(grep -c '^SKIP' build/fidelity-$$n.log) skip"; \
+		if grep -q '^FAIL' build/fidelity-$$n.log; then grep '^FAIL' build/fidelity-$$n.log; fail=1; fi; \
+	done; exit $$fail
+
+container-fidelity: image
+	$(CONTAINER_RUN) make ci-fidelity
 
 clean:
 	rm -rf build dist vendor

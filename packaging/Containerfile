@@ -1,0 +1,16 @@
+# The build environment: a machine that can compile, check and run Burrow's
+# fidelity checks headless. Used by `make container-check`,
+# `make container-fidelity` and CI. It is the reproducible equivalent of the
+# local tools/xvfb image.
+#
+# The base is pinned by digest. The packages installed on top are whatever
+# Arch ships on the day the image is built.
+FROM ghcr.io/pkgforge-dev/archlinux@sha256:73a1590d50bdf514b3b3a865376ed1e6fa3216622b1f7fe963c0d1c95e489730
+
+RUN pacman -Syu --noconfirm --needed \
+        base-devel rust gtk4 libadwaita gtksourceview5 libspelling \
+        hunspell hunspell-en_us hunspell-de \
+        desktop-file-utils appstream gettext xorg-server-xvfb xorg-xauth dbus \
+    && pacman -Scc --noconfirm
+
+WORKDIR /src
