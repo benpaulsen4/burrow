@@ -89,7 +89,7 @@
   - `make check`, used by Task 3's CI
   - `packaging/check-version.sh [TAG]`, used by Task 4's release guard.
 
-- [ ] **Step 1: The install-tree test, failing.** Write `packaging/test-install.sh`. It runs `make install PREFIX=/usr DESTDIR="$tmp"` into a temporary directory, then compares the sorted list of files under `$tmp` with this exact list, and fails with a diff if they differ:
+- [x] **Step 1: The install-tree test, failing.** Write `packaging/test-install.sh`. It runs `make install PREFIX=/usr DESTDIR="$tmp"` into a temporary directory, then compares the sorted list of files under `$tmp` with this exact list, and fails with a diff if they differ:
   ```
   usr/bin/burrow
   usr/share/applications/tech.benpaulsen.Burrow.desktop
@@ -106,7 +106,7 @@
 
   Run it: it fails because there is no Makefile.
 
-- [ ] **Step 2: The Makefile.** Copy Punchcard's `Makefile` and adapt it:
+- [x] **Step 2: The Makefile.** Copy Punchcard's `Makefile` and adapt it:
   - `APP_ID := tech.benpaulsen.Burrow`; binary `burrow`; `IMAGE ?= burrow-build`.
   - `build:` runs `BURROW_LOCALEDIR=$(PREFIX)/share/locale $(CARGO) build --release --locked -p burrow $(CARGO_FLAGS)`. The variable is read by `option_env!` in `i18n.rs`, and `build.rs` gains `println!("cargo:rerun-if-env-changed=BURROW_LOCALEDIR")` so a new prefix rebuilds.
   - `install:` installs:
@@ -129,7 +129,7 @@
   - `flatpak`, `flatpak-install`, `image`, `image-rebuild`, `container-check` and `clean` are as Punchcard's, with Burrow's names. `container-check` runs `xvfb-run -a dbus-run-session -- make check`, because Burrow's GTK tests need a display. The Flatpak bundle is `dist/burrow-$(ARCH).flatpak`. Leave out `appimage`.
   - `.gitignore` gains `/build`, `/dist` and `/vendor`.
 
-- [ ] **Step 3: The desktop file.**
+- [x] **Step 3: The desktop file.**
   ```ini
   [Desktop Entry]
   Type=Application
@@ -144,7 +144,7 @@
   ```
   There is no `MimeType=` (see Rulings).
 
-- [ ] **Step 4: The metainfo.** Follow Punchcard's structure with:
+- [x] **Step 4: The metainfo.** Follow Punchcard's structure with:
   - the same `developer id="tech.benpaulsen"`
   - URLs at `https://github.com/benpaulsen4/burrow`
   - `content_rating oars-1.1`
@@ -169,17 +169,17 @@
   ```
   The last paragraph is VLT-09's justification. Desktop and metainfo strings are not added to the pot in v1. Note it in §20; `LINGUAS` is empty.
 
-- [ ] **Step 5: The symbolic icon.** Draw `tech.benpaulsen.Burrow-symbolic.svg`, a 16×16 single-colour silhouette of the interim icon's burrow and mole shape. Use `fill="#2e3436"` paths only, as the other `*-symbolic.svg` files in `data/icons` do: no gradients, no strokes wider than 2 px. Render it at 16 and 32 px with `rsvg-convert`, at 1:1 next to an Adwaita symbolic icon, and look at it.
+- [x] **Step 5: The symbolic icon.** Draw `tech.benpaulsen.Burrow-symbolic.svg`, a 16×16 single-colour silhouette of the interim icon's burrow and mole shape. Use `fill="#2e3436"` paths only, as the other `*-symbolic.svg` files in `data/icons` do: no gradients, no strokes wider than 2 px. Render it at 16 and 32 px with `rsvg-convert`, at 1:1 next to an Adwaita symbolic icon, and look at it.
 
-- [ ] **Step 6: `check-version.sh`.** Copy Punchcard's, pointing at `data/tech.benpaulsen.Burrow.metainfo.xml` and the workspace `Cargo.toml`. Its `sed` reads the first `^version = ` line, which is `[workspace.package]`'s. Test it by hand:
+- [x] **Step 6: `check-version.sh`.** Copy Punchcard's, pointing at `data/tech.benpaulsen.Burrow.metainfo.xml` and the workspace `Cargo.toml`. Its `sed` reads the first `^version = ` line, which is `[workspace.package]`'s. Test it by hand:
   - it passes as it stands
   - it passes with `v0.1.0`
   - it fails with `v0.2.0`
   - it fails with the metainfo changed to `0.0.9` (revert afterwards).
 
-- [ ] **Step 7: Run.** `packaging/test-install.sh` passes, `make check` passes, and `make install PREFIX=$HOME/.local` is NOT run (it would put a `burrow` on Ben's PATH). Instead, check that `make install DESTDIR=$scratch PREFIX=/usr` followed by `make uninstall DESTDIR=$scratch PREFIX=/usr` leaves no files, only empty directories.
+- [x] **Step 7: Run.** `packaging/test-install.sh` passes, `make check` passes, and `make install PREFIX=$HOME/.local` is NOT run (it would put a `burrow` on Ben's PATH). Instead, check that `make install DESTDIR=$scratch PREFIX=/usr` followed by `make uninstall DESTDIR=$scratch PREFIX=/usr` leaves no files, only empty directories.
 
-- [ ] **Step 8: §20 and commit.** Add "Decided while planning milestone 9" to §20, covering the four decisions above, the rulings, and "desktop and metainfo strings aren't translated in v1". Commit with the message `build: Makefile, desktop file, metainfo and symbolic icon (VLT-09, §3)`.
+- [x] **Step 8: §20 and commit.** Add "Decided while planning milestone 9" to §20, covering the four decisions above, the rulings, and "desktop and metainfo strings aren't translated in v1". Commit with the message `build: Makefile, desktop file, metainfo and symbolic icon (VLT-09, §3)`.
 
 ### Task 2: The Flatpak (VLT-09)
 
@@ -189,7 +189,7 @@
 - Consumes: `make install PREFIX=/app CARGO_FLAGS=--offline` (Task 1).
 - Produces: `make flatpak` → `dist/burrow-$(ARCH).flatpak` (ref `app/tech.benpaulsen.Burrow/$(ARCH)/stable`) and `build/flatpak/app`. Task 4 uses them.
 
-- [ ] **Step 1: The contents test, failing.** Write `packaging/flatpak/test-build.sh BUILD_DIR`, run against `build/flatpak/app` after `make flatpak`. It fails unless all of these hold:
+- [x] **Step 1: The contents test, failing.** Write `packaging/flatpak/test-build.sh BUILD_DIR`, run against `build/flatpak/app` after `make flatpak`. It fails unless all of these hold:
   - `files/bin/burrow`, `files/lib/libspelling-1.so.*` and every Task 1 installed file exist under `files/` (with `files/` in place of `usr/`).
   - `files/share/glib-2.0/schemas/gschemas.compiled` exists.
   - `export/share/applications/tech.benpaulsen.Burrow.desktop`, `export/share/metainfo/tech.benpaulsen.Burrow.metainfo.xml` and both app icons are exported. The `actions/` icons are not exported (Flatpak exports only files named after the app ID) and must not be.
@@ -199,7 +199,7 @@
 
   This builds nothing and launches nothing: `flatpak build` only runs `sh` in the build sandbox.
 
-- [ ] **Step 2: The manifest.** Start from Punchcard's manifest. Change:
+- [x] **Step 2: The manifest.** Start from Punchcard's manifest. Change:
   - `id: tech.benpaulsen.Burrow`, `command: burrow`
   - the finish-args comment, which justifies `--filesystem=home` as VLT-09 does
   - `--filesystem=home` added to Punchcard's four finish-args.
@@ -228,11 +228,11 @@
 
   `cargo-config.toml` is Punchcard's verbatim.
 
-- [ ] **Step 3: Build.** Run `make flatpak`. Under Podman-in-FUSE restrictions, add `FLATPAK_BUILDER_FLAGS=--disable-rofiles-fuse`. Expected: `dist/burrow-x86_64.flatpak` exists. Run `packaging/flatpak/test-build.sh build/flatpak/app` and fix it until it passes. Run `appstreamcli validate --no-net` on `build/flatpak/app/export/share/metainfo/tech.benpaulsen.Burrow.metainfo.xml` too: flatpak-builder rewrites it.
+- [x] **Step 3: Build.** Run `make flatpak`. Under Podman-in-FUSE restrictions, add `FLATPAK_BUILDER_FLAGS=--disable-rofiles-fuse`. Expected: `dist/burrow-x86_64.flatpak` exists. Run `packaging/flatpak/test-build.sh build/flatpak/app` and fix it until it passes. Run `appstreamcli validate --no-net` on `build/flatpak/app/export/share/metainfo/tech.benpaulsen.Burrow.metainfo.xml` too: flatpak-builder rewrites it.
 
-- [ ] **Step 4: The bundle installs.** Run `flatpak install --user --nointeractive --bundle dist/burrow-x86_64.flatpak` and then `flatpak info --user tech.benpaulsen.Burrow`. Then uninstall it with `flatpak uninstall --user -y tech.benpaulsen.Burrow`, so Ben starts from a clean install on his checklist. Don't run it.
+- [x] **Step 4: The bundle installs.** Run `flatpak install --user --nointeractive --bundle dist/burrow-x86_64.flatpak` and then `flatpak info --user tech.benpaulsen.Burrow`. Then uninstall it with `flatpak uninstall --user -y tech.benpaulsen.Burrow`, so Ben starts from a clean install on his checklist. Don't run it.
 
-- [ ] **Step 5: Commit** with the message `build: Flatpak manifest with libspelling, contents test (VLT-09)`.
+- [x] **Step 5: Commit** with the message `build: Flatpak manifest with libspelling, contents test (VLT-09)`.
 
 ### Task 3: CI checks (§17)
 
@@ -244,14 +244,14 @@
   - the `burrow-build` image (used by `make container-check` and CI)
   - `make ci-fidelity`.
 
-- [ ] **Step 1: The build image.** `packaging/Containerfile` starts `FROM` Punchcard's pinned Arch digest (`ghcr.io/pkgforge-dev/archlinux@sha256:73a1590d50bdf514b3b3a865376ed1e6fa3216622b1f7fe963c0d1c95e489730`). It installs, in one `pacman -Syu --noconfirm --needed`:
+- [x] **Step 1: The build image.** `packaging/Containerfile` starts `FROM` Punchcard's pinned Arch digest (`ghcr.io/pkgforge-dev/archlinux@sha256:73a1590d50bdf514b3b3a865376ed1e6fa3216622b1f7fe963c0d1c95e489730`). It installs, in one `pacman -Syu --noconfirm --needed`:
   ```
   base-devel rust gtk4 libadwaita gtksourceview5 libspelling hunspell hunspell-en_us hunspell-de
   desktop-file-utils appstream gettext xorg-server-xvfb xorg-xauth dbus
   ```
   Leave out Punchcard's AppImage tools. Add `WORKDIR /src`. `tools/xvfb/Containerfile` keeps its own base: its comment gains a line pointing to `packaging/Containerfile` as the reproducible equivalent. The local Xvfb tooling doesn't move in this milestone.
 
-- [ ] **Step 2: `make container-check` locally.** Run `make image-rebuild && make container-check`. Expected:
+- [x] **Step 2: `make container-check` locally.** Run `make image-rebuild && make container-check`. Expected:
   - fmt and clippy are clean
   - the tests pass (1,198 or more)
   - desktop-file-validate, appstreamcli and check-version pass
@@ -259,7 +259,7 @@
 
   If a test needs something the image lacks, add it to the Containerfile, not as a skip.
 
-- [ ] **Step 3: `make ci-fidelity`.** Add a target that:
+- [x] **Step 3: `make ci-fidelity`.** Add a target that:
   - generates the fixtures (`cargo run -q -p burrow-core --example fixtures -- target/fixtures`)
   - builds `burrow` in release
   - runs `--fidelity` on each of `target/fixtures/{r1,spacing,home-server,eof-quote,eof-callout}.md` and `long-5000.md`, under `xvfb-run -a dbus-run-session --`
@@ -267,16 +267,16 @@
 
   It mirrors what `tools/xvfb/run.sh --fidelity` does inside the container (read `tools/xvfb/common.sh` for the environment it sets, such as `GSETTINGS_BACKEND=memory` and the fonts). Run it in the image: `$(CONTAINER_RUN) xvfb-run ...` through a `container-fidelity` target. The pass counts must match the M8 final verification: r1 422/0, spacing 367/0, home-server 398/0, eof-quote 336/0, eof-callout 342/0, long-5000 407/0. Pixel checks depend on fonts. If a count differs, compare `pacman -Q` in `localhost/burrow-spike-run` with the new image, and add the missing font packages to the Containerfile; never loosen a check.
 
-- [ ] **Step 4: `ci.yml`.** Copy Punchcard's, with Burrow's names:
+- [x] **Step 4: `ci.yml`.** Copy Punchcard's, with Burrow's names:
   - the image tag `burrow-build`
   - cache scope `build-env-x86_64`
   - steps `make container-check CONTAINER=docker`, then `make container-fidelity CONTAINER=docker`.
 
   It triggers on push to `main` and on `pull_request`. Keep its pinned action commits exactly.
 
-- [ ] **Step 5: Run on GitHub.** Push `m9-packaging` and open a draft PR to `main` (titled "Milestone 9: packaging"), so `pull_request` runs CI. Read the run with the PR tools or `gh run view --log-failed`, and fix until it's green. Don't merge.
+- [x] **Step 5: Run on GitHub.** Push `m9-packaging` and open a draft PR to `main` (titled "Milestone 9: packaging"), so `pull_request` runs CI. Read the run with the PR tools or `gh run view --log-failed`, and fix until it's green. Don't merge.
 
-- [ ] **Step 6: Commit** each fix as it lands. The first commit is `ci: checks and fidelity in a pinned build image (§17)`.
+- [x] **Step 6: Commit** each fix as it lands. The first commit is `ci: checks and fidelity in a pinned build image (§17)`.
 
 ### Task 4: Release and repository workflows (VLT-09)
 
@@ -291,7 +291,7 @@
   - on a `v*` tag, a draft release with `burrow-x86_64.flatpak`, `burrow-aarch64.flatpak` and `SHA256SUMS`
   - on publishing that release, both arches in the repository, and `burrow.flatpakref` at `https://flatpak.benpaulsen.tech/burrow.flatpakref`.
 
-- [ ] **Step 1: Copy the scripts and their tests.** Change:
+- [x] **Step 1: Copy the scripts and their tests.** Change:
   - `publish-repo.sh`: `APP_ID=tech.benpaulsen.Burrow` and `--subject="Burrow $version"`. The repository title stays "Ben Paulsen's apps".
   - `make-install-files.sh`: writes only `burrow.flatpakref` (`Title=Burrow`, `Name=tech.benpaulsen.Burrow`). It does not write `benpaulsen.flatpakrepo`, which is Punchcard's (Rulings). Its usage line changes to match.
   - `upload-repo.sh`:
@@ -302,7 +302,7 @@
 
   Update each `test-*.sh` for these changes, and add a guard case to `test-upload-repo.sh`: a summary changed between download and upload makes the script exit 1 and upload nothing. Punchcard's tests use a fake `aws` on `PATH`; keep that pattern. All three tests pass locally.
 
-- [ ] **Step 2: `release.yml`.** Copy Punchcard's and change:
+- [x] **Step 2: `release.yml`.** Copy Punchcard's and change:
   - the matrix is `format: [flatpak]` only, still `arch: [x86_64, aarch64]`, with the `appimage` branches removed
   - artifact names are `unsigned-flatpak-<arch>` and `burrow-flatpak-signed`; the publish pattern is `burrow-*`
   - the release title is `Burrow ${TAG#v}`
@@ -310,7 +310,7 @@
 
   Add a third trigger, `pull_request` with `paths: [packaging/flatpak/**, .github/workflows/release.yml, Makefile, Cargo.lock]`. It builds both arches but doesn't sign or publish: `sign-flatpaks` and `publish` get `if: github.event_name != 'pull_request'`. Each build job runs `packaging/flatpak/test-build.sh build/flatpak/app` after `make flatpak`.
 
-- [ ] **Step 3: `flatpak-repo.yml`.** Copy Punchcard's and change:
+- [x] **Step 3: `flatpak-repo.yml`.** Copy Punchcard's and change:
   - the download step records the summary's hash, `sha256sum site/repo/summary 2>/dev/null | cut -d' ' -f1` (empty if absent), into `$GITHUB_ENV` as `SUMMARY_SHA`
   - the upload step passes it to `upload-repo.sh`
   - "Write the install files" calls Burrow's `make-install-files.sh`
@@ -319,28 +319,28 @@
 
   Add a final step to the live check: `flatpak --user remote-info ... tech.benpaulsen.Punchcard//stable` still answers, so publishing Burrow didn't break Punchcard.
 
-- [ ] **Step 4: Dry run on the PR.** Push. The PR's release run builds both arches green, and `test-build.sh` passes on each. If arm64 runners aren't available to the private repository, record it, as Punchcard did; that job stays in the workflow. Download the x86_64 artifact with `gh run download` and check that its ref is `app/tech.benpaulsen.Burrow/x86_64/stable` (`flatpak build-import-bundle` into a scratch repo, then `ostree refs`).
+- [x] **Step 4: Dry run on the PR.** Push. The PR's release run builds both arches green, and `test-build.sh` passes on each. If arm64 runners aren't available to the private repository, record it, as Punchcard did; that job stays in the workflow. Download the x86_64 artifact with `gh run download` and check that its ref is `app/tech.benpaulsen.Burrow/x86_64/stable` (`flatpak build-import-bundle` into a scratch repo, then `ostree refs`).
 
-- [ ] **Step 5: Commit** with the message `ci: release builds, signing and the shared Flatpak repository (VLT-09)`.
+- [x] **Step 5: Commit** with the message `ci: release builds, signing and the shared Flatpak repository (VLT-09)`.
 
 ### Task 5: Screenshots, README, close-out
 
 **Files:** Create `data/screenshots/{editor,narrow,search}.png`. Modify the metainfo, `README.md`, this plan's "As built", and the spec's §20.
 
-- [ ] **Step 1: Screenshots.** Take three under Xvfb with `tools/xvfb/app.sh` on `tools/xvfb/vaults/Notes`, light theme, at 1000×700, plus the narrow one at 480×800:
+- [x] **Step 1: Screenshots.** Take three under Xvfb with `tools/xvfb/app.sh` on `tools/xvfb/vaults/Notes`, light theme, at 1000×700, plus the narrow one at 480×800:
   - `editor.png`: "Home server setup" open in a wide window, with the properties block, a callout and a table showing.
   - `narrow.png`: the same note on the narrow note page, as G1.
   - `search.png`: a search for "backup" in a wide window, with results in the sidebar.
 
   Frame them as Punchcard's `packaging/frame-screenshot.sh` does (copy it and adapt the names), and look at each one. Add `<screenshots>` to the metainfo, with captions in §15 style and `raw.githubusercontent.com/benpaulsen4/burrow/main/data/screenshots/...` URLs (as Punchcard: they resolve once the repository is public). Set the release date to the day Task 5 runs.
 
-- [ ] **Step 2: README.** Add "Install" and "Build" sections:
+- [x] **Step 2: README.** Add "Install" and "Build" sections:
   - **Install:** `flatpak install --user https://flatpak.benpaulsen.tech/burrow.flatpakref`, the Flathub runtime note, and the bundle from the releases page.
   - **Build:** `make`, `make check`, `make flatpak`, and `make container-check`.
 
   Use fish-safe commands with `$HOME`, not `~`.
 
-- [ ] **Step 3: Final review.** Dispatch the final whole-branch review over `main..m9-packaging` on the most capable model. Focus it on:
+- [x] **Step 3: Final review.** Dispatch the final whole-branch review over `main..m9-packaging` on the most capable model. Focus it on:
   - finish-args against VLT-09
   - the guard in `upload-repo.sh`
   - secrets exposure in the workflows (no secret reaches a `pull_request` job)
@@ -349,7 +349,7 @@
 
   Fix what it finds, then do one scoped re-review.
 
-- [ ] **Step 4: As built and verification.** Write this plan's "As built" section: commits by task, differences from the plan, rulings, known limits, and final verification. The verification covers `make container-check`, `make container-fidelity`, `test-install.sh`, `test-build.sh`, the three `test-*.sh` repository tests, and the PR's CI and release dry-run links.
+- [x] **Step 4: As built and verification.** Write this plan's "As built" section: commits by task, differences from the plan, rulings, known limits, and final verification. The verification covers `make container-check`, `make container-fidelity`, `test-install.sh`, `test-build.sh`, the three `test-*.sh` repository tests, and the PR's CI and release dry-run links.
 
 - [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish:
   1. **Prerequisite:** add the four secrets to `benpaulsen4/burrow` (Settings → Secrets → Actions), with the same values as Punchcard's.
@@ -358,9 +358,64 @@
      - Open your real vault from home, and edit a note in another editor: Burrow picks up the change (inotify through `--filesystem=home`).
      - Spell check underlines a misspelt word, and right-click gives suggestions (libspelling from the manifest, the runtime's dictionaries).
      - Trash a note: it lands in your desktop's trash (the trash portal), and Undo works.
+     - Trash a folder too: it lands in the trash as well.
+     - Choose a vault through the folder dialog: the window shows its real path, not one under `/run/user/…/doc/`. VLT-09's watching depends on it.
      - A web link opens in the browser. "Open vault folder" (or the equivalent menu item) opens Files.
      - Preferences are kept across a restart. They live under `$HOME/.var/app/tech.benpaulsen.Burrow`, apart from the dev build's dconf settings.
   3. **Optional:** the arm64 bundle under QEMU, after `flatpak install --user flathub org.gnome.Platform/aarch64/51`.
   4. **Release:** merge the PR, push tag `v0.1.0`, and check the draft release. Publishing it runs the repository workflow. Then `flatpak install --user https://flatpak.benpaulsen.tech/burrow.flatpakref` installs from the repository, and Punchcard still updates.
 
   Anything Ben reports is fixed or logged before the tag.
+
+## As built
+
+### Commits by task
+- **Task 1** (b8e1942): Makefile, desktop file, metainfo, symbolic icon, `check-version.sh`, `test-install.sh`, and §20.
+- **Task 2** (304c3d6, 848948d; CI fixes 5141dab, 76f751a): the manifest with libspelling 0.4.11, `test-build.sh`, and `installed-files.sh`. The test-build checks shared with Task 1 compare the sandbox's permissions exactly. libspelling is pinned to `--libdir=lib`, and the runner's compatibility `x11` socket is tolerated.
+- **Task 3** (b687436, a68e817; CI fixes 8ef3c33, 0173766): `packaging/Containerfile`, `ci.yml`, and `ci-fidelity`/`container-fidelity`.
+  - The fidelity runs keep their config under `build/`.
+  - A run that fails prints its log.
+  - A run with no PASS line fails.
+  - The hang guard is `FIDELITY_TIMEOUT` (1200 s).
+- **Task 4** (15dff9a, 24baa1b, 59a4d4c): `release.yml`, `flatpak-repo.yml`, and the scripts copied from Punchcard. It also adds the publish guard, deletions bounded to the downloaded snapshot, and `snapshot-repo.sh` with its test.
+- **Task 5** (07a5b4a): the screenshots, `frame-screenshot.sh`, and the README's Install and Build sections.
+
+### How it differs from the plan
+- **Locale check:** `test-install.sh` greps the binary with `-qF`, not `-qx`. Rust string literals aren't NUL-terminated, so the baked locale path sits next to other text in the binary.
+- **Shared install list:** the installed-file list moved to `packaging/installed-files.sh`, which `test-install.sh` and `test-build.sh` share.
+- **Fixtures:** the CI fixtures go to `build/fixtures`, so the container's cargo target stays apart from the host's. home-server is `docs/spike/home-server.md`.
+- **Fidelity baselines:** one check more than the M8 figures on five files, and the same count from the old local image: r1 423/0, spacing 368/0 (10 skip), home-server 399/0 (3 skip), eof-quote 337/0 (19 skip), eof-callout 343/0 (17 skip), long-5000 407/0 (1 skip).
+- **`upload-repo.sh` arguments:** it takes `SITE_DIR BUCKET SUMMARY_SHA DOWNLOADED_LIST`. The plan called SUMMARY_SHA the "fourth" argument, counting the script name.
+- **Repository protections:** three in all.
+  - The summary is checked before the content upload and again before the summary and refs upload.
+  - Step 3 deletes only keys that were in the snapshot taken after the download.
+  - Objects no ref reaches are pruned from that snapshot before it is taken.
+- **Release PR trigger:** the `pull_request` paths also cover `data/*.xml` and `data/*.desktop`.
+- **Screenshot size:** `editor.png` is 1000 × 950, so the table shows (the test driver has no scroll action).
+- **README:** the README's old "pre-implementation" status paragraph is gone.
+- **Plan typo:** the plan's `--nointeractive` is `--noninteractive`.
+- **App code:** one test-only change. The trash test's replaced file is written before the old one goes, because GitHub's runner reused the freed inode.
+
+### Rulings
+- **Release date:** the metainfo release date is a real date, 2026-12-09. Update it if `v0.1.0` is tagged on another day.
+- **Sockets:** `test-build.sh` accepts the sockets `{fallback-x11, wayland}`, or the same plus `x11`. The runner's older `flatpak build-finish` adds `x11` beside `fallback-x11` for old Flatpak versions, and current Flatpak drops it when Wayland is there.
+- **Fidelity timeout:** the CI timeout is a hang guard, not a check. On the 2-vCPU runner long-5000 took over 300 s, with 0 FAIL.
+
+### Final review
+- **Reviewer:** Opus, over `a22204d..07a5b4a`.
+- **Important findings, both fixed in 59a4d4c:**
+  - In-flight objects from another publish could enter the deletable set.
+  - §20 overstated the guarantee.
+- **Minors fixed:** README prerequisites and the release paths filter.
+- **Re-review:** clean.
+- **Release dry run:** the PR's dry run (run 48226541522) built and passed `test-build.sh` on x86_64 and aarch64. The bundles' refs are `app/tech.benpaulsen.Burrow/{x86_64,aarch64}/stable`.
+
+### Known limits
+- **Punchcard's upload has no guard yet.** A Burrow publish that overlaps a Punchcard publish is safe for Punchcard only once Punchcard gets the same three protections (§20). This is a follow-up in Punchcard's repository.
+- **PR runs and secrets.** A same-repository PR runs its own copy of `release.yml` with secrets available. The jobs' `if:` is policy, not a boundary. Before the repository goes public or gains collaborators, move the signing and R2 secrets into a GitHub environment that only tags can use.
+- **Private repository links.** The metainfo screenshots and the README's releases link resolve only once the repository is public, as with Punchcard.
+- **Repository tests run by hand.** The packaging/flatpak `test-*.sh` scripts run by hand only, as in Punchcard.
+- **Locale check.** `test-build.sh`'s locale check has nothing to check until `po/LINGUAS` lists a language. Re-check it then, against flatpak-builder's separate locales.
+- **Trash identity.** The trash's dev+inode identity could, in theory, be fooled by a reused inode.
+- **CI speed.** CI fetches the crates again on every run, because only the image layers are cached.
+
