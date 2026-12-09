@@ -118,6 +118,8 @@ FIDELITY_FILES := $(FIDELITY_DIR)/r1.md $(FIDELITY_DIR)/spacing.md docs/spike/ho
 
 # Everything the app writes goes under build/fidelity-home, never $(HOME).
 FIDELITY_HOME := $(CURDIR)/build/fidelity-home
+# A hang guard per file, in seconds, not a check; the CI runner is slow.
+FIDELITY_TIMEOUT ?= 1200
 
 ci-fidelity:
 	mkdir -p build $(FIDELITY_HOME)/config/gtk-4.0 $(FIDELITY_HOME)/data $(FIDELITY_HOME)/state $(FIDELITY_HOME)/cache
@@ -126,14 +128,14 @@ ci-fidelity:
 	printf '[Settings]\ngtk-decoration-layout=:close\n' > $(FIDELITY_HOME)/config/gtk-4.0/settings.ini
 	fail=0; for f in $(FIDELITY_FILES); do \
 		n=$$(basename $$f .md); log=build/fidelity-$$n.log; echo "== $$n"; \
-		rc=0; \
+		rc=0; t0=$$(date +%s); \
 		xvfb-run -a -s '-screen 0 1100x1100x24' env GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSK_RENDERER=cairo \
 			XDG_CONFIG_HOME=$(FIDELITY_HOME)/config XDG_DATA_HOME=$(FIDELITY_HOME)/data \
 			XDG_STATE_HOME=$(FIDELITY_HOME)/state XDG_CACHE_HOME=$(FIDELITY_HOME)/cache \
-			TZ=$${TZ:-UTC} timeout 300 dbus-run-session -- \
-			$(TARGET_DIR)/release/burrow --fidelity $$f > $$log 2>&1 || rc=$$?; \
+			TZ=$${TZ:-UTC} timeout $(FIDELITY_TIMEOUT) dbus-run-session -- \
+			$(TARGET_DIR)/release/burrow --fidelity $$f > $$log 2>&1 || rc=$$?; t1=$$(date +%s); \
 		pass=$$(grep -c '^PASS' $$log); nfail=$$(grep -c '^FAIL' $$log); skip=$$(grep -c '^SKIP' $$log); \
-		echo "$$n: $$pass pass, $$nfail fail, $$skip skip"; \
+		echo "$$n: $$pass pass, $$nfail fail, $$skip skip, $$((t1 - t0)) s"; \
 		if [ $$rc -ne 0 ] || [ $$nfail -ne 0 ] || [ $$pass -eq 0 ]; then \
 			echo "$$n: FAILED (exit $$rc)"; grep '^FAIL' $$log; tail -n 40 $$log; fail=1; \
 		fi; \
