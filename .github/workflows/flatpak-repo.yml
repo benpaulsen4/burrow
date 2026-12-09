@@ -66,6 +66,11 @@ jobs:
           # run if the bucket's summary no longer has this hash, which
           # catches an overlapping publish by another app.
           echo "SUMMARY_SHA=$(sha256sum site/repo/summary 2>/dev/null | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          # Only these keys may be deleted from the bucket: anything added
+          # since belongs to another publish in progress.
+          (cd site && find repo -type f -not -path 'repo/tmp/*' -not -path 'repo/state/*' |
+            LC_ALL=C sort) > "$RUNNER_TEMP/downloaded"
+          echo "DOWNLOADED_LIST=$RUNNER_TEMP/downloaded" >> "$GITHUB_ENV"
 
       - name: Add the release to the repository
         run: |
@@ -76,7 +81,7 @@ jobs:
         run: packaging/flatpak/make-install-files.sh site "$SITE_URL" packaging/flatpak/benpaulsen.gpg
 
       - name: Upload
-        run: packaging/flatpak/upload-repo.sh site "$BUCKET" "$SUMMARY_SHA"
+        run: packaging/flatpak/upload-repo.sh site "$BUCKET" "$SUMMARY_SHA" "$DOWNLOADED_LIST"
 
       # Through Cloudflare, over HTTPS, with signature checking, as a user
       # would see it.
