@@ -35,10 +35,11 @@ context=$(sed -n '/^\[Context\]$/,/^\[/p' "$meta" | sed -e '/^\[/d' -e '/^$/d')
 for line in 'shared=ipc;' 'devices=dri;' 'filesystems=home;'; do
     echo "$context" | grep -qxF "$line" || bad "metadata lacks exactly $line"
 done
-echo "$context" | grep -qxE 'sockets=(wayland;fallback-x11|fallback-x11;wayland);' \
-    || bad "metadata lacks exactly sockets wayland and fallback-x11"
+sockets=$(echo "$context" | sed -n 's/^sockets=//p' | tr ';' '\n' | sed '/^$/d' | LC_ALL=C sort | tr '\n' ' ')
+[ "$sockets" = "fallback-x11 wayland " ] || bad "metadata lacks exactly sockets wayland and fallback-x11 (got: $sockets)"
 [ "$(echo "$context" | wc -l)" -eq 4 ] || bad "unexpected [Context] entries: $context"
 grep -Eq '^\[(Session|System) Bus Policy\]' "$meta" && bad "metadata has a bus policy section"
+[ $fail -eq 0 ] || { echo "[Context] in $meta:" >&2; echo "$context" >&2; }
 
 # Linking.
 ldd=$(flatpak build "$build" sh -c 'ldd /app/bin/burrow') || { bad "ldd failed in the sandbox"; ldd=; }

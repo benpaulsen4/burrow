@@ -25,6 +25,7 @@ modules:
   - name: libspelling
     buildsystem: meson
     config-opts:
+      - --libdir=lib
       - -Ddocs=false
       - -Dintrospection=disabled
       - -Dvapi=false
