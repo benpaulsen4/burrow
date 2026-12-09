@@ -30,6 +30,20 @@
     <control>pointing</control>
     <control>touch</control>
   </supports>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A note with properties, a callout and a table, shown as you type</caption>
+      <image>https://raw.githubusercontent.com/benpaulsen4/burrow/main/data/screenshots/editor.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The same note in a narrow window beside other apps</caption>
+      <image>https://raw.githubusercontent.com/benpaulsen4/burrow/main/data/screenshots/narrow.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Searching the whole vault, with matches in the sidebar</caption>
+      <image>https://raw.githubusercontent.com/benpaulsen4/burrow/main/data/screenshots/search.png</image>
+    </screenshot>
+  </screenshots>
   <requires>
     <display_length compare="ge">360</display_length>
   </requires>
@@ -38,7 +52,7 @@
     <color type="primary" scheme_preference="dark">#6b4a32</color>
   </branding>
   <releases>
-    <release version="0.1.0" date="2026-12-08">
+    <release version="0.1.0" date="2026-12-09">
       <description>
         <p>First release.</p>
       </description>
