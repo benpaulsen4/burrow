@@ -116,18 +116,27 @@ FIDELITY_DIR := build/fixtures
 FIDELITY_FILES := $(FIDELITY_DIR)/r1.md $(FIDELITY_DIR)/spacing.md docs/spike/home-server.md \
 	$(FIDELITY_DIR)/eof-quote.md $(FIDELITY_DIR)/eof-callout.md $(FIDELITY_DIR)/long-5000.md
 
+# Everything the app writes goes under build/fidelity-home, never $(HOME).
+FIDELITY_HOME := $(CURDIR)/build/fidelity-home
+
 ci-fidelity:
+	mkdir -p build $(FIDELITY_HOME)/config/gtk-4.0 $(FIDELITY_HOME)/data $(FIDELITY_HOME)/state $(FIDELITY_HOME)/cache
 	$(CARGO) run -q --locked -p burrow-core --example fixtures -- $(FIDELITY_DIR)
 	$(CARGO) build --release --locked -p burrow
-	mkdir -p $(HOME)/.config/gtk-4.0
-	printf '[Settings]\ngtk-decoration-layout=:close\n' > $(HOME)/.config/gtk-4.0/settings.ini
+	printf '[Settings]\ngtk-decoration-layout=:close\n' > $(FIDELITY_HOME)/config/gtk-4.0/settings.ini
 	fail=0; for f in $(FIDELITY_FILES); do \
-		n=$$(basename $$f .md); echo "== $$n"; \
+		n=$$(basename $$f .md); log=build/fidelity-$$n.log; echo "== $$n"; \
+		rc=0; \
 		xvfb-run -a -s '-screen 0 1100x1100x24' env GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSK_RENDERER=cairo \
+			XDG_CONFIG_HOME=$(FIDELITY_HOME)/config XDG_DATA_HOME=$(FIDELITY_HOME)/data \
+			XDG_STATE_HOME=$(FIDELITY_HOME)/state XDG_CACHE_HOME=$(FIDELITY_HOME)/cache \
 			TZ=$${TZ:-UTC} timeout 300 dbus-run-session -- \
-			$(TARGET_DIR)/release/burrow --fidelity $$f > build/fidelity-$$n.log 2>&1 || fail=1; \
-		echo "$$n: $$(grep -c '^PASS' build/fidelity-$$n.log) pass, $$(grep -c '^FAIL' build/fidelity-$$n.log) fail, $$(grep -c '^SKIP' build/fidelity-$$n.log) skip"; \
-		if grep -q '^FAIL' build/fidelity-$$n.log; then grep '^FAIL' build/fidelity-$$n.log; fail=1; fi; \
+			$(TARGET_DIR)/release/burrow --fidelity $$f > $$log 2>&1 || rc=$$?; \
+		pass=$$(grep -c '^PASS' $$log); nfail=$$(grep -c '^FAIL' $$log); skip=$$(grep -c '^SKIP' $$log); \
+		echo "$$n: $$pass pass, $$nfail fail, $$skip skip"; \
+		if [ $$rc -ne 0 ] || [ $$nfail -ne 0 ] || [ $$pass -eq 0 ]; then \
+			echo "$$n: FAILED (exit $$rc)"; grep '^FAIL' $$log; tail -n 40 $$log; fail=1; \
+		fi; \
 	done; exit $$fail
 
 container-fidelity: image
