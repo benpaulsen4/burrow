@@ -36,7 +36,14 @@ for line in 'shared=ipc;' 'devices=dri;' 'filesystems=home;'; do
     echo "$context" | grep -qxF "$line" || bad "metadata lacks exactly $line"
 done
 sockets=$(echo "$context" | sed -n 's/^sockets=//p' | tr ';' '\n' | sed '/^$/d' | LC_ALL=C sort | tr '\n' ' ')
-[ "$sockets" = "fallback-x11 wayland " ] || bad "metadata lacks exactly sockets wayland and fallback-x11 (got: $sockets)"
+# Older flatpak-builder versions write x11 beside fallback-x11 as a
+# compatibility encoding for old Flatpaks; current Flatpak drops it at run
+# time when fallback-x11 and a Wayland socket are present. Tolerate exactly
+# that; a bare x11 without fallback-x11 still fails.
+case "$sockets" in
+    "fallback-x11 wayland " | "fallback-x11 wayland x11 ") ;;
+    *) bad "metadata lacks exactly sockets wayland and fallback-x11 (got: $sockets)" ;;
+esac
 [ "$(echo "$context" | wc -l)" -eq 4 ] || bad "unexpected [Context] entries: $context"
 grep -Eq '^\[(Session|System) Bus Policy\]' "$meta" && bad "metadata has a bus policy section"
 [ $fail -eq 0 ] || { echo "[Context] in $meta:" >&2; echo "$context" >&2; }
