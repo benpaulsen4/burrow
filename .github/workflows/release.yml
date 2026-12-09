@@ -13,6 +13,8 @@ on:
       - packaging/flatpak/**
       - .github/workflows/release.yml
       - Makefile
+      - data/*.xml
+      - data/*.desktop
       - Cargo.lock
 
 permissions:

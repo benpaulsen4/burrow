@@ -2822,10 +2822,19 @@ with rabbit ears, in `design/icon/`).
   nothing sensible to do (§4).
 - **Burrow never writes `benpaulsen.flatpakrepo`** (plan ruling): that file
   belongs to Punchcard's workflow; Burrow uploads only `burrow.flatpakref`.
-- **Publishing checks that nobody published in between** (plan ruling): the
-  upload refuses to run if the bucket's `repo/summary` changed after it was
-  downloaded, so two apps publishing at once can't delete each other's
-  objects.
+- **Publishing guards against an overlapping publish** (plan ruling). The
+  bucket is shared with Punchcard, so `upload-repo.sh` has three
+  protections: (1) it refuses to run if the bucket's `repo/summary` changed
+  after it was downloaded, checking before the content upload and again
+  before the summary and refs are replaced; (2) it deletes only keys that
+  were in the downloaded snapshot; (3) the snapshot is taken after pruning
+  objects no ref reaches, so another publish's in-flight objects, which a
+  download can catch, are never counted as ours. The worst case left is a
+  concurrent publish rolling the other app's ref back to its previous
+  commit; the repository is not left naming a missing object. **Open
+  follow-up for Ben:** Punchcard's own upload has no such guard yet, so a
+  Burrow publish overlapping a Punchcard publish is safe for Punchcard only
+  once Punchcard gets the same guard.
 - **Claude never launches the Flatpak, and CI doesn't** (plan ruling):
   automated checks inspect the build's files and libraries; Ben launches it
   on his checklist.

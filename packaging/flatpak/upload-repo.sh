@@ -11,11 +11,15 @@
 #    before anything is uploaded, and again just before the summary and refs
 #    are replaced. Otherwise the script exits 1.
 #  - DOWNLOADED_LIST is the sorted list of repo/ keys that existed when the
-#    repository was downloaded. Only those can be deleted, so objects that
-#    another publish is adding right now are never removed.
+#    repository was downloaded (snapshot-repo.sh). Only those can be
+#    deleted, so objects that another publish is adding right now are never
+#    removed. The snapshot leaves out objects no ref reaches, so an object
+#    another publish uploaded before its refs, and that the download caught,
+#    is not counted as ours either.
 # The worst case left is two publishes replacing each other's summary at the
-# same moment: one app's ref can roll back to its previous commit. The
-# repository itself is never left naming a missing object.
+# same moment: one app's ref can roll back to its previous commit. A publish
+# by an app without these protections (Punchcard's upload has none yet) is
+# safe from this script's deletions, but not from the roll-back.
 #
 # Usage: upload-repo.sh SITE_DIR BUCKET SUMMARY_SHA DOWNLOADED_LIST
 # Needs R2_ENDPOINT, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.

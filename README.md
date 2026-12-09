@@ -25,8 +25,21 @@ flatpak install --user --bundle burrow-x86_64.flatpak
 
 ## Build
 
-You need a Rust toolchain and the GTK 4, libadwaita and GtkSourceView 5
-development files.
+`make check` needs:
+
+- Rust (stable)
+- development files for GTK 4 (4.24), libadwaita (1.10), GtkSourceView 5
+  (5.22) and libspelling
+- `desktop-file-utils`, `appstream` and `gettext`
+
+`make flatpak` needs `flatpak-builder` and these from Flathub:
+
+```
+flatpak install --user flathub org.gnome.Sdk//51 org.gnome.Platform//51 org.freedesktop.Sdk.Extension.rust-stable//26.08
+```
+
+Or skip the setup: `make container-check` builds and checks in a pinned
+image.
 
 ```
 make                   # build the app

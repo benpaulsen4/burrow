@@ -67,9 +67,10 @@ jobs:
           # catches an overlapping publish by another app.
           echo "SUMMARY_SHA=$(sha256sum site/repo/summary 2>/dev/null | cut -d' ' -f1)" >> "$GITHUB_ENV"
           # Only these keys may be deleted from the bucket: anything added
-          # since belongs to another publish in progress.
-          (cd site && find repo -type f -not -path 'repo/tmp/*' -not -path 'repo/state/*' |
-            LC_ALL=C sort) > "$RUNNER_TEMP/downloaded"
+          # since belongs to another publish in progress. Objects no ref
+          # reaches (another publish's, not yet pointed at) are pruned first
+          # so they never count as ours to delete.
+          packaging/flatpak/snapshot-repo.sh site "$RUNNER_TEMP/downloaded"
           echo "DOWNLOADED_LIST=$RUNNER_TEMP/downloaded" >> "$GITHUB_ENV"
 
       - name: Add the release to the repository
