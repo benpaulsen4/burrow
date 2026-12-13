@@ -73,3 +73,16 @@ fn r1_note_ends_with_wrapping_prose() {
     );
     assert!(!s.to_lowercase().contains("lorem"));
 }
+
+#[test]
+fn a_skip_is_fatal_in_strict_mode() {
+    // SAFETY: this test binary's other tests don't read the variable.
+    unsafe { std::env::set_var("BURROW_STRICT_TESTS", "1") };
+    let r = std::panic::catch_unwind(|| burrow_core::fixture::skip_test("no reason"));
+    unsafe { std::env::remove_var("BURROW_STRICT_TESTS") };
+    let msg = *r
+        .expect_err("strict mode must fail")
+        .downcast::<String>()
+        .unwrap();
+    assert_eq!(msg, "test cannot run here: no reason");
+}

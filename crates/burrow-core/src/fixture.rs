@@ -528,6 +528,17 @@ fn decoration(
     }
 }
 
+/// Ends a test that cannot run in this environment (no display, no portal).
+/// With `BURROW_STRICT_TESTS` set (CI, `make container-check`) the skip is a
+/// failure; otherwise it prints why to stderr and returns, and the caller
+/// returns straight after.
+pub fn skip_test(reason: &str) {
+    if std::env::var_os("BURROW_STRICT_TESTS").is_some() {
+        panic!("test cannot run here: {reason}");
+    }
+    eprintln!("skipped: {reason}");
+}
+
 #[cfg(test)]
 mod vault_tests {
     use super::*;

@@ -8,10 +8,11 @@ rust-version.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+burrow-core = { path = "../burrow-core", features = ["fixture"] }
 
 [dependencies]
 gettext-rs = { version = "0.8.0", features = ["gettext-system"] }
-burrow-core = { path = "../burrow-core" }
+burrow-core = { path = "../burrow-core", default-features = false }
 relm4 = { version = "0.11.0", features = ["libadwaita", "gnome_49"] }
 sourceview5 = { version = "0.11.2", features = ["v5_22"] }
 libspelling = "=0.5.0"
