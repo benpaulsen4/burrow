@@ -351,7 +351,7 @@
 
 - [x] **Step 4: As built and verification.** Write this plan's "As built" section: commits by task, differences from the plan, rulings, known limits, and final verification. The verification covers `make container-check`, `make container-fidelity`, `test-install.sh`, `test-build.sh`, the three `test-*.sh` repository tests, and the PR's CI and release dry-run links.
 
-- [ ] **Step 5: Ben's checklist.** Hand it to Ben, in fish:
+- [x] **Step 5: Ben's checklist.** Hand it to Ben, in fish:
   1. **Prerequisite:** add the four secrets to `benpaulsen4/burrow` (Settings → Secrets → Actions), with the same values as Punchcard's.
   2. **Install the CI-built x86_64 bundle** from the PR's run, with `flatpak install --user --bundle`. Then:
      - Burrow appears in the app grid with its icon, and its window groups under that icon.
@@ -397,7 +397,7 @@
 - **App code:** one test-only change. The trash test's replaced file is written before the old one goes, because GitHub's runner reused the freed inode.
 
 ### Rulings
-- **Release date:** the metainfo release date is a real date, 2026-12-09. Update it if `v0.1.0` is tagged on another day.
+- **Release date:** the metainfo release date is a real date. It was 2026-12-09 while building, and moved to 2026-12-13 when Ben passed the checklist. Update it if `v0.1.0` is tagged on another day.
 - **Sockets:** `test-build.sh` accepts the sockets `{fallback-x11, wayland}`, or the same plus `x11`. The runner's older `flatpak build-finish` adds `x11` beside `fallback-x11` for old Flatpak versions, and current Flatpak drops it when Wayland is there.
 - **Fidelity timeout:** the CI timeout is a hang guard, not a check. On the 2-vCPU runner long-5000 took over 300 s, with 0 FAIL.
 
@@ -409,6 +409,17 @@
 - **Minors fixed:** README prerequisites and the release paths filter.
 - **Re-review:** clean.
 - **Release dry run:** the PR's dry run (run 48226541522) built and passed `test-build.sh` on x86_64 and aarch64. The bundles' refs are `app/tech.benpaulsen.Burrow/{x86_64,aarch64}/stable`.
+
+### Final verification
+- **At 2b8895a:** `make check` passed all 1198 tests, with clippy and rustfmt clean.
+- **CI (run 48230506515):** green. Fidelity: r1 423/0, spacing 368/0, home-server 399/0, eof-quote 337/0, eof-callout 343/0, long-5000 407/0. Times: 136, 107, 134, 83, 85 and 363 s.
+- **Release dry run (run 48230506304):** green on x86_64 and aarch64.
+
+### Ben's checklist
+- **Secrets:** the four secrets are set on `benpaulsen4/burrow`. They're first used when the release is published.
+- **Bundle:** the CI-built x86_64 bundle from run 48230506304 passed every item. That covers the icon, the real vault path through the folder dialog, outside edits, spell check, trashing a note and a folder with Undo, links, opening the vault folder, and preferences across a restart.
+- **Not done:** arm64 under QEMU (optional).
+- **Release:** the release steps (merge, tag `v0.1.0`, publish) are Ben's.
 
 ### Known limits
 - **Punchcard's upload has no guard yet.** A Burrow publish that overlaps a Punchcard publish is safe for Punchcard only once Punchcard gets the same three protections (§20). This is a follow-up in Punchcard's repository.

@@ -52,7 +52,7 @@
     <color type="primary" scheme_preference="dark">#6b4a32</color>
   </branding>
   <releases>
-    <release version="0.1.0" date="2026-12-09">
+    <release version="0.1.0" date="2026-12-13">
       <description>
         <p>First release.</p>
       </description>
