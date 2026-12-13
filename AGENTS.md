@@ -40,9 +40,9 @@ changing it, person or coding agent.
 
 ## How to work
 
-- **Branches:** work on a branch off `main`, one per piece of work. Ben
-  reviews and merges. Don't push to `main`, merge, tag or publish a release
-  yourself unless Ben asks.
+- **Branches:** work on a branch off `main`, one per piece of work, and
+  open a pull request. The maintainer reviews and merges. Don't push to
+  `main`, merge, tag or publish a release unless the maintainer asks.
 - **Plan substantial work first:** write a plan with the
   `superpowers:writing-plans` skill, in the same format as the milestone
   plans, and commit it to `docs/superpowers/plans/` before writing code. End
@@ -52,9 +52,10 @@ changing it, person or coding agent.
     harness (spec §17).
 - **Commits:** commit after each task. The message names the requirement
   IDs it touches, e.g. `feat(core): wikilink markers (ED-07)`.
-- **If the spec is wrong or silent:** stop and ask Ben rather than guessing on
-  anything that changes behaviour the user sees, or risks data. Record the
-  decision in the spec's decision log (§20) in the same commit as the code.
+- **If the spec is wrong or silent:** stop and ask the maintainer rather
+  than guessing on anything that changes behaviour the user sees, or risks
+  data. Record the decision in the spec's decision log (§20) in the same
+  commit as the code.
 - **Follow the mockups for layout, spacing and copy.** GNOME HIG wins over the
   mockups only on platform conventions (for example how a widget behaves);
   note any such deviation in the PR.
@@ -79,10 +80,8 @@ make container-fidelity  # the editor fidelity checks under Xvfb
 
 ## Running the app
 
-- **Never launch a GUI build on Ben's desktop session and then kill it**
-  (`timeout 3 ./burrow`, `kill`, …). That crashed gnome-shell and logged him
-  out. Never launch the installed Flatpak on the host either. For anything
-  that needs a window, use the Xvfb container in `tools/xvfb/`:
+- **Automated runs go in the Xvfb container** in `tools/xvfb/`, not on a
+  desktop session:
   - **Developer modes:** `tools/xvfb/run.sh --fidelity FILE` (and `--bench`,
     `--nav`) runs one headless and prints its report.
   - **The real app:** `tools/xvfb/app.sh NAME "ACTIONS" VAULT` runs it on a
@@ -91,17 +90,15 @@ make container-fidelity  # the editor fidelity checks under Xvfb
   - **Sample vaults:** `tools/xvfb/vaults/Notes` is the vault the screenshots
     use, and `tools/sample-vault.sh DIR` writes a larger one for testing by
     hand.
-- **Ben runs the app himself** for feel, dark mode, narrow windows and
-  accessibility. Give him a checklist for anything he should try.
-- **Ben's shell is fish.** When you give him commands, write `$HOME`, not
-  `~`, inside `VAR=value` assignments.
+- **Hand testing:** feel, dark mode, narrow windows and accessibility need
+  a person running the app. Write a checklist of what to try.
 
 ## Definition of done
 
 - All tasks are committed. `make check` passes, including clippy with
   `-D warnings`.
 - The relevant fidelity and benchmark checks pass under Xvfb.
-- The work's manual checklist has been handed to Ben, and any problems he
-  reports have been fixed or logged.
+- The work's manual checklist has been run, and any problems it found have
+  been fixed or logged.
 - The plan's checkboxes are ticked, and any deviation from the plan or the
   spec is noted in its "As built" section.
