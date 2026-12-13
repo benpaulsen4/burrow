@@ -176,12 +176,14 @@ pub struct WinInit {
     pub state: WindowState,
 }
 
-/// What a window can be asked to do. Variants marked with a task are sent
-/// from code that task adds.
-#[allow(dead_code)] // the later tasks construct the rest
+/// What a window can be asked to do.
 #[derive(Debug)]
 pub enum WinMsg {
     /// Show this note here.
+    #[cfg_attr(
+        not(feature = "dev"),
+        expect(dead_code, reason = "only the developer harness sends it")
+    )]
     Open(PathBuf),
     /// Show this note here, scrolled to a heading (ED-10, LINK-01).
     OpenAt(PathBuf, Option<String>),
@@ -319,12 +321,25 @@ pub enum WinMsg {
     /// `Vault::index_status`). Links in the open note were treated as
     /// resolved until now. Task 6 restyles them, Task 8 fills the backlinks.
     IndexReady,
-    /// LINK-05: what links resolve against changed, with the catalog
-    /// generation (`Vault::catalog_generation`). Sent once per burst of
-    /// changes; Task 6 restyles the open note's links.
-    CatalogChanged(u64),
+    /// LINK-05: what links resolve against changed. Sent once per burst of
+    /// changes; the open note's links are restyled.
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "the unit tests have no main loop, so only the app sends it"
+        )
+    )]
+    CatalogChanged,
     /// LINK-03: the index took changes to these paths (debounced 150 ms):
     /// the backlinks may differ.
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "the unit tests have no main loop, so only the app sends it"
+        )
+    )]
     IndexChanged(std::sync::Arc<[PathBuf]>),
     /// NAV-05, NAV-06: the answer to this window's `Vault::search` or
     /// `Vault::tagged` (only the newest it asked of each kind arrives).
@@ -337,6 +352,10 @@ pub enum WinMsg {
     /// What the search page asks for.
     SearchEvent(SearchOut),
     /// Open the search with this text (the leak probe).
+    #[cfg_attr(
+        not(feature = "dev"),
+        expect(dead_code, reason = "only the developer harness sends it")
+    )]
     SearchFor(String),
     /// NAV-05: a search result was chosen: open the note there.
     OpenResult(search_view::Open),
@@ -365,6 +384,10 @@ pub enum WinMsg {
     /// ED-21: Ctrl+F (`win.find`): the find bar, its entry focused.
     Find,
     /// Open the find bar with this text (the leak probe).
+    #[cfg_attr(
+        not(feature = "dev"),
+        expect(dead_code, reason = "only the developer harness sends it")
+    )]
     FindFor(String),
     /// ED-21: Ctrl+G (`win.find-next`, true) and Ctrl+Shift+G
     /// (`win.find-previous`): the next or previous match.
@@ -1348,7 +1371,7 @@ impl Component for NoteWindow {
                 }
             }
             // VLT-07, LINK-05: links resolve against something else now.
-            WinMsg::IndexReady | WinMsg::CatalogChanged(_) => {
+            WinMsg::IndexReady | WinMsg::CatalogChanged => {
                 let ready = matches!(msg, WinMsg::IndexReady);
                 // NAV-05: the search runs again on the finished index (a
                 // rescan's refill names no paths, Task 3's review).
@@ -2838,7 +2861,7 @@ impl NoteWindow {
     fn rename_failure_text(&self, e: &RenameFailure, rel: &Path) -> Option<String> {
         let name = stem(rel);
         match e {
-            RenameFailure::Invalid(_) | RenameFailure::Taken => None,
+            RenameFailure::Invalid | RenameFailure::Taken => None,
             RenameFailure::Io(e) => {
                 eprintln!("burrow: can't rename {}: {e}", rel.display());
                 Some(gettext_f("Couldn’t rename “{name}”", &[("name", &name)]))

@@ -30,7 +30,6 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// What a window asked for, answered on the main thread.
-#[allow(dead_code)] // Tasks 5 and 6 read the answers
 #[derive(Clone, Debug)]
 pub enum Found {
     /// `Vault::search` results for generation `generation`.

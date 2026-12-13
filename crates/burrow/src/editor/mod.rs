@@ -48,7 +48,10 @@ const TAIL_REACH: i32 = 2;
 
 /// How long the last re-parse and restyle took, in microseconds.
 #[derive(Clone, Copy, Debug, Default)]
-#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "dev"),
+    expect(dead_code, reason = "only the developer harness reads the timings")
+)]
 pub struct Timing {
     pub parse_us: u128,
     pub style_us: u128,

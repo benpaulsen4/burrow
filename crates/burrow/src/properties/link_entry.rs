@@ -545,25 +545,6 @@ impl EntryLinks {
     pub fn list(&self) -> gtk::ListBox {
         self.0.ui.list.clone()
     }
-
-    /// For tests: the rows on show (as a screen reader reads them) and the
-    /// selected one; `None` when the popover is closed.
-    #[allow(dead_code)]
-    pub fn rows(&self) -> Option<(Vec<String>, usize)> {
-        let st = &self.0;
-        st.is_open().then(|| {
-            (
-                st.entries.borrow().iter().map(Entry::spoken).collect(),
-                st.selected.get(),
-            )
-        })
-    }
-
-    /// For tests: the popover, to screenshot.
-    #[allow(dead_code)]
-    pub fn popover(&self) -> gtk::Popover {
-        self.0.ui.popover.clone()
-    }
 }
 
 #[cfg(test)]

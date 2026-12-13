@@ -20,7 +20,7 @@ use crate::editor::complete::Source;
 use crate::editor::links::Follow;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::frontmatter::edit::{self, EditError, NewValue, Splice};
-use burrow_core::frontmatter::{Parsed, PropType, parse};
+use burrow_core::frontmatter::{Block, Parsed, PropType, parse};
 use burrow_core::index::PropertyName;
 use burrow_core::markdown::{LinkKind, LinkRef, Pos, Range};
 use display::ValueLink;
@@ -69,19 +69,6 @@ pub enum PropEdit {
     },
 }
 
-impl PropEdit {
-    /// The row an edit of an existing property is for.
-    fn target(&self) -> Option<(usize, &str)> {
-        match self {
-            PropEdit::Set { index, key, .. }
-            | PropEdit::SetList { index, key, .. }
-            | PropEdit::Rename { index, key, .. }
-            | PropEdit::Remove { index, key } => Some((*index, key)),
-            PropEdit::Add { .. } => None,
-        }
-    }
-}
-
 /// Why an edit didn't go in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -93,36 +80,59 @@ pub enum Refusal {
 /// The splice for `edit` against `text`, the note as it is now. `Ok(None)`
 /// when the note already says this (FILE-03).
 pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal> {
-    if let PropEdit::Add { key, .. } = edit {
-        // The first property makes the block, so there may be none yet.
-        return edit::add(text, &parse(text), key, &NewValue::Empty)
-            .map(Some)
-            .map_err(Refusal::Core);
-    }
-    let Parsed::Block(block) = parse(text) else {
-        return Err(Refusal::Stale);
-    };
-    let Some((index, key)) = edit.target() else {
-        return Err(Refusal::Stale);
-    };
-    let Some(prop) = block.props.get(index).filter(|p| p.key == key) else {
-        return Err(Refusal::Stale);
-    };
     match edit {
-        PropEdit::Set { value, .. } => edit::set_value(text, &block, index, value),
-        PropEdit::SetList {
-            ty, base, items, ..
+        PropEdit::Add { key, .. } => add_splice(text, key),
+        PropEdit::Set {
+            index, key, value, ..
         } => {
-            if display::list_items(&prop.value, *ty).as_ref() != Some(base) {
+            let block = existing(text, *index, key)?;
+            edit::set_value(text, &block, *index, value).map_err(Refusal::Core)
+        }
+        PropEdit::SetList {
+            index,
+            key,
+            ty,
+            base,
+            items,
+        } => {
+            let block = existing(text, *index, key)?;
+            if display::list_items(&block.props[*index].value, *ty).as_ref() != Some(base) {
                 return Err(Refusal::Stale);
             }
-            edit::set_value(text, &block, index, &NewValue::List(items.clone()))
+            edit::set_value(text, &block, *index, &NewValue::List(items.clone()))
+                .map_err(Refusal::Core)
         }
-        PropEdit::Rename { new_key, .. } => edit::rename_key(text, &block, index, new_key),
-        PropEdit::Remove { .. } => edit::remove(text, &block, index).map(Some),
-        PropEdit::Add { .. } => Ok(None),
+        PropEdit::Rename {
+            index,
+            key,
+            new_key,
+        } => {
+            let block = existing(text, *index, key)?;
+            edit::rename_key(text, &block, *index, new_key).map_err(Refusal::Core)
+        }
+        PropEdit::Remove { index, key } => {
+            let block = existing(text, *index, key)?;
+            edit::remove(text, &block, *index)
+                .map(Some)
+                .map_err(Refusal::Core)
+        }
     }
-    .map_err(Refusal::Core)
+}
+
+/// Add property: `key` goes last, with an empty value. The first property
+/// makes the block, so there may be none yet.
+fn add_splice(text: &str, key: &str) -> Result<Option<Splice>, Refusal> {
+    edit::add(text, &parse(text), key, &NewValue::Empty)
+        .map(Some)
+        .map_err(Refusal::Core)
+}
+
+/// The note's block, if it still has property `key` at row `index`.
+fn existing(text: &str, index: usize, key: &str) -> Result<Block, Refusal> {
+    match parse(text) {
+        Parsed::Block(block) if block.props.get(index).is_some_and(|p| p.key == key) => Ok(block),
+        _ => Err(Refusal::Stale),
+    }
 }
 
 /// What the toast says about a refused edit (§15, §20).

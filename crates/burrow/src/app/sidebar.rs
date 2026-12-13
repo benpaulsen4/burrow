@@ -35,10 +35,6 @@ mod imp {
         /// What the row shows: a note's stem, a folder's name.
         #[property(get, set)]
         pub name: RefCell<String>,
-        /// The vault-relative path, for display and bindings. `rel` is the
-        /// real one (a file name need not be UTF-8).
-        #[property(get, set)]
-        pub path: RefCell<String>,
         #[property(get, set, construct_only, name = "is-folder")]
         pub is_folder: std::cell::Cell<bool>,
         pub rel: RefCell<PathBuf>,
@@ -96,7 +92,6 @@ impl SidebarItem {
     fn set_rel(&self, rel: &Path) {
         *self.imp().rel.borrow_mut() = rel.to_path_buf();
         self.set_name(display_name(rel, self.is_folder()));
-        self.set_path(rel.to_string_lossy().into_owned());
     }
 
     fn children(&self) -> Option<gio::ListStore> {
@@ -2152,7 +2147,7 @@ mod tests {
         // Same object, new place, children re-prefixed.
         assert_eq!(t.item(Path::new("Homelab/Diary")), Some(journal.clone()));
         assert_eq!(journal.name(), "Diary");
-        assert_eq!(journal.path(), "Homelab/Diary");
+        assert_eq!(journal.rel(), Path::new("Homelab/Diary"));
         assert!(!t.contains(Path::new("Journal")));
         assert!(t.contains(Path::new("Homelab/Diary/Day 2.md")));
         assert_eq!(names(&children_of(&t, "Homelab")), ["Diary", "NAS"]);

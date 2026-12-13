@@ -19,7 +19,7 @@ use super::window::pane::{Pane, PaneSlot};
 use super::window::{NoteWindow, WinInit, WinMsg};
 use burrow_core::fs::{ContentHash, content_hash};
 use burrow_core::index::Index;
-use burrow_core::title::{self, RenameError, TitleError};
+use burrow_core::title::{self, RenameError};
 use burrow_core::trash::TrashQueue;
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
 use burrow_core::vault::watch::{Change, VaultWatcher};
@@ -50,7 +50,13 @@ pub const MIN_WINDOW: i32 = 360;
 
 /// How long a burst of catalog changes is gathered before the windows are
 /// told to restyle their links (LINK-05).
-#[cfg_attr(test, allow(dead_code))] // the tests have no main loop
+#[cfg_attr(
+    test,
+    expect(
+        dead_code,
+        reason = "the tests have no main loop, so nothing is debounced"
+    )
+)]
 const RESTYLE_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// What the index's worker threads send back to the main loop.
@@ -129,10 +135,9 @@ impl Claims {
 /// Why a rename was refused (NOTE-04).
 #[derive(Debug)]
 pub enum RenameFailure {
-    /// `validate_title` said no. The field only reverts, so the reason is
-    /// for the tests and the log.
-    #[allow(dead_code)]
-    Invalid(TitleError),
+    /// `validate_title` said no. The field only reverts, so there is no
+    /// reason to carry.
+    Invalid,
     /// A note with that name (any case) is in the folder.
     Taken,
     Io(io::Error),
@@ -184,7 +189,7 @@ impl From<MoveError> for RenameFailure {
 impl From<RenameError> for RenameFailure {
     fn from(e: RenameError) -> Self {
         match e {
-            RenameError::Invalid(e) => RenameFailure::Invalid(e),
+            RenameError::Invalid(_) => RenameFailure::Invalid,
             RenameError::Taken => RenameFailure::Taken,
         }
     }
@@ -860,7 +865,6 @@ impl Vault {
     /// the question it is about.
     /// If the worker couldn't start, an empty answer goes at once; a closed
     /// vault sends nothing.
-    #[allow(dead_code)] // Task 5 calls it
     pub fn search(&self, win: WinId, generation: u64, query: &str) {
         let filled = {
             let mut b = self.0.borrow_mut();
@@ -900,7 +904,6 @@ impl Vault {
     /// their lines are found on the search worker. While the index builds
     /// or the text is being read, `Found::Indexing` goes at once and the
     /// answer follows. Staleness is as `search`'s, per kind.
-    #[allow(dead_code)] // Task 6 calls it
     pub fn tagged(&self, win: WinId, generation: u64, tag: &str) {
         let waits = {
             let mut b = self.0.borrow_mut();
@@ -1419,7 +1422,7 @@ impl Vault {
             if trace_index() {
                 eprintln!("burrow: index: catalog generation {generation}, windows restyle");
             }
-            v.send_all(|| WinMsg::CatalogChanged(generation));
+            v.send_all(|| WinMsg::CatalogChanged);
         });
     }
 
@@ -2922,7 +2925,7 @@ mod tests {
         // Refused: invalid, taken (any case), and nothing moved.
         assert!(matches!(
             v.rename_note(Path::new("a.md"), "a/b"),
-            Err(RenameFailure::Invalid(_))
+            Err(RenameFailure::Invalid)
         ));
         assert!(matches!(
             v.rename_note(Path::new("a.md"), "plan"),

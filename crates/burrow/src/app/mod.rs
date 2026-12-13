@@ -22,5 +22,4 @@ pub mod vault_index;
 pub mod welcome;
 pub mod window;
 
-#[allow(unused_imports)] // later tasks name `App`
-pub use app::{App, run, with_app};
+pub use app::{run, with_app};
