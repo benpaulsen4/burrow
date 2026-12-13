@@ -275,6 +275,7 @@ impl Tags {
     }
 
     /// Is `t` one that hides text or gives it inline styling (for tests)?
+    #[cfg(feature = "dev")]
     pub fn is_hiding_or_inline(&self, t: &gtk::TextTag) -> bool {
         [
             &self.hidden,

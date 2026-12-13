@@ -5,14 +5,17 @@
 //! single-file `DevWindow`.
 
 mod app;
+#[cfg(feature = "dev")]
 mod dev;
 mod editor;
+mod hooks;
 mod i18n;
 mod note_header;
 mod popover_anchor;
 mod properties;
 mod settings;
 
+#[cfg(feature = "dev")]
 use relm4::prelude::*;
 
 pub const APP_ID: &str = "tech.benpaulsen.Burrow";
@@ -30,9 +33,16 @@ pub fn add_source_icons(display: &relm4::gtk::gdk::Display) {
 
 fn main() -> relm4::gtk::glib::ExitCode {
     i18n::init();
-    if std::env::args().len() == 1 {
-        return app::run();
+    #[cfg(feature = "dev")]
+    if std::env::args().len() != 1 {
+        return run_dev();
     }
+    app::run()
+}
+
+/// The developer modes: `burrow --dev-open FILE`, `--fidelity`, ...
+#[cfg(feature = "dev")]
+fn run_dev() -> relm4::gtk::glib::ExitCode {
     let args = match dev::args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {

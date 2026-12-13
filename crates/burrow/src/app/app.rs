@@ -73,9 +73,7 @@ impl App {
         relm4::main_application().add_window(&window);
         self.welcome = Some(ctl);
         window.present();
-        if crate::dev::a11y::requested() {
-            crate::dev::a11y::run(None);
-        }
+        crate::hooks::after_welcome();
     }
 
     /// Open `root` as the vault and remember it (VLT-04): its windows
@@ -134,15 +132,7 @@ impl App {
         vault.start_indexing();
         vault.restore_windows();
         vault.start_watching();
-        if let Some(n) = super::probe::requested() {
-            super::probe::run(&vault, n);
-        }
-        if crate::dev::layout::requested() {
-            crate::dev::layout::run(&vault);
-        }
-        if crate::dev::a11y::requested() {
-            crate::dev::a11y::run(Some(&vault));
-        }
+        crate::hooks::after_vault_open(&vault);
         self.retiring.retain(Vault::has_windows);
         // Its Vault page was the old vault's. Closed first: a window of the
         // old vault can stay (a failed save), and the dialog on it would

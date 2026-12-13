@@ -140,6 +140,7 @@ impl LiveEditor {
     /// inside it are linked in place, one link per line, as one undo step.
     /// The insert menu's Image… (ED-13) does the same in place of its
     /// `/query` (`attach_files_at`).
+    #[cfg(feature = "dev")]
     pub fn attach_files(&self, files: &[gio::File]) {
         let spot = self.inner.cursor_spot(false);
         self.inner.attach_files_at(files, spot);

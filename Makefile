@@ -37,7 +37,7 @@ LINGUAS := $(shell sed -e '/^[[:space:]]*\#/d' -e '/^[[:space:]]*$$/d' po/LINGUA
 # i18n.rs bakes the locale directory in from BURROW_LOCALEDIR (build.rs
 # reruns when it changes), so a new PREFIX rebuilds.
 build:
-	BURROW_LOCALEDIR=$(PREFIX)/share/locale $(CARGO) build --release --locked -p burrow $(CARGO_FLAGS)
+	BURROW_LOCALEDIR=$(PREFIX)/share/locale $(CARGO) build --release --locked -p burrow --no-default-features $(CARGO_FLAGS)
 
 install: build
 	install -Dm755 $(TARGET_DIR)/release/burrow $(bindir)/burrow
@@ -75,6 +75,7 @@ uninstall:
 check:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
+	$(CARGO) clippy -p burrow --no-default-features --locked -- -D warnings
 	$(CARGO) test --workspace --locked
 	desktop-file-validate data/$(APP_ID).desktop
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml

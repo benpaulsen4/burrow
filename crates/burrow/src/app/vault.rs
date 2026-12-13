@@ -73,7 +73,7 @@ enum IndexMsg {
 
 /// `BURROW_TRACE_INDEX=1` prints the index's build time (PERF-05).
 pub fn trace_index() -> bool {
-    std::env::var_os("BURROW_TRACE_INDEX").is_some()
+    crate::hooks::trace(crate::hooks::Trace::Index)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -697,6 +697,7 @@ impl Vault {
 
     /// The layout checks (`dev::layout`): window `win`'s widget, and the
     /// sidebar flag it last stored for `state.json`.
+    #[cfg(feature = "dev")]
     pub fn window_for_checks(&self, win: WinId) -> Option<(adw::ApplicationWindow, bool)> {
         let b = self.0.borrow();
         let e = b.windows.get(&win)?;
@@ -705,6 +706,7 @@ impl Vault {
 
     /// The leak probe: how many search matches window `win`'s note holds
     /// (NAV-05).
+    #[cfg(feature = "dev")]
     pub fn shown_search_hits(&self, win: WinId) -> usize {
         let slot = self.0.borrow().windows.get(&win).map(|w| w.slot.clone());
         slot.and_then(|s| s.borrow().as_ref().map(Pane::search_hit_count))
@@ -1051,12 +1053,7 @@ impl Vault {
             move || {
                 // Developer check: hold the build back so a test can change
                 // the vault while it waits (the file list is already taken).
-                if let Some(ms) = std::env::var("BURROW_TRACE_INDEX_DELAY_MS")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                {
-                    std::thread::sleep(Duration::from_millis(ms));
-                }
+                crate::hooks::delay(crate::hooks::Delay::Index);
                 let t = Instant::now();
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let ix = Index::build(&root, &files);

@@ -158,7 +158,7 @@ fn can_trash(abs: &Path) -> bool {
 /// filesystem can be made.
 #[cfg(not(test))]
 fn no_trash_forced() -> bool {
-    std::env::var_os("BURROW_TRACE_NO_TRASH").is_some()
+    crate::hooks::trace(crate::hooks::Trace::NoTrash)
 }
 
 #[cfg(not(test))]

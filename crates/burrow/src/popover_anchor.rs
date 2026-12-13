@@ -87,6 +87,7 @@ pub fn point_plain(popover: &impl IsA<gtk::Popover>, at: &gdk::Rectangle) {
 /// Every popover under `root` (parked or shown) whose arrow can land on a
 /// rounded corner, as one line each. A popover opened from a `GtkMenuButton`
 /// is placed by the button, so is left alone unless it was pointed by hand.
+#[cfg(feature = "dev")]
 pub fn audit(root: &gtk::Widget) -> Vec<String> {
     let mut bad = Vec::new();
     let mut stack = vec![root.clone()];

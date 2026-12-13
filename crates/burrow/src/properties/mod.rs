@@ -932,6 +932,7 @@ impl PropertiesBlock {
     }
 
     /// Each row's key and widget, for the fidelity checks (TEST-02).
+    #[cfg(feature = "dev")]
     pub(crate) fn rows_for_checks(&self) -> Vec<(String, gtk::Widget)> {
         (self.0.rows.borrow().iter())
             .map(|r| (r.model().key.clone(), r.widget().clone().upcast()))
@@ -970,6 +971,7 @@ impl PropertiesBlock {
     }
 
     /// The row holding the current match now (the fidelity checks).
+    #[cfg(feature = "dev")]
     pub(crate) fn current_row(&self) -> Option<String> {
         let current = self.0.current_match.borrow();
         (self.0.rows.borrow().iter())
@@ -985,6 +987,7 @@ impl PropertiesBlock {
     }
 
     /// The keys highlighted now (the fidelity checks).
+    #[cfg(feature = "dev")]
     pub(crate) fn matched_rows(&self) -> Vec<String> {
         let keys = self.0.matches.borrow();
         (self.0.rows.borrow().iter())

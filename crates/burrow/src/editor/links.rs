@@ -478,29 +478,34 @@ impl LiveEditor {
     }
 
     /// For tests: the link drawn at (x, y) in widget coordinates.
+    #[cfg(feature = "dev")]
     pub fn link_at(&self, x: f64, y: f64) -> Option<LinkRef> {
         self.inner.link_at(x, y)
     }
 
     /// For tests: a press at (x, y), as the click gesture sees it. Returns
     /// whether the press was claimed.
+    #[cfg(feature = "dev")]
     pub fn press_at(&self, button: u32, mods: gdk::ModifierType, x: f64, y: f64) -> bool {
         self.inner.link_pressed(button, mods, x, y)
     }
 
     /// For tests: the release that follows `press_at`.
+    #[cfg(feature = "dev")]
     pub fn release(&self, button: u32) {
         self.inner.link_released(button, None, None);
     }
 
     /// ED-10: Alt+Enter (`new_window`: Ctrl+Alt+Enter). True if the cursor
     /// was in a link.
+    #[cfg(feature = "dev")]
     pub fn follow_at_cursor(&self, new_window: bool) -> bool {
         self.inner.follow_at_cursor(new_window)
     }
 
     /// For tests: each visible single-line link, with the centre of its
     /// first display piece in widget coordinates.
+    #[cfg(feature = "dev")]
     pub fn link_centres(&self) -> Vec<(LinkRef, (f64, f64))> {
         let inner = &self.inner;
         inner.reparse_if_stale();
@@ -523,6 +528,7 @@ impl LiveEditor {
     }
 
     /// For tests: the pill tag drawn at (x, y) in widget coordinates.
+    #[cfg(feature = "dev")]
     pub fn tag_at(&self, x: f64, y: f64) -> Option<TagRef> {
         self.inner.tag_at(x, y)
     }
@@ -530,6 +536,7 @@ impl LiveEditor {
     /// For tests: each visible pill tag, with its first display piece in
     /// widget coordinates: (left, right, centre y), the pill's padding
     /// left out.
+    #[cfg(feature = "dev")]
     pub fn tag_pieces(&self) -> Vec<(TagRef, (f64, f64, f64))> {
         let inner = &self.inner;
         inner.reparse_if_stale();
@@ -555,6 +562,7 @@ impl LiveEditor {
     }
 
     /// For tests: which wikilinks (by target) have the unresolved style.
+    #[cfg(feature = "dev")]
     pub fn unresolved_targets(&self) -> Vec<String> {
         let st = self.inner.state.borrow();
         st.index

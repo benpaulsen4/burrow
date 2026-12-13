@@ -46,6 +46,7 @@ const TAIL_REACH: i32 = 2;
 
 /// How long the last re-parse and restyle took, in microseconds.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
 pub struct Timing {
     pub parse_us: u128,
     pub style_us: u128,
@@ -748,6 +749,7 @@ impl LiveEditor {
         &self.inner.buffer
     }
 
+    #[cfg(feature = "dev")]
     pub fn base_dir(&self) -> PathBuf {
         self.inner.base_dir.borrow().clone()
     }
@@ -793,6 +795,7 @@ impl LiveEditor {
     }
 
     /// The search matches drawn now (the fidelity checks).
+    #[cfg(feature = "dev")]
     pub fn matches(&self) -> Vec<Range> {
         self.inner.view.matches()
     }
@@ -1002,6 +1005,7 @@ impl LiveEditor {
     }
 
     /// How long the last `load` took, in µs (PERF-03).
+    #[cfg(feature = "dev")]
     pub fn load_us(&self) -> u128 {
         self.inner.state.borrow().load_us
     }
@@ -1047,26 +1051,31 @@ impl LiveEditor {
 
     /// PROP-06: whether the warning after the opening line of front matter
     /// that isn't valid shows (fidelity checks).
+    #[cfg(feature = "dev")]
     pub fn front_warning_shown(&self) -> bool {
         self.inner.front_warning.is_visible()
     }
 
     /// How long the most recent re-parse and restyle took (PERF-01 split).
+    #[cfg(feature = "dev")]
     pub fn last_timing(&self) -> Timing {
         self.inner.state.borrow().timing
     }
 
     /// Re-parse and restyle now, as the idle handler would.
+    #[cfg(feature = "dev")]
     pub fn reparse_now(&self) -> Timing {
         self.inner.reparse_now()
     }
 
     /// Hold back reveal changes while a mouse button is down (ED-04). The
     /// editor calls this itself from its pointer events; tests call it too.
+    #[cfg(feature = "dev")]
     pub fn set_pointer_down(&self, down: bool) {
         self.inner.set_pointer_down(down);
     }
 
+    #[cfg(feature = "dev")]
     pub fn task_count(&self) -> usize {
         self.with_model(|m| {
             m.widgets
@@ -1079,6 +1088,7 @@ impl LiveEditor {
     /// Click the `n`th task's checkbox the way a pointer would: hit-test
     /// its overlay's centre, then act on what was hit (§6.1 G5). Returns
     /// false if no overlay was found there.
+    #[cfg(feature = "dev")]
     pub fn click_nth_task(&self, n: usize) -> bool {
         let Some(wi) = self.inner.nth_task(n) else {
             return false;
@@ -1109,12 +1119,14 @@ impl LiveEditor {
     }
 
     /// Position the overlays now; returns how long it took, in µs (PERF-02).
+    #[cfg(feature = "dev")]
     pub fn position_now(&self) -> u128 {
         self.position_pass().0
     }
 
     /// One positioning pass: how long it took in µs, and how many overlays
     /// it moved or newly placed.
+    #[cfg(feature = "dev")]
     pub fn position_pass(&self) -> (u128, usize) {
         let before = self.inner.moved.get();
         let t = Instant::now();
@@ -1123,12 +1135,14 @@ impl LiveEditor {
     }
 
     /// Forget every overlay's position, so the next pass moves them all.
+    #[cfg(feature = "dev")]
     pub fn invalidate_positions(&self) {
         self.inner.invalidate_positions();
     }
 
     /// Run any restyling still queued for idle time to completion, and
     /// return how long each idle chunk took, in µs (PERF-01).
+    #[cfg(feature = "dev")]
     pub fn drain_restyle(&self) -> Vec<u128> {
         let chunks = std::iter::from_fn(|| self.inner.restyle_chunk()).collect();
         self.drain_highlights();
@@ -1137,17 +1151,20 @@ impl LiveEditor {
 
     /// Highlight every queued code block now (ED-20; for checks). Returns
     /// each block's time in µs.
+    #[cfg(feature = "dev")]
     pub fn drain_highlights(&self) -> Vec<u128> {
         std::iter::from_fn(|| self.inner.highlight_one()).collect()
     }
 
     /// Run one idle restyle chunk now; its time in µs, or None if nothing
     /// was queued (PERF-01; for fidelity checks).
+    #[cfg(feature = "dev")]
     pub fn one_chunk(&self) -> Option<u128> {
         self.inner.restyle_chunk()
     }
 
     /// For tests: the code token category tagged at `p` (ED-20).
+    #[cfg(feature = "dev")]
     pub fn token_at(&self, p: Pos) -> Option<highlight::Cat> {
         let it = self.inner.iter(p);
         highlight::CATS
@@ -1157,11 +1174,13 @@ impl LiveEditor {
 
     /// For tests: every overlay showing now, with the model widget it's
     /// placed for (None: showing but not placed) and its position.
+    #[cfg(feature = "dev")]
     pub fn overlay_spots(&self) -> Vec<overlays::OverlaySpot> {
         self.inner.overlay_spots()
     }
 
     /// Restyle the whole note from scratch, synchronously.
+    #[cfg(feature = "dev")]
     pub fn restyle_all(&self) {
         self.inner.state.borrow_mut().full_restyle = true;
         self.inner.reparse_now();
@@ -1171,6 +1190,7 @@ impl LiveEditor {
     /// One value per character: which editor tags cover it, and the height
     /// any space tag on it reserves. For checking that incremental
     /// restyling matches a full one.
+    #[cfg(feature = "dev")]
     pub fn style_snapshot(&self) -> Vec<u64> {
         let tags = self.inner.tags.all();
         // ED-22: misspellings are libspelling's, found asynchronously, not
@@ -1207,6 +1227,7 @@ impl LiveEditor {
 
     /// Restyling (a re-parse or idle chunks) or overlay positioning is
     /// still queued.
+    #[cfg(feature = "dev")]
     pub fn work_pending(&self) -> bool {
         self.restyle_pending()
             || self.inner.position_pending.get()
@@ -1216,6 +1237,7 @@ impl LiveEditor {
     }
 
     /// A re-parse or restyle is still queued (PERF-01).
+    #[cfg(feature = "dev")]
     pub fn restyle_pending(&self) -> bool {
         let st = self.inner.state.borrow();
         st.scheduled || !st.queue.is_empty()
@@ -1224,12 +1246,14 @@ impl LiveEditor {
     /// How many visible lines have tags that disagree with the model:
     /// body tag missing, a style missing, or a marker not hidden when it
     /// should be. 0 means the first screen is styled (PERF-03).
+    #[cfg(feature = "dev")]
     pub fn visible_style_mismatches(&self) -> usize {
         let (first, last) = self.inner.first_screen();
         self.inner.style_mismatches(first, last)
     }
 
     /// `visible_style_mismatches` over the whole note (a check, not the bench).
+    #[cfg(feature = "dev")]
     pub fn style_mismatches_all(&self) -> usize {
         self.inner
             .style_mismatches(0, self.inner.buffer.line_count() - 1)
@@ -1237,6 +1261,7 @@ impl LiveEditor {
 
     /// Remove every pill room and indent tag, as a check's way of breaking
     /// the styling. Returns how many characters had one.
+    #[cfg(feature = "dev")]
     pub fn strip_pill_tags(&self) -> usize {
         let b = &self.inner.buffer;
         let mut n = 0;
@@ -1253,37 +1278,44 @@ impl LiveEditor {
 
     /// Each image widget's displayed size, and whether its picture (rather
     /// than a placeholder) shows, in model order.
+    #[cfg(feature = "dev")]
     pub fn image_states(&self) -> Vec<((i32, i32), bool)> {
         self.inner.image_states()
     }
 
     /// For the bench: the image slots' placeholder icons.
+    #[cfg(feature = "dev")]
     pub fn image_slot_icons(&self) -> Vec<gtk::Image> {
         self.inner.image_slot_icons()
     }
 
     /// For tests: each image frame's allocated size.
+    #[cfg(feature = "dev")]
     pub fn image_allocations(&self) -> Vec<(i32, i32)> {
         self.inner.image_allocations()
     }
 
     /// For tests: does each image frame sit inside its line's space?
+    #[cfg(feature = "dev")]
     pub fn image_fits(&self) -> Vec<bool> {
         self.inner.image_fits()
     }
 
     /// For tests: how many overlays are showing.
+    #[cfg(feature = "dev")]
     pub fn visible_overlays(&self) -> usize {
         self.inner.visible_overlays()
     }
 
     /// For tests: the model widget a click at (x, y) would hit.
+    #[cfg(feature = "dev")]
     pub fn overlay_hit(&self, x: f64, y: f64) -> Option<usize> {
         self.inner.overlay_at(x, y)
     }
 
     /// For tests: what Ctrl+Enter does (ED-23). Returns false when the
     /// cursor's line has no task.
+    #[cfg(feature = "dev")]
     pub fn ctrl_enter(&self) -> bool {
         self.inner.toggle_task_at_cursor()
     }
@@ -1332,12 +1364,14 @@ impl LiveEditor {
     }
 
     /// For tests: the spell check adapter, once checking is set up.
+    #[cfg(feature = "dev")]
     pub fn spell_adapter(&self) -> Option<libspelling::TextBufferAdapter> {
         self.inner.spell.borrow().as_ref().map(|s| s.adapter())
     }
 
     /// For tests: what a right-click at (x, y) in the view's widget
     /// coordinates does before the menu opens (ED-22).
+    #[cfg(feature = "dev")]
     pub fn spell_right_click(&self, x: f64, y: f64) {
         self.inner.spell_at_point(x, y);
     }
@@ -1345,22 +1379,26 @@ impl LiveEditor {
     /// For tests: a pointer press at (x, y) in the view's widget
     /// coordinates, as the editor's click handler sees it (§6.1 G5).
     /// Returns true if it hit an overlay or a callout's icon (ED-15).
+    #[cfg(feature = "dev")]
     pub fn click_at(&self, x: f64, y: f64) -> bool {
         self.inner.click_overlay(x, y) || self.inner.click_callout_icon(x, y, 1)
     }
 
     /// For tests: what the editor's capture-phase key controller does with
     /// a key (after the link popup's). True: the key was taken.
+    #[cfg(feature = "dev")]
     pub fn key_press(&self, key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> bool {
         self.inner.editor_key(key, 0, mods)
     }
 
     /// For tests: the centre of the `n`th task's checkbox, if it's showing.
+    #[cfg(feature = "dev")]
     pub fn task_centre(&self, n: usize) -> Option<(f64, f64)> {
         self.inner.overlay_centre(self.inner.nth_task(n)?)
     }
 
     /// For tests: toggle the `n`th task directly, with no hit-test.
+    #[cfg(feature = "dev")]
     pub fn toggle_nth_task(&self, n: usize) {
         if let Some(wi) = self.inner.nth_task(n) {
             self.inner.toggle_task(wi);
@@ -1368,6 +1406,7 @@ impl LiveEditor {
     }
 
     /// For tests: where the `n`th task's `[ ]` symbol is.
+    #[cfg(feature = "dev")]
     pub fn nth_task_symbol(&self, n: usize) -> Option<Pos> {
         let wi = self.inner.nth_task(n)?;
         match self.inner.state.borrow().model.widgets.get(wi) {
@@ -1377,6 +1416,7 @@ impl LiveEditor {
     }
 
     /// For tests: scroll so the `n`th task is at the top of the view.
+    #[cfg(feature = "dev")]
     pub fn scroll_to_nth_task(&self, n: usize) {
         if let Some(p) = self.nth_task_symbol(n) {
             self.inner.view.scroll_to_pos(p, 0.0);
@@ -1384,12 +1424,14 @@ impl LiveEditor {
     }
 
     /// Which elements are active (one flag per model element).
+    #[cfg(feature = "dev")]
     pub fn active(&self) -> Vec<bool> {
         self.inner.state.borrow().active.clone()
     }
 
     /// For tests: how many characters on `line` carry a hiding tag or an
     /// inline style.
+    #[cfg(feature = "dev")]
     pub fn hidden_or_styled_chars(&self, line: i32) -> usize {
         let mut it = self.inner.view.iter_at(Pos::new(line, 0));
         let mut n = 0;
@@ -1408,6 +1450,7 @@ impl LiveEditor {
 
     /// For tests (ED-08, §6.1 G14): every block's box (code, quote or
     /// callout) as (first line, last line, top y, bottom y), as it's drawn.
+    #[cfg(feature = "dev")]
     pub fn block_boxes(&self) -> Vec<(i32, i32, i32, i32)> {
         use burrow_core::markdown::Deco;
         let st = self.inner.state.borrow();
@@ -1427,6 +1470,7 @@ impl LiveEditor {
     /// For tests: where `line`'s text really is, as (top y, bottom y): its
     /// layout line less the space tags applied to it. Measured from the
     /// tags, not the model, so it shows what GTK lays out.
+    #[cfg(feature = "dev")]
     pub fn text_extent(&self, line: i32) -> (i32, i32) {
         let it = self.inner.view.iter_at(Pos::new(line, 0));
         let (y, h) = self.inner.view.line_yrange(&it);
@@ -1441,6 +1485,7 @@ impl LiveEditor {
     /// For tests (§6.1 G11): lines where a character carrying the `hidden`
     /// tag shares its line with a tag that has `pixels-below-lines`, which
     /// makes GTK's layout crash on that line.
+    #[cfg(feature = "dev")]
     pub fn g11_violations(&self) -> Vec<i32> {
         let b = &self.inner.buffer;
         let hidden = &self.inner.tags.hidden;
@@ -1463,6 +1508,7 @@ impl LiveEditor {
     }
 
     /// Read the current model.
+    #[cfg(feature = "dev")]
     pub fn with_model<R>(&self, f: impl FnOnce(&Model) -> R) -> R {
         f(&self.inner.state.borrow().model)
     }
@@ -1966,6 +2012,7 @@ impl Inner {
     }
 
     /// Lines `first..=last` whose tags disagree with the model (bench).
+    #[cfg(feature = "dev")]
     fn style_mismatches(&self, first: i32, last: i32) -> usize {
         let st = self.state.borrow();
         let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));

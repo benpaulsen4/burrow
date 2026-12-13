@@ -96,6 +96,7 @@ pub type ImageState = ((i32, i32), bool);
 
 /// A showing overlay: the widget it's placed for (None if it isn't placed)
 /// and where it was put.
+#[cfg(feature = "dev")]
 pub type OverlaySpot = (Option<usize>, Option<(i32, i32)>);
 
 /// The pools, and which slot each bound model widget uses.
@@ -682,6 +683,7 @@ impl Inner {
 
     /// Forget where every overlay was put, so the next pass places them all
     /// again (the bench's worst case for PERF-02).
+    #[cfg(feature = "dev")]
     pub(super) fn invalidate_positions(&self) {
         let mut pools = self.overlays.borrow_mut();
         for t in &mut pools.tasks {
@@ -1033,6 +1035,7 @@ impl Inner {
     }
 
     /// For tests: the model widget index of the `n`th task.
+    #[cfg(feature = "dev")]
     pub(super) fn nth_task(&self, n: usize) -> Option<usize> {
         self.state
             .borrow()
@@ -1046,6 +1049,7 @@ impl Inner {
     }
 
     /// For tests: how many overlays are showing.
+    #[cfg(feature = "dev")]
     pub(super) fn visible_overlays(&self) -> usize {
         let pools = self.overlays.borrow();
         pools.tasks.iter().filter(|t| t.button.is_visible()).count()
@@ -1055,6 +1059,7 @@ impl Inner {
 
     /// For tests: each showing slot's placed widget (None if it isn't
     /// placed) and where it was put.
+    #[cfg(feature = "dev")]
     pub(super) fn overlay_spots(&self) -> Vec<OverlaySpot> {
         let pools = self.overlays.borrow();
         let tasks = pools
@@ -1078,6 +1083,7 @@ impl Inner {
     }
 
     /// The bound image slots, in model order.
+    #[cfg(feature = "dev")]
     fn bound_images(&self) -> Vec<(usize, usize)> {
         let pools = self.overlays.borrow();
         let mut v: Vec<(usize, usize)> = pools
@@ -1094,6 +1100,7 @@ impl Inner {
 
     /// For tests: each bound image frame's real allocated size, in model
     /// order.
+    #[cfg(feature = "dev")]
     pub(super) fn image_allocations(&self) -> Vec<(i32, i32)> {
         let pools = self.overlays.borrow();
         self.bound_images()
@@ -1108,6 +1115,7 @@ impl Inner {
     /// For tests: is each bound image's frame inside its line's reserved
     /// space? (the frame's bottom is at or above the bottom of the line's
     /// rows).
+    #[cfg(feature = "dev")]
     pub(super) fn image_fits(&self) -> Vec<bool> {
         let pools = self.overlays.borrow();
         let st = self.state.borrow();
@@ -1132,6 +1140,7 @@ impl Inner {
 
     /// For tests: the image slots' placeholder icons (the bench counts
     /// their `icon-name` changes during keystrokes).
+    #[cfg(feature = "dev")]
     pub(super) fn image_slot_icons(&self) -> Vec<gtk::Image> {
         self.overlays
             .borrow()
@@ -1144,6 +1153,7 @@ impl Inner {
     /// For tests and the bench: every image widget's display size and
     /// whether a picture (not a placeholder) shows, in model order, bound
     /// or not.
+    #[cfg(feature = "dev")]
     pub(super) fn image_states(&self) -> Vec<ImageState> {
         let st = self.state.borrow();
         st.model
@@ -1155,6 +1165,7 @@ impl Inner {
     }
 
     /// For tests: the centre of widget `wi`'s overlay, if it's showing.
+    #[cfg(feature = "dev")]
     pub(super) fn overlay_centre(&self, wi: usize) -> Option<(f64, f64)> {
         let pools = self.overlays.borrow();
         let slot = pools.bound.get(&wi).copied()?;

@@ -6,6 +6,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# The developer harness (`--fidelity`, the BURROW_* hooks). Release builds
+# leave it out: `make build` passes --no-default-features.
+default = ["dev"]
+dev = []
+
 [dev-dependencies]
 tempfile = "3"
 burrow-core = { path = "../burrow-core", features = ["fixture"] }

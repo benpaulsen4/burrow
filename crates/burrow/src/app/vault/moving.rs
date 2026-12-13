@@ -379,12 +379,7 @@ impl Task {
     fn run(mut self) -> Done {
         // Developer check: make the worker slow, to watch the window stay
         // alive (`BURROW_TRACE_MOVE_DELAY_MS`).
-        if let Some(ms) = std::env::var("BURROW_TRACE_MOVE_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-        {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-        }
+        crate::hooks::delay(crate::hooks::Delay::Move);
         let mut jobs = Vec::new();
         let mut skipped = 0;
         for c in std::mem::take(&mut self.cands) {
@@ -873,7 +868,7 @@ impl Vault {
         let finishing = std::time::Instant::now();
         let (began, planned) = (prep.began, prep.planned);
         let r = self.finish_inner(prep, done);
-        if std::env::var_os("BURROW_TRACE_MOVE").is_some() {
+        if crate::hooks::trace(crate::hooks::Trace::Move) {
             eprintln!(
                 "burrow: move: planned on the main thread in {:.0} ms, worker and wait {:.0} ms, finished on the main thread in {:.0} ms",
                 planned.as_secs_f64() * 1000.0,

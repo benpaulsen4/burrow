@@ -11,9 +11,10 @@
 
 use super::find_bar::FindBar;
 use super::notice::{DiskNotice, NoticeAction, NoticeKind};
-use crate::app::probe;
 use crate::app::vault::{Vault, WeakVault};
 use crate::app::{follow, suggest};
+#[cfg(feature = "dev")]
+use crate::dev::leak_probe as probe;
 use crate::editor::LiveEditor;
 use crate::editor::attach::AttachTarget;
 use crate::editor::complete::Source;
@@ -175,6 +176,7 @@ pub struct SearchHits {
 
 impl SearchHits {
     /// The matches of `query`, not found yet (the fidelity checks).
+    #[cfg(feature = "dev")]
     pub(crate) fn new(query: Query) -> Self {
         SearchHits {
             query: Some(query),
@@ -619,7 +621,7 @@ pub(crate) fn apply_property_edit(editor: &LiveEditor, edit: &PropEdit) -> Resul
 
 /// The pane's start, for the developer trace (`BURROW_TRACE_OPEN=1`).
 fn trace_open() -> bool {
-    std::env::var_os("BURROW_TRACE_OPEN").is_some()
+    crate::hooks::trace(crate::hooks::Trace::Open)
 }
 
 /// The hash of the file as it is now: `None` if it is gone, an error for any
@@ -758,6 +760,7 @@ impl Pane {
                 }
             });
         }
+        #[cfg(feature = "dev")]
         if probe::requested().is_some() {
             // The leak probe (BURROW_LEAK_PROBE): weak handles on what must die.
             let p = properties.downgrade();
@@ -943,6 +946,7 @@ impl Pane {
     }
 
     /// How many search matches the note holds (the leak probe).
+    #[cfg(feature = "dev")]
     pub fn search_hit_count(&self) -> usize {
         self.search.borrow().hits.len()
     }

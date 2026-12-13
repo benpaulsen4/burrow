@@ -976,6 +976,7 @@ impl LiveEditor {
     /// For tests: the menu's rows (labels; "No matches" alone when nothing
     /// matches) and the selected one; `None` when it isn't open. Rows show
     /// once the menu has had its update (`flush_insert_menu`).
+    #[cfg(feature = "dev")]
     pub fn insert_menu_rows(&self) -> Option<(Vec<String>, Option<usize>)> {
         let m = &self.inner.insert_menu;
         if !m.is_open() {
@@ -991,11 +992,13 @@ impl LiveEditor {
     }
 
     /// For tests: the menu is on screen.
+    #[cfg(feature = "dev")]
     pub fn insert_menu_shown(&self) -> bool {
         self.inner.insert_menu.popover.is_visible()
     }
 
     /// For tests: run the menu's queued update now.
+    #[cfg(feature = "dev")]
     pub fn flush_insert_menu(&self) {
         let m = &self.inner.insert_menu;
         if m.pending.replace(false) {
@@ -1004,6 +1007,7 @@ impl LiveEditor {
     }
 
     /// For tests: click the row `at` on show.
+    #[cfg(feature = "dev")]
     pub fn click_insert_row(&self, at: usize) {
         let m = &self.inner.insert_menu;
         let r = m.shown.borrow().get(at).copied();
@@ -1014,6 +1018,7 @@ impl LiveEditor {
 
     /// For tests: the next Image… attaches `files` instead of opening a
     /// file chooser.
+    #[cfg(feature = "dev")]
     pub fn set_insert_picks(&self, files: Vec<gio::File>) {
         *self.inner.insert_menu.picks.borrow_mut() = Some(files);
     }

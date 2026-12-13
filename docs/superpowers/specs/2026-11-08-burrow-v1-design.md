@@ -2842,6 +2842,12 @@ with rabbit ears, in `design/icon/`).
   the pot, and `po/LINGUAS` is empty. `make install` installs a `.mo` for
   each code `LINGUAS` lists, so adding a language needs no packaging change.
 
+**Decided for the rectification sweep (R1, 2026-12-13):**
+- **The dev harness is a default Cargo feature, `dev`.** Release and Flatpak
+  builds (`make build`) leave it out; tests, the Xvfb scripts and CI fidelity
+  build with it. Every `BURROW_*` variable except `BURROW_LOCALEDIR` exists
+  only in dev builds.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.

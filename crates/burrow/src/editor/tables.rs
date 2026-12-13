@@ -594,11 +594,13 @@ impl LiveEditor {
     }
 
     /// For tests: the hint bar (B6) is showing.
+    #[cfg(feature = "dev")]
     pub fn table_hint_shown(&self) -> bool {
         self.inner.tables.hint.is_visible()
     }
 
     /// For tests: a visit is under way (the cursor is in a table, ED-14).
+    #[cfg(feature = "dev")]
     pub fn in_table_visit(&self) -> bool {
         self.inner.tables.visit.borrow().is_some()
     }
