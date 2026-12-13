@@ -110,7 +110,7 @@ and filter by ID before starting a task.
     straight after.
   - The `fixture` feature, on by default.
 
-- [ ] **Step 1: Write the failing test** (append to
+- [x] **Step 1: Write the failing test** (append to
   `crates/burrow-core/tests/fixture.rs`)
 
 ```rust
@@ -125,12 +125,12 @@ fn a_skip_is_fatal_in_strict_mode() {
 }
 ```
 
-- [ ] **Step 2: Run it.** Run
+- [x] **Step 2: Run it.** Run
   `cargo test -p burrow-core --test fixture a_skip_is_fatal`. Expected: FAIL,
   because `skip_test` is not found.
-- [ ] **Step 3: Implement** `skip_test` in `fixture.rs`, matching that file's
+- [x] **Step 3: Implement** `skip_test` in `fixture.rs`, matching that file's
   doc-comment style.
-- [ ] **Step 4: Gate the module.**
+- [x] **Step 4: Gate the module.**
   - Add `[features] default = ["fixture"]` and `fixture = []` to core's
     manifest.
   - Change `lib.rs:8` to `#[cfg(any(test, feature = "fixture"))] pub mod fixture;`.
@@ -138,12 +138,12 @@ fn a_skip_is_fatal_in_strict_mode() {
     `default-features = false`, and add
     `burrow-core = { path = "../burrow-core", features = ["fixture"] }` under
     `[dev-dependencies]`.
-- [ ] **Step 5: Verify.**
+- [x] **Step 5: Verify.**
   - `cargo test --workspace` passes.
   - `cargo build -p burrow --release` builds core without `fixture`:
     `cargo tree -p burrow -e features | grep -c 'burrow-core feature "fixture"'`
     prints `0` for the non-dev build.
-- [ ] **Step 6: Commit.**
+- [x] **Step 6: Commit.**
   `build(core): fixture generator behind a default feature the app leaves off (SA-F75)`
 
 ### Task 2: CI runs the tests as non-root, and skips fail there
@@ -166,7 +166,7 @@ fn a_skip_is_fatal_in_strict_mode() {
   - `container-check` exports `BURROW_STRICT_TESTS=1` and
     `HOME=/src/build/home`.
 
-- [ ] **Step 1: List every skip site.** Run
+- [x] **Step 1: List every skip site.** Run
   `grep -rn 'not enforced\|skipped\|privileged\|no display' crates/` and
   read each hit. The audit counts six hand-rolled root probes. Each becomes:
   - the existing probe (keep the "can I write to a 0555 folder" check, which
@@ -174,11 +174,11 @@ fn a_skip_is_fatal_in_strict_mode() {
   - `fixture::skip_test("<what can't be forced>"); return;`
 
   The GTK `no display` skip in `sidebar.rs` uses the same helper.
-- [ ] **Step 2: Delete the false comment.** The comment at
+- [x] **Step 2: Delete the false comment.** The comment at
   `moving.rs:1693-1694` says the container covers this through
   `BURROW_APP_UID`. Delete that sentence: after this task, the test itself
   runs in CI.
-- [ ] **Step 3: Change the Makefile.**
+- [x] **Step 3: Change the Makefile.**
   - `CONTAINER_RUN` gains `$(CONTAINER_USER)`, and
     `-e HOME=/src/build/home`.
   - Pick `CONTAINER_USER` from `$(CONTAINER)`: `--userns=keep-id` when it is
@@ -187,7 +187,7 @@ fn a_skip_is_fatal_in_strict_mode() {
     with `BURROW_STRICT_TESTS=1`.
   - `container-fidelity` keeps its current user. Its runs write only under
     `build/fidelity-home`.
-- [ ] **Step 4: Verify locally.**
+- [x] **Step 4: Verify locally.**
   - Run `make container-check`. Expected: PASS, with no line starting
     `skipped:`.
   - In its output, confirm the permission tests ran, for example
@@ -197,10 +197,10 @@ fn a_skip_is_fatal_in_strict_mode() {
     the container:
     `podman run --rm -v $PWD:/src -w /src -e BURROW_STRICT_TESTS=1 -e CARGO_HOME=/src/build/cargo-home -e CARGO_TARGET_DIR=/src/build/container-target burrow-build cargo test -p burrow-core --test fs`.
     Expected: FAIL with `test cannot run here`.
-- [ ] **Step 5: Verify in CI.** Push the branch and check that the CI `Check`
+- [x] **Step 5: Verify in CI.** Push the branch and check that the CI `Check`
   job passes. Docker on the GitHub runner runs as uid 1001, which owns the
   checkout.
-- [ ] **Step 6: Commit.**
+- [x] **Step 6: Commit.**
   `ci: tests run as the invoking user, and a test that can't run fails (SA-F12)`
 
 ### Task 3: `dev` feature gates the harness and every dev hook
@@ -237,40 +237,40 @@ fn a_skip_is_fatal_in_strict_mode() {
   variable names and their behaviour under `dev` stay exactly the same, so
   `tools/xvfb/` scripts work unchanged.
 
-- [ ] **Step 1: Gate the modules.**
+- [x] **Step 1: Gate the modules.**
   - Add `[features] default = ["dev"]` and `dev = []`.
   - Use `#[cfg(feature = "dev")] mod dev;`.
   - Move `app/probe.rs` into `dev/` as `leak_probe.rs` with `git mv`, and fix
     its paths.
-- [ ] **Step 2: Write `hooks.rs`** and replace each direct call or
+- [x] **Step 2: Write `hooks.rs`** and replace each direct call or
   `std::env::var*("BURROW_…")` read from the Files list with the hook.
   `i18n.rs`'s `BURROW_LOCALEDIR` stays: it isn't a dev hook.
-- [ ] **Step 3: Make release builds drop `dev`.**
+- [x] **Step 3: Make release builds drop `dev`.**
   - The `build:` rule adds `--no-default-features`.
   - `check:` adds
     `$(CARGO) clippy -p burrow --no-default-features --locked -- -D warnings`
     after the existing clippy line. Expect it to report dead code: Task 4
     deals with it. Until then, this step's commit may add `#[cfg(feature = "dev")]`
     to the reported items in place, and Task 4 moves them.
-- [ ] **Step 4: Assert the release binary has no harness.** Add to
+- [x] **Step 4: Assert the release binary has no harness.** Add to
   `packaging/test-install.sh`, after the locale check:
   - fail if `strings "$tmp/usr/bin/burrow" | grep -qF -- '--fidelity'`
     finds a match, with the message
     `"The installed binary contains the dev harness"`.
-- [ ] **Step 5: Verify.**
+- [x] **Step 5: Verify.**
   - `cargo test --workspace` passes.
   - `make container-check` passes. It runs `test-install.sh`, which runs
     `make install` and therefore the release build.
   - `make container-fidelity` still passes, because default features
     include `dev`.
   - `tools/xvfb/run.sh --fidelity build/fixtures/r1.md` works.
-- [ ] **Step 6: Add the §20 entry** (create the R1 group per Global
+- [x] **Step 6: Add the §20 entry** (create the R1 group per Global
   Constraints):
   - "**The dev harness is a default Cargo feature, `dev`.** Release and
     Flatpak builds (`make build`) leave it out; tests, the Xvfb scripts and
     CI fidelity build with it. Every `BURROW_*` variable except
     `BURROW_LOCALEDIR` exists only in dev builds."
-- [ ] **Step 7: Commit.**
+- [x] **Step 7: Commit.**
   `build(app): the dev harness and its hooks are a default feature that release builds leave out (SA-F26, §17)`
 
 ### Task 4: Harness-only editor and app methods live behind `dev`
@@ -294,21 +294,21 @@ fn a_skip_is_fatal_in_strict_mode() {
   completion move into `#[cfg(feature = "dev")]` impl blocks at the end of
   their own files. They stay `pub(super)`.
 
-- [ ] **Step 1: List the methods.** Run
+- [x] **Step 1: List the methods.** Run
   `cargo clippy -p burrow --no-default-features -- -D warnings 2>&1 | grep 'never used'`.
   Then cross-check with
   `grep -rn 'For tests\|for tests' crates/burrow/src/editor crates/burrow/src/app`.
-- [ ] **Step 2: Move them.** Move each listed method into `editor/probe.rs`,
+- [x] **Step 2: Move them.** Move each listed method into `editor/probe.rs`,
   or into a `#[cfg(feature = "dev")]` block in its own file. Delete the
   `For tests:` prefix from their docs: the block says it now.
-- [ ] **Step 3: Remove Task 3's in-place cfgs.** Any `#[cfg(feature = "dev")]`
+- [x] **Step 3: Remove Task 3's in-place cfgs.** Any `#[cfg(feature = "dev")]`
   that Task 3 left in place now goes.
-- [ ] **Step 4: Verify.**
+- [x] **Step 4: Verify.**
   - Both clippy runs (default features, and `--no-default-features`) are
     clean.
   - `make container-fidelity` passes.
   - `grep -c 'pub fn' crates/burrow/src/editor/mod.rs` dropped by about 24.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
   `refactor(editor): harness-only probes in one dev-gated block (SA-F45)`
 
 ### Task 5: Command-line arguments reach GApplication
@@ -331,7 +331,7 @@ fn a_skip_is_fatal_in_strict_mode() {
   `app.set_version(Some(env!("CARGO_PKG_VERSION")))`. So `--help` and
   `--version` are handled by GApplication.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```rust
 #[cfg(test)]
@@ -353,23 +353,23 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run it.** Run `cargo test -p burrow only_dev_flags`.
+- [x] **Step 2: Run it.** Run `cargo test -p burrow only_dev_flags`.
   Expected: FAIL, because `route` is not found.
-- [ ] **Step 3: Implement** `route`, use it in `main`, and change `app::run`
+- [x] **Step 3: Implement** `route`, use it in `main`, and change `app::run`
   as described in Interfaces. Replace the comment "Only argv[0]: GApplication
   must not parse Burrow's own options" with the new reason: the app has no
   options of its own.
-- [ ] **Step 4: Cover `--version` in the install test.** In
+- [x] **Step 4: Cover `--version` in the install test.** In
   `packaging/test-install.sh`, run `"$tmp/usr/bin/burrow" --version` and
   require the output to contain the workspace version. Read it the way
   `packaging/check-version.sh` does. `--version` exits before any window is
   made, so this needs no display.
-- [ ] **Step 5: Verify.**
+- [x] **Step 5: Verify.**
   - `cargo test -p burrow` passes.
   - `make container-check` passes.
   - In the container, `build/container-target/release/burrow --help` prints
     GApplication's help and exits 0.
-- [ ] **Step 6: Commit.**
+- [x] **Step 6: Commit.**
   `fix(app): only dev flags start the harness; --help and --version reach GApplication (SA-D8)`
 
 ### Task 6: Delete dead dev scaffolding
@@ -387,19 +387,19 @@ mod tests {
 - Modify: `tools/xvfb/drive.sh:20` (drop `BURROW_TRACE=1`),
   `tools/xvfb/shot.sh:4` (point the example at `build/fixtures/r1.md`)
 
-- [ ] **Step 1: Delete the bench branch.** Delete `REQUIRE_IDLE_CHUNKS` and
+- [x] **Step 1: Delete the bench branch.** Delete `REQUIRE_IDLE_CHUNKS` and
   its unreachable `N/A` branch.
-- [ ] **Step 2: Delete the spike.** Delete `--header-spike`, `--probe`, the
+- [x] **Step 2: Delete the spike.** Delete `--header-spike`, `--probe`, the
   fake properties row and its probe. Update `args.rs` tests that parse those
   flags; there are 6 tests in that file, so keep the rest. Rewrite both
   module docs to say what the modules are now: the developer modes behind
   the `dev` feature (§17).
-- [ ] **Step 3: Delete the scripts.** Delete the two superseded scripts,
+- [x] **Step 3: Delete the scripts.** Delete the two superseded scripts,
   after first running `grep -rn 'a11y-probe\|a11y-walk' .` and fixing any
   references.
-- [ ] **Step 4: Verify.** `cargo test --workspace` and the default-features
+- [x] **Step 4: Verify.** `cargo test --workspace` and the default-features
   clippy pass, and `make container-fidelity` passes.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
   `chore(dev): delete the header spike, a dead bench branch and superseded scripts (SA-F64, SA-F70, SA-F71)`
 
 ### Task 7: Delete stale `#[allow]`s and the dead code they hid
@@ -420,7 +420,7 @@ mod tests {
   property)
 - Modify: `crates/burrow/src/properties/mod.rs:96-123` (`splice_for`)
 
-- [ ] **Step 1: Remove the allows.** Remove every `#[allow(dead_code)]`
+- [x] **Step 1: Remove the allows.** Remove every `#[allow(dead_code)]`
   whose justification names a task, a "later" step or "for tests". Build
   with both feature sets, and delete whatever the compiler then reports as
   unused. That includes the unused `App` re-export, and the `EntryLinks`
@@ -429,16 +429,16 @@ mod tests {
     `#[cfg(test)]` instead.
   - Any allow that remains gets an `#[expect(dead_code, reason = "…")]` with
     a behavioural reason.
-- [ ] **Step 2: Drop the `path` property.** Drop `SidebarItem`'s `path`
+- [x] **Step 2: Drop the `path` property.** Drop `SidebarItem`'s `path`
   GObject property, and change the one test assert at `sidebar.rs:2155` to
   use `rel()`.
-- [ ] **Step 3: Rework `splice_for`.** Make the add path its own function, so
+- [x] **Step 3: Rework `splice_for`.** Make the add path its own function, so
   the remaining match covers only edits that have a target, and the
   unreachable `Add` arms are gone. Behaviour is unchanged; the existing
   `properties::tests` must pass untouched.
-- [ ] **Step 4: Verify.** Both clippy runs are clean, and `make
+- [x] **Step 4: Verify.** Both clippy runs are clean, and `make
   container-check` passes.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
   `chore(app): delete plan-scaffolding allows and the dead code behind them (SA-F15, SA-F62, SA-F69)`
 
 ### Task 8: Comment, doc and copy residue
@@ -483,21 +483,21 @@ mod tests {
   heading space; padding below a widget line is dropped", not the old
   tag-based design.
 
-- [ ] **Step 1: Change the comments in `crates/`** by the rules above. Change
+- [x] **Step 1: Change the comments in `crates/`** by the rules above. Change
   comments only; `git diff --stat` must show no code lines changed except
   test moves within a file.
-- [ ] **Step 2: Fix the metainfo copy.** Change line 13 to
+- [x] **Step 2: Fix the metainfo copy.** Change line 13 to
   "Properties in front matter, plus tags and task lists". This is
   user-visible store copy: keep it within the §15 copy rules, and run
   `appstreamcli validate --no-net` on the file.
-- [ ] **Step 3: Update the spec header, §21 and AGENTS.md** as described in
+- [x] **Step 3: Update the spec header, §21 and AGENTS.md** as described in
   the Files list.
-- [ ] **Step 4: Verify.**
+- [x] **Step 4: Verify.**
   - `cargo test --workspace` passes, and the default clippy run is clean.
   - The grep commands in the Files list find no residue left in `crates/`.
     A hit that legitimately uses the word "review" (for example a code
     review feature, if any) is fine.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
   `docs: replace review and plan residue with the reasons, refresh headers (SA-F29, SA-F52, SA-F55, SA-F60, SA-F65, SA-F73, SA-F74, SA-F81)`
 
 ### Task 9: Core defects: `.bmp` embeds, temp-name collisions
@@ -521,7 +521,7 @@ mod tests {
   - The `.burrow-{pid}-{n}.tmp` name format stays the same. Leftovers are not
     swept (rectification spec §4, D10).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 // crates/burrow-core/tests/markdown.rs
@@ -557,18 +557,18 @@ fn a_leftover_temp_file_doesnt_block_the_next_save() {
 }
 ```
 
-- [ ] **Step 2: Run them.** Run
+- [x] **Step 2: Run them.** Run
   `cargo test -p burrow-core --test markdown bmp_embed` and
   `cargo test -p burrow-core --test fs a_leftover`. Expected: both FAIL. The
   first finds no widget, and the second fails with `AlreadyExists`.
-- [ ] **Step 3: Fix the parser.** Delete `parse.rs`'s `IMAGE_EXTENSIONS`
+- [x] **Step 3: Fix the parser.** Delete `parse.rs`'s `IMAGE_EXTENSIONS`
   and call `crate::vault::is_image_path` (or its extension check) at
   `:163-166`.
-- [ ] **Step 4: Retry on collision.** Add the `AlreadyExists` retry to
+- [x] **Step 4: Retry on collision.** Add the `AlreadyExists` retry to
   `write_temp` and `backup_of`. Share one private helper between them rather
   than writing the loop twice.
-- [ ] **Step 5: Verify.** Run `cargo test -p burrow-core`. Expected: PASS.
-- [ ] **Step 6: Commit.** Make two commits:
+- [x] **Step 5: Verify.** Run `cargo test -p burrow-core`. Expected: PASS.
+- [x] **Step 6: Commit.** Make two commits:
   - `fix(core): embeds use the vault's image extensions (SA-D4, ED-11)`
   - `fix(core): a leftover temp name no longer fails the save (SA-D10, FILE-02)`
 
@@ -594,7 +594,7 @@ fn a_leftover_temp_file_doesnt_block_the_next_save() {
   Search and tag keep their action prefixes. This removes the copied gesture
   bodies that F18 (R5) would otherwise merge.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 // quick_switcher.rs, in mod tests
@@ -633,26 +633,26 @@ fn a_dotted_target_that_looks_like_an_extension_creates_nothing() {
 }
 ```
 
-- [ ] **Step 2: Run them.** Expected:
+- [x] **Step 2: Run them.** Expected:
   - the switcher test FAILS
   - the click test FAILS to compile, because `open_kind` doesn't exist yet
   - the follow test PASSES. It pins today's behaviour, which is the point.
-- [ ] **Step 3: Implement.**
+- [x] **Step 3: Implement.**
   - Strip the `.md` suffix case-insensitively. Check for an existing helper
     first: `follow::title_of_target` already does this with
     `eq_ignore_ascii_case`, so reuse it, or lift it into one function both
     call.
   - Add `click.rs`, and switch the three row gestures to it. Fix the
     search-row comment so it is true.
-- [ ] **Step 4: Add the §20 entry:**
+- [x] **Step 4: Add the §20 entry:**
   - "**Dotted wikilinks.** An unresolved target whose last dot is followed
     by 1–5 letters or digits, at least one a letter, is a file name with an
     extension, so `[[2026.Q1]]` and `[[Mr.Smith]]` get "Couldn't find" and
     create nothing. Kept on purpose (Ben, 2026-12-13)."
-- [ ] **Step 5: Verify.** `make container-check` passes. In the Xvfb
+- [x] **Step 5: Verify.** `make container-check` passes. In the Xvfb
   container, use `tools/xvfb/app.sh` and an `xdotool click 2` on a tree row,
   then confirm with `import` that a second window opened.
-- [ ] **Step 6: Commit.** Make two commits:
+- [x] **Step 6: Commit.** Make two commits:
   - `fix(app): quick switcher strips .md in any case; middle-click opens tree rows in a new window (SA-D11, SA-D9, WIN-01, VLT-07)`
   - `test(app): pin the dotted-wikilink rule (SA-D5, LINK-05)`, together
     with the §20 entry
@@ -688,7 +688,7 @@ fn a_dotted_target_that_looks_like_an_extension_creates_nothing() {
   beside `set_type`. Its app implementation sits in
   `crates/burrow/src/app/vault/properties.rs` next to `store_type`.
 
-- [ ] **Step 1: Write the failing test.** It builds a `PropertiesBlock` on a
+- [x] **Step 1: Write the failing test.** It builds a `PropertiesBlock` on a
   note `---\na: 1\n---\n`, with:
   - a `Lookup` whose `set_type` and `clear_type` record their calls into a
     `RefCell<Vec<…>>` (shape it the way the existing test helpers build
@@ -698,11 +698,11 @@ fn a_dotted_target_that_looks_like_an_extension_creates_nothing() {
   It calls `add_property("b", PropType::Date)` and asserts that the recorded
   calls leave `b` with no stored type: no calls, or a set followed by a
   clear.
-- [ ] **Step 2: Run it** in the container. Expected: FAIL, because
+- [x] **Step 2: Run it** in the container. Expected: FAIL, because
   `set_type("b", Date)` is recorded and never undone.
-- [ ] **Step 3: Implement** as described in Interfaces.
-- [ ] **Step 4: Verify.** `make container-check` passes.
-- [ ] **Step 5: Commit.**
+- [x] **Step 3: Implement** as described in Interfaces.
+- [x] **Step 4: Verify.** `make container-check` passes.
+- [x] **Step 5: Commit.**
   `fix(properties): a refused add leaves the vault's property types alone (SA-D2, PROP-03, PROP-04)`
 
 ### Task 12: Image textures follow the files on disk
@@ -725,7 +725,7 @@ fn a_dotted_target_that_looks_like_an_extension_creates_nothing() {
 - Step 1 decides whether "an image edited in place" is in scope. Only
   catalog changes are promised here.
 
-- [ ] **Step 1: Find out what the watcher reports.** Read
+- [x] **Step 1: Find out what the watcher reports.** Read
   `burrow-core/src/vault/watch.rs` and the app's catalog plumbing to see
   whether a modified (not added or removed) non-note file reaches the
   editor.
@@ -733,7 +733,7 @@ fn a_dotted_target_that_looks_like_an_extension_creates_nothing() {
   - If it doesn't, don't add watcher plumbing in R1. Record "an image
     replaced in place under the same name still needs a reopen" in the
     plan's As built section and tell Ben at the checklist.
-- [ ] **Step 2: Write the failing fidelity check.**
+- [x] **Step 2: Write the failing fidelity check.**
   1. Write `a.png` as a 10×10 image.
   2. Load a note with `![[a.png]]`.
   3. Replace `a.png` with a 200×200 image under a new name and rename it
@@ -746,13 +746,13 @@ fn a_dotted_target_that_looks_like_an_extension_creates_nothing() {
 
   Run `make container-fidelity` (or `tools/xvfb/run.sh --fidelity
   build/fixtures/r1.md`). Expected: FAIL.
-- [ ] **Step 3: Implement.** Add a `texture_generation: Cell<u64>` beside
+- [x] **Step 3: Implement.** Add a `texture_generation: Cell<u64>` beside
   `textures`. `links_changed` clears `textures` and bumps the generation.
   The decode future drops its result when the generation moved.
-- [ ] **Step 4: Verify.** The fidelity set passes, and the bench shows no
+- [x] **Step 4: Verify.** The fidelity set passes, and the bench shows no
   regression (`make container-fidelity`, then the PERF-01 bench via
   `tools/xvfb/run.sh --release --bench`).
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
   `fix(editor): image textures are dropped when the vault's files change (SA-D3, ED-11)`
 
 ### Task 13: Date picker without invented dates or hand-declared FFI; folder count off the main thread
@@ -780,35 +780,35 @@ fn a_dotted_target_that_looks_like_an_extension_creates_nothing() {
   - the window stays responsive while counting, and a second trash request
     during a count is ignored
 
-- [ ] **Step 1: Date picker.** Replace the fallback and the extern block. The
+- [x] **Step 1: Date picker.** Replace the fallback and the extern block. The
   existing date tests cover parsing; add one inline test that
   `locale_week_start()` returns a weekday under the `C` locale.
-- [ ] **Step 2: Folder count.** Move it to a worker as described in
+- [x] **Step 2: Folder count.** Move it to a worker as described in
   Interfaces. Check: in the Xvfb container, trash a folder from the
   fixture vault (`tools/xvfb/vaults/Notes`) through the sidebar menu, and
   confirm the dialog shows the right count. Use the
   `tools/xvfb/drive.sh` pattern.
-- [ ] **Step 3: Verify.** Run `make container-check` and
+- [x] **Step 3: Verify.** Run `make container-check` and
   `make container-fidelity`.
-- [ ] **Step 4: Commit.** Make two commits:
+- [x] **Step 4: Commit.** Make two commits:
   - `fix(properties): date picker uses GLib's date and libc's declarations (SA-F84, PROP-02)`
   - `fix(app): count a folder's files off the main thread before trashing it (SA-F87, NOTE-07)`
 
 ### Task 14: Close-out
 
-- [ ] **Step 1: Run every check.**
+- [x] **Step 1: Run every check.**
   - `make container-check`
   - `make container-fidelity`
   - the release bench
   - `cargo clippy -p burrow --no-default-features -- -D warnings`
 
   Push the branch and confirm CI is green.
-- [ ] **Step 2: Tick the ledger.** Tick each R1 finding in
+- [x] **Step 2: Tick the ledger.** Tick each R1 finding in
   `docs/superpowers/plans/2026-12-13-burrow-rectification.md` whose fix
   landed, and tick this plan's steps.
-- [ ] **Step 3: Write the As built section** below. Cover deviations, Task
+- [x] **Step 3: Write the As built section** below. Cover deviations, Task
   12's in-place-image finding, and anything waived with its reason.
-- [ ] **Step 4: Hand Ben the checklist below.** Fix what he reports.
+- [x] **Step 4: Hand Ben the checklist below.** Fix what he reports.
 
 ## Ben's checklist (R1)
 
@@ -821,9 +821,12 @@ Most of R1 can't be seen, so this list is short. Use a release build
 3. **Quick switcher.** Typing `Plan.Md` and pressing Ctrl+Enter opens
    `Plan.md`, and doesn't offer to create `Plan.Md.md`.
 4. **`.bmp` embeds.** A note with `![[something.bmp]]` shows the image.
-5. **Changed images.** Rename a different image over one a note shows, and
-   the note shows the new picture without a reopen. Also report whether
-   editing an image in place updates it (see Task 12's As built note).
+5. **Images after a vault change.** Put a broken or half-copied image in the
+   vault, embed it in a note (it shows the broken placeholder), then replace
+   it with a good copy and create any other file in the vault: the note
+   shows the picture without a reopen. Known limit (As built): editing an
+   image in place under the same name, with no other vault change, still
+   needs a reopen.
 6. **Add property.** Add a property with a type to a note, then try adding a
    name the note already has in its front matter. The refusal toast shows,
    and other notes' properties of that name keep their type.
@@ -834,4 +837,65 @@ Most of R1 can't be seen, so this list is short. Use a release build
 
 ## As built
 
-(Filled in at close-out.)
+R1 landed on `r1-quick-wins` (draft PR #3), 2026-12-13. All 28 R1 findings
+are fixed; CI (`check`, both Flatpak builds) is green. Every task passed a
+task review, the branch passed a whole-branch review, and its fix wave
+passed a re-review.
+
+**Deviations from the plan**
+- **Task 2:** Docker's `--user uid:gid` gives a uid with no passwd entry,
+  and `dbus-run-session` refuses to start without one (CI failed). With
+  Docker the container now starts as root, and `packaging/as-user.sh` adds
+  passwd/group entries, then drops to the invoking user with `setpriv`.
+  Podman keeps `--userns=keep-id`.
+- **Task 4:** probes that touch fields private to their own module (callout,
+  complete, links, attach, tables, writing, insert menu, overlays, tags)
+  sit in a `#[cfg(feature = "dev")]` block at the end of that file, not in
+  `editor/probe.rs`. `editor/mod.rs` went from 70 `pub fn`s to 25.
+- **Task 8:** AGENTS.md was left alone. `main`'s rewrite (PR #2) had
+  already removed the stale text. Dev-harness *output strings* that still
+  mention tasks or milestones (`bench.rs`, `code.rs`, `layout.rs`,
+  `spell.rs`) stay until R2 rewrites the harness.
+- **Task 9:** the plan's leftover range `0..256` couldn't work with a
+  64-attempt retry cap; the test plants `0..60` and asserts the leftovers
+  are untouched. New-note creation (`fs::create_new`) goes through the same
+  collision retry.
+- **Task 11:** a refused Add property restores the exact raw `types.json`
+  entry it replaced (unknown type names included), and nothing when the
+  store wrote nothing. The first version restored from in-memory state and
+  could delete an entry Obsidian had just written; the final review caught
+  that. GTK initialises on one thread per test binary, so the crate's one
+  GTK `#[test]` is now `widgets_with_a_display` in `main.rs`, which calls the
+  sidebar and properties groups. The M3 plan's
+  `cargo test -p burrow expansion_survives` command no longer matches a test.
+- **Task 12:** a catalog change marks cached textures stale (a generation
+  number) rather than emptying the cache. Each picture is decoded again when
+  next shown and keeps the old picture until the new one lands, so the page
+  doesn't jump. A decode that started before the change is discarded.
+  - Editing an image **in place** under the same name doesn't reach the
+    editor (no catalog change): it needs a reopen or another vault change.
+    No watcher plumbing was added.
+  - Catalog changes also fire on heading and alias edits, so saving after
+    one re-decodes the images near the screen (off the main thread). A cheap
+    later fix: skip the re-decode when the file's mtime and size match.
+- **Task 13:** `libc` doesn't export the two `_NL_TIME_*` items, so they
+  stay named constants citing glibc's `langinfo.h`. The folder count runs on
+  `gio::spawn_blocking`; an empty folder is trashed only if it is still the
+  one counted, otherwise it is counted again.
+- **Task 5:** `--help` and `--version` are GApplication's. A stray argument
+  (e.g. a file path) now fails with GApplication's option error.
+
+**Known and accepted**
+- `cargo test -p burrow --no-default-features` doesn't compile: the tests
+  use dev-gated probes. Tests run with default features; clippy checks the
+  release configuration.
+- While one folder is being counted, a Move to Trash of another folder in
+  the same window is ignored.
+- One process slip: during Task 4 an implementer ran `make check` (with the
+  GTK tests) on the host desktop session once. It exited 0 and no window was
+  reported; every other run used the container.
+
+**Deferred to later milestones:** stricter collision tests for
+`create_new`/`backup_of` (R2); `required-features` on core's fixture test
+targets (R2); the minor review notes kept in the SDD ledger.
+

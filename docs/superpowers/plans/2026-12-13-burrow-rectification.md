@@ -39,34 +39,34 @@ message names the ID (`SA-F09`); IDs never go into code.
 
 ### R1 · Quick wins and isolated defects
 
-- [ ] **D2** (medium) Add property stores the type vault-wide before the add, and never rolls it back when the add is refused
-- [ ] **D3** (medium) Decoded image textures (including failures) are cached for the editor's lifetime and never invalidated
-- [ ] **D4** (low) The parser's private image-extension list lacks .bmp, which the vault's list has
-- [ ] **D5** (low) Unresolved wikilinks like [[2026.Q1]] or [[Mr.Smith]] can never be created
-- [ ] **D8** (low) Any command-line argument routes into the dev-mode parser
-- [ ] **D9** (low) Middle-click opens search/tag rows in a new window but does nothing on tree rows
-- [ ] **D10** (low) Temp/backup names can collide with leftovers from an earlier run, and nothing retries
-- [ ] **D11** (low) Quick switcher strips only '.md'/'.MD', despite 'ignoring case'
-- [ ] **F12** (high) Every permission-failure test silently passes as root, and CI runs cargo test as root
-- [ ] **F15** (medium) Plan-scaffolding #[allow(dead_code)]s survive with stale 'later task' / 'for tests' justifications, keeping dead code alive
-- [ ] **F26** (medium) Dev harness and its editor hooks ship ungated in the release binary
-- [ ] **F29** (medium) Review-round, checklist and plan-task references in source comments that resolve nowhere
-- [ ] **F45** (medium) ~60 test-harness-only pub methods live on the product LiveEditor API
-- [ ] **F52** (low) Stale docs: dev modes 'replaced in milestone 3', a misplaced doc comment, and an outdated spec header and AGENTS.md
-- [ ] **F55** (low) Agent review-round residue in test files
-- [ ] **F60** (low) Checklist item IDs B1–B4 in code collide with the spec's board IDs
-- [ ] **F62** (low) SidebarItem 'path' GObject property is vestigial
-- [ ] **F64** (low) Dead bench branch behind an always-true const, citing an old task
-- [ ] **F65** (low) is_code_block doc promises indented blocks that never produce an element
-- [ ] **F69** (low) splice_for has match arms that can't be reached
-- [ ] **F70** (low) M2 header-spike flags and probe still kept after the real properties block replaced them
-- [ ] **F71** (low) Superseded and stale Xvfb scripts
-- [ ] **F73** (low) Metainfo store copy says tasks are kept in front matter
-- [ ] **F74** (low) Block-placement rule documented three times
-- [ ] **F75** (low) Test/bench fixture generator compiled into the production library
-- [ ] **F81** (low) Spacing code comments narrate the previous tag-based implementation
-- [ ] **F84** (low) Hard-coded date fallback and hand-declared glibc FFI in the date picker
-- [ ] **F87** (low) Recursive file count runs synchronously on the main thread before trashing a folder
+- [x] **D2** (medium) Add property stores the type vault-wide before the add, and never rolls it back when the add is refused
+- [x] **D3** (medium) Decoded image textures (including failures) are cached for the editor's lifetime and never invalidated
+- [x] **D4** (low) The parser's private image-extension list lacks .bmp, which the vault's list has
+- [x] **D5** (low) Unresolved wikilinks like [[2026.Q1]] or [[Mr.Smith]] can never be created
+- [x] **D8** (low) Any command-line argument routes into the dev-mode parser
+- [x] **D9** (low) Middle-click opens search/tag rows in a new window but does nothing on tree rows
+- [x] **D10** (low) Temp/backup names can collide with leftovers from an earlier run, and nothing retries
+- [x] **D11** (low) Quick switcher strips only '.md'/'.MD', despite 'ignoring case'
+- [x] **F12** (high) Every permission-failure test silently passes as root, and CI runs cargo test as root
+- [x] **F15** (medium) Plan-scaffolding #[allow(dead_code)]s survive with stale 'later task' / 'for tests' justifications, keeping dead code alive
+- [x] **F26** (medium) Dev harness and its editor hooks ship ungated in the release binary
+- [x] **F29** (medium) Review-round, checklist and plan-task references in source comments that resolve nowhere
+- [x] **F45** (medium) ~60 test-harness-only pub methods live on the product LiveEditor API
+- [x] **F52** (low) Stale docs: dev modes 'replaced in milestone 3', a misplaced doc comment, and an outdated spec header and AGENTS.md
+- [x] **F55** (low) Agent review-round residue in test files
+- [x] **F60** (low) Checklist item IDs B1–B4 in code collide with the spec's board IDs
+- [x] **F62** (low) SidebarItem 'path' GObject property is vestigial
+- [x] **F64** (low) Dead bench branch behind an always-true const, citing an old task
+- [x] **F65** (low) is_code_block doc promises indented blocks that never produce an element
+- [x] **F69** (low) splice_for has match arms that can't be reached
+- [x] **F70** (low) M2 header-spike flags and probe still kept after the real properties block replaced them
+- [x] **F71** (low) Superseded and stale Xvfb scripts
+- [x] **F73** (low) Metainfo store copy says tasks are kept in front matter
+- [x] **F74** (low) Block-placement rule documented three times
+- [x] **F75** (low) Test/bench fixture generator compiled into the production library
+- [x] **F81** (low) Spacing code comments narrate the previous tag-based implementation
+- [x] **F84** (low) Hard-coded date fallback and hand-declared glibc FFI in the date picker
+- [x] **F87** (low) Recursive file count runs synchronously on the main thread before trashing a folder
 
 ### R2 · Safety net
 
