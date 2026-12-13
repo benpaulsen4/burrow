@@ -92,9 +92,10 @@ fn actions(m: &gio::MenuModel, out: &mut Vec<String>) {
 }
 
 /// Wait for libspelling's checking (a worker thread, then idles) to
-/// settle on `needle` being underlined.
+/// settle on `needle` being underlined. Up to 15 s: re-checking a long note
+/// after a language change can take several seconds on a slow CI runner.
 fn wait_underlined(ed: &LiveEditor, tag: &gtk::TextTag, needle: &str, n: usize) -> bool {
-    for _ in 0..40 {
+    for _ in 0..150 {
         pump(100);
         if underlined(ed, tag, needle, n) == Some(true) {
             pump(300);
