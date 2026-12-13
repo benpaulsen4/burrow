@@ -19,8 +19,6 @@ static SIZE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\|(\d+)(?:x(\d+)
 static CLOSING_HASHES_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[ \t]+#+[ \t]*$").unwrap());
 
-const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"];
-
 fn options() -> Options<'static> {
     let mut o = Options::default();
     o.extension.strikethrough = true;
@@ -161,8 +159,7 @@ fn delimited(r: Range, n: i32) -> Vec<Range> {
 }
 
 fn is_image_name(name: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(_, ext)| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+    crate::vault::is_image_path(std::path::Path::new(name))
 }
 
 fn size_hint(s: &str) -> Option<SizeHint> {

@@ -1269,3 +1269,13 @@ fn images_keep_their_alt_text_without_the_size_hint() {
         ]
     );
 }
+
+#[test]
+fn bmp_embed_is_an_image_like_the_vault_says() {
+    let m = parse("![[scan.bmp]]");
+    assert!(
+        matches!(&m.widgets[..], [Widget::Image { source: ImageSource::Embed(s), .. }] if s == "scan.bmp"),
+        "{:?}",
+        m.widgets
+    );
+}
