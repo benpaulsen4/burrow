@@ -3,6 +3,7 @@
 
 #[allow(clippy::module_inception)] // app/app.rs holds `App`
 mod app;
+pub(crate) mod click;
 pub mod context_menu;
 pub mod dialogs;
 pub mod folder_popover;

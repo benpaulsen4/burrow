@@ -157,13 +157,17 @@ fn has_other_extension(target: &str) -> bool {
 /// target without a `.md`.
 pub fn title_of_target(target: &str) -> String {
     let name = target.trim().rsplit('/').next().unwrap_or("").trim();
-    let stem = match name.len().checked_sub(3) {
+    strip_md(name).trim().to_string()
+}
+
+/// `name` without a trailing `.md`, in any case.
+pub fn strip_md(name: &str) -> &str {
+    match name.len().checked_sub(3) {
         Some(at) if name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".md") => {
             &name[..at]
         }
         _ => name,
-    };
-    stem.trim().to_string()
+    }
 }
 
 /// Whether `folder`'s parts can all be folder names (no hidden or invalid

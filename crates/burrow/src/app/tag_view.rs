@@ -13,6 +13,7 @@
 //!   a middle click) in a new window. Esc anywhere on the page, and the back
 //!   button, close the filter (`TagOut::Close`).
 
+use crate::app::click::{OpenKind, open_kind};
 use crate::app::search_view::{self, Open, key_mods, title_of};
 use crate::app::window::pane::Goto;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
@@ -236,8 +237,7 @@ impl RelmListItem for FilterRow {
         let weak = item.downgrade();
         click.connect_pressed(move |g, _, _, _| {
             let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-            let middle = g.current_button() == gdk::BUTTON_MIDDLE;
-            if !(middle || mods == gdk::ModifierType::CONTROL_MASK) {
+            if open_kind(g.current_button(), mods) != Some(OpenKind::NewWindow) {
                 return;
             }
             g.set_state(gtk::EventSequenceState::Claimed);

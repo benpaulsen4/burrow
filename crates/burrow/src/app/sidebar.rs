@@ -13,6 +13,7 @@
 //!   uses is the list's; and the tags scroll with the tree, in one list
 //!   that stays virtualized.
 
+use super::click::{OpenKind, open_kind};
 use super::context_menu::{self, menu_anchor, popup_menu};
 use super::tag_view::{self, TagEntry};
 use crate::i18n::gettext;
@@ -1209,26 +1210,29 @@ impl Sidebar {
             // two quick clicks on it open and close the folder.
             li.set_activatable(false);
             let click = gtk::GestureClick::new();
-            click.set_button(1);
+            click.set_button(0);
             let for_drag = on.clone();
             let (weak, on) = (ex.downgrade(), on.clone());
             click.connect_pressed(move |g, _, _, _| {
-                use gtk::gdk::ModifierType;
                 let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-                if mods.is_empty() {
+                // A plain click is the release's; a modifier click or a
+                // middle click is ours: the list would range-select (Shift)
+                // or toggle the selection (Ctrl) otherwise.
+                let kind = open_kind(g.current_button(), mods);
+                let other_modifier =
+                    g.current_button() == gtk::gdk::BUTTON_PRIMARY && !mods.is_empty();
+                if kind != Some(OpenKind::NewWindow) && !other_modifier {
                     return;
                 }
-                // A modifier click is ours: the list would range-select
-                // (Shift) or toggle the selection (Ctrl) otherwise.
                 g.set_state(gtk::EventSequenceState::Claimed);
-                let item = weak
-                    .upgrade()
-                    .and_then(|ex| ex.list_row())
-                    .as_ref()
-                    .and_then(row_item);
-                // Ctrl+click on a note opens it in a new window (WIN-01).
-                if mods == ModifierType::CONTROL_MASK
-                    && let Some(item) = item.filter(|i| !i.is_folder())
+                // A new-window click on a note opens it there (WIN-01).
+                if kind == Some(OpenKind::NewWindow)
+                    && let Some(item) = weak
+                        .upgrade()
+                        .and_then(|ex| ex.list_row())
+                        .as_ref()
+                        .and_then(row_item)
+                        .filter(|i| !i.is_folder())
                 {
                     on(SidebarEvent::OpenInNewWindow(item.rel()));
                 }
@@ -1239,7 +1243,10 @@ impl Sidebar {
                 let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
                 // Shift+click is a plain click; the second click of a double
                 // click does nothing more.
-                if n_press != 1 || !(mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
+                if n_press != 1
+                    || g.current_button() != gtk::gdk::BUTTON_PRIMARY
+                    || !(mods.is_empty() || mods == ModifierType::SHIFT_MASK)
+                {
                     return;
                 }
                 let Some(ex) = weak.upgrade() else { return };

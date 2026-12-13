@@ -18,6 +18,7 @@
 //! - **Opening** is the window's (`SearchOut::Open`): the note opens at the
 //!   row's match, and keyboard focus stays on this page.
 
+use crate::app::click::{OpenKind, open_kind};
 use crate::app::window::backlinks::{chipped_all, snippet_attrs};
 use crate::app::window::pane::Goto;
 use crate::editor::palette;
@@ -486,8 +487,7 @@ impl RelmListItem for ResultRow {
         let weak = item.downgrade();
         click.connect_pressed(move |g, _, _, _| {
             let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-            let middle = g.current_button() == gdk::BUTTON_MIDDLE;
-            if !(middle || mods == gdk::ModifierType::CONTROL_MASK) {
+            if open_kind(g.current_button(), mods) != Some(OpenKind::NewWindow) {
                 return;
             }
             g.set_state(gtk::EventSequenceState::Claimed);
