@@ -1,0 +1,2333 @@
+eof-callout PASS Add property on an empty note focuses the new field
+eof-callout PASS Add property on an empty note hides the new front matter
+eof-callout PASS Add property on an empty note shows the row
+eof-callout PASS Add property on an empty note writes the block
+eof-callout PASS Add property while typed front matter is open shows the row and hides it
+eof-callout PASS Backspace at an item's start joins it to the item above and renumbers the rest, as one undo step (ED-17, §20)
+eof-callout PASS Backspace edits the `/query` and the menu follows it; Backspace over the `/` closes it (ED-13)
+eof-callout PASS Backspace keeps working as the block turns valid
+eof-callout PASS Code Block puts an empty fenced block with the cursor on its info string; a click on Divider puts `---` with the cursor on the line after it; one undo step (ED-13)
+eof-callout PASS Create New Notes In is saved and in force at once (§12)
+eof-callout PASS Ctrl+/ in a code block or a table is taken but opens nothing (ED-13)
+eof-callout PASS Ctrl+/ on a line with text opens the menu there, changing nothing; Enter puts the heading on a new line after it, blank lines around it; one undo (ED-13, §14)
+eof-callout PASS Ctrl+B on a Cyrillic layout (the key in B's place) makes bold
+eof-callout PASS Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+Shift+X and Ctrl+Shift+H wrap a selection, insert markers at a cursor, toggle off, one undo each (ED-17)
+eof-callout PASS Ctrl+Enter on a callout's first line opens the picker on its type, not on its body; a callout in a list item keeps its marker (ED-23, ED-15)
+eof-callout PASS Ctrl+Enter right after an edit toggles the task now on the cursor's line
+eof-callout PASS Ctrl+Enter toggles the cursor's task, one undo restores it, and a plain line ignores it
+eof-callout PASS Ctrl+K wraps the selection as [text]() with the cursor in the parentheses, or inserts []() with it in the brackets (§20)
+eof-callout PASS Ctrl+Shift+X never reaches GtkSourceView's change-number, and a selection over lines is left alone
+eof-callout PASS Editor Font is insensitive while Use System Font is on (F1)
+eof-callout PASS Enter after a lone opening fence starts the code at its inset
+eof-callout PASS Enter and Tab on a callout's header (title selected or not, cursor anywhere on it) keep the title and go to the body's start; a bodyless callout gets a > line; one undo each (ED-15, §20)
+eof-callout PASS Enter at a closed block's last code line
+eof-callout PASS Enter at an unclosed block's end
+eof-callout PASS Enter continues a bullet, a number (9. → 10., 1) → 2)), a task as - [ ] and a nested item, one undo each (ED-17)
+eof-callout PASS Enter continues a quote and a callout body with the same > markers, nesting kept; on the header it doesn't split it (§20)
+eof-callout PASS Enter in a CRLF file inserts \r\n, as one undo step
+eof-callout PASS Enter in the middle of an item splits it into two items
+eof-callout PASS Enter inserts each Text item (Heading, lists, Task List, Quote) in place of the `/`, blank lines around it, the cursor after its marker, one undo step (ED-13)
+eof-callout PASS Enter is a plain line break in code, front matter, on a rule, with Shift, in the marker and on plain text
+eof-callout PASS Enter is left to an input method that is composing
+eof-callout PASS Enter on Table inserts B6's table with "Column 1" selected; on Callout (Up wraps to it) a Note callout with the type picker open; each one undo step back to the `/` (ED-13, ED-14, ED-15)
+eof-callout PASS Enter on an empty item ends the list, and on an empty > line ends the quote (ED-17, §20)
+eof-callout PASS Enter replaces the `/` with `## `, a blank line before and after it, the cursor after the marker; one undo gives the `/` back (ED-13)
+eof-callout PASS Enter right after typing a list marker continues it (the model is re-parsed first)
+eof-callout PASS Enter's new item takes a CRLF note's line ending (FILE-01)
+eof-callout PASS Enter, Tab and Shift+Tab renumber the ordered lists they touch, as one undo step (ED-17, §20)
+eof-callout PASS Enter, Tab, Enter, Enter
+eof-callout PASS Enter, Tab, Shift+Tab gives back - ; an empty nested item and > > line drop one level, one undo each (§20)
+eof-callout PASS Esc at the end of a CRLF note adds \r\n (ED-14, FILE-01)
+eof-callout PASS Esc closes the menu and leaves `/ta` as typed, with no change; typing on doesn't reopen it (ED-13, FILE-03)
+eof-callout PASS Esc keeps Note
+eof-callout PASS Esc moves to the line after the table, adding one when the table ends the note (ED-14)
+eof-callout PASS Esc out of a changed table re-aligns it (ED-14)
+eof-callout PASS G2 audit
+eof-callout PASS GtkSourceView's move-lines and join-lines renumber the list, one undo step each (ED-17, §20)
+eof-callout PASS ISO_Enter continues a list; Enter on a table's last row is the table's (a new row, ED-14)
+eof-callout PASS Image… attaches the chosen file (copied into the attachments folder) in place of the `/query` as a block with blank lines around it, the cursor after it, one undo step back to the `/query`; from Ctrl+/ on a line with text it goes after the line; a file that isn't an image is placed the same way (ED-13, ED-18, §20)
+eof-callout PASS Image… that finishes after a reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+eof-callout PASS Insert… (`open_insert_menu`) opens the menu at the cursor, the editor focused, and Esc closes it (ED-13)
+eof-callout PASS Line Width in Preferences changes an open editor's column at once (ED-09)
+eof-callout PASS Obsidian's attachment folder shows (/), and the row can't change it (ED-18)
+eof-callout PASS Obsidian's attachment folder shows (Files/img), and the row can't change it (ED-18)
+eof-callout PASS PERF-01 keystroke at the end of a 149-line highlighted block, p95 under 16 ms
+eof-callout PASS Preferences opens on its Editor page (F1)
+eof-callout PASS Shift+Enter and Ctrl+Tab in a table go on to GTK (§14)
+eof-callout PASS Shift+Tab on a code line takes up to four spaces, or a tab, off it
+eof-callout PASS Shift+Tab outdents a list item with its sub-items; at the top level it changes nothing (ED-17)
+eof-callout PASS Show Markdown Syntax at the top keeps the top in view
+eof-callout PASS Show Markdown Syntax at the top keeps the top in view
+eof-callout PASS Show Markdown Syntax in Preferences saves what new windows start with
+eof-callout PASS Show Markdown Syntax in the text keeps its first line in view
+eof-callout PASS Show Markdown Syntax keeps the highlighting
+eof-callout PASS Spell Check off stops checking open editors and hides the menu (ED-22)
+eof-callout PASS Tab and Shift+Tab off a list item, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK
+eof-callout PASS Tab indents a list item under the one above, with its sub-items, renumbering a first ordered item to 1, as one undo step; the first item stays (ED-17)
+eof-callout PASS Tab on a code line puts in four spaces
+eof-callout PASS Tab on a fence line is GTK's own
+eof-callout PASS Tab on a list-like line in code puts in four spaces, not a list indent
+eof-callout PASS Tab on the last cell and Enter on the last row add a row; Ctrl+Shift+Enter adds a column; one undo each (ED-14)
+eof-callout PASS Tab over a selection from one block into another isn't code's
+eof-callout PASS Tab over code lines indents each by four spaces
+eof-callout PASS Tab steps over an escaped pipe, and stops at a pipe in inline code as GFM does (ED-14, §20)
+eof-callout PASS Tab with a selection over several items indents them all
+eof-callout PASS Tab, Shift+Tab and Enter select the next, previous and lower cell; Shift+Tab in the first cell stays (ED-14)
+eof-callout PASS Up wraps from Note to Danger, and a click on a row applies it (ED-15)
+eof-callout PASS Use Obsidian Property Types is saved and in force at once (PROP-03)
+eof-callout PASS Use System Font goes back to the system font at 12 pt (THEME-03)
+eof-callout PASS [[ in see opens the link list
+eof-callout PASS [[ in tags opens the link list
+eof-callout PASS `/` at the start of an empty line opens B5's menu under it
+eof-callout PASS `/` in a sentence, after text, on a blank line in a code block, and in a read-only note opens nothing; Ctrl+/ there opens nothing either (ED-13)
+eof-callout PASS `/` in code never opens the insert menu (closed, on a blank code line)
+eof-callout PASS `/` in code never opens the insert menu (unclosed, on a blank line mid-block)
+eof-callout PASS `/` in code never opens the insert menu (unclosed, on the note's empty last line)
+eof-callout PASS `/` on the line after a table opens the insert menu, and it stays open while filtering
+eof-callout PASS `/list` shows the three lists, Bulleted selected; with nothing matching the menu shows "No matches" and nothing selected, and Enter closes it and goes on (ED-13)
+eof-callout PASS a URL copied as a URI list, pasted over selected text, makes a link too
+eof-callout PASS a URL pasted over a selection in front matter replaces it as plain text, as one undo step (§20)
+eof-callout PASS a URL pasted over selected text makes [text](url), as one undo step (ED-17)
+eof-callout PASS a block being typed stays open while the cursor is inside it
+eof-callout PASS a block edit while typed front matter is open goes in and hides it
+eof-callout PASS a block is highlighted after a load, with no help
+eof-callout PASS a block's box ends at or above the empty last line after it
+eof-callout PASS a callout's default title follows its new type ([!tip] Tip → [!danger] Danger; [!info] Info → [!tip] Tip) (ED-15)
+eof-callout PASS a checkbox click right after an edit acts on the current text
+eof-callout PASS a chosen Attachment Folder is saved vault-relative and shown (ED-18)
+eof-callout PASS a chosen Editor Font is the open editor's body font at once (§12)
+eof-callout PASS a click at the origin hits no overlay
+eof-callout PASS a click on a callout's icon reopens the picker on its type; Warning rewrites only [!tip], keeping the title and the cursor, one undo (ED-15)
+eof-callout PASS a click out of a changed table re-aligns it after the release (ED-14, ED-04)
+eof-callout PASS a code block with no code lines draws a box as tall as a one-line block's
+eof-callout PASS a divider under a paragraph gets a blank line first (no heading underline), at the top of a note too (no front matter); in a CRLF note the block's lines end in CRLF (ED-13, FILE-01)
+eof-callout PASS a drop copies an outside file and links an inside one, one per line (ED-18)
+eof-callout PASS a drop point maps to its character with Burrow's hit-test (ED-18, G2)
+eof-callout PASS a drop that finishes after a reload or Reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+eof-callout PASS a dropped web URI goes in as text, with no toast (ED-18)
+eof-callout PASS a failed attachment inserts nothing, leaves nothing and says so (ED-18)
+eof-callout PASS a file link dropped after front matter that ends the note goes on a new line, not on the closing fence (§20)
+eof-callout PASS a file that isn't an image is linked at the drop point, inline (§20)
+eof-callout PASS a folder outside the vault, hidden, or named with outer spaces is refused, and nothing changes
+eof-callout PASS a font change restyles the note
+eof-callout PASS a format key at the cursor straight after typing is its own undo step
+eof-callout PASS a keyword typed on a new code line is highlighted on its frame
+eof-callout PASS a link typed into see is one item
+eof-callout PASS a link typed into tags is one item
+eof-callout PASS a load after set_newline(CRLF) keeps mixed endings byte for byte
+eof-callout PASS a load mid-visit re-aligns nothing; a read-only view inserts no table (ED-14, FILE-03)
+eof-callout PASS a misspelling in a Markdown link's URL is not underlined (ED-22)
+eof-callout PASS a misspelling in a Markdown link's text is underlined (ED-22)
+eof-callout PASS a misspelling in a bare URL is not underlined (ED-22)
+eof-callout PASS a misspelling in a code block is not underlined (ED-22)
+eof-callout PASS a misspelling in a note embed is not underlined (ED-22)
+eof-callout PASS a misspelling in a plain wikilink (its target shows) is not underlined (ED-22)
+eof-callout PASS a misspelling in a tag is not underlined (ED-22)
+eof-callout PASS a misspelling in a wikilink's alias is underlined (ED-22)
+eof-callout PASS a misspelling in an aliased wikilink's target is not underlined (ED-22)
+eof-callout PASS a misspelling in an image embed is not underlined (ED-22)
+eof-callout PASS a misspelling in bold, beside its markers is underlined (ED-22)
+eof-callout PASS a misspelling in front matter is not underlined (ED-22)
+eof-callout PASS a misspelling in inline code is not underlined (ED-22)
+eof-callout PASS a misspelling in prose is underlined (ED-22)
+eof-callout PASS a misspelling in prose is underlined (ED-22)
+eof-callout PASS a modifier leaves the picker open; any other key closes it and goes on to the text (ED-15)
+eof-callout PASS a new note starts in the chosen language (one checker, §20)
+eof-callout PASS a new row takes the note's line ending (FILE-01)
+eof-callout PASS a note that can't be edited has no spelling menu
+eof-callout PASS a number typed by hand, a loaded note typed in, a reload and Burrow's own edits aren't renumbered (ED-17, §20)
+eof-callout PASS a paste that changes a number's width on the cursor's line keeps the cursor with its text, over a selection or at a cursor, one undo step each (ED-17, §20)
+eof-callout PASS a paste that finishes after a reload goes in at the cursor and deletes nothing (§20)
+eof-callout PASS a pasted image is saved as “Pasted image YYYYMMDDHHMMSS.png” and linked in place (ED-18)
+eof-callout PASS a press beside a callout's icon, on its title, isn't the icon's (ED-15, §6.1 G2)
+eof-callout PASS a read-only view inserts no callout and opens no picker (ED-15, FILE-03)
+eof-callout PASS a real image wider than the column is capped at the column, missing and remote ones are placeholders
+eof-callout PASS a revealed block's fences start where its code does
+eof-callout PASS a revealed code block has even padding above its opening fence and below its closing one
+eof-callout PASS a revealed table's cells have no hidden or inline-styled text
+eof-callout PASS a right-click in a note that can't be edited keeps the cursor
+eof-callout PASS a right-click keeps a selection
+eof-callout PASS a right-click left of the text takes the line's first character
+eof-callout PASS a right-click puts the cursor in the word under the pointer (ED-22, G2)
+eof-callout PASS a right-click's reveal waits for the release (ED-04)
+eof-callout PASS a structural edit's chunked restyle matches a full restyle
+eof-callout PASS a tab character in code is four columns wide
+eof-callout PASS a table in a list item or a quote moves by its own cells and re-aligns keeping - and > (ED-14)
+eof-callout PASS a tag chip's name takes the tag click, beside it doesn't
+eof-callout PASS a toggle refuses a position that isn't a checkbox symbol
+eof-callout PASS a typed block is hidden once the cursor leaves
+eof-callout PASS adding and removing an image ending a block on line 3 restyles the next line
+eof-callout PASS adding and removing an image ending a block on line 3 restyles the next line
+eof-callout PASS adding and removing an image ending a block on line 3 restyles the next line
+eof-callout PASS after Ctrl+/, Esc closes the menu with no change at all, and any other key closes it and goes on; the editor takes Ctrl+/ and Ctrl+KP_Divide (which opens it too) and leaves Ctrl+A to GTK's select-all (ED-13, FILE-03, §14; that real keys select all is the container run's)
+eof-callout PASS after an insert at the bottom of the view the view makes room and the hint bar shows under the table (B6)
+eof-callout PASS an edit in a block and another above it, inside one pause, both land
+eof-callout PASS an edit re-highlights its block
+eof-callout PASS an image dropped in a table goes after it, a file link stays in the cell, and any link in a code block goes after it, with blank lines (§20)
+eof-callout PASS an image on the last line, with no trailing newline, fits its space
+eof-callout PASS an image that failed to decode shows once its file is fixed and the vault changes
+eof-callout PASS an unknown language and a missing one stay plain
+eof-callout PASS an unknown type's icon lists the four with Note selected and "Close"; Esc keeps it, choosing Note writes [!note] (ED-15, FILE-03)
+eof-callout PASS callout icons are cached per size
+eof-callout PASS changing the info string to an unknown language takes the highlighting away
+eof-callout PASS choosing German from the menu re-checks the note in German
+eof-callout PASS choosing the callout's own type (Enter or a click), Esc or a cursor move change nothing; a load closes the picker (ED-15, FILE-03)
+eof-callout PASS code in a known language is highlighted (keyword, string, comment)
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS completion
+eof-callout PASS copying the whole note gives the file's text
+eof-callout PASS cutting and pasting back a structural range restyles like a full restyle
+eof-callout PASS cutting the whole note gives the file's text, and pasting it back restores it
+eof-callout PASS deleting a callout's title line on line 2 restyles like a full restyle
+eof-callout PASS deleting a line in a code block renumbers nothing (ED-17, §20)
+eof-callout PASS deleting a list's first item keeps the list's start number, a sub-list's too, as one undo step (ED-17, §20)
+eof-callout PASS deleting a selected item renumbers the list, the cursor staying at the line's start; one undo restores it, redo renumbers again (ED-17, §20)
+eof-callout PASS deleting lines in an HTML block, or a whole list before another, renumbers nothing (ED-17, §20)
+eof-callout PASS deleting the visited table doesn't hand its visit to the table under it (ED-14)
+eof-callout PASS edits between idle chunks end up like a full restyle
+eof-callout PASS every arrowed popover in the editor is start-aligned with no x offset, and points somewhere when shown (A1)
+eof-callout PASS every arrowed popover in the property block is start-aligned with no x offset (A1)
+eof-callout PASS every hidden letter and digit has the no-spell-check tag (ED-22)
+eof-callout PASS front matter that became valid is hidden once the cursor leaves
+eof-callout PASS front matter that isn't a map has the warning too
+eof-callout PASS front matter turning invalid at the top keeps the top in view
+eof-callout PASS front matter turning invalid at the top keeps the top in view
+eof-callout PASS highlighting leaves the buffer's text alone (FILE-03)
+eof-callout PASS highlighting survives a full restyle
+eof-callout PASS identical tables all reserve their measured height
+eof-callout PASS in a callout, Tab and Shift+Tab over code lines keep the `> ` markers
+eof-callout PASS in a list item, Shift+Tab never takes the item's indent, and Tab indents after it
+eof-callout PASS incremental restyle matches a full restyle
+eof-callout PASS incremental styling equals a full restyle after Enter in code
+eof-callout PASS incremental styling equals a full restyle with highlighting on
+eof-callout PASS insert_callout after a line with text goes on a new line after it in the note's line ending; Some(Warning) inserts a Warning callout, title selected, no picker (ED-15, ED-13, FILE-01)
+eof-callout PASS insert_callout puts B7's callout on a blank line, blank lines around it, "Note" selected, the picker open on Note with "Keep Note", one undo (ED-15, ED-13)
+eof-callout PASS insert_table after a line with text goes on a new line after it, and takes the note's line ending (ED-13, FILE-01)
+eof-callout PASS insert_table puts B6's table on a blank line, blank lines around it, "Column 1" selected, the hint bar showing, one undo (ED-14, ED-13)
+eof-callout PASS inserted on the last line in view of a scrolled note, the picker shows; scrolled away it hides, and a key then closes it and goes on (ED-15)
+eof-callout PASS invalid front matter has a warning after its opening line
+eof-callout PASS invalid front matter isn't hidden
+eof-callout PASS leaving a changed table re-aligns it as one undo step; leaving it unchanged after that doesn't (ED-14)
+eof-callout PASS lines inserted above a block move its tokens with its text
+eof-callout PASS links in a CRLF note use CRLF (FILE-01)
+eof-callout PASS missing, embed and remote images allocate exactly 240 x 60
+eof-callout PASS misspellings are drawn by the view, and the tag has no underline
+eof-callout PASS moving the cursor off the `/query` or loading closes the menu; a key it doesn't use goes on, and it stays open while the cursor is after the `/` (ED-13)
+eof-callout PASS moving through a table and leaving changes nothing
+eof-callout PASS no hint bar in a view that can't be edited, one in a view that can (ED-14)
+eof-callout PASS no line mixes hidden text and space below (after the edit checks)
+eof-callout PASS no line mixes hidden text and space below (after the reveal sweep)
+eof-callout PASS no line mixes hidden text and space below (after the structural edits)
+eof-callout PASS no line mixes hidden text and space below (in raw mode)
+eof-callout PASS no line mixes hidden text and space below (with the search context's tag applied)
+eof-callout PASS no task overlay shows for tasks far below the viewport
+eof-callout PASS one undo takes the dropped URI back
+eof-callout PASS one undo takes the dropped links back
+eof-callout PASS one undo takes the four spaces out
+eof-callout PASS one undo takes the pasted image's link back
+eof-callout PASS open keeps the text byte-identical
+eof-callout PASS opening a fence on the empty last line restyles like a full restyle
+eof-callout PASS other text replaces the selection; a URL with nothing selected, or over code, goes in as it is
+eof-callout PASS overlays shown right after a load are where they settle
+eof-callout PASS pasted CRLF in an LF file becomes \n, as one undo step
+eof-callout PASS pasted file URIs are attached, and a taken name gets Obsidian's suffix (ED-18)
+eof-callout PASS pasted line breaks in a CRLF file become \r\n, as one undo step
+eof-callout PASS plain text pastes as text
+eof-callout PASS pointer sweep survives (cursor at the start)
+eof-callout PASS pointer sweep survives (cursor at the start)
+eof-callout PASS pointer sweep survives (cursor in a callout)
+eof-callout PASS pointer sweep survives (cursor in a callout)
+eof-callout PASS pointer sweep survives (raw mode)
+eof-callout PASS pointer sweep survives (raw mode)
+eof-callout PASS queued lines scrolled into view are styled before they paint
+eof-callout PASS removing the closing fence keeps the block highlighted
+eof-callout PASS replacing a selection in invalid front matter stays in the block
+eof-callout PASS reveal and hide sweep keeps the text
+eof-callout PASS revealing and hiding lines with pills matches a full restyle
+eof-callout PASS right-click hit-test sweep never lands on hidden text (cursor at the start, G2)
+eof-callout PASS right-click hit-test sweep never lands on hidden text (cursor in a callout, G2)
+eof-callout PASS right-click hit-test sweep never lands on hidden text (raw mode, G2)
+eof-callout PASS saving after typing writes the original plus the edit
+eof-callout PASS saving an untouched note writes the file byte for byte
+eof-callout PASS scrolling to a far task shows its checkbox
+eof-callout PASS spell check is on by default (ED-22)
+eof-callout PASS starting another line after the empty last line restyles like a full restyle
+eof-callout PASS style mismatches notice missing pill room and indent tags
+eof-callout PASS text pasted over a selection takes a CRLF note's line endings (FILE-01)
+eof-callout PASS text that stops being code loses its highlighting
+eof-callout PASS text typed at a comment's end is a comment on its own frame
+eof-callout PASS text typed inside a comment opened lines above is a comment on its frame
+eof-callout PASS the Line Width row follows its setting
+eof-callout PASS the Vault page shows the vault's folder (F2)
+eof-callout PASS the block is told at once, and the field keeps the value once focus leaves
+eof-callout PASS the block's own pass agrees
+eof-callout PASS the callout type picker's arrow is clear of its rounded corners (A1)
+eof-callout PASS the cap follows the column when the line width changes
+eof-callout PASS the comment is highlighted before typing
+eof-callout PASS the cursor can rest in invalid front matter
+eof-callout PASS the dropped file is copied, never moved, and the inside one isn't copied
+eof-callout PASS the editor takes file drops in the capture phase (ED-18, G2)
+eof-callout PASS the empty last line after a closed block stays at the text column
+eof-callout PASS the en_US dictionary is installed
+eof-callout PASS the faint row takes room at once, and gives it back
+eof-callout PASS the far checkbox toggles the right task
+eof-callout PASS the fence lines and the text around the block carry no token
+eof-callout PASS the file drop target refuses dragged text and takes a URI list (ED-18)
+eof-callout PASS the first character on that line doesn't move it
+eof-callout PASS the hint bar hides under the link popup and returns when it closes with the cursor still in the table (ED-14)
+eof-callout PASS the hint bar shows when the cursor is in an existing table, goes when it leaves, and returns when it comes back (ED-14)
+eof-callout PASS the hint bar shows while the new table is edited and goes when the cursor leaves it (B6)
+eof-callout PASS the insert menu (Ctrl+/)'s arrow is clear of its rounded corners (A1)
+eof-callout PASS the insert menu's arrow is clear of its rounded corners (A1)
+eof-callout PASS the menu comes back when checking is on again
+eof-callout PASS the menu offers suggestions for it
+eof-callout PASS the note has a quote or callout to put an image in
+eof-callout PASS the note has lists, tasks or callouts to edit for gap checks
+eof-callout PASS the note has plain lines to type a heading marker on
+eof-callout PASS the picker's Down, Down, Enter make the new callout a Warning titled "Warning" (selected); one undo takes the choice back, another the insertion (ED-15)
+eof-callout PASS the reveal sweep revealed elements, and hid them again
+eof-callout PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
+eof-callout PASS the right-click menu leaves out Check Spelling (its switch is M8)
+eof-callout PASS the right-click path survives every visible line (cursor at the start, G2)
+eof-callout PASS the right-click path survives every visible line (cursor in a callout, G2)
+eof-callout PASS the right-click path survives every visible line (raw mode, G2)
+eof-callout PASS the table hint bar's arrow is clear of its rounded corners (A1)
+eof-callout PASS the vault settings round-trip through .burrow/settings.json
+eof-callout PASS the view has no colour drop target (G2), which a stock view has
+eof-callout PASS toggling a task keeps the caret where it was
+eof-callout PASS two items pasted into a list renumber the items after them, as one undo step (ED-17, §20)
+eof-callout PASS typing after Add property on an empty note goes below the block
+eof-callout PASS typing after `/` filters the menu
+eof-callout PASS typing and deleting `## ` on line 0 restyles the next line
+eof-callout PASS typing and deleting `## ` on line 1 restyles the next line
+eof-callout PASS typing and deleting `## ` on line 1 restyles the next line
+eof-callout PASS typing on after the block turns valid stays in the block
+eof-callout PASS typing on the empty last line leaves the text as it was
+eof-callout PASS typing on the empty last line restyles like a full restyle
+eof-callout PASS typing then undoing restores the text
+eof-callout PASS undo puts the highlighting back
+eof-callout PASS undo restores the old numbers exactly and doesn't renumber (ED-17, §20)
+eof-callout PASS undoing it restores the text and the styling
+eof-callout PASS valid front matter stays open while the cursor is inside it
+eof-callout PASS with a `/` session still waiting for its `/`, one Ctrl+/ opens the menu (ED-13)
+eof-callout PASS with spell check off there is no spelling menu
+eof-callout SKIP checkbox
+eof-callout SKIP copy
+eof-callout SKIP copy with hidden markers
+eof-callout SKIP deferred reveal
+eof-callout SKIP find in note
+eof-callout SKIP front matter
+eof-callout SKIP front matter while pending
+eof-callout SKIP images
+eof-callout SKIP links
+eof-callout SKIP pos_at over hidden syntax
+eof-callout SKIP right-click hit-test sweep (cursor in a table)
+eof-callout SKIP right-click hit-test sweep (cursor on a heading)
+eof-callout SKIP search matches
+eof-callout SKIP tables
+eof-callout SKIP tag clicks
+eof-callout SKIP the body and headings scale from the chosen size (THEME-03)
+eof-callout SKIP undo in front matter
+eof-quote PASS Add property on an empty note focuses the new field
+eof-quote PASS Add property on an empty note hides the new front matter
+eof-quote PASS Add property on an empty note shows the row
+eof-quote PASS Add property on an empty note writes the block
+eof-quote PASS Add property while typed front matter is open shows the row and hides it
+eof-quote PASS Backspace at an item's start joins it to the item above and renumbers the rest, as one undo step (ED-17, §20)
+eof-quote PASS Backspace edits the `/query` and the menu follows it; Backspace over the `/` closes it (ED-13)
+eof-quote PASS Backspace keeps working as the block turns valid
+eof-quote PASS Code Block puts an empty fenced block with the cursor on its info string; a click on Divider puts `---` with the cursor on the line after it; one undo step (ED-13)
+eof-quote PASS Create New Notes In is saved and in force at once (§12)
+eof-quote PASS Ctrl+/ in a code block or a table is taken but opens nothing (ED-13)
+eof-quote PASS Ctrl+/ on a line with text opens the menu there, changing nothing; Enter puts the heading on a new line after it, blank lines around it; one undo (ED-13, §14)
+eof-quote PASS Ctrl+B on a Cyrillic layout (the key in B's place) makes bold
+eof-quote PASS Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+Shift+X and Ctrl+Shift+H wrap a selection, insert markers at a cursor, toggle off, one undo each (ED-17)
+eof-quote PASS Ctrl+Enter on a callout's first line opens the picker on its type, not on its body; a callout in a list item keeps its marker (ED-23, ED-15)
+eof-quote PASS Ctrl+Enter right after an edit toggles the task now on the cursor's line
+eof-quote PASS Ctrl+Enter toggles the cursor's task, one undo restores it, and a plain line ignores it
+eof-quote PASS Ctrl+K wraps the selection as [text]() with the cursor in the parentheses, or inserts []() with it in the brackets (§20)
+eof-quote PASS Ctrl+Shift+X never reaches GtkSourceView's change-number, and a selection over lines is left alone
+eof-quote PASS Editor Font is insensitive while Use System Font is on (F1)
+eof-quote PASS Enter after a lone opening fence starts the code at its inset
+eof-quote PASS Enter and Tab on a callout's header (title selected or not, cursor anywhere on it) keep the title and go to the body's start; a bodyless callout gets a > line; one undo each (ED-15, §20)
+eof-quote PASS Enter at a closed block's last code line
+eof-quote PASS Enter at an unclosed block's end
+eof-quote PASS Enter continues a bullet, a number (9. → 10., 1) → 2)), a task as - [ ] and a nested item, one undo each (ED-17)
+eof-quote PASS Enter continues a quote and a callout body with the same > markers, nesting kept; on the header it doesn't split it (§20)
+eof-quote PASS Enter in a CRLF file inserts \r\n, as one undo step
+eof-quote PASS Enter in the middle of an item splits it into two items
+eof-quote PASS Enter inserts each Text item (Heading, lists, Task List, Quote) in place of the `/`, blank lines around it, the cursor after its marker, one undo step (ED-13)
+eof-quote PASS Enter is a plain line break in code, front matter, on a rule, with Shift, in the marker and on plain text
+eof-quote PASS Enter is left to an input method that is composing
+eof-quote PASS Enter on Table inserts B6's table with "Column 1" selected; on Callout (Up wraps to it) a Note callout with the type picker open; each one undo step back to the `/` (ED-13, ED-14, ED-15)
+eof-quote PASS Enter on an empty item ends the list, and on an empty > line ends the quote (ED-17, §20)
+eof-quote PASS Enter replaces the `/` with `## `, a blank line before and after it, the cursor after the marker; one undo gives the `/` back (ED-13)
+eof-quote PASS Enter right after typing a list marker continues it (the model is re-parsed first)
+eof-quote PASS Enter's new item takes a CRLF note's line ending (FILE-01)
+eof-quote PASS Enter, Tab and Shift+Tab renumber the ordered lists they touch, as one undo step (ED-17, §20)
+eof-quote PASS Enter, Tab, Enter, Enter
+eof-quote PASS Enter, Tab, Shift+Tab gives back - ; an empty nested item and > > line drop one level, one undo each (§20)
+eof-quote PASS Esc at the end of a CRLF note adds \r\n (ED-14, FILE-01)
+eof-quote PASS Esc closes the menu and leaves `/ta` as typed, with no change; typing on doesn't reopen it (ED-13, FILE-03)
+eof-quote PASS Esc keeps Note
+eof-quote PASS Esc moves to the line after the table, adding one when the table ends the note (ED-14)
+eof-quote PASS Esc out of a changed table re-aligns it (ED-14)
+eof-quote PASS G2 audit
+eof-quote PASS GtkSourceView's move-lines and join-lines renumber the list, one undo step each (ED-17, §20)
+eof-quote PASS ISO_Enter continues a list; Enter on a table's last row is the table's (a new row, ED-14)
+eof-quote PASS Image… attaches the chosen file (copied into the attachments folder) in place of the `/query` as a block with blank lines around it, the cursor after it, one undo step back to the `/query`; from Ctrl+/ on a line with text it goes after the line; a file that isn't an image is placed the same way (ED-13, ED-18, §20)
+eof-quote PASS Image… that finishes after a reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+eof-quote PASS Insert… (`open_insert_menu`) opens the menu at the cursor, the editor focused, and Esc closes it (ED-13)
+eof-quote PASS Line Width in Preferences changes an open editor's column at once (ED-09)
+eof-quote PASS Obsidian's attachment folder shows (/), and the row can't change it (ED-18)
+eof-quote PASS Obsidian's attachment folder shows (Files/img), and the row can't change it (ED-18)
+eof-quote PASS PERF-01 keystroke at the end of a 149-line highlighted block, p95 under 16 ms
+eof-quote PASS Preferences opens on its Editor page (F1)
+eof-quote PASS Shift+Enter and Ctrl+Tab in a table go on to GTK (§14)
+eof-quote PASS Shift+Tab on a code line takes up to four spaces, or a tab, off it
+eof-quote PASS Shift+Tab outdents a list item with its sub-items; at the top level it changes nothing (ED-17)
+eof-quote PASS Show Markdown Syntax at the top keeps the top in view
+eof-quote PASS Show Markdown Syntax at the top keeps the top in view
+eof-quote PASS Show Markdown Syntax in Preferences saves what new windows start with
+eof-quote PASS Show Markdown Syntax in the text keeps its first line in view
+eof-quote PASS Show Markdown Syntax keeps the highlighting
+eof-quote PASS Spell Check off stops checking open editors and hides the menu (ED-22)
+eof-quote PASS Tab and Shift+Tab off a list item, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK
+eof-quote PASS Tab indents a list item under the one above, with its sub-items, renumbering a first ordered item to 1, as one undo step; the first item stays (ED-17)
+eof-quote PASS Tab on a code line puts in four spaces
+eof-quote PASS Tab on a fence line is GTK's own
+eof-quote PASS Tab on a list-like line in code puts in four spaces, not a list indent
+eof-quote PASS Tab on the last cell and Enter on the last row add a row; Ctrl+Shift+Enter adds a column; one undo each (ED-14)
+eof-quote PASS Tab over a selection from one block into another isn't code's
+eof-quote PASS Tab over code lines indents each by four spaces
+eof-quote PASS Tab steps over an escaped pipe, and stops at a pipe in inline code as GFM does (ED-14, §20)
+eof-quote PASS Tab with a selection over several items indents them all
+eof-quote PASS Tab, Shift+Tab and Enter select the next, previous and lower cell; Shift+Tab in the first cell stays (ED-14)
+eof-quote PASS Up wraps from Note to Danger, and a click on a row applies it (ED-15)
+eof-quote PASS Use Obsidian Property Types is saved and in force at once (PROP-03)
+eof-quote PASS Use System Font goes back to the system font at 12 pt (THEME-03)
+eof-quote PASS [[ in see opens the link list
+eof-quote PASS [[ in tags opens the link list
+eof-quote PASS `/` at the start of an empty line opens B5's menu under it
+eof-quote PASS `/` in a sentence, after text, on a blank line in a code block, and in a read-only note opens nothing; Ctrl+/ there opens nothing either (ED-13)
+eof-quote PASS `/` in code never opens the insert menu (closed, on a blank code line)
+eof-quote PASS `/` in code never opens the insert menu (unclosed, on a blank line mid-block)
+eof-quote PASS `/` in code never opens the insert menu (unclosed, on the note's empty last line)
+eof-quote PASS `/` on the line after a table opens the insert menu, and it stays open while filtering
+eof-quote PASS `/list` shows the three lists, Bulleted selected; with nothing matching the menu shows "No matches" and nothing selected, and Enter closes it and goes on (ED-13)
+eof-quote PASS a URL copied as a URI list, pasted over selected text, makes a link too
+eof-quote PASS a URL pasted over a selection in front matter replaces it as plain text, as one undo step (§20)
+eof-quote PASS a URL pasted over selected text makes [text](url), as one undo step (ED-17)
+eof-quote PASS a block being typed stays open while the cursor is inside it
+eof-quote PASS a block edit while typed front matter is open goes in and hides it
+eof-quote PASS a block is highlighted after a load, with no help
+eof-quote PASS a block's box ends at or above the empty last line after it
+eof-quote PASS a callout's default title follows its new type ([!tip] Tip → [!danger] Danger; [!info] Info → [!tip] Tip) (ED-15)
+eof-quote PASS a checkbox click right after an edit acts on the current text
+eof-quote PASS a chosen Attachment Folder is saved vault-relative and shown (ED-18)
+eof-quote PASS a chosen Editor Font is the open editor's body font at once (§12)
+eof-quote PASS a click at the origin hits no overlay
+eof-quote PASS a click on a callout's icon reopens the picker on its type; Warning rewrites only [!tip], keeping the title and the cursor, one undo (ED-15)
+eof-quote PASS a click out of a changed table re-aligns it after the release (ED-14, ED-04)
+eof-quote PASS a code block with no code lines draws a box as tall as a one-line block's
+eof-quote PASS a divider under a paragraph gets a blank line first (no heading underline), at the top of a note too (no front matter); in a CRLF note the block's lines end in CRLF (ED-13, FILE-01)
+eof-quote PASS a drop copies an outside file and links an inside one, one per line (ED-18)
+eof-quote PASS a drop point maps to its character with Burrow's hit-test (ED-18, G2)
+eof-quote PASS a drop that finishes after a reload or Reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+eof-quote PASS a dropped web URI goes in as text, with no toast (ED-18)
+eof-quote PASS a failed attachment inserts nothing, leaves nothing and says so (ED-18)
+eof-quote PASS a file link dropped after front matter that ends the note goes on a new line, not on the closing fence (§20)
+eof-quote PASS a file that isn't an image is linked at the drop point, inline (§20)
+eof-quote PASS a folder outside the vault, hidden, or named with outer spaces is refused, and nothing changes
+eof-quote PASS a font change restyles the note
+eof-quote PASS a format key at the cursor straight after typing is its own undo step
+eof-quote PASS a keyword typed on a new code line is highlighted on its frame
+eof-quote PASS a link typed into see is one item
+eof-quote PASS a link typed into tags is one item
+eof-quote PASS a load after set_newline(CRLF) keeps mixed endings byte for byte
+eof-quote PASS a load mid-visit re-aligns nothing; a read-only view inserts no table (ED-14, FILE-03)
+eof-quote PASS a misspelling in a Markdown link's URL is not underlined (ED-22)
+eof-quote PASS a misspelling in a Markdown link's text is underlined (ED-22)
+eof-quote PASS a misspelling in a bare URL is not underlined (ED-22)
+eof-quote PASS a misspelling in a code block is not underlined (ED-22)
+eof-quote PASS a misspelling in a note embed is not underlined (ED-22)
+eof-quote PASS a misspelling in a plain wikilink (its target shows) is not underlined (ED-22)
+eof-quote PASS a misspelling in a tag is not underlined (ED-22)
+eof-quote PASS a misspelling in a wikilink's alias is underlined (ED-22)
+eof-quote PASS a misspelling in an aliased wikilink's target is not underlined (ED-22)
+eof-quote PASS a misspelling in an image embed is not underlined (ED-22)
+eof-quote PASS a misspelling in bold, beside its markers is underlined (ED-22)
+eof-quote PASS a misspelling in front matter is not underlined (ED-22)
+eof-quote PASS a misspelling in inline code is not underlined (ED-22)
+eof-quote PASS a misspelling in prose is underlined (ED-22)
+eof-quote PASS a misspelling in prose is underlined (ED-22)
+eof-quote PASS a modifier leaves the picker open; any other key closes it and goes on to the text (ED-15)
+eof-quote PASS a new note starts in the chosen language (one checker, §20)
+eof-quote PASS a new row takes the note's line ending (FILE-01)
+eof-quote PASS a note that can't be edited has no spelling menu
+eof-quote PASS a number typed by hand, a loaded note typed in, a reload and Burrow's own edits aren't renumbered (ED-17, §20)
+eof-quote PASS a paste that changes a number's width on the cursor's line keeps the cursor with its text, over a selection or at a cursor, one undo step each (ED-17, §20)
+eof-quote PASS a paste that finishes after a reload goes in at the cursor and deletes nothing (§20)
+eof-quote PASS a pasted image is saved as “Pasted image YYYYMMDDHHMMSS.png” and linked in place (ED-18)
+eof-quote PASS a press beside a callout's icon, on its title, isn't the icon's (ED-15, §6.1 G2)
+eof-quote PASS a read-only view inserts no callout and opens no picker (ED-15, FILE-03)
+eof-quote PASS a real image wider than the column is capped at the column, missing and remote ones are placeholders
+eof-quote PASS a revealed block's fences start where its code does
+eof-quote PASS a revealed code block has even padding above its opening fence and below its closing one
+eof-quote PASS a revealed table's cells have no hidden or inline-styled text
+eof-quote PASS a right-click in a note that can't be edited keeps the cursor
+eof-quote PASS a right-click keeps a selection
+eof-quote PASS a right-click left of the text takes the line's first character
+eof-quote PASS a right-click puts the cursor in the word under the pointer (ED-22, G2)
+eof-quote PASS a right-click's reveal waits for the release (ED-04)
+eof-quote PASS a structural edit's chunked restyle matches a full restyle
+eof-quote PASS a tab character in code is four columns wide
+eof-quote PASS a table in a list item or a quote moves by its own cells and re-aligns keeping - and > (ED-14)
+eof-quote PASS a tag chip's name takes the tag click, beside it doesn't
+eof-quote PASS a toggle refuses a position that isn't a checkbox symbol
+eof-quote PASS a typed block is hidden once the cursor leaves
+eof-quote PASS adding and removing an image ending a block on line 3 restyles the next line
+eof-quote PASS adding and removing an image ending a block on line 3 restyles the next line
+eof-quote PASS adding and removing an image ending a block on line 3 restyles the next line
+eof-quote PASS after Ctrl+/, Esc closes the menu with no change at all, and any other key closes it and goes on; the editor takes Ctrl+/ and Ctrl+KP_Divide (which opens it too) and leaves Ctrl+A to GTK's select-all (ED-13, FILE-03, §14; that real keys select all is the container run's)
+eof-quote PASS after an insert at the bottom of the view the view makes room and the hint bar shows under the table (B6)
+eof-quote PASS an edit in a block and another above it, inside one pause, both land
+eof-quote PASS an edit re-highlights its block
+eof-quote PASS an image dropped in a table goes after it, a file link stays in the cell, and any link in a code block goes after it, with blank lines (§20)
+eof-quote PASS an image on the last line, with no trailing newline, fits its space
+eof-quote PASS an image that failed to decode shows once its file is fixed and the vault changes
+eof-quote PASS an unknown language and a missing one stay plain
+eof-quote PASS an unknown type's icon lists the four with Note selected and "Close"; Esc keeps it, choosing Note writes [!note] (ED-15, FILE-03)
+eof-quote PASS callout icons are cached per size
+eof-quote PASS changing the info string to an unknown language takes the highlighting away
+eof-quote PASS choosing German from the menu re-checks the note in German
+eof-quote PASS choosing the callout's own type (Enter or a click), Esc or a cursor move change nothing; a load closes the picker (ED-15, FILE-03)
+eof-quote PASS code in a known language is highlighted (keyword, string, comment)
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS completion
+eof-quote PASS copying the whole note gives the file's text
+eof-quote PASS cutting and pasting back a structural range restyles like a full restyle
+eof-quote PASS cutting the whole note gives the file's text, and pasting it back restores it
+eof-quote PASS deleting a line in a code block renumbers nothing (ED-17, §20)
+eof-quote PASS deleting a list's first item keeps the list's start number, a sub-list's too, as one undo step (ED-17, §20)
+eof-quote PASS deleting a selected item renumbers the list, the cursor staying at the line's start; one undo restores it, redo renumbers again (ED-17, §20)
+eof-quote PASS deleting lines in an HTML block, or a whole list before another, renumbers nothing (ED-17, §20)
+eof-quote PASS deleting the visited table doesn't hand its visit to the table under it (ED-14)
+eof-quote PASS edits between idle chunks end up like a full restyle
+eof-quote PASS every arrowed popover in the editor is start-aligned with no x offset, and points somewhere when shown (A1)
+eof-quote PASS every arrowed popover in the property block is start-aligned with no x offset (A1)
+eof-quote PASS front matter that became valid is hidden once the cursor leaves
+eof-quote PASS front matter that isn't a map has the warning too
+eof-quote PASS front matter turning invalid at the top keeps the top in view
+eof-quote PASS front matter turning invalid at the top keeps the top in view
+eof-quote PASS highlighting leaves the buffer's text alone (FILE-03)
+eof-quote PASS highlighting survives a full restyle
+eof-quote PASS identical tables all reserve their measured height
+eof-quote PASS in a callout, Tab and Shift+Tab over code lines keep the `> ` markers
+eof-quote PASS in a list item, Shift+Tab never takes the item's indent, and Tab indents after it
+eof-quote PASS incremental restyle matches a full restyle
+eof-quote PASS incremental styling equals a full restyle after Enter in code
+eof-quote PASS incremental styling equals a full restyle with highlighting on
+eof-quote PASS insert_callout after a line with text goes on a new line after it in the note's line ending; Some(Warning) inserts a Warning callout, title selected, no picker (ED-15, ED-13, FILE-01)
+eof-quote PASS insert_callout puts B7's callout on a blank line, blank lines around it, "Note" selected, the picker open on Note with "Keep Note", one undo (ED-15, ED-13)
+eof-quote PASS insert_table after a line with text goes on a new line after it, and takes the note's line ending (ED-13, FILE-01)
+eof-quote PASS insert_table puts B6's table on a blank line, blank lines around it, "Column 1" selected, the hint bar showing, one undo (ED-14, ED-13)
+eof-quote PASS inserted on the last line in view of a scrolled note, the picker shows; scrolled away it hides, and a key then closes it and goes on (ED-15)
+eof-quote PASS invalid front matter has a warning after its opening line
+eof-quote PASS invalid front matter isn't hidden
+eof-quote PASS leaving a changed table re-aligns it as one undo step; leaving it unchanged after that doesn't (ED-14)
+eof-quote PASS lines inserted above a block move its tokens with its text
+eof-quote PASS links in a CRLF note use CRLF (FILE-01)
+eof-quote PASS missing, embed and remote images allocate exactly 240 x 60
+eof-quote PASS misspellings are drawn by the view, and the tag has no underline
+eof-quote PASS moving the cursor off the `/query` or loading closes the menu; a key it doesn't use goes on, and it stays open while the cursor is after the `/` (ED-13)
+eof-quote PASS moving through a table and leaving changes nothing
+eof-quote PASS no hint bar in a view that can't be edited, one in a view that can (ED-14)
+eof-quote PASS no line mixes hidden text and space below (after the edit checks)
+eof-quote PASS no line mixes hidden text and space below (after the reveal sweep)
+eof-quote PASS no line mixes hidden text and space below (after the structural edits)
+eof-quote PASS no line mixes hidden text and space below (in raw mode)
+eof-quote PASS no line mixes hidden text and space below (with the search context's tag applied)
+eof-quote PASS no task overlay shows for tasks far below the viewport
+eof-quote PASS one undo takes the dropped URI back
+eof-quote PASS one undo takes the dropped links back
+eof-quote PASS one undo takes the four spaces out
+eof-quote PASS one undo takes the pasted image's link back
+eof-quote PASS open keeps the text byte-identical
+eof-quote PASS opening a fence on the empty last line restyles like a full restyle
+eof-quote PASS other text replaces the selection; a URL with nothing selected, or over code, goes in as it is
+eof-quote PASS overlays shown right after a load are where they settle
+eof-quote PASS pasted CRLF in an LF file becomes \n, as one undo step
+eof-quote PASS pasted file URIs are attached, and a taken name gets Obsidian's suffix (ED-18)
+eof-quote PASS pasted line breaks in a CRLF file become \r\n, as one undo step
+eof-quote PASS plain text pastes as text
+eof-quote PASS pointer sweep survives (cursor at the start)
+eof-quote PASS pointer sweep survives (cursor at the start)
+eof-quote PASS pointer sweep survives (raw mode)
+eof-quote PASS pointer sweep survives (raw mode)
+eof-quote PASS queued lines scrolled into view are styled before they paint
+eof-quote PASS removing the closing fence keeps the block highlighted
+eof-quote PASS replacing a selection in invalid front matter stays in the block
+eof-quote PASS reveal and hide sweep keeps the text
+eof-quote PASS revealing and hiding lines with pills matches a full restyle
+eof-quote PASS right-click hit-test sweep never lands on hidden text (cursor at the start, G2)
+eof-quote PASS right-click hit-test sweep never lands on hidden text (raw mode, G2)
+eof-quote PASS saving after typing writes the original plus the edit
+eof-quote PASS saving an untouched note writes the file byte for byte
+eof-quote PASS scrolling to a far task shows its checkbox
+eof-quote PASS spell check is on by default (ED-22)
+eof-quote PASS starting another line after the empty last line restyles like a full restyle
+eof-quote PASS style mismatches notice missing pill room and indent tags
+eof-quote PASS text pasted over a selection takes a CRLF note's line endings (FILE-01)
+eof-quote PASS text that stops being code loses its highlighting
+eof-quote PASS text typed at a comment's end is a comment on its own frame
+eof-quote PASS text typed inside a comment opened lines above is a comment on its frame
+eof-quote PASS the Line Width row follows its setting
+eof-quote PASS the Vault page shows the vault's folder (F2)
+eof-quote PASS the block is told at once, and the field keeps the value once focus leaves
+eof-quote PASS the block's own pass agrees
+eof-quote PASS the callout type picker's arrow is clear of its rounded corners (A1)
+eof-quote PASS the cap follows the column when the line width changes
+eof-quote PASS the comment is highlighted before typing
+eof-quote PASS the cursor can rest in invalid front matter
+eof-quote PASS the dropped file is copied, never moved, and the inside one isn't copied
+eof-quote PASS the editor takes file drops in the capture phase (ED-18, G2)
+eof-quote PASS the empty last line after a closed block stays at the text column
+eof-quote PASS the en_US dictionary is installed
+eof-quote PASS the faint row takes room at once, and gives it back
+eof-quote PASS the far checkbox toggles the right task
+eof-quote PASS the fence lines and the text around the block carry no token
+eof-quote PASS the file drop target refuses dragged text and takes a URI list (ED-18)
+eof-quote PASS the first character on that line doesn't move it
+eof-quote PASS the hint bar hides under the link popup and returns when it closes with the cursor still in the table (ED-14)
+eof-quote PASS the hint bar shows when the cursor is in an existing table, goes when it leaves, and returns when it comes back (ED-14)
+eof-quote PASS the hint bar shows while the new table is edited and goes when the cursor leaves it (B6)
+eof-quote PASS the insert menu (Ctrl+/)'s arrow is clear of its rounded corners (A1)
+eof-quote PASS the insert menu's arrow is clear of its rounded corners (A1)
+eof-quote PASS the menu comes back when checking is on again
+eof-quote PASS the menu offers suggestions for it
+eof-quote PASS the note has a quote or callout to put an image in
+eof-quote PASS the note has lists, tasks or callouts to edit for gap checks
+eof-quote PASS the note has plain lines to type a heading marker on
+eof-quote PASS the picker's Down, Down, Enter make the new callout a Warning titled "Warning" (selected); one undo takes the choice back, another the insertion (ED-15)
+eof-quote PASS the reveal sweep revealed elements, and hid them again
+eof-quote PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
+eof-quote PASS the right-click menu leaves out Check Spelling (its switch is M8)
+eof-quote PASS the right-click path survives every visible line (cursor at the start, G2)
+eof-quote PASS the right-click path survives every visible line (raw mode, G2)
+eof-quote PASS the table hint bar's arrow is clear of its rounded corners (A1)
+eof-quote PASS the vault settings round-trip through .burrow/settings.json
+eof-quote PASS the view has no colour drop target (G2), which a stock view has
+eof-quote PASS toggling a task keeps the caret where it was
+eof-quote PASS two items pasted into a list renumber the items after them, as one undo step (ED-17, §20)
+eof-quote PASS typing after Add property on an empty note goes below the block
+eof-quote PASS typing after `/` filters the menu
+eof-quote PASS typing and deleting `## ` on line 0 restyles the next line
+eof-quote PASS typing and deleting `## ` on line 1 restyles the next line
+eof-quote PASS typing and deleting `## ` on line 1 restyles the next line
+eof-quote PASS typing on after the block turns valid stays in the block
+eof-quote PASS typing on the empty last line leaves the text as it was
+eof-quote PASS typing on the empty last line restyles like a full restyle
+eof-quote PASS typing then undoing restores the text
+eof-quote PASS undo puts the highlighting back
+eof-quote PASS undo restores the old numbers exactly and doesn't renumber (ED-17, §20)
+eof-quote PASS undoing it restores the text and the styling
+eof-quote PASS valid front matter stays open while the cursor is inside it
+eof-quote PASS with a `/` session still waiting for its `/`, one Ctrl+/ opens the menu (ED-13)
+eof-quote PASS with spell check off there is no spelling menu
+eof-quote SKIP checkbox
+eof-quote SKIP copy
+eof-quote SKIP copy with hidden markers
+eof-quote SKIP deferred reveal
+eof-quote SKIP every hidden letter and digit has the no-spell-check tag (ED-22)
+eof-quote SKIP find in note
+eof-quote SKIP front matter
+eof-quote SKIP front matter while pending
+eof-quote SKIP images
+eof-quote SKIP links
+eof-quote SKIP pos_at over hidden syntax
+eof-quote SKIP right-click hit-test sweep (cursor in a callout)
+eof-quote SKIP right-click hit-test sweep (cursor in a table)
+eof-quote SKIP right-click hit-test sweep (cursor on a heading)
+eof-quote SKIP search matches
+eof-quote SKIP tables
+eof-quote SKIP tag clicks
+eof-quote SKIP the body and headings scale from the chosen size (THEME-03)
+eof-quote SKIP undo in front matter
+home-server PASS Add property on an empty note focuses the new field
+home-server PASS Add property on an empty note hides the new front matter
+home-server PASS Add property on an empty note shows the row
+home-server PASS Add property on an empty note writes the block
+home-server PASS Add property while typed front matter is open shows the row and hides it
+home-server PASS Alt+Enter and Ctrl+Alt+Enter in a tag open its filter
+home-server PASS Alt+Enter follows the link under the cursor, Ctrl+Alt+Enter in a new window
+home-server PASS Backspace at an item's start joins it to the item above and renumbers the rest, as one undo step (ED-17, §20)
+home-server PASS Backspace at the first body character is refused
+home-server PASS Backspace edits the `/query` and the menu follows it; Backspace over the `/` closes it (ED-13)
+home-server PASS Backspace into front matter is refused while a re-parse is pending
+home-server PASS Backspace keeps working as the block turns valid
+home-server PASS Code Block puts an empty fenced block with the cursor on its info string; a click on Divider puts `---` with the cursor on the line after it; one undo step (ED-13)
+home-server PASS Create New Notes In is saved and in force at once (§12)
+home-server PASS Ctrl+/ in a code block or a table is taken but opens nothing (ED-13)
+home-server PASS Ctrl+/ on a line with text opens the menu there, changing nothing; Enter puts the heading on a new line after it, blank lines around it; one undo (ED-13, §14)
+home-server PASS Ctrl+B on a Cyrillic layout (the key in B's place) makes bold
+home-server PASS Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+Shift+X and Ctrl+Shift+H wrap a selection, insert markers at a cursor, toggle off, one undo each (ED-17)
+home-server PASS Ctrl+Enter on a callout's first line opens the picker on its type, not on its body; a callout in a list item keeps its marker (ED-23, ED-15)
+home-server PASS Ctrl+Enter right after an edit toggles the task now on the cursor's line
+home-server PASS Ctrl+Enter toggles the cursor's task, one undo restores it, and a plain line ignores it
+home-server PASS Ctrl+K wraps the selection as [text]() with the cursor in the parentheses, or inserts []() with it in the brackets (§20)
+home-server PASS Ctrl+Shift+X never reaches GtkSourceView's change-number, and a selection over lines is left alone
+home-server PASS Ctrl+click and a middle click on a tag open its filter (claimed)
+home-server PASS Ctrl+click and middle-click open an active link in a new window
+home-server PASS Ctrl+click opens a new window
+home-server PASS Editor Font is insensitive while Use System Font is on (F1)
+home-server PASS Enter after a lone opening fence starts the code at its inset
+home-server PASS Enter and Tab on a callout's header (title selected or not, cursor anywhere on it) keep the title and go to the body's start; a bodyless callout gets a > line; one undo each (ED-15, §20)
+home-server PASS Enter at a closed block's last code line
+home-server PASS Enter at an unclosed block's end
+home-server PASS Enter continues a bullet, a number (9. → 10., 1) → 2)), a task as - [ ] and a nested item, one undo each (ED-17)
+home-server PASS Enter continues a quote and a callout body with the same > markers, nesting kept; on the header it doesn't split it (§20)
+home-server PASS Enter in a CRLF file inserts \r\n, as one undo step
+home-server PASS Enter in the middle of an item splits it into two items
+home-server PASS Enter inserts each Text item (Heading, lists, Task List, Quote) in place of the `/`, blank lines around it, the cursor after its marker, one undo step (ED-13)
+home-server PASS Enter is a plain line break in code, front matter, on a rule, with Shift, in the marker and on plain text
+home-server PASS Enter is left to an input method that is composing
+home-server PASS Enter on Table inserts B6's table with "Column 1" selected; on Callout (Up wraps to it) a Note callout with the type picker open; each one undo step back to the `/` (ED-13, ED-14, ED-15)
+home-server PASS Enter on an empty item ends the list, and on an empty > line ends the quote (ED-17, §20)
+home-server PASS Enter replaces the `/` with `## `, a blank line before and after it, the cursor after the marker; one undo gives the `/` back (ED-13)
+home-server PASS Enter right after typing a list marker continues it (the model is re-parsed first)
+home-server PASS Enter's new item takes a CRLF note's line ending (FILE-01)
+home-server PASS Enter, Tab and Shift+Tab renumber the ordered lists they touch, as one undo step (ED-17, §20)
+home-server PASS Enter, Tab, Enter, Enter
+home-server PASS Enter, Tab, Shift+Tab gives back - ; an empty nested item and > > line drop one level, one undo each (§20)
+home-server PASS Esc at the end of a CRLF note adds \r\n (ED-14, FILE-01)
+home-server PASS Esc closes the menu and leaves `/ta` as typed, with no change; typing on doesn't reopen it (ED-13, FILE-03)
+home-server PASS Esc keeps Note
+home-server PASS Esc moves to the line after the table, adding one when the table ends the note (ED-14)
+home-server PASS Esc out of a changed table re-aligns it (ED-14)
+home-server PASS G2 audit
+home-server PASS GtkSourceView's move-lines and join-lines renumber the list, one undo step each (ED-17, §20)
+home-server PASS ISO_Enter continues a list; Enter on a table's last row is the table's (a new row, ED-14)
+home-server PASS Image… attaches the chosen file (copied into the attachments folder) in place of the `/query` as a block with blank lines around it, the cursor after it, one undo step back to the `/query`; from Ctrl+/ on a line with text it goes after the line; a file that isn't an image is placed the same way (ED-13, ED-18, §20)
+home-server PASS Image… that finishes after a reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+home-server PASS Insert… (`open_insert_menu`) opens the menu at the cursor, the editor focused, and Esc closes it (ED-13)
+home-server PASS Line Width in Preferences changes an open editor's column at once (ED-09)
+home-server PASS Obsidian's attachment folder shows (/), and the row can't change it (ED-18)
+home-server PASS Obsidian's attachment folder shows (Files/img), and the row can't change it (ED-18)
+home-server PASS PERF-01 keystroke at the end of a 149-line highlighted block, p95 under 16 ms
+home-server PASS Preferences opens on its Editor page (F1)
+home-server PASS Shift+Enter and Ctrl+Tab in a table go on to GTK (§14)
+home-server PASS Shift+Tab on a code line takes up to four spaces, or a tab, off it
+home-server PASS Shift+Tab outdents a list item with its sub-items; at the top level it changes nothing (ED-17)
+home-server PASS Show Markdown Syntax at the top keeps the top in view
+home-server PASS Show Markdown Syntax at the top keeps the top in view
+home-server PASS Show Markdown Syntax in Preferences saves what new windows start with
+home-server PASS Show Markdown Syntax in the text keeps its first line in view
+home-server PASS Show Markdown Syntax keeps the highlighting
+home-server PASS Spell Check off stops checking open editors and hides the menu (ED-22)
+home-server PASS Tab and Shift+Tab off a list item, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK
+home-server PASS Tab indents a list item under the one above, with its sub-items, renumbering a first ordered item to 1, as one undo step; the first item stays (ED-17)
+home-server PASS Tab on a code line puts in four spaces
+home-server PASS Tab on a fence line is GTK's own
+home-server PASS Tab on a list-like line in code puts in four spaces, not a list indent
+home-server PASS Tab on the last cell and Enter on the last row add a row; Ctrl+Shift+Enter adds a column; one undo each (ED-14)
+home-server PASS Tab over a selection from one block into another isn't code's
+home-server PASS Tab over code lines indents each by four spaces
+home-server PASS Tab steps over an escaped pipe, and stops at a pipe in inline code as GFM does (ED-14, §20)
+home-server PASS Tab with a selection over several items indents them all
+home-server PASS Tab, Shift+Tab and Enter select the next, previous and lower cell; Shift+Tab in the first cell stays (ED-14)
+home-server PASS Up wraps from Note to Danger, and a click on a row applies it (ED-15)
+home-server PASS Use Obsidian Property Types is saved and in force at once (PROP-03)
+home-server PASS Use System Font goes back to the system font at 12 pt (THEME-03)
+home-server PASS [[ in see opens the link list
+home-server PASS [[ in tags opens the link list
+home-server PASS `/` at the start of an empty line opens B5's menu under it
+home-server PASS `/` in a sentence, after text, on a blank line in a code block, and in a read-only note opens nothing; Ctrl+/ there opens nothing either (ED-13)
+home-server PASS `/` in code never opens the insert menu (closed, on a blank code line)
+home-server PASS `/` in code never opens the insert menu (unclosed, on a blank line mid-block)
+home-server PASS `/` in code never opens the insert menu (unclosed, on the note's empty last line)
+home-server PASS `/` on the line after a table opens the insert menu, and it stays open while filtering
+home-server PASS `/list` shows the three lists, Bulleted selected; with nothing matching the menu shows "No matches" and nothing selected, and Enter closes it and goes on (ED-13)
+home-server PASS a #Heading link puts the cursor on the heading, ignoring case
+home-server PASS a URL copied as a URI list, pasted over selected text, makes a link too
+home-server PASS a URL pasted over a selection in front matter replaces it as plain text, as one undo step (§20)
+home-server PASS a URL pasted over selected text makes [text](url), as one undo step (ED-17)
+home-server PASS a block being typed stays open while the cursor is inside it
+home-server PASS a block edit while typed front matter is open goes in and hides it
+home-server PASS a block is highlighted after a load, with no help
+home-server PASS a block's box ends at or above the empty last line after it
+home-server PASS a callout's default title follows its new type ([!tip] Tip → [!danger] Danger; [!info] Info → [!tip] Tip) (ED-15)
+home-server PASS a change of resolution restyles like a full restyle
+home-server PASS a checkbox click changes exactly one character
+home-server PASS a checkbox click right after an edit acts on the current text
+home-server PASS a chosen Attachment Folder is saved vault-relative and shown (ED-18)
+home-server PASS a chosen Editor Font is the open editor's body font at once (§12)
+home-server PASS a click at the origin hits no overlay
+home-server PASS a click beside the link follows nothing
+home-server PASS a click on a callout's icon reopens the picker on its type; Warning rewrites only [!tip], keeping the title and the cursor, one undo (ED-15)
+home-server PASS a click on a link that isn't active follows it
+home-server PASS a click on a tag that isn't active opens its filter
+home-server PASS a click on a tag's pill padding opens its filter
+home-server PASS a click on an active link follows nothing
+home-server PASS a click on an active tag places the cursor; Ctrl+click still opens the filter
+home-server PASS a click out of a changed table re-aligns it after the release (ED-14, ED-04)
+home-server PASS a code block with no code lines draws a box as tall as a one-line block's
+home-server PASS a divider under a paragraph gets a blank line first (no heading underline), at the top of a note too (no front matter); in a CRLF note the block's lines end in CRLF (ED-13, FILE-01)
+home-server PASS a drop copies an outside file and links an inside one, one per line (ED-18)
+home-server PASS a drop point maps to its character with Burrow's hit-test (ED-18, G2)
+home-server PASS a drop that finishes after a reload or Reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+home-server PASS a dropped web URI goes in as text, with no toast (ED-18)
+home-server PASS a failed attachment inserts nothing, leaves nothing and says so (ED-18)
+home-server PASS a file link dropped after front matter that ends the note goes on a new line, not on the closing fence (§20)
+home-server PASS a file that isn't an image is linked at the drop point, inline (§20)
+home-server PASS a folder outside the vault, hidden, or named with outer spaces is refused, and nothing changes
+home-server PASS a font change restyles the note
+home-server PASS a format key at the cursor straight after typing is its own undo step
+home-server PASS a keyword typed on a new code line is highlighted on its frame
+home-server PASS a link typed into see is one item
+home-server PASS a link typed into tags is one item
+home-server PASS a load after set_newline(CRLF) keeps mixed endings byte for byte
+home-server PASS a load mid-visit re-aligns nothing; a read-only view inserts no table (ED-14, FILE-03)
+home-server PASS a middle click opens a new window
+home-server PASS a misspelling in a Markdown link's URL is not underlined (ED-22)
+home-server PASS a misspelling in a Markdown link's text is underlined (ED-22)
+home-server PASS a misspelling in a bare URL is not underlined (ED-22)
+home-server PASS a misspelling in a code block is not underlined (ED-22)
+home-server PASS a misspelling in a note embed is not underlined (ED-22)
+home-server PASS a misspelling in a plain wikilink (its target shows) is not underlined (ED-22)
+home-server PASS a misspelling in a tag is not underlined (ED-22)
+home-server PASS a misspelling in a wikilink's alias is underlined (ED-22)
+home-server PASS a misspelling in an aliased wikilink's target is not underlined (ED-22)
+home-server PASS a misspelling in an image embed is not underlined (ED-22)
+home-server PASS a misspelling in bold, beside its markers is underlined (ED-22)
+home-server PASS a misspelling in front matter is not underlined (ED-22)
+home-server PASS a misspelling in inline code is not underlined (ED-22)
+home-server PASS a misspelling in prose is underlined (ED-22)
+home-server PASS a misspelling in prose is underlined (ED-22)
+home-server PASS a modifier leaves the picker open; any other key closes it and goes on to the text (ED-15)
+home-server PASS a new note starts in the chosen language (one checker, §20)
+home-server PASS a new row takes the note's line ending (FILE-01)
+home-server PASS a note that can't be edited has no spelling menu
+home-server PASS a number typed by hand, a loaded note typed in, a reload and Burrow's own edits aren't renumbered (ED-17, §20)
+home-server PASS a paste that changes a number's width on the cursor's line keeps the cursor with its text, over a selection or at a cursor, one undo step each (ED-17, §20)
+home-server PASS a paste that finishes after a reload goes in at the cursor and deletes nothing (§20)
+home-server PASS a pasted image is saved as “Pasted image YYYYMMDDHHMMSS.png” and linked in place (ED-18)
+home-server PASS a point over a heading's hidden markers maps to a visible place (ED-18, G2)
+home-server PASS a point over a highlight's hidden markers maps to a visible place (ED-18, G2)
+home-server PASS a press beside a callout's icon, on its title, isn't the icon's (ED-15, §6.1 G2)
+home-server PASS a re-parse with the button down reveals nothing either
+home-server PASS a read-only view inserts no callout and opens no picker (ED-15, FILE-03)
+home-server PASS a real image wider than the column is capped at the column, missing and remote ones are placeholders
+home-server PASS a revealed block's fences start where its code does
+home-server PASS a revealed code block has even padding above its opening fence and below its closing one
+home-server PASS a revealed element stays revealed through a re-parse that adds a line above
+home-server PASS a revealed table's cells have no hidden or inline-styled text
+home-server PASS a right click follows nothing
+home-server PASS a right click on a tag opens nothing
+home-server PASS a right-click in a note that can't be edited keeps the cursor
+home-server PASS a right-click keeps a selection
+home-server PASS a right-click left of the text takes the line's first character
+home-server PASS a right-click puts the cursor in the word under the pointer (ED-22, G2)
+home-server PASS a right-click's reveal waits for the release (ED-04)
+home-server PASS a structural edit's chunked restyle matches a full restyle
+home-server PASS a tab character in code is four columns wide
+home-server PASS a table in a list item or a quote moves by its own cells and re-aligns keeping - and > (ED-14)
+home-server PASS a tag chip's name takes the tag click, beside it doesn't
+home-server PASS a tag in a table cell takes no click or Alt+Enter
+home-server PASS a tag's pill padding counts as the tag, and beyond it doesn't
+home-server PASS a toggle refuses a position that isn't a checkbox symbol
+home-server PASS a typed block is hidden once the cursor leaves
+home-server PASS adding and removing an image ending a block on line 10 restyles the next line
+home-server PASS adding and removing an image ending a block on line 10 restyles the next line
+home-server PASS adding and removing an image ending a block on line 10 restyles the next line
+home-server PASS after Ctrl+/, Esc closes the menu with no change at all, and any other key closes it and goes on; the editor takes Ctrl+/ and Ctrl+KP_Divide (which opens it too) and leaves Ctrl+A to GTK's select-all (ED-13, FILE-03, §14; that real keys select all is the container run's)
+home-server PASS after an insert at the bottom of the view the view makes room and the hint bar shows under the table (B6)
+home-server PASS after that undo the cursor leaves the front matter, and typing lands in the body
+home-server PASS an edit in a block and another above it, inside one pause, both land
+home-server PASS an edit re-highlights its block
+home-server PASS an image dropped in a table goes after it, a file link stays in the cell, and any link in a code block goes after it, with blank lines (§20)
+home-server PASS an image on the last line, with no trailing newline, fits its space
+home-server PASS an image that failed to decode shows once its file is fixed and the vault changes
+home-server PASS an unknown language and a missing one stay plain
+home-server PASS an unknown type's icon lists the four with Note selected and "Close"; Esc keeps it, choosing Note writes [!note] (ED-15, FILE-03)
+home-server PASS arrowing down into a table lands on its first row
+home-server PASS callout icons are cached per size
+home-server PASS changing the info string to an unknown language takes the highlighting away
+home-server PASS choosing German from the menu re-checks the note in German
+home-server PASS choosing the callout's own type (Enter or a click), Esc or a cursor move change nothing; a load closes the picker (ED-15, FILE-03)
+home-server PASS code in a known language is highlighted (keyword, string, comment)
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS completion
+home-server PASS copying a line whose markers are hidden gives its raw Markdown
+home-server PASS copying a rendered line gives its raw Markdown
+home-server PASS copying the whole note gives the file's text
+home-server PASS cutting and pasting back a structural range restyles like a full restyle
+home-server PASS cutting the whole note gives the file's text, and pasting it back restores it
+home-server PASS deleting a callout's title line on line 9 restyles like a full restyle
+home-server PASS deleting a line in a code block renumbers nothing (ED-17, §20)
+home-server PASS deleting a list's first item keeps the list's start number, a sub-list's too, as one undo step (ED-17, §20)
+home-server PASS deleting a selected item renumbers the list, the cursor staying at the line's start; one undo restores it, redo renumbers again (ED-17, §20)
+home-server PASS deleting a selection that covers the front matter is allowed
+home-server PASS deleting lines in an HTML block, or a whole list before another, renumbers nothing (ED-17, §20)
+home-server PASS deleting the visited table doesn't hand its visit to the table under it (ED-14)
+home-server PASS edits between idle chunks end up like a full restyle
+home-server PASS every arrowed popover in the editor is start-aligned with no x offset, and points somewhere when shown (A1)
+home-server PASS every arrowed popover in the property block is start-aligned with no x offset (A1)
+home-server PASS every hidden letter and digit has the no-spell-check tag (ED-22)
+home-server PASS every visible link is hit at its own centre
+home-server PASS every visible tag is hit at its own centre
+home-server PASS front matter that became valid is hidden once the cursor leaves
+home-server PASS front matter that isn't a map has the warning too
+home-server PASS front matter turning invalid at the top keeps the top in view
+home-server PASS front matter turning invalid at the top keeps the top in view
+home-server PASS highlighting leaves the buffer's text alone (FILE-03)
+home-server PASS highlighting survives a full restyle
+home-server PASS identical tables all reserve their measured height
+home-server PASS in Show Markdown Syntax mode a plain click on a tag places the cursor
+home-server PASS in Show Markdown Syntax mode a plain click places the cursor and Ctrl+click follows
+home-server PASS in a callout, Tab and Shift+Tab over code lines keep the `> ` markers
+home-server PASS in a list item, Shift+Tab never takes the item's indent, and Tab indents after it
+home-server PASS incremental restyle matches a full restyle
+home-server PASS incremental styling equals a full restyle after Enter in code
+home-server PASS incremental styling equals a full restyle with highlighting on
+home-server PASS insert_callout after a line with text goes on a new line after it in the note's line ending; Some(Warning) inserts a Warning callout, title selected, no picker (ED-15, ED-13, FILE-01)
+home-server PASS insert_callout puts B7's callout on a blank line, blank lines around it, "Note" selected, the picker open on Note with "Keep Note", one undo (ED-15, ED-13)
+home-server PASS insert_table after a line with text goes on a new line after it, and takes the note's line ending (ED-13, FILE-01)
+home-server PASS insert_table puts B6's table on a blank line, blank lines around it, "Column 1" selected, the hint bar showing, one undo (ED-14, ED-13)
+home-server PASS inserted on the last line in view of a scrolled note, the picker shows; scrolled away it hides, and a key then closes it and goes on (ED-15)
+home-server PASS invalid front matter has a warning after its opening line
+home-server PASS invalid front matter isn't hidden
+home-server PASS leaving a changed table re-aligns it as one undo step; leaving it unchanged after that doesn't (ED-14)
+home-server PASS lines inserted above a block move its tokens with its text
+home-server PASS links in a CRLF note use CRLF (FILE-01)
+home-server PASS local images that exist show as pictures, others as placeholders
+home-server PASS missing, embed and remote images allocate exactly 240 x 60
+home-server PASS misspellings are drawn by the view, and the tag has no underline
+home-server PASS moving the cursor off the `/query` or loading closes the menu; a key it doesn't use goes on, and it stays open while the cursor is after the `/` (ED-13)
+home-server PASS moving through a table and leaving changes nothing
+home-server PASS moving through a table changes nothing
+home-server PASS no hint bar in a view that can't be edited, one in a view that can (ED-14)
+home-server PASS no line mixes hidden text and space below (after the edit checks)
+home-server PASS no line mixes hidden text and space below (after the reveal sweep)
+home-server PASS no line mixes hidden text and space below (after the structural edits)
+home-server PASS no line mixes hidden text and space below (in raw mode)
+home-server PASS no line mixes hidden text and space below (with the search context's tag applied)
+home-server PASS no tag click followed a link
+home-server PASS no task overlay shows for tasks far below the viewport
+home-server PASS one undo restores the checkbox
+home-server PASS one undo takes the dropped URI back
+home-server PASS one undo takes the dropped links back
+home-server PASS one undo takes the four spaces out
+home-server PASS one undo takes the pasted image's link back
+home-server PASS open keeps the text byte-identical
+home-server PASS opening a fence on the empty last line restyles like a full restyle
+home-server PASS opening puts the cursor at the first body position
+home-server PASS other text replaces the selection; a URL with nothing selected, or over code, goes in as it is
+home-server PASS overlays shown right after a load are where they settle
+home-server PASS pasted CRLF in an LF file becomes \n, as one undo step
+home-server PASS pasted file URIs are attached, and a taken name gets Obsidian's suffix (ED-18)
+home-server PASS pasted line breaks in a CRLF file become \r\n, as one undo step
+home-server PASS plain text pastes as text
+home-server PASS pointer sweep survives (cursor at the start)
+home-server PASS pointer sweep survives (cursor at the start)
+home-server PASS pointer sweep survives (cursor in a callout)
+home-server PASS pointer sweep survives (cursor in a callout)
+home-server PASS pointer sweep survives (cursor on a heading)
+home-server PASS pointer sweep survives (cursor on a heading)
+home-server PASS pointer sweep survives (cursor on an image)
+home-server PASS pointer sweep survives (cursor on an image)
+home-server PASS pointer sweep survives (raw mode)
+home-server PASS pointer sweep survives (raw mode)
+home-server PASS queued lines scrolled into view are styled before they paint
+home-server PASS remote images show a 240 x 60 placeholder
+home-server PASS removing the closing fence keeps the block highlighted
+home-server PASS replacing a selection in invalid front matter stays in the block
+home-server PASS reveal and hide sweep keeps the text
+home-server PASS reveal waits for the button release
+home-server PASS revealing and hiding lines with pills matches a full restyle
+home-server PASS right-click hit-test sweep never lands on hidden text (cursor at the start, G2)
+home-server PASS right-click hit-test sweep never lands on hidden text (cursor in a callout, G2)
+home-server PASS right-click hit-test sweep never lands on hidden text (cursor in a table, G2)
+home-server PASS right-click hit-test sweep never lands on hidden text (cursor on a heading, G2)
+home-server PASS right-click hit-test sweep never lands on hidden text (raw mode, G2)
+home-server PASS saving after typing writes the original plus the edit
+home-server PASS saving an untouched note writes the file byte for byte
+home-server PASS scrolling to a far task shows its checkbox
+home-server PASS spell check is on by default (ED-22)
+home-server PASS starting another line after the empty last line restyles like a full restyle
+home-server PASS style mismatches notice missing pill room and indent tags
+home-server PASS switching raw mode off moves the cursor out of the front matter
+home-server PASS text pasted over a selection takes a CRLF note's line endings (FILE-01)
+home-server PASS text that stops being code loses its highlighting
+home-server PASS text typed at a comment's end is a comment on its own frame
+home-server PASS text typed inside a comment opened lines above is a comment on its frame
+home-server PASS the Line Width row follows its setting
+home-server PASS the Vault page shows the vault's folder (F2)
+home-server PASS the block is told at once, and the field keeps the value once focus leaves
+home-server PASS the block's own pass agrees
+home-server PASS the callout type picker's arrow is clear of its rounded corners (A1)
+home-server PASS the cap follows the column when the line width changes
+home-server PASS the comment is highlighted before typing
+home-server PASS the cursor can rest in invalid front matter
+home-server PASS the cursor never rests in hidden front matter
+home-server PASS the dropped file is copied, never moved, and the inside one isn't copied
+home-server PASS the editor takes file drops in the capture phase (ED-18, G2)
+home-server PASS the empty last line after a closed block stays at the text column
+home-server PASS the en_US dictionary is installed
+home-server PASS the faint row takes room at once, and gives it back
+home-server PASS the far checkbox toggles the right task
+home-server PASS the fence lines and the text around the block carry no token
+home-server PASS the file drop target refuses dragged text and takes a URI list (ED-18)
+home-server PASS the first character on that line doesn't move it
+home-server PASS the hint bar hides under the link popup and returns when it closes with the cursor still in the table (ED-14)
+home-server PASS the hint bar shows when the cursor is in an existing table, goes when it leaves, and returns when it comes back (ED-14)
+home-server PASS the hint bar shows while the new table is edited and goes when the cursor leaves it (B6)
+home-server PASS the insert menu (Ctrl+/)'s arrow is clear of its rounded corners (A1)
+home-server PASS the insert menu's arrow is clear of its rounded corners (A1)
+home-server PASS the menu comes back when checking is on again
+home-server PASS the menu offers suggestions for it
+home-server PASS the note has a quote or callout to put an image in
+home-server PASS the note has lists, tasks or callouts to edit for gap checks
+home-server PASS the note has plain lines to type a heading marker on
+home-server PASS the picker's Down, Down, Enter make the new callout a Warning titled "Warning" (selected); one undo takes the choice back, another the insertion (ED-15)
+home-server PASS the reveal sweep revealed elements, and hid them again
+home-server PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
+home-server PASS the right-click menu leaves out Check Spelling (its switch is M8)
+home-server PASS the right-click path survives every visible line (cursor at the start, G2)
+home-server PASS the right-click path survives every visible line (cursor in a callout, G2)
+home-server PASS the right-click path survives every visible line (cursor in a table, G2)
+home-server PASS the right-click path survives every visible line (cursor on a heading, G2)
+home-server PASS the right-click path survives every visible line (raw mode, G2)
+home-server PASS the table hint bar's arrow is clear of its rounded corners (A1)
+home-server PASS the vault settings round-trip through .burrow/settings.json
+home-server PASS the view has no colour drop target (G2), which a stock view has
+home-server PASS toggling a task keeps the caret where it was
+home-server PASS turning a task into plain text on line 15 restyles like a full restyle
+home-server PASS turning the task before it into plain text on line 14 restyles like a full restyle
+home-server PASS two items pasted into a list renumber the items after them, as one undo step (ED-17, §20)
+home-server PASS typing after Add property on an empty note goes below the block
+home-server PASS typing after `/` filters the menu
+home-server PASS typing and deleting `## ` on line 20 restyles the next line
+home-server PASS typing and deleting `## ` on line 32 restyles the next line
+home-server PASS typing and deleting `## ` on line 6 restyles the next line
+home-server PASS typing in a wikilink restyles like a full restyle
+home-server PASS typing on after the block turns valid stays in the block
+home-server PASS typing on the empty last line leaves the text as it was
+home-server PASS typing on the empty last line restyles like a full restyle
+home-server PASS typing then undoing restores the text
+home-server PASS undo and redo pass the guard after a raw-mode front matter edit
+home-server PASS undo puts the highlighting back
+home-server PASS undo restores the old numbers exactly and doesn't renumber (ED-17, §20)
+home-server PASS undoing it restores the text and the styling
+home-server PASS unresolved wikilinks carry the style, resolved ones don't
+home-server PASS valid front matter stays open while the cursor is inside it
+home-server PASS with a `/` session still waiting for its `/`, one Ctrl+/ opens the menu (ED-13)
+home-server PASS with spell check off there is no spelling menu
+home-server SKIP find in note
+home-server SKIP search matches
+home-server SKIP the body and headings scale from the chosen size (THEME-03)
+long-5000 PASS Add property on an empty note focuses the new field
+long-5000 PASS Add property on an empty note hides the new front matter
+long-5000 PASS Add property on an empty note shows the row
+long-5000 PASS Add property on an empty note writes the block
+long-5000 PASS Add property while typed front matter is open shows the row and hides it
+long-5000 PASS Alt+Enter and Ctrl+Alt+Enter in a tag open its filter
+long-5000 PASS Alt+Enter follows the link under the cursor, Ctrl+Alt+Enter in a new window
+long-5000 PASS Backspace at an item's start joins it to the item above and renumbers the rest, as one undo step (ED-17, §20)
+long-5000 PASS Backspace at the first body character is refused
+long-5000 PASS Backspace edits the `/query` and the menu follows it; Backspace over the `/` closes it (ED-13)
+long-5000 PASS Backspace into front matter is refused while a re-parse is pending
+long-5000 PASS Backspace keeps working as the block turns valid
+long-5000 PASS Code Block puts an empty fenced block with the cursor on its info string; a click on Divider puts `---` with the cursor on the line after it; one undo step (ED-13)
+long-5000 PASS Create New Notes In is saved and in force at once (§12)
+long-5000 PASS Ctrl+/ in a code block or a table is taken but opens nothing (ED-13)
+long-5000 PASS Ctrl+/ on a line with text opens the menu there, changing nothing; Enter puts the heading on a new line after it, blank lines around it; one undo (ED-13, §14)
+long-5000 PASS Ctrl+B on a Cyrillic layout (the key in B's place) makes bold
+long-5000 PASS Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+Shift+X and Ctrl+Shift+H wrap a selection, insert markers at a cursor, toggle off, one undo each (ED-17)
+long-5000 PASS Ctrl+Enter on a callout's first line opens the picker on its type, not on its body; a callout in a list item keeps its marker (ED-23, ED-15)
+long-5000 PASS Ctrl+Enter right after an edit toggles the task now on the cursor's line
+long-5000 PASS Ctrl+Enter toggles the cursor's task, one undo restores it, and a plain line ignores it
+long-5000 PASS Ctrl+K wraps the selection as [text]() with the cursor in the parentheses, or inserts []() with it in the brackets (§20)
+long-5000 PASS Ctrl+Shift+X never reaches GtkSourceView's change-number, and a selection over lines is left alone
+long-5000 PASS Ctrl+click and a middle click on a tag open its filter (claimed)
+long-5000 PASS Ctrl+click and middle-click open an active link in a new window
+long-5000 PASS Ctrl+click opens a new window
+long-5000 PASS Editor Font is insensitive while Use System Font is on (F1)
+long-5000 PASS Enter after a lone opening fence starts the code at its inset
+long-5000 PASS Enter and Tab on a callout's header (title selected or not, cursor anywhere on it) keep the title and go to the body's start; a bodyless callout gets a > line; one undo each (ED-15, §20)
+long-5000 PASS Enter at a closed block's last code line
+long-5000 PASS Enter at an unclosed block's end
+long-5000 PASS Enter continues a bullet, a number (9. → 10., 1) → 2)), a task as - [ ] and a nested item, one undo each (ED-17)
+long-5000 PASS Enter continues a quote and a callout body with the same > markers, nesting kept; on the header it doesn't split it (§20)
+long-5000 PASS Enter in a CRLF file inserts \r\n, as one undo step
+long-5000 PASS Enter in the middle of an item splits it into two items
+long-5000 PASS Enter inserts each Text item (Heading, lists, Task List, Quote) in place of the `/`, blank lines around it, the cursor after its marker, one undo step (ED-13)
+long-5000 PASS Enter is a plain line break in code, front matter, on a rule, with Shift, in the marker and on plain text
+long-5000 PASS Enter is left to an input method that is composing
+long-5000 PASS Enter on Table inserts B6's table with "Column 1" selected; on Callout (Up wraps to it) a Note callout with the type picker open; each one undo step back to the `/` (ED-13, ED-14, ED-15)
+long-5000 PASS Enter on an empty item ends the list, and on an empty > line ends the quote (ED-17, §20)
+long-5000 PASS Enter replaces the `/` with `## `, a blank line before and after it, the cursor after the marker; one undo gives the `/` back (ED-13)
+long-5000 PASS Enter right after typing a list marker continues it (the model is re-parsed first)
+long-5000 PASS Enter's new item takes a CRLF note's line ending (FILE-01)
+long-5000 PASS Enter, Tab and Shift+Tab renumber the ordered lists they touch, as one undo step (ED-17, §20)
+long-5000 PASS Enter, Tab, Enter, Enter
+long-5000 PASS Enter, Tab, Shift+Tab gives back - ; an empty nested item and > > line drop one level, one undo each (§20)
+long-5000 PASS Esc at the end of a CRLF note adds \r\n (ED-14, FILE-01)
+long-5000 PASS Esc closes the menu and leaves `/ta` as typed, with no change; typing on doesn't reopen it (ED-13, FILE-03)
+long-5000 PASS Esc keeps Note
+long-5000 PASS Esc moves to the line after the table, adding one when the table ends the note (ED-14)
+long-5000 PASS Esc out of a changed table re-aligns it (ED-14)
+long-5000 PASS G2 audit
+long-5000 PASS GtkSourceView's move-lines and join-lines renumber the list, one undo step each (ED-17, §20)
+long-5000 PASS ISO_Enter continues a list; Enter on a table's last row is the table's (a new row, ED-14)
+long-5000 PASS Image… attaches the chosen file (copied into the attachments folder) in place of the `/query` as a block with blank lines around it, the cursor after it, one undo step back to the `/query`; from Ctrl+/ on a line with text it goes after the line; a file that isn't an image is placed the same way (ED-13, ED-18, §20)
+long-5000 PASS Image… that finishes after a reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+long-5000 PASS Insert… (`open_insert_menu`) opens the menu at the cursor, the editor focused, and Esc closes it (ED-13)
+long-5000 PASS Line Width in Preferences changes an open editor's column at once (ED-09)
+long-5000 PASS Obsidian's attachment folder shows (/), and the row can't change it (ED-18)
+long-5000 PASS Obsidian's attachment folder shows (Files/img), and the row can't change it (ED-18)
+long-5000 PASS PERF-01 keystroke at the end of a 149-line highlighted block, p95 under 16 ms
+long-5000 PASS Preferences opens on its Editor page (F1)
+long-5000 PASS Shift+Enter and Ctrl+Tab in a table go on to GTK (§14)
+long-5000 PASS Shift+Tab on a code line takes up to four spaces, or a tab, off it
+long-5000 PASS Shift+Tab outdents a list item with its sub-items; at the top level it changes nothing (ED-17)
+long-5000 PASS Show Markdown Syntax at the top keeps the top in view
+long-5000 PASS Show Markdown Syntax at the top keeps the top in view
+long-5000 PASS Show Markdown Syntax in Preferences saves what new windows start with
+long-5000 PASS Show Markdown Syntax in the text keeps its first line in view
+long-5000 PASS Show Markdown Syntax keeps the highlighting
+long-5000 PASS Spell Check off stops checking open editors and hides the menu (ED-22)
+long-5000 PASS Tab and Shift+Tab off a list item, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK
+long-5000 PASS Tab indents a list item under the one above, with its sub-items, renumbering a first ordered item to 1, as one undo step; the first item stays (ED-17)
+long-5000 PASS Tab on a code line puts in four spaces
+long-5000 PASS Tab on a fence line is GTK's own
+long-5000 PASS Tab on a list-like line in code puts in four spaces, not a list indent
+long-5000 PASS Tab on the last cell and Enter on the last row add a row; Ctrl+Shift+Enter adds a column; one undo each (ED-14)
+long-5000 PASS Tab over a selection from one block into another isn't code's
+long-5000 PASS Tab over code lines indents each by four spaces
+long-5000 PASS Tab steps over an escaped pipe, and stops at a pipe in inline code as GFM does (ED-14, §20)
+long-5000 PASS Tab with a selection over several items indents them all
+long-5000 PASS Tab, Shift+Tab and Enter select the next, previous and lower cell; Shift+Tab in the first cell stays (ED-14)
+long-5000 PASS Up wraps from Note to Danger, and a click on a row applies it (ED-15)
+long-5000 PASS Use Obsidian Property Types is saved and in force at once (PROP-03)
+long-5000 PASS Use System Font goes back to the system font at 12 pt (THEME-03)
+long-5000 PASS [[ in see opens the link list
+long-5000 PASS [[ in tags opens the link list
+long-5000 PASS `/` at the start of an empty line opens B5's menu under it
+long-5000 PASS `/` in a sentence, after text, on a blank line in a code block, and in a read-only note opens nothing; Ctrl+/ there opens nothing either (ED-13)
+long-5000 PASS `/` in code never opens the insert menu (closed, on a blank code line)
+long-5000 PASS `/` in code never opens the insert menu (unclosed, on a blank line mid-block)
+long-5000 PASS `/` in code never opens the insert menu (unclosed, on the note's empty last line)
+long-5000 PASS `/` on the line after a table opens the insert menu, and it stays open while filtering
+long-5000 PASS `/list` shows the three lists, Bulleted selected; with nothing matching the menu shows "No matches" and nothing selected, and Enter closes it and goes on (ED-13)
+long-5000 PASS a #Heading link puts the cursor on the heading, ignoring case
+long-5000 PASS a URL copied as a URI list, pasted over selected text, makes a link too
+long-5000 PASS a URL pasted over a selection in front matter replaces it as plain text, as one undo step (§20)
+long-5000 PASS a URL pasted over selected text makes [text](url), as one undo step (ED-17)
+long-5000 PASS a block being typed stays open while the cursor is inside it
+long-5000 PASS a block edit while typed front matter is open goes in and hides it
+long-5000 PASS a block is highlighted after a load, with no help
+long-5000 PASS a block's box ends at or above the empty last line after it
+long-5000 PASS a callout's default title follows its new type ([!tip] Tip → [!danger] Danger; [!info] Info → [!tip] Tip) (ED-15)
+long-5000 PASS a change of resolution restyles like a full restyle
+long-5000 PASS a checkbox click changes exactly one character
+long-5000 PASS a checkbox click right after an edit acts on the current text
+long-5000 PASS a chosen Attachment Folder is saved vault-relative and shown (ED-18)
+long-5000 PASS a chosen Editor Font is the open editor's body font at once (§12)
+long-5000 PASS a click at the origin hits no overlay
+long-5000 PASS a click beside the link follows nothing
+long-5000 PASS a click on a callout's icon reopens the picker on its type; Warning rewrites only [!tip], keeping the title and the cursor, one undo (ED-15)
+long-5000 PASS a click on a link that isn't active follows it
+long-5000 PASS a click on a tag that isn't active opens its filter
+long-5000 PASS a click on a tag's pill padding opens its filter
+long-5000 PASS a click on an active link follows nothing
+long-5000 PASS a click on an active tag places the cursor; Ctrl+click still opens the filter
+long-5000 PASS a click out of a changed table re-aligns it after the release (ED-14, ED-04)
+long-5000 PASS a code block with no code lines draws a box as tall as a one-line block's
+long-5000 PASS a divider under a paragraph gets a blank line first (no heading underline), at the top of a note too (no front matter); in a CRLF note the block's lines end in CRLF (ED-13, FILE-01)
+long-5000 PASS a drop copies an outside file and links an inside one, one per line (ED-18)
+long-5000 PASS a drop point maps to its character with Burrow's hit-test (ED-18, G2)
+long-5000 PASS a drop that finishes after a reload or Reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+long-5000 PASS a dropped web URI goes in as text, with no toast (ED-18)
+long-5000 PASS a failed attachment inserts nothing, leaves nothing and says so (ED-18)
+long-5000 PASS a file link dropped after front matter that ends the note goes on a new line, not on the closing fence (§20)
+long-5000 PASS a file that isn't an image is linked at the drop point, inline (§20)
+long-5000 PASS a folder outside the vault, hidden, or named with outer spaces is refused, and nothing changes
+long-5000 PASS a font change restyles the note
+long-5000 PASS a format key at the cursor straight after typing is its own undo step
+long-5000 PASS a keyword typed on a new code line is highlighted on its frame
+long-5000 PASS a link typed into see is one item
+long-5000 PASS a link typed into tags is one item
+long-5000 PASS a load after set_newline(CRLF) keeps mixed endings byte for byte
+long-5000 PASS a load mid-visit re-aligns nothing; a read-only view inserts no table (ED-14, FILE-03)
+long-5000 PASS a match beside hidden syntax has its box
+long-5000 PASS a middle click opens a new window
+long-5000 PASS a misspelling in a Markdown link's URL is not underlined (ED-22)
+long-5000 PASS a misspelling in a Markdown link's text is underlined (ED-22)
+long-5000 PASS a misspelling in a bare URL is not underlined (ED-22)
+long-5000 PASS a misspelling in a code block is not underlined (ED-22)
+long-5000 PASS a misspelling in a note embed is not underlined (ED-22)
+long-5000 PASS a misspelling in a plain wikilink (its target shows) is not underlined (ED-22)
+long-5000 PASS a misspelling in a tag is not underlined (ED-22)
+long-5000 PASS a misspelling in a wikilink's alias is underlined (ED-22)
+long-5000 PASS a misspelling in an aliased wikilink's target is not underlined (ED-22)
+long-5000 PASS a misspelling in an image embed is not underlined (ED-22)
+long-5000 PASS a misspelling in bold, beside its markers is underlined (ED-22)
+long-5000 PASS a misspelling in front matter is not underlined (ED-22)
+long-5000 PASS a misspelling in inline code is not underlined (ED-22)
+long-5000 PASS a misspelling in prose is underlined (ED-22)
+long-5000 PASS a misspelling in prose is underlined (ED-22)
+long-5000 PASS a modifier leaves the picker open; any other key closes it and goes on to the text (ED-15)
+long-5000 PASS a new note starts in the chosen language (one checker, §20)
+long-5000 PASS a new row takes the note's line ending (FILE-01)
+long-5000 PASS a note that can't be edited has no spelling menu
+long-5000 PASS a number typed by hand, a loaded note typed in, a reload and Burrow's own edits aren't renumbered (ED-17, §20)
+long-5000 PASS a paste that changes a number's width on the cursor's line keeps the cursor with its text, over a selection or at a cursor, one undo step each (ED-17, §20)
+long-5000 PASS a paste that finishes after a reload goes in at the cursor and deletes nothing (§20)
+long-5000 PASS a pasted image is saved as “Pasted image YYYYMMDDHHMMSS.png” and linked in place (ED-18)
+long-5000 PASS a point over a heading's hidden markers maps to a visible place (ED-18, G2)
+long-5000 PASS a point over a highlight's hidden markers maps to a visible place (ED-18, G2)
+long-5000 PASS a press beside a callout's icon, on its title, isn't the icon's (ED-15, §6.1 G2)
+long-5000 PASS a re-parse with the button down reveals nothing either
+long-5000 PASS a read-only view inserts no callout and opens no picker (ED-15, FILE-03)
+long-5000 PASS a real image wider than the column is capped at the column, missing and remote ones are placeholders
+long-5000 PASS a revealed block's fences start where its code does
+long-5000 PASS a revealed code block has even padding above its opening fence and below its closing one
+long-5000 PASS a revealed element stays revealed through a re-parse that adds a line above
+long-5000 PASS a revealed table's cells have no hidden or inline-styled text
+long-5000 PASS a right click follows nothing
+long-5000 PASS a right click on a tag opens nothing
+long-5000 PASS a right-click in a note that can't be edited keeps the cursor
+long-5000 PASS a right-click keeps a selection
+long-5000 PASS a right-click left of the text takes the line's first character
+long-5000 PASS a right-click puts the cursor in the word under the pointer (ED-22, G2)
+long-5000 PASS a right-click's reveal waits for the release (ED-04)
+long-5000 PASS a structural edit's chunked restyle matches a full restyle
+long-5000 PASS a tab character in code is four columns wide
+long-5000 PASS a table in a list item or a quote moves by its own cells and re-aligns keeping - and > (ED-14)
+long-5000 PASS a tag chip's name takes the tag click, beside it doesn't
+long-5000 PASS a tag in a table cell takes no click or Alt+Enter
+long-5000 PASS a tag's pill padding counts as the tag, and beyond it doesn't
+long-5000 PASS a toggle refuses a position that isn't a checkbox symbol
+long-5000 PASS a typed block is hidden once the cursor leaves
+long-5000 PASS adding and removing an image ending a block on line 2515 restyles the next line
+long-5000 PASS adding and removing an image ending a block on line 29 restyles the next line
+long-5000 PASS adding and removing an image ending a block on line 4998 restyles the next line
+long-5000 PASS after Ctrl+/, Esc closes the menu with no change at all, and any other key closes it and goes on; the editor takes Ctrl+/ and Ctrl+KP_Divide (which opens it too) and leaves Ctrl+A to GTK's select-all (ED-13, FILE-03, §14; that real keys select all is the container run's)
+long-5000 PASS after an insert at the bottom of the view the view makes room and the hint bar shows under the table (B6)
+long-5000 PASS after that undo the cursor leaves the front matter, and typing lands in the body
+long-5000 PASS an edit clears the search matches
+long-5000 PASS an edit in a block and another above it, inside one pause, both land
+long-5000 PASS an edit re-highlights its block
+long-5000 PASS an image dropped in a table goes after it, a file link stays in the cell, and any link in a code block goes after it, with blank lines (§20)
+long-5000 PASS an image on the last line, with no trailing newline, fits its space
+long-5000 PASS an image that failed to decode shows once its file is fixed and the vault changes
+long-5000 PASS an unknown language and a missing one stay plain
+long-5000 PASS an unknown type's icon lists the four with Note selected and "Close"; Esc keeps it, choosing Note writes [!note] (ED-15, FILE-03)
+long-5000 PASS arrowing down into a table lands on its first row
+long-5000 PASS callout icons are cached per size
+long-5000 PASS changing the info string to an unknown language takes the highlighting away
+long-5000 PASS choosing German from the menu re-checks the note in German
+long-5000 PASS choosing the callout's own type (Enter or a click), Esc or a cursor move change nothing; a load closes the picker (ED-15, FILE-03)
+long-5000 PASS code in a known language is highlighted (keyword, string, comment)
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS completion
+long-5000 PASS copying a line whose markers are hidden gives its raw Markdown
+long-5000 PASS copying a rendered line gives its raw Markdown
+long-5000 PASS copying the whole note gives the file's text
+long-5000 PASS cutting and pasting back a structural range restyles like a full restyle
+long-5000 PASS cutting the whole note gives the file's text, and pasting it back restores it
+long-5000 PASS deleting a callout's title line on line 31 restyles like a full restyle
+long-5000 PASS deleting a line in a code block renumbers nothing (ED-17, §20)
+long-5000 PASS deleting a list's first item keeps the list's start number, a sub-list's too, as one undo step (ED-17, §20)
+long-5000 PASS deleting a selected item renumbers the list, the cursor staying at the line's start; one undo restores it, redo renumbers again (ED-17, §20)
+long-5000 PASS deleting a selection that covers the front matter is allowed
+long-5000 PASS deleting lines in an HTML block, or a whole list before another, renumbers nothing (ED-17, §20)
+long-5000 PASS deleting the first item of a list on line 18 restyles like a full restyle
+long-5000 PASS deleting the visited table doesn't hand its visit to the table under it (ED-14)
+long-5000 PASS edits between idle chunks end up like a full restyle
+long-5000 PASS every arrowed popover in the editor is start-aligned with no x offset, and points somewhere when shown (A1)
+long-5000 PASS every arrowed popover in the property block is start-aligned with no x offset (A1)
+long-5000 PASS every hidden letter and digit has the no-spell-check tag (ED-22)
+long-5000 PASS every visible link is hit at its own centre
+long-5000 PASS every visible tag is hit at its own centre
+long-5000 PASS front matter that became valid is hidden once the cursor leaves
+long-5000 PASS front matter that isn't a map has the warning too
+long-5000 PASS front matter turning invalid at the top keeps the top in view
+long-5000 PASS front matter turning invalid at the top keeps the top in view
+long-5000 PASS highlighting leaves the buffer's text alone (FILE-03)
+long-5000 PASS highlighting survives a full restyle
+long-5000 PASS identical tables all reserve their measured height
+long-5000 PASS in Show Markdown Syntax mode a plain click on a tag places the cursor
+long-5000 PASS in Show Markdown Syntax mode a plain click places the cursor and Ctrl+click follows
+long-5000 PASS in a callout, Tab and Shift+Tab over code lines keep the `> ` markers
+long-5000 PASS in a list item, Shift+Tab never takes the item's indent, and Tab indents after it
+long-5000 PASS incremental restyle matches a full restyle
+long-5000 PASS incremental styling equals a full restyle after Enter in code
+long-5000 PASS incremental styling equals a full restyle with highlighting on
+long-5000 PASS insert_callout after a line with text goes on a new line after it in the note's line ending; Some(Warning) inserts a Warning callout, title selected, no picker (ED-15, ED-13, FILE-01)
+long-5000 PASS insert_callout puts B7's callout on a blank line, blank lines around it, "Note" selected, the picker open on Note with "Keep Note", one undo (ED-15, ED-13)
+long-5000 PASS insert_table after a line with text goes on a new line after it, and takes the note's line ending (ED-13, FILE-01)
+long-5000 PASS insert_table puts B6's table on a blank line, blank lines around it, "Column 1" selected, the hint bar showing, one undo (ED-14, ED-13)
+long-5000 PASS inserted on the last line in view of a scrolled note, the picker shows; scrolled away it hides, and a key then closes it and goes on (ED-15)
+long-5000 PASS inserting a list item under an item on line 19 restyles like a full restyle
+long-5000 PASS invalid front matter has a warning after its opening line
+long-5000 PASS invalid front matter isn't hidden
+long-5000 PASS leaving a changed table re-aligns it as one undo step; leaving it unchanged after that doesn't (ED-14)
+long-5000 PASS lines inserted above a block move its tokens with its text
+long-5000 PASS links in a CRLF note use CRLF (FILE-01)
+long-5000 PASS local images that exist show as pictures, others as placeholders
+long-5000 PASS missing, embed and remote images allocate exactly 240 x 60
+long-5000 PASS misspellings are drawn by the view, and the tag has no underline
+long-5000 PASS moving the cursor off the `/query` or loading closes the menu; a key it doesn't use goes on, and it stays open while the cursor is after the `/` (ED-13)
+long-5000 PASS moving through a table and leaving changes nothing
+long-5000 PASS moving through a table changes nothing
+long-5000 PASS no hint bar in a view that can't be edited, one in a view that can (ED-14)
+long-5000 PASS no line mixes hidden text and space below (after the edit checks)
+long-5000 PASS no line mixes hidden text and space below (after the reveal sweep)
+long-5000 PASS no line mixes hidden text and space below (after the structural edits)
+long-5000 PASS no line mixes hidden text and space below (in raw mode)
+long-5000 PASS no line mixes hidden text and space below (with search matches)
+long-5000 PASS no line mixes hidden text and space below (with the search context's tag applied)
+long-5000 PASS no tag click followed a link
+long-5000 PASS no task overlay shows for tasks far below the viewport
+long-5000 PASS one undo restores the checkbox
+long-5000 PASS one undo takes the dropped URI back
+long-5000 PASS one undo takes the dropped links back
+long-5000 PASS one undo takes the four spaces out
+long-5000 PASS one undo takes the pasted image's link back
+long-5000 PASS open keeps the text byte-identical
+long-5000 PASS opening a fence on the empty last line restyles like a full restyle
+long-5000 PASS opening puts the cursor at the first body position
+long-5000 PASS other text replaces the selection; a URL with nothing selected, or over code, goes in as it is
+long-5000 PASS overlays shown right after a load are where they settle
+long-5000 PASS pasted CRLF in an LF file becomes \n, as one undo step
+long-5000 PASS pasted file URIs are attached, and a taken name gets Obsidian's suffix (ED-18)
+long-5000 PASS pasted line breaks in a CRLF file become \r\n, as one undo step
+long-5000 PASS plain text pastes as text
+long-5000 PASS pointer sweep survives (cursor at the start)
+long-5000 PASS pointer sweep survives (cursor at the start)
+long-5000 PASS pointer sweep survives (cursor in a callout)
+long-5000 PASS pointer sweep survives (cursor in a callout)
+long-5000 PASS pointer sweep survives (cursor on a heading)
+long-5000 PASS pointer sweep survives (cursor on a heading)
+long-5000 PASS pointer sweep survives (cursor on an image)
+long-5000 PASS pointer sweep survives (cursor on an image)
+long-5000 PASS pointer sweep survives (raw mode)
+long-5000 PASS pointer sweep survives (raw mode)
+long-5000 PASS queued lines scrolled into view are styled before they paint
+long-5000 PASS remote images show a 240 x 60 placeholder
+long-5000 PASS removing the closing fence keeps the block highlighted
+long-5000 PASS replacing a selection in invalid front matter stays in the block
+long-5000 PASS reveal and hide sweep keeps the text
+long-5000 PASS reveal waits for the button release
+long-5000 PASS revealing and hiding lines with pills matches a full restyle
+long-5000 PASS right-click hit-test sweep never lands on hidden text (cursor at the start, G2)
+long-5000 PASS right-click hit-test sweep never lands on hidden text (cursor in a callout, G2)
+long-5000 PASS right-click hit-test sweep never lands on hidden text (cursor in a table, G2)
+long-5000 PASS right-click hit-test sweep never lands on hidden text (cursor on a heading, G2)
+long-5000 PASS right-click hit-test sweep never lands on hidden text (raw mode, G2)
+long-5000 PASS saving after typing writes the original plus the edit
+long-5000 PASS saving an untouched note writes the file byte for byte
+long-5000 PASS scrolling to a far task shows its checkbox
+long-5000 PASS search matches are drawn in the text, front matter's as its row
+long-5000 PASS spell check is on by default (ED-22)
+long-5000 PASS starting another line after the empty last line restyles like a full restyle
+long-5000 PASS style mismatches notice missing pill room and indent tags
+long-5000 PASS switching raw mode off moves the cursor out of the front matter
+long-5000 PASS text pasted over a selection takes a CRLF note's line endings (FILE-01)
+long-5000 PASS text that stops being code loses its highlighting
+long-5000 PASS text typed at a comment's end is a comment on its own frame
+long-5000 PASS text typed inside a comment opened lines above is a comment on its frame
+long-5000 PASS the Line Width row follows its setting
+long-5000 PASS the Vault page shows the vault's folder (F2)
+long-5000 PASS the block is told at once, and the field keeps the value once focus leaves
+long-5000 PASS the block's own pass agrees
+long-5000 PASS the body and headings scale from the chosen size (THEME-03)
+long-5000 PASS the callout type picker's arrow is clear of its rounded corners (A1)
+long-5000 PASS the cap follows the column when the line width changes
+long-5000 PASS the comment is highlighted before typing
+long-5000 PASS the cursor can rest in invalid front matter
+long-5000 PASS the cursor never rests in hidden front matter
+long-5000 PASS the dropped file is copied, never moved, and the inside one isn't copied
+long-5000 PASS the editor takes file drops in the capture phase (ED-18, G2)
+long-5000 PASS the empty last line after a closed block stays at the text column
+long-5000 PASS the en_US dictionary is installed
+long-5000 PASS the faint row takes room at once, and gives it back
+long-5000 PASS the far checkbox toggles the right task
+long-5000 PASS the fence lines and the text around the block carry no token
+long-5000 PASS the file drop target refuses dragged text and takes a URI list (ED-18)
+long-5000 PASS the first character on that line doesn't move it
+long-5000 PASS the hint bar hides under the link popup and returns when it closes with the cursor still in the table (ED-14)
+long-5000 PASS the hint bar shows when the cursor is in an existing table, goes when it leaves, and returns when it comes back (ED-14)
+long-5000 PASS the hint bar shows while the new table is edited and goes when the cursor leaves it (B6)
+long-5000 PASS the insert menu (Ctrl+/)'s arrow is clear of its rounded corners (A1)
+long-5000 PASS the insert menu's arrow is clear of its rounded corners (A1)
+long-5000 PASS the menu comes back when checking is on again
+long-5000 PASS the menu offers suggestions for it
+long-5000 PASS the note has a quote or callout to put an image in
+long-5000 PASS the note has lists, tasks or callouts to edit for gap checks
+long-5000 PASS the note has plain lines to type a heading marker on
+long-5000 PASS the picker's Down, Down, Enter make the new callout a Warning titled "Warning" (selected); one undo takes the choice back, another the insertion (ED-15)
+long-5000 PASS the reveal sweep revealed elements, and hid them again
+long-5000 PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
+long-5000 PASS the right-click menu leaves out Check Spelling (its switch is M8)
+long-5000 PASS the right-click path survives every visible line (cursor at the start, G2)
+long-5000 PASS the right-click path survives every visible line (cursor in a callout, G2)
+long-5000 PASS the right-click path survives every visible line (cursor in a table, G2)
+long-5000 PASS the right-click path survives every visible line (cursor on a heading, G2)
+long-5000 PASS the right-click path survives every visible line (raw mode, G2)
+long-5000 PASS the table hint bar's arrow is clear of its rounded corners (A1)
+long-5000 PASS the vault settings round-trip through .burrow/settings.json
+long-5000 PASS the view has no colour drop target (G2), which a stock view has
+long-5000 PASS toggling a task keeps the caret where it was
+long-5000 PASS turning a task into plain text on line 27 restyles like a full restyle
+long-5000 PASS turning the task before it into plain text on line 26 restyles like a full restyle
+long-5000 PASS two items pasted into a list renumber the items after them, as one undo step (ED-17, §20)
+long-5000 PASS typing after Add property on an empty note goes below the block
+long-5000 PASS typing after `/` filters the menu
+long-5000 PASS typing and deleting `## ` on line 2502 restyles the next line
+long-5000 PASS typing and deleting `## ` on line 4996 restyles the next line
+long-5000 PASS typing and deleting `## ` on line 7 restyles the next line
+long-5000 PASS typing in a wikilink restyles like a full restyle
+long-5000 PASS typing on after the block turns valid stays in the block
+long-5000 PASS typing on the empty last line leaves the text as it was
+long-5000 PASS typing on the empty last line restyles like a full restyle
+long-5000 PASS typing then undoing restores the text
+long-5000 PASS undo and redo pass the guard after a raw-mode front matter edit
+long-5000 PASS undo puts the highlighting back
+long-5000 PASS undo restores the old numbers exactly and doesn't renumber (ED-17, §20)
+long-5000 PASS undoing it restores the text and the styling
+long-5000 PASS unresolved wikilinks carry the style, resolved ones don't
+long-5000 PASS valid front matter stays open while the cursor is inside it
+long-5000 PASS with Show Markdown Syntax a front-matter match is drawn in the text
+long-5000 PASS with a `/` session still waiting for its `/`, one Ctrl+/ opens the menu (ED-13)
+long-5000 PASS with spell check off there is no spelling menu
+long-5000 SKIP find in note
+r1 PASS "cafe" finds "café", as the vault search does
+r1 PASS "some BOLD" finds `Some **bold**` across its markers, and reveals them
+r1 PASS Add property on an empty note focuses the new field
+r1 PASS Add property on an empty note hides the new front matter
+r1 PASS Add property on an empty note shows the row
+r1 PASS Add property on an empty note writes the block
+r1 PASS Add property while typed front matter is open shows the row and hides it
+r1 PASS Alt+Enter and Ctrl+Alt+Enter in a tag open its filter
+r1 PASS Alt+Enter follows the link under the cursor, Ctrl+Alt+Enter in a new window
+r1 PASS Backspace at an item's start joins it to the item above and renumbers the rest, as one undo step (ED-17, §20)
+r1 PASS Backspace at the first body character is refused
+r1 PASS Backspace edits the `/query` and the menu follows it; Backspace over the `/` closes it (ED-13)
+r1 PASS Backspace into front matter is refused while a re-parse is pending
+r1 PASS Backspace keeps working as the block turns valid
+r1 PASS Code Block puts an empty fenced block with the cursor on its info string; a click on Divider puts `---` with the cursor on the line after it; one undo step (ED-13)
+r1 PASS Create New Notes In is saved and in force at once (§12)
+r1 PASS Ctrl+/ in a code block or a table is taken but opens nothing (ED-13)
+r1 PASS Ctrl+/ on a line with text opens the menu there, changing nothing; Enter puts the heading on a new line after it, blank lines around it; one undo (ED-13, §14)
+r1 PASS Ctrl+B on a Cyrillic layout (the key in B's place) makes bold
+r1 PASS Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+Shift+X and Ctrl+Shift+H wrap a selection, insert markers at a cursor, toggle off, one undo each (ED-17)
+r1 PASS Ctrl+Enter on a callout's first line opens the picker on its type, not on its body; a callout in a list item keeps its marker (ED-23, ED-15)
+r1 PASS Ctrl+Enter right after an edit toggles the task now on the cursor's line
+r1 PASS Ctrl+Enter toggles the cursor's task, one undo restores it, and a plain line ignores it
+r1 PASS Ctrl+F opens the bar with its entry focused
+r1 PASS Ctrl+F starts with a one-line selection, selected
+r1 PASS Ctrl+K wraps the selection as [text]() with the cursor in the parentheses, or inserts []() with it in the brackets (§20)
+r1 PASS Ctrl+Shift+X never reaches GtkSourceView's change-number, and a selection over lines is left alone
+r1 PASS Ctrl+click and a middle click on a tag open its filter (claimed)
+r1 PASS Ctrl+click and middle-click open an active link in a new window
+r1 PASS Ctrl+click opens a new window
+r1 PASS Editor Font is insensitive while Use System Font is on (F1)
+r1 PASS Enter after a lone opening fence starts the code at its inset
+r1 PASS Enter and Shift+Enter step through the matches, wrapping
+r1 PASS Enter and Tab on a callout's header (title selected or not, cursor anywhere on it) keep the title and go to the body's start; a bodyless callout gets a > line; one undo each (ED-15, §20)
+r1 PASS Enter at a closed block's last code line
+r1 PASS Enter at an unclosed block's end
+r1 PASS Enter continues a bullet, a number (9. → 10., 1) → 2)), a task as - [ ] and a nested item, one undo each (ED-17)
+r1 PASS Enter continues a quote and a callout body with the same > markers, nesting kept; on the header it doesn't split it (§20)
+r1 PASS Enter in a CRLF file inserts \r\n, as one undo step
+r1 PASS Enter in the middle of an item splits it into two items
+r1 PASS Enter inserts each Text item (Heading, lists, Task List, Quote) in place of the `/`, blank lines around it, the cursor after its marker, one undo step (ED-13)
+r1 PASS Enter is a plain line break in code, front matter, on a rule, with Shift, in the marker and on plain text
+r1 PASS Enter is left to an input method that is composing
+r1 PASS Enter on Table inserts B6's table with "Column 1" selected; on Callout (Up wraps to it) a Note callout with the type picker open; each one undo step back to the `/` (ED-13, ED-14, ED-15)
+r1 PASS Enter on an empty item ends the list, and on an empty > line ends the quote (ED-17, §20)
+r1 PASS Enter replaces the `/` with `## `, a blank line before and after it, the cursor after the marker; one undo gives the `/` back (ED-13)
+r1 PASS Enter right after typing a list marker continues it (the model is re-parsed first)
+r1 PASS Enter's new item takes a CRLF note's line ending (FILE-01)
+r1 PASS Enter, Tab and Shift+Tab renumber the ordered lists they touch, as one undo step (ED-17, §20)
+r1 PASS Enter, Tab, Enter, Enter
+r1 PASS Enter, Tab, Shift+Tab gives back - ; an empty nested item and > > line drop one level, one undo each (§20)
+r1 PASS Esc at the end of a CRLF note adds \r\n (ED-14, FILE-01)
+r1 PASS Esc closes the bar, clears the matches and selects the match in the note
+r1 PASS Esc closes the menu and leaves `/ta` as typed, with no change; typing on doesn't reopen it (ED-13, FILE-03)
+r1 PASS Esc keeps Note
+r1 PASS Esc moves to the line after the table, adding one when the table ends the note (ED-14)
+r1 PASS Esc out of a changed table re-aligns it (ED-14)
+r1 PASS G2 audit
+r1 PASS GtkSourceView's move-lines and join-lines renumber the list, one undo step each (ED-17, §20)
+r1 PASS ISO_Enter continues a list; Enter on a table's last row is the table's (a new row, ED-14)
+r1 PASS Image… attaches the chosen file (copied into the attachments folder) in place of the `/query` as a block with blank lines around it, the cursor after it, one undo step back to the `/query`; from Ctrl+/ on a line with text it goes after the line; a file that isn't an image is placed the same way (ED-13, ED-18, §20)
+r1 PASS Image… that finishes after a reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+r1 PASS Insert… (`open_insert_menu`) opens the menu at the cursor, the editor focused, and Esc closes it (ED-13)
+r1 PASS Line Width in Preferences changes an open editor's column at once (ED-09)
+r1 PASS Obsidian's attachment folder shows (/), and the row can't change it (ED-18)
+r1 PASS Obsidian's attachment folder shows (Files/img), and the row can't change it (ED-18)
+r1 PASS PERF-01 keystroke at the end of a 149-line highlighted block, p95 under 16 ms
+r1 PASS Preferences opens on its Editor page (F1)
+r1 PASS Shift+Enter and Ctrl+Tab in a table go on to GTK (§14)
+r1 PASS Shift+Tab on a code line takes up to four spaces, or a tab, off it
+r1 PASS Shift+Tab outdents a list item with its sub-items; at the top level it changes nothing (ED-17)
+r1 PASS Show Markdown Syntax at the top keeps the top in view
+r1 PASS Show Markdown Syntax at the top keeps the top in view
+r1 PASS Show Markdown Syntax in Preferences saves what new windows start with
+r1 PASS Show Markdown Syntax in the text keeps its first line in view
+r1 PASS Show Markdown Syntax keeps the highlighting
+r1 PASS Spell Check off stops checking open editors and hides the menu (ED-22)
+r1 PASS Tab and Shift+Tab off a list item, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK
+r1 PASS Tab indents a list item under the one above, with its sub-items, renumbering a first ordered item to 1, as one undo step; the first item stays (ED-17)
+r1 PASS Tab on a code line puts in four spaces
+r1 PASS Tab on a fence line is GTK's own
+r1 PASS Tab on a list-like line in code puts in four spaces, not a list indent
+r1 PASS Tab on the last cell and Enter on the last row add a row; Ctrl+Shift+Enter adds a column; one undo each (ED-14)
+r1 PASS Tab over a selection from one block into another isn't code's
+r1 PASS Tab over code lines indents each by four spaces
+r1 PASS Tab steps over an escaped pipe, and stops at a pipe in inline code as GFM does (ED-14, §20)
+r1 PASS Tab with a selection over several items indents them all
+r1 PASS Tab, Shift+Tab and Enter select the next, previous and lower cell; Shift+Tab in the first cell stays (ED-14)
+r1 PASS Up wraps from Note to Danger, and a click on a row applies it (ED-15)
+r1 PASS Use Obsidian Property Types is saved and in force at once (PROP-03)
+r1 PASS Use System Font goes back to the system font at 12 pt (THEME-03)
+r1 PASS [[ in see opens the link list
+r1 PASS [[ in tags opens the link list
+r1 PASS `/` at the start of an empty line opens B5's menu under it
+r1 PASS `/` in a sentence, after text, on a blank line in a code block, and in a read-only note opens nothing; Ctrl+/ there opens nothing either (ED-13)
+r1 PASS `/` in code never opens the insert menu (closed, on a blank code line)
+r1 PASS `/` in code never opens the insert menu (unclosed, on a blank line mid-block)
+r1 PASS `/` in code never opens the insert menu (unclosed, on the note's empty last line)
+r1 PASS `/` on the line after a table opens the insert menu, and it stays open while filtering
+r1 PASS `/list` shows the three lists, Bulleted selected; with nothing matching the menu shows "No matches" and nothing selected, and Enter closes it and goes on (ED-13)
+r1 PASS a #Heading link puts the cursor on the heading, ignoring case
+r1 PASS a URL copied as a URI list, pasted over selected text, makes a link too
+r1 PASS a URL pasted over a selection in front matter replaces it as plain text, as one undo step (§20)
+r1 PASS a URL pasted over selected text makes [text](url), as one undo step (ED-17)
+r1 PASS a block being typed stays open while the cursor is inside it
+r1 PASS a block edit while typed front matter is open goes in and hides it
+r1 PASS a block is highlighted after a load, with no help
+r1 PASS a block's box ends at or above the empty last line after it
+r1 PASS a callout's default title follows its new type ([!tip] Tip → [!danger] Danger; [!info] Info → [!tip] Tip) (ED-15)
+r1 PASS a change of resolution restyles like a full restyle
+r1 PASS a checkbox click changes exactly one character
+r1 PASS a checkbox click right after an edit acts on the current text
+r1 PASS a chosen Attachment Folder is saved vault-relative and shown (ED-18)
+r1 PASS a chosen Editor Font is the open editor's body font at once (§12)
+r1 PASS a click at the origin hits no overlay
+r1 PASS a click beside the link follows nothing
+r1 PASS a click on a callout's icon reopens the picker on its type; Warning rewrites only [!tip], keeping the title and the cursor, one undo (ED-15)
+r1 PASS a click on a link that isn't active follows it
+r1 PASS a click on a tag that isn't active opens its filter
+r1 PASS a click on a tag's pill padding opens its filter
+r1 PASS a click on an active link follows nothing
+r1 PASS a click on an active tag places the cursor; Ctrl+click still opens the filter
+r1 PASS a click out of a changed table re-aligns it after the release (ED-14, ED-04)
+r1 PASS a code block with no code lines draws a box as tall as a one-line block's
+r1 PASS a divider under a paragraph gets a blank line first (no heading underline), at the top of a note too (no front matter); in a CRLF note the block's lines end in CRLF (ED-13, FILE-01)
+r1 PASS a drop copies an outside file and links an inside one, one per line (ED-18)
+r1 PASS a drop point maps to its character with Burrow's hit-test (ED-18, G2)
+r1 PASS a drop that finishes after a reload or Reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+r1 PASS a dropped web URI goes in as text, with no toast (ED-18)
+r1 PASS a failed attachment inserts nothing, leaves nothing and says so (ED-18)
+r1 PASS a file link dropped after front matter that ends the note goes on a new line, not on the closing fence (§20)
+r1 PASS a file that isn't an image is linked at the drop point, inline (§20)
+r1 PASS a folder outside the vault, hidden, or named with outer spaces is refused, and nothing changes
+r1 PASS a font change restyles the note
+r1 PASS a format key at the cursor straight after typing is its own undo step
+r1 PASS a front-matter key isn't a match while the block shows
+r1 PASS a front-matter match steps onto its property row
+r1 PASS a keyword typed on a new code line is highlighted on its frame
+r1 PASS a link typed into see is one item
+r1 PASS a link typed into tags is one item
+r1 PASS a load after set_newline(CRLF) keeps mixed endings byte for byte
+r1 PASS a load mid-visit re-aligns nothing; a read-only view inserts no table (ED-14, FILE-03)
+r1 PASS a match across ==highlight== and inline code is one match in pieces
+r1 PASS a match beside hidden syntax has its box
+r1 PASS a match in a hidden wikilink target reveals it
+r1 PASS a middle click opens a new window
+r1 PASS a misspelling in a Markdown link's URL is not underlined (ED-22)
+r1 PASS a misspelling in a Markdown link's text is underlined (ED-22)
+r1 PASS a misspelling in a bare URL is not underlined (ED-22)
+r1 PASS a misspelling in a code block is not underlined (ED-22)
+r1 PASS a misspelling in a note embed is not underlined (ED-22)
+r1 PASS a misspelling in a plain wikilink (its target shows) is not underlined (ED-22)
+r1 PASS a misspelling in a tag is not underlined (ED-22)
+r1 PASS a misspelling in a wikilink's alias is underlined (ED-22)
+r1 PASS a misspelling in an aliased wikilink's target is not underlined (ED-22)
+r1 PASS a misspelling in an image embed is not underlined (ED-22)
+r1 PASS a misspelling in bold, beside its markers is underlined (ED-22)
+r1 PASS a misspelling in front matter is not underlined (ED-22)
+r1 PASS a misspelling in inline code is not underlined (ED-22)
+r1 PASS a misspelling in prose is underlined (ED-22)
+r1 PASS a misspelling in prose is underlined (ED-22)
+r1 PASS a modifier leaves the picker open; any other key closes it and goes on to the text (ED-15)
+r1 PASS a new note starts in the chosen language (one checker, §20)
+r1 PASS a new row takes the note's line ending (FILE-01)
+r1 PASS a note that can't be edited has no spelling menu
+r1 PASS a number typed by hand, a loaded note typed in, a reload and Burrow's own edits aren't renumbered (ED-17, §20)
+r1 PASS a paste that changes a number's width on the cursor's line keeps the cursor with its text, over a selection or at a cursor, one undo step each (ED-17, §20)
+r1 PASS a paste that finishes after a reload goes in at the cursor and deletes nothing (§20)
+r1 PASS a pasted image is saved as “Pasted image YYYYMMDDHHMMSS.png” and linked in place (ED-18)
+r1 PASS a point over a heading's hidden markers maps to a visible place (ED-18, G2)
+r1 PASS a point over a highlight's hidden markers maps to a visible place (ED-18, G2)
+r1 PASS a press beside a callout's icon, on its title, isn't the icon's (ED-15, §6.1 G2)
+r1 PASS a re-parse with the button down reveals nothing either
+r1 PASS a read-only view inserts no callout and opens no picker (ED-15, FILE-03)
+r1 PASS a real image wider than the column is capped at the column, missing and remote ones are placeholders
+r1 PASS a revealed block's fences start where its code does
+r1 PASS a revealed code block has even padding above its opening fence and below its closing one
+r1 PASS a revealed element stays revealed through a re-parse that adds a line above
+r1 PASS a revealed table's cells have no hidden or inline-styled text
+r1 PASS a right click follows nothing
+r1 PASS a right click on a tag opens nothing
+r1 PASS a right-click in a note that can't be edited keeps the cursor
+r1 PASS a right-click keeps a selection
+r1 PASS a right-click left of the text takes the line's first character
+r1 PASS a right-click puts the cursor in the word under the pointer (ED-22, G2)
+r1 PASS a right-click's reveal waits for the release (ED-04)
+r1 PASS a structural edit's chunked restyle matches a full restyle
+r1 PASS a tab character in code is four columns wide
+r1 PASS a table in a list item or a quote moves by its own cells and re-aligns keeping - and > (ED-14)
+r1 PASS a tag chip's name takes the tag click, beside it doesn't
+r1 PASS a tag in a table cell takes no click or Alt+Enter
+r1 PASS a tag's pill padding counts as the tag, and beyond it doesn't
+r1 PASS a toggle refuses a position that isn't a checkbox symbol
+r1 PASS a typed block is hidden once the cursor leaves
+r1 PASS adding and removing an image ending a block on line 29 restyles the next line
+r1 PASS adding and removing an image ending a block on line 35 restyles the next line
+r1 PASS adding and removing an image ending a block on line 41 restyles the next line
+r1 PASS after Ctrl+/, Esc closes the menu with no change at all, and any other key closes it and goes on; the editor takes Ctrl+/ and Ctrl+KP_Divide (which opens it too) and leaves Ctrl+A to GTK's select-all (ED-13, FILE-03, §14; that real keys select all is the container run's)
+r1 PASS after an insert at the bottom of the view the view makes room and the hint bar shows under the table (B6)
+r1 PASS after that undo the cursor leaves the front matter, and typing lands in the body
+r1 PASS an edit clears the search matches
+r1 PASS an edit in a block and another above it, inside one pause, both land
+r1 PASS an edit moves the matches at once, and is searched again
+r1 PASS an edit re-highlights its block
+r1 PASS an image dropped in a table goes after it, a file link stays in the cell, and any link in a code block goes after it, with blank lines (§20)
+r1 PASS an image on the last line, with no trailing newline, fits its space
+r1 PASS an image that failed to decode shows once its file is fixed and the vault changes
+r1 PASS an unknown language and a missing one stay plain
+r1 PASS an unknown type's icon lists the four with Note selected and "Close"; Esc keeps it, choosing Note writes [!note] (ED-15, FILE-03)
+r1 PASS arrowing down into a table lands on its first row
+r1 PASS callout icons are cached per size
+r1 PASS changing the info string to an unknown language takes the highlighting away
+r1 PASS choosing German from the menu re-checks the note in German
+r1 PASS choosing the callout's own type (Enter or a click), Esc or a cursor move change nothing; a load closes the picker (ED-15, FILE-03)
+r1 PASS closed, find no longer owns the matches
+r1 PASS code in a known language is highlighted (keyword, string, comment)
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS completion
+r1 PASS copying a line whose markers are hidden gives its raw Markdown
+r1 PASS copying a rendered line gives its raw Markdown
+r1 PASS copying the whole note gives the file's text
+r1 PASS cutting and pasting back a structural range restyles like a full restyle
+r1 PASS cutting the whole note gives the file's text, and pasting it back restores it
+r1 PASS deleting a callout's title line on line 31 restyles like a full restyle
+r1 PASS deleting a line in a code block renumbers nothing (ED-17, §20)
+r1 PASS deleting a list's first item keeps the list's start number, a sub-list's too, as one undo step (ED-17, §20)
+r1 PASS deleting a selected item renumbers the list, the cursor staying at the line's start; one undo restores it, redo renumbers again (ED-17, §20)
+r1 PASS deleting a selection that covers the front matter is allowed
+r1 PASS deleting lines in an HTML block, or a whole list before another, renumbers nothing (ED-17, §20)
+r1 PASS deleting the first item of a list on line 18 restyles like a full restyle
+r1 PASS deleting the visited table doesn't hand its visit to the table under it (ED-14)
+r1 PASS edits between idle chunks end up like a full restyle
+r1 PASS every arrowed popover in the editor is start-aligned with no x offset, and points somewhere when shown (A1)
+r1 PASS every arrowed popover in the property block is start-aligned with no x offset (A1)
+r1 PASS every hidden letter and digit has the no-spell-check tag (ED-22)
+r1 PASS every visible link is hit at its own centre
+r1 PASS every visible tag is hit at its own centre
+r1 PASS front matter that became valid is hidden once the cursor leaves
+r1 PASS front matter that isn't a map has the warning too
+r1 PASS front matter turning invalid at the top keeps the top in view
+r1 PASS front matter turning invalid at the top keeps the top in view
+r1 PASS highlighting leaves the buffer's text alone (FILE-03)
+r1 PASS highlighting survives a full restyle
+r1 PASS identical tables all reserve their measured height
+r1 PASS in Show Markdown Syntax mode a plain click on a tag places the cursor
+r1 PASS in Show Markdown Syntax mode a plain click places the cursor and Ctrl+click follows
+r1 PASS in a callout, Tab and Shift+Tab over code lines keep the `> ` markers
+r1 PASS in a list item, Shift+Tab never takes the item's indent, and Tab indents after it
+r1 PASS incremental restyle matches a full restyle
+r1 PASS incremental styling equals a full restyle after Enter in code
+r1 PASS incremental styling equals a full restyle with highlighting on
+r1 PASS insert_callout after a line with text goes on a new line after it in the note's line ending; Some(Warning) inserts a Warning callout, title selected, no picker (ED-15, ED-13, FILE-01)
+r1 PASS insert_callout puts B7's callout on a blank line, blank lines around it, "Note" selected, the picker open on Note with "Keep Note", one undo (ED-15, ED-13)
+r1 PASS insert_table after a line with text goes on a new line after it, and takes the note's line ending (ED-13, FILE-01)
+r1 PASS insert_table puts B6's table on a blank line, blank lines around it, "Column 1" selected, the hint bar showing, one undo (ED-14, ED-13)
+r1 PASS inserted on the last line in view of a scrolled note, the picker shows; scrolled away it hides, and a key then closes it and goes on (ED-15)
+r1 PASS inserting a list item under an item on line 19 restyles like a full restyle
+r1 PASS invalid front matter has a warning after its opening line
+r1 PASS invalid front matter isn't hidden
+r1 PASS leaving a changed table re-aligns it as one undo step; leaving it unchanged after that doesn't (ED-14)
+r1 PASS lines inserted above a block move its tokens with its text
+r1 PASS links in a CRLF note use CRLF (FILE-01)
+r1 PASS local images that exist show as pictures, others as placeholders
+r1 PASS missing, embed and remote images allocate exactly 240 x 60
+r1 PASS misspellings are drawn by the view, and the tag has no underline
+r1 PASS moving the cursor off the `/query` or loading closes the menu; a key it doesn't use goes on, and it stays open while the cursor is after the `/` (ED-13)
+r1 PASS moving through a table and leaving changes nothing
+r1 PASS moving through a table changes nothing
+r1 PASS no hint bar in a view that can't be edited, one in a view that can (ED-14)
+r1 PASS no line mixes hidden text and space below (after the edit checks)
+r1 PASS no line mixes hidden text and space below (after the reveal sweep)
+r1 PASS no line mixes hidden text and space below (after the structural edits)
+r1 PASS no line mixes hidden text and space below (in raw mode)
+r1 PASS no line mixes hidden text and space below (with find's matches)
+r1 PASS no line mixes hidden text and space below (with search matches)
+r1 PASS no line mixes hidden text and space below (with the search context's tag applied)
+r1 PASS no tag click followed a link
+r1 PASS no task overlay shows for tasks far below the viewport
+r1 PASS one undo restores the checkbox
+r1 PASS one undo takes the dropped URI back
+r1 PASS one undo takes the dropped links back
+r1 PASS one undo takes the four spaces out
+r1 PASS one undo takes the pasted image's link back
+r1 PASS open keeps the text byte-identical
+r1 PASS opening a fence on the empty last line restyles like a full restyle
+r1 PASS opening puts the cursor at the first body position
+r1 PASS other text replaces the selection; a URL with nothing selected, or over code, goes in as it is
+r1 PASS overlays shown right after a load are where they settle
+r1 PASS pasted CRLF in an LF file becomes \n, as one undo step
+r1 PASS pasted file URIs are attached, and a taken name gets Obsidian's suffix (ED-18)
+r1 PASS pasted line breaks in a CRLF file become \r\n, as one undo step
+r1 PASS plain text pastes as text
+r1 PASS pointer sweep survives (cursor at the start)
+r1 PASS pointer sweep survives (cursor at the start)
+r1 PASS pointer sweep survives (cursor in a callout)
+r1 PASS pointer sweep survives (cursor in a callout)
+r1 PASS pointer sweep survives (cursor on a heading)
+r1 PASS pointer sweep survives (cursor on a heading)
+r1 PASS pointer sweep survives (cursor on an image)
+r1 PASS pointer sweep survives (cursor on an image)
+r1 PASS pointer sweep survives (raw mode)
+r1 PASS pointer sweep survives (raw mode)
+r1 PASS queued lines scrolled into view are styled before they paint
+r1 PASS remote images show a 240 x 60 placeholder
+r1 PASS removing the closing fence keeps the block highlighted
+r1 PASS replacing a selection in invalid front matter stays in the block
+r1 PASS reveal and hide sweep keeps the text
+r1 PASS reveal waits for the button release
+r1 PASS revealing and hiding lines with pills matches a full restyle
+r1 PASS right-click hit-test sweep never lands on hidden text (cursor at the start, G2)
+r1 PASS right-click hit-test sweep never lands on hidden text (cursor in a callout, G2)
+r1 PASS right-click hit-test sweep never lands on hidden text (cursor in a table, G2)
+r1 PASS right-click hit-test sweep never lands on hidden text (cursor on a heading, G2)
+r1 PASS right-click hit-test sweep never lands on hidden text (raw mode, G2)
+r1 PASS saving after typing writes the original plus the edit
+r1 PASS saving an untouched note writes the file byte for byte
+r1 PASS scrolling to a far task shows its checkbox
+r1 PASS search matches are drawn in the text, front matter's as its row
+r1 PASS spell check is on by default (ED-22)
+r1 PASS starting another line after the empty last line restyles like a full restyle
+r1 PASS style mismatches notice missing pill room and indent tags
+r1 PASS switching raw mode off moves the cursor out of the front matter
+r1 PASS text pasted over a selection takes a CRLF note's line endings (FILE-01)
+r1 PASS text that stops being code loses its highlighting
+r1 PASS text typed at a comment's end is a comment on its own frame
+r1 PASS text typed inside a comment opened lines above is a comment on its frame
+r1 PASS the Line Width row follows its setting
+r1 PASS the Vault page shows the vault's folder (F2)
+r1 PASS the block is told at once, and the field keeps the value once focus leaves
+r1 PASS the block's own pass agrees
+r1 PASS the body and headings scale from the chosen size (THEME-03)
+r1 PASS the callout type picker's arrow is clear of its rounded corners (A1)
+r1 PASS the cap follows the column when the line width changes
+r1 PASS the comment is highlighted before typing
+r1 PASS the cursor can rest in invalid front matter
+r1 PASS the cursor never rests in hidden front matter
+r1 PASS the dropped file is copied, never moved, and the inside one isn't copied
+r1 PASS the editor takes file drops in the capture phase (ED-18, G2)
+r1 PASS the empty last line after a closed block stays at the text column
+r1 PASS the en_US dictionary is installed
+r1 PASS the faint row takes room at once, and gives it back
+r1 PASS the far checkbox toggles the right task
+r1 PASS the fence lines and the text around the block carry no token
+r1 PASS the file drop target refuses dragged text and takes a URI list (ED-18)
+r1 PASS the first character on that line doesn't move it
+r1 PASS the hint bar hides under the link popup and returns when it closes with the cursor still in the table (ED-14)
+r1 PASS the hint bar shows when the cursor is in an existing table, goes when it leaves, and returns when it comes back (ED-14)
+r1 PASS the hint bar shows while the new table is edited and goes when the cursor leaves it (B6)
+r1 PASS the insert menu (Ctrl+/)'s arrow is clear of its rounded corners (A1)
+r1 PASS the insert menu's arrow is clear of its rounded corners (A1)
+r1 PASS the menu comes back when checking is on again
+r1 PASS the menu offers suggestions for it
+r1 PASS the note has a quote or callout to put an image in
+r1 PASS the note has lists, tasks or callouts to edit for gap checks
+r1 PASS the note has plain lines to type a heading marker on
+r1 PASS the picker's Down, Down, Enter make the new callout a Warning titled "Warning" (selected); one undo takes the choice back, another the insertion (ED-15)
+r1 PASS the reveal sweep revealed elements, and hid them again
+r1 PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
+r1 PASS the right-click menu leaves out Check Spelling (its switch is M8)
+r1 PASS the right-click path survives every visible line (cursor at the start, G2)
+r1 PASS the right-click path survives every visible line (cursor in a callout, G2)
+r1 PASS the right-click path survives every visible line (cursor in a table, G2)
+r1 PASS the right-click path survives every visible line (cursor on a heading, G2)
+r1 PASS the right-click path survives every visible line (raw mode, G2)
+r1 PASS the table hint bar's arrow is clear of its rounded corners (A1)
+r1 PASS the vault settings round-trip through .burrow/settings.json
+r1 PASS the view has no colour drop target (G2), which a stock view has
+r1 PASS toggling a task keeps the caret where it was
+r1 PASS turning a task into plain text on line 27 restyles like a full restyle
+r1 PASS turning the task before it into plain text on line 26 restyles like a full restyle
+r1 PASS two items pasted into a list renumber the items after them, as one undo step (ED-17, §20)
+r1 PASS typing after Add property on an empty note goes below the block
+r1 PASS typing after `/` filters the menu
+r1 PASS typing and deleting `## ` on line 36 restyles the next line
+r1 PASS typing and deleting `## ` on line 66 restyles the next line
+r1 PASS typing and deleting `## ` on line 7 restyles the next line
+r1 PASS typing finds case-insensitively and selects the match in **bold**
+r1 PASS typing in a wikilink restyles like a full restyle
+r1 PASS typing on after the block turns valid stays in the block
+r1 PASS typing on the empty last line leaves the text as it was
+r1 PASS typing on the empty last line restyles like a full restyle
+r1 PASS typing the markers themselves doesn't match
+r1 PASS typing then undoing restores the text
+r1 PASS undo and redo pass the guard after a raw-mode front matter edit
+r1 PASS undo puts the highlighting back
+r1 PASS undo restores the old numbers exactly and doesn't renumber (ED-17, §20)
+r1 PASS undoing it restores the text and the styling
+r1 PASS unresolved wikilinks carry the style, resolved ones don't
+r1 PASS valid front matter stays open while the cursor is inside it
+r1 PASS with Show Markdown Syntax a front-matter match is drawn in the text
+r1 PASS with Show Markdown Syntax a front-matter match is text
+r1 PASS with a `/` session still waiting for its `/`, one Ctrl+/ opens the menu (ED-13)
+r1 PASS with spell check off there is no spelling menu
+spacing PASS Add property on an empty note focuses the new field
+spacing PASS Add property on an empty note hides the new front matter
+spacing PASS Add property on an empty note shows the row
+spacing PASS Add property on an empty note writes the block
+spacing PASS Add property while typed front matter is open shows the row and hides it
+spacing PASS Alt+Enter and Ctrl+Alt+Enter in a tag open its filter
+spacing PASS Backspace at an item's start joins it to the item above and renumbers the rest, as one undo step (ED-17, §20)
+spacing PASS Backspace edits the `/query` and the menu follows it; Backspace over the `/` closes it (ED-13)
+spacing PASS Backspace keeps working as the block turns valid
+spacing PASS Code Block puts an empty fenced block with the cursor on its info string; a click on Divider puts `---` with the cursor on the line after it; one undo step (ED-13)
+spacing PASS Create New Notes In is saved and in force at once (§12)
+spacing PASS Ctrl+/ in a code block or a table is taken but opens nothing (ED-13)
+spacing PASS Ctrl+/ on a line with text opens the menu there, changing nothing; Enter puts the heading on a new line after it, blank lines around it; one undo (ED-13, §14)
+spacing PASS Ctrl+B on a Cyrillic layout (the key in B's place) makes bold
+spacing PASS Ctrl+B, Ctrl+I, Ctrl+E, Ctrl+Shift+X and Ctrl+Shift+H wrap a selection, insert markers at a cursor, toggle off, one undo each (ED-17)
+spacing PASS Ctrl+Enter on a callout's first line opens the picker on its type, not on its body; a callout in a list item keeps its marker (ED-23, ED-15)
+spacing PASS Ctrl+Enter right after an edit toggles the task now on the cursor's line
+spacing PASS Ctrl+Enter toggles the cursor's task, one undo restores it, and a plain line ignores it
+spacing PASS Ctrl+K wraps the selection as [text]() with the cursor in the parentheses, or inserts []() with it in the brackets (§20)
+spacing PASS Ctrl+Shift+X never reaches GtkSourceView's change-number, and a selection over lines is left alone
+spacing PASS Ctrl+click and a middle click on a tag open its filter (claimed)
+spacing PASS Editor Font is insensitive while Use System Font is on (F1)
+spacing PASS Enter after a lone opening fence starts the code at its inset
+spacing PASS Enter and Tab on a callout's header (title selected or not, cursor anywhere on it) keep the title and go to the body's start; a bodyless callout gets a > line; one undo each (ED-15, §20)
+spacing PASS Enter at a closed block's last code line
+spacing PASS Enter at an unclosed block's end
+spacing PASS Enter continues a bullet, a number (9. → 10., 1) → 2)), a task as - [ ] and a nested item, one undo each (ED-17)
+spacing PASS Enter continues a quote and a callout body with the same > markers, nesting kept; on the header it doesn't split it (§20)
+spacing PASS Enter in a CRLF file inserts \r\n, as one undo step
+spacing PASS Enter in the middle of an item splits it into two items
+spacing PASS Enter inserts each Text item (Heading, lists, Task List, Quote) in place of the `/`, blank lines around it, the cursor after its marker, one undo step (ED-13)
+spacing PASS Enter is a plain line break in code, front matter, on a rule, with Shift, in the marker and on plain text
+spacing PASS Enter is left to an input method that is composing
+spacing PASS Enter on Table inserts B6's table with "Column 1" selected; on Callout (Up wraps to it) a Note callout with the type picker open; each one undo step back to the `/` (ED-13, ED-14, ED-15)
+spacing PASS Enter on an empty item ends the list, and on an empty > line ends the quote (ED-17, §20)
+spacing PASS Enter replaces the `/` with `## `, a blank line before and after it, the cursor after the marker; one undo gives the `/` back (ED-13)
+spacing PASS Enter right after typing a list marker continues it (the model is re-parsed first)
+spacing PASS Enter's new item takes a CRLF note's line ending (FILE-01)
+spacing PASS Enter, Tab and Shift+Tab renumber the ordered lists they touch, as one undo step (ED-17, §20)
+spacing PASS Enter, Tab, Enter, Enter
+spacing PASS Enter, Tab, Shift+Tab gives back - ; an empty nested item and > > line drop one level, one undo each (§20)
+spacing PASS Esc at the end of a CRLF note adds \r\n (ED-14, FILE-01)
+spacing PASS Esc closes the menu and leaves `/ta` as typed, with no change; typing on doesn't reopen it (ED-13, FILE-03)
+spacing PASS Esc keeps Note
+spacing PASS Esc moves to the line after the table, adding one when the table ends the note (ED-14)
+spacing PASS Esc out of a changed table re-aligns it (ED-14)
+spacing PASS G2 audit
+spacing PASS GtkSourceView's move-lines and join-lines renumber the list, one undo step each (ED-17, §20)
+spacing PASS ISO_Enter continues a list; Enter on a table's last row is the table's (a new row, ED-14)
+spacing PASS Image… attaches the chosen file (copied into the attachments folder) in place of the `/query` as a block with blank lines around it, the cursor after it, one undo step back to the `/query`; from Ctrl+/ on a line with text it goes after the line; a file that isn't an image is placed the same way (ED-13, ED-18, §20)
+spacing PASS Image… that finishes after a reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+spacing PASS Insert… (`open_insert_menu`) opens the menu at the cursor, the editor focused, and Esc closes it (ED-13)
+spacing PASS Line Width in Preferences changes an open editor's column at once (ED-09)
+spacing PASS Obsidian's attachment folder shows (/), and the row can't change it (ED-18)
+spacing PASS Obsidian's attachment folder shows (Files/img), and the row can't change it (ED-18)
+spacing PASS PERF-01 keystroke at the end of a 149-line highlighted block, p95 under 16 ms
+spacing PASS Preferences opens on its Editor page (F1)
+spacing PASS Shift+Enter and Ctrl+Tab in a table go on to GTK (§14)
+spacing PASS Shift+Tab on a code line takes up to four spaces, or a tab, off it
+spacing PASS Shift+Tab outdents a list item with its sub-items; at the top level it changes nothing (ED-17)
+spacing PASS Show Markdown Syntax at the top keeps the top in view
+spacing PASS Show Markdown Syntax at the top keeps the top in view
+spacing PASS Show Markdown Syntax in Preferences saves what new windows start with
+spacing PASS Show Markdown Syntax in the text keeps its first line in view
+spacing PASS Show Markdown Syntax keeps the highlighting
+spacing PASS Spell Check off stops checking open editors and hides the menu (ED-22)
+spacing PASS Tab and Shift+Tab off a list item, Ctrl+Tab (in a table too) and Ctrl+Shift+Tab go on to GTK
+spacing PASS Tab indents a list item under the one above, with its sub-items, renumbering a first ordered item to 1, as one undo step; the first item stays (ED-17)
+spacing PASS Tab on a code line puts in four spaces
+spacing PASS Tab on a fence line is GTK's own
+spacing PASS Tab on a list-like line in code puts in four spaces, not a list indent
+spacing PASS Tab on the last cell and Enter on the last row add a row; Ctrl+Shift+Enter adds a column; one undo each (ED-14)
+spacing PASS Tab over a selection from one block into another isn't code's
+spacing PASS Tab over code lines indents each by four spaces
+spacing PASS Tab steps over an escaped pipe, and stops at a pipe in inline code as GFM does (ED-14, §20)
+spacing PASS Tab with a selection over several items indents them all
+spacing PASS Tab, Shift+Tab and Enter select the next, previous and lower cell; Shift+Tab in the first cell stays (ED-14)
+spacing PASS Up wraps from Note to Danger, and a click on a row applies it (ED-15)
+spacing PASS Use Obsidian Property Types is saved and in force at once (PROP-03)
+spacing PASS Use System Font goes back to the system font at 12 pt (THEME-03)
+spacing PASS [[ in see opens the link list
+spacing PASS [[ in tags opens the link list
+spacing PASS `/` at the start of an empty line opens B5's menu under it
+spacing PASS `/` in a sentence, after text, on a blank line in a code block, and in a read-only note opens nothing; Ctrl+/ there opens nothing either (ED-13)
+spacing PASS `/` in code never opens the insert menu (closed, on a blank code line)
+spacing PASS `/` in code never opens the insert menu (unclosed, on a blank line mid-block)
+spacing PASS `/` in code never opens the insert menu (unclosed, on the note's empty last line)
+spacing PASS `/` on the line after a table opens the insert menu, and it stays open while filtering
+spacing PASS `/list` shows the three lists, Bulleted selected; with nothing matching the menu shows "No matches" and nothing selected, and Enter closes it and goes on (ED-13)
+spacing PASS a URL copied as a URI list, pasted over selected text, makes a link too
+spacing PASS a URL pasted over a selection in front matter replaces it as plain text, as one undo step (§20)
+spacing PASS a URL pasted over selected text makes [text](url), as one undo step (ED-17)
+spacing PASS a block being typed stays open while the cursor is inside it
+spacing PASS a block edit while typed front matter is open goes in and hides it
+spacing PASS a block is highlighted after a load, with no help
+spacing PASS a block's box ends at or above the empty last line after it
+spacing PASS a callout's default title follows its new type ([!tip] Tip → [!danger] Danger; [!info] Info → [!tip] Tip) (ED-15)
+spacing PASS a checkbox click changes exactly one character
+spacing PASS a checkbox click right after an edit acts on the current text
+spacing PASS a chosen Attachment Folder is saved vault-relative and shown (ED-18)
+spacing PASS a chosen Editor Font is the open editor's body font at once (§12)
+spacing PASS a click at the origin hits no overlay
+spacing PASS a click on a callout's icon reopens the picker on its type; Warning rewrites only [!tip], keeping the title and the cursor, one undo (ED-15)
+spacing PASS a click on a tag that isn't active opens its filter
+spacing PASS a click on a tag's pill padding opens its filter
+spacing PASS a click on an active tag places the cursor; Ctrl+click still opens the filter
+spacing PASS a click out of a changed table re-aligns it after the release (ED-14, ED-04)
+spacing PASS a code block with no code lines draws a box as tall as a one-line block's
+spacing PASS a divider under a paragraph gets a blank line first (no heading underline), at the top of a note too (no front matter); in a CRLF note the block's lines end in CRLF (ED-13, FILE-01)
+spacing PASS a drop copies an outside file and links an inside one, one per line (ED-18)
+spacing PASS a drop point maps to its character with Burrow's hit-test (ED-18, G2)
+spacing PASS a drop that finishes after a reload or Reload goes in at the cursor, placed as a fresh drop, deleting nothing (§20)
+spacing PASS a dropped web URI goes in as text, with no toast (ED-18)
+spacing PASS a failed attachment inserts nothing, leaves nothing and says so (ED-18)
+spacing PASS a file link dropped after front matter that ends the note goes on a new line, not on the closing fence (§20)
+spacing PASS a file that isn't an image is linked at the drop point, inline (§20)
+spacing PASS a folder outside the vault, hidden, or named with outer spaces is refused, and nothing changes
+spacing PASS a font change restyles the note
+spacing PASS a format key at the cursor straight after typing is its own undo step
+spacing PASS a keyword typed on a new code line is highlighted on its frame
+spacing PASS a link typed into see is one item
+spacing PASS a link typed into tags is one item
+spacing PASS a load after set_newline(CRLF) keeps mixed endings byte for byte
+spacing PASS a load mid-visit re-aligns nothing; a read-only view inserts no table (ED-14, FILE-03)
+spacing PASS a misspelling in a Markdown link's URL is not underlined (ED-22)
+spacing PASS a misspelling in a Markdown link's text is underlined (ED-22)
+spacing PASS a misspelling in a bare URL is not underlined (ED-22)
+spacing PASS a misspelling in a code block is not underlined (ED-22)
+spacing PASS a misspelling in a note embed is not underlined (ED-22)
+spacing PASS a misspelling in a plain wikilink (its target shows) is not underlined (ED-22)
+spacing PASS a misspelling in a tag is not underlined (ED-22)
+spacing PASS a misspelling in a wikilink's alias is underlined (ED-22)
+spacing PASS a misspelling in an aliased wikilink's target is not underlined (ED-22)
+spacing PASS a misspelling in an image embed is not underlined (ED-22)
+spacing PASS a misspelling in bold, beside its markers is underlined (ED-22)
+spacing PASS a misspelling in front matter is not underlined (ED-22)
+spacing PASS a misspelling in inline code is not underlined (ED-22)
+spacing PASS a misspelling in prose is underlined (ED-22)
+spacing PASS a misspelling in prose is underlined (ED-22)
+spacing PASS a modifier leaves the picker open; any other key closes it and goes on to the text (ED-15)
+spacing PASS a new note starts in the chosen language (one checker, §20)
+spacing PASS a new row takes the note's line ending (FILE-01)
+spacing PASS a note that can't be edited has no spelling menu
+spacing PASS a number typed by hand, a loaded note typed in, a reload and Burrow's own edits aren't renumbered (ED-17, §20)
+spacing PASS a paste that changes a number's width on the cursor's line keeps the cursor with its text, over a selection or at a cursor, one undo step each (ED-17, §20)
+spacing PASS a paste that finishes after a reload goes in at the cursor and deletes nothing (§20)
+spacing PASS a pasted image is saved as “Pasted image YYYYMMDDHHMMSS.png” and linked in place (ED-18)
+spacing PASS a point over a heading's hidden markers maps to a visible place (ED-18, G2)
+spacing PASS a point over a highlight's hidden markers maps to a visible place (ED-18, G2)
+spacing PASS a press beside a callout's icon, on its title, isn't the icon's (ED-15, §6.1 G2)
+spacing PASS a re-parse with the button down reveals nothing either
+spacing PASS a read-only view inserts no callout and opens no picker (ED-15, FILE-03)
+spacing PASS a real image wider than the column is capped at the column, missing and remote ones are placeholders
+spacing PASS a revealed block's fences start where its code does
+spacing PASS a revealed code block has even padding above its opening fence and below its closing one
+spacing PASS a revealed element stays revealed through a re-parse that adds a line above
+spacing PASS a revealed table's cells have no hidden or inline-styled text
+spacing PASS a right click on a tag opens nothing
+spacing PASS a right-click in a note that can't be edited keeps the cursor
+spacing PASS a right-click keeps a selection
+spacing PASS a right-click left of the text takes the line's first character
+spacing PASS a right-click puts the cursor in the word under the pointer (ED-22, G2)
+spacing PASS a right-click's reveal waits for the release (ED-04)
+spacing PASS a structural edit's chunked restyle matches a full restyle
+spacing PASS a tab character in code is four columns wide
+spacing PASS a table in a list item or a quote moves by its own cells and re-aligns keeping - and > (ED-14)
+spacing PASS a tag chip's name takes the tag click, beside it doesn't
+spacing PASS a tag in a table cell takes no click or Alt+Enter
+spacing PASS a tag's pill padding counts as the tag, and beyond it doesn't
+spacing PASS a toggle refuses a position that isn't a checkbox symbol
+spacing PASS a typed block is hidden once the cursor leaves
+spacing PASS adding and removing an image ending a block on line 22 restyles the next line
+spacing PASS adding and removing an image ending a block on line 35 restyles the next line
+spacing PASS adding and removing an image ending a block on line 9 restyles the next line
+spacing PASS after Ctrl+/, Esc closes the menu with no change at all, and any other key closes it and goes on; the editor takes Ctrl+/ and Ctrl+KP_Divide (which opens it too) and leaves Ctrl+A to GTK's select-all (ED-13, FILE-03, §14; that real keys select all is the container run's)
+spacing PASS after an insert at the bottom of the view the view makes room and the hint bar shows under the table (B6)
+spacing PASS an edit in a block and another above it, inside one pause, both land
+spacing PASS an edit re-highlights its block
+spacing PASS an image dropped in a table goes after it, a file link stays in the cell, and any link in a code block goes after it, with blank lines (§20)
+spacing PASS an image on the last line, with no trailing newline, fits its space
+spacing PASS an image that failed to decode shows once its file is fixed and the vault changes
+spacing PASS an unknown language and a missing one stay plain
+spacing PASS an unknown type's icon lists the four with Note selected and "Close"; Esc keeps it, choosing Note writes [!note] (ED-15, FILE-03)
+spacing PASS callout icons are cached per size
+spacing PASS changing the info string to an unknown language takes the highlighting away
+spacing PASS choosing German from the menu re-checks the note in German
+spacing PASS choosing the callout's own type (Enter or a click), Esc or a cursor move change nothing; a load closes the picker (ED-15, FILE-03)
+spacing PASS code in a known language is highlighted (keyword, string, comment)
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS completion
+spacing PASS copying a line whose markers are hidden gives its raw Markdown
+spacing PASS copying a rendered line gives its raw Markdown
+spacing PASS copying the whole note gives the file's text
+spacing PASS cutting and pasting back a structural range restyles like a full restyle
+spacing PASS cutting the whole note gives the file's text, and pasting it back restores it
+spacing PASS deleting a line in a code block renumbers nothing (ED-17, §20)
+spacing PASS deleting a list's first item keeps the list's start number, a sub-list's too, as one undo step (ED-17, §20)
+spacing PASS deleting a selected item renumbers the list, the cursor staying at the line's start; one undo restores it, redo renumbers again (ED-17, §20)
+spacing PASS deleting lines in an HTML block, or a whole list before another, renumbers nothing (ED-17, §20)
+spacing PASS deleting the visited table doesn't hand its visit to the table under it (ED-14)
+spacing PASS edits between idle chunks end up like a full restyle
+spacing PASS every arrowed popover in the editor is start-aligned with no x offset, and points somewhere when shown (A1)
+spacing PASS every arrowed popover in the property block is start-aligned with no x offset (A1)
+spacing PASS every hidden letter and digit has the no-spell-check tag (ED-22)
+spacing PASS every visible tag is hit at its own centre
+spacing PASS front matter that became valid is hidden once the cursor leaves
+spacing PASS front matter that isn't a map has the warning too
+spacing PASS front matter turning invalid at the top keeps the top in view
+spacing PASS front matter turning invalid at the top keeps the top in view
+spacing PASS highlighting leaves the buffer's text alone (FILE-03)
+spacing PASS highlighting survives a full restyle
+spacing PASS identical tables all reserve their measured height
+spacing PASS in Show Markdown Syntax mode a plain click on a tag places the cursor
+spacing PASS in a callout, Tab and Shift+Tab over code lines keep the `> ` markers
+spacing PASS in a list item, Shift+Tab never takes the item's indent, and Tab indents after it
+spacing PASS incremental restyle matches a full restyle
+spacing PASS incremental styling equals a full restyle after Enter in code
+spacing PASS incremental styling equals a full restyle with highlighting on
+spacing PASS insert_callout after a line with text goes on a new line after it in the note's line ending; Some(Warning) inserts a Warning callout, title selected, no picker (ED-15, ED-13, FILE-01)
+spacing PASS insert_callout puts B7's callout on a blank line, blank lines around it, "Note" selected, the picker open on Note with "Keep Note", one undo (ED-15, ED-13)
+spacing PASS insert_table after a line with text goes on a new line after it, and takes the note's line ending (ED-13, FILE-01)
+spacing PASS insert_table puts B6's table on a blank line, blank lines around it, "Column 1" selected, the hint bar showing, one undo (ED-14, ED-13)
+spacing PASS inserted on the last line in view of a scrolled note, the picker shows; scrolled away it hides, and a key then closes it and goes on (ED-15)
+spacing PASS invalid front matter has a warning after its opening line
+spacing PASS invalid front matter isn't hidden
+spacing PASS leaving a changed table re-aligns it as one undo step; leaving it unchanged after that doesn't (ED-14)
+spacing PASS lines inserted above a block move its tokens with its text
+spacing PASS links in a CRLF note use CRLF (FILE-01)
+spacing PASS local images that exist show as pictures, others as placeholders
+spacing PASS missing, embed and remote images allocate exactly 240 x 60
+spacing PASS misspellings are drawn by the view, and the tag has no underline
+spacing PASS moving the cursor off the `/query` or loading closes the menu; a key it doesn't use goes on, and it stays open while the cursor is after the `/` (ED-13)
+spacing PASS moving through a table and leaving changes nothing
+spacing PASS no hint bar in a view that can't be edited, one in a view that can (ED-14)
+spacing PASS no line mixes hidden text and space below (after the edit checks)
+spacing PASS no line mixes hidden text and space below (after the reveal sweep)
+spacing PASS no line mixes hidden text and space below (after the structural edits)
+spacing PASS no line mixes hidden text and space below (in raw mode)
+spacing PASS no line mixes hidden text and space below (with the search context's tag applied)
+spacing PASS no tag click followed a link
+spacing PASS no task overlay shows for tasks far below the viewport
+spacing PASS one undo restores the checkbox
+spacing PASS one undo takes the dropped URI back
+spacing PASS one undo takes the dropped links back
+spacing PASS one undo takes the four spaces out
+spacing PASS one undo takes the pasted image's link back
+spacing PASS open keeps the text byte-identical
+spacing PASS opening a fence on the empty last line restyles like a full restyle
+spacing PASS other text replaces the selection; a URL with nothing selected, or over code, goes in as it is
+spacing PASS overlays shown right after a load are where they settle
+spacing PASS pasted CRLF in an LF file becomes \n, as one undo step
+spacing PASS pasted file URIs are attached, and a taken name gets Obsidian's suffix (ED-18)
+spacing PASS pasted line breaks in a CRLF file become \r\n, as one undo step
+spacing PASS plain text pastes as text
+spacing PASS pointer sweep survives (cursor at the start)
+spacing PASS pointer sweep survives (cursor at the start)
+spacing PASS pointer sweep survives (cursor on a heading)
+spacing PASS pointer sweep survives (cursor on a heading)
+spacing PASS pointer sweep survives (cursor on an image)
+spacing PASS pointer sweep survives (cursor on an image)
+spacing PASS pointer sweep survives (raw mode)
+spacing PASS pointer sweep survives (raw mode)
+spacing PASS queued lines scrolled into view are styled before they paint
+spacing PASS remote images show a 240 x 60 placeholder
+spacing PASS removing the closing fence keeps the block highlighted
+spacing PASS replacing a selection in invalid front matter stays in the block
+spacing PASS reveal and hide sweep keeps the text
+spacing PASS reveal waits for the button release
+spacing PASS revealing and hiding lines with pills matches a full restyle
+spacing PASS right-click hit-test sweep never lands on hidden text (cursor at the start, G2)
+spacing PASS right-click hit-test sweep never lands on hidden text (cursor on a heading, G2)
+spacing PASS right-click hit-test sweep never lands on hidden text (raw mode, G2)
+spacing PASS saving after typing writes the original plus the edit
+spacing PASS saving an untouched note writes the file byte for byte
+spacing PASS scrolling to a far task shows its checkbox
+spacing PASS spell check is on by default (ED-22)
+spacing PASS starting another line after the empty last line restyles like a full restyle
+spacing PASS style mismatches notice missing pill room and indent tags
+spacing PASS text pasted over a selection takes a CRLF note's line endings (FILE-01)
+spacing PASS text that stops being code loses its highlighting
+spacing PASS text typed at a comment's end is a comment on its own frame
+spacing PASS text typed inside a comment opened lines above is a comment on its frame
+spacing PASS the Line Width row follows its setting
+spacing PASS the Vault page shows the vault's folder (F2)
+spacing PASS the block is told at once, and the field keeps the value once focus leaves
+spacing PASS the block's own pass agrees
+spacing PASS the callout type picker's arrow is clear of its rounded corners (A1)
+spacing PASS the cap follows the column when the line width changes
+spacing PASS the comment is highlighted before typing
+spacing PASS the cursor can rest in invalid front matter
+spacing PASS the dropped file is copied, never moved, and the inside one isn't copied
+spacing PASS the editor takes file drops in the capture phase (ED-18, G2)
+spacing PASS the empty last line after a closed block stays at the text column
+spacing PASS the en_US dictionary is installed
+spacing PASS the faint row takes room at once, and gives it back
+spacing PASS the far checkbox toggles the right task
+spacing PASS the fence lines and the text around the block carry no token
+spacing PASS the file drop target refuses dragged text and takes a URI list (ED-18)
+spacing PASS the first character on that line doesn't move it
+spacing PASS the hint bar hides under the link popup and returns when it closes with the cursor still in the table (ED-14)
+spacing PASS the hint bar shows when the cursor is in an existing table, goes when it leaves, and returns when it comes back (ED-14)
+spacing PASS the hint bar shows while the new table is edited and goes when the cursor leaves it (B6)
+spacing PASS the insert menu (Ctrl+/)'s arrow is clear of its rounded corners (A1)
+spacing PASS the insert menu's arrow is clear of its rounded corners (A1)
+spacing PASS the menu comes back when checking is on again
+spacing PASS the menu offers suggestions for it
+spacing PASS the note has a quote or callout to put an image in
+spacing PASS the note has lists, tasks or callouts to edit for gap checks
+spacing PASS the note has plain lines to type a heading marker on
+spacing PASS the picker's Down, Down, Enter make the new callout a Warning titled "Warning" (selected); one undo takes the choice back, another the insertion (ED-15)
+spacing PASS the reveal sweep revealed elements, and hid them again
+spacing PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
+spacing PASS the right-click menu leaves out Check Spelling (its switch is M8)
+spacing PASS the right-click path survives every visible line (cursor at the start, G2)
+spacing PASS the right-click path survives every visible line (cursor on a heading, G2)
+spacing PASS the right-click path survives every visible line (raw mode, G2)
+spacing PASS the table hint bar's arrow is clear of its rounded corners (A1)
+spacing PASS the vault settings round-trip through .burrow/settings.json
+spacing PASS the view has no colour drop target (G2), which a stock view has
+spacing PASS toggling a task keeps the caret where it was
+spacing PASS turning a task into plain text on line 31 restyles like a full restyle
+spacing PASS turning the task before it into plain text on line 30 restyles like a full restyle
+spacing PASS two items pasted into a list renumber the items after them, as one undo step (ED-17, §20)
+spacing PASS typing after Add property on an empty note goes below the block
+spacing PASS typing after `/` filters the menu
+spacing PASS typing and deleting `## ` on line 0 restyles the next line
+spacing PASS typing and deleting `## ` on line 23 restyles the next line
+spacing PASS typing and deleting `## ` on line 41 restyles the next line
+spacing PASS typing on after the block turns valid stays in the block
+spacing PASS typing on the empty last line leaves the text as it was
+spacing PASS typing on the empty last line restyles like a full restyle
+spacing PASS typing then undoing restores the text
+spacing PASS undo puts the highlighting back
+spacing PASS undo restores the old numbers exactly and doesn't renumber (ED-17, §20)
+spacing PASS undoing it restores the text and the styling
+spacing PASS valid front matter stays open while the cursor is inside it
+spacing PASS with a `/` session still waiting for its `/`, one Ctrl+/ opens the menu (ED-13)
+spacing PASS with spell check off there is no spelling menu
+spacing SKIP find in note
+spacing SKIP front matter
+spacing SKIP front matter while pending
+spacing SKIP links
+spacing SKIP right-click hit-test sweep (cursor in a callout)
+spacing SKIP right-click hit-test sweep (cursor in a table)
+spacing SKIP search matches
+spacing SKIP tables
+spacing SKIP the body and headings scale from the chosen size (THEME-03)
+spacing SKIP undo in front matter
