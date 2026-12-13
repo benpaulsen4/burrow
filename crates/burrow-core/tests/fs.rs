@@ -342,4 +342,11 @@ fn a_leftover_temp_file_doesnt_block_the_next_save() {
         write_atomic(&note, &format!("new {i}")).unwrap();
     }
     assert_eq!(std::fs::read_to_string(&note).unwrap(), "new 7");
+    // A save steps past a leftover; it never overwrites or removes one,
+    // since it can't know whose it is.
+    for n in 0..60 {
+        let name = format!(".burrow-{}-{n}.tmp", std::process::id());
+        let left = std::fs::read_to_string(dir.path().join(&name));
+        assert_eq!(left.ok().as_deref(), Some("stale"), "{name}");
+    }
 }
