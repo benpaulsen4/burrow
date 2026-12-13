@@ -281,6 +281,9 @@ pub enum WinMsg {
     /// E4 was confirmed. The ident is the item's (device, inode) when the
     /// question was asked: the answer applies to that item only.
     TrashConfirmed(PathBuf, Option<(u64, u64)>),
+    /// A folder's files were counted on a worker: the count (or why it
+    /// couldn't be read) and the folder's ident when the count began.
+    FolderCounted(PathBuf, Option<(u64, u64)>, Result<u64, String>),
     /// "Delete Permanently?" was confirmed (no trash here); same ident.
     DeleteConfirmed(PathBuf, Option<(u64, u64)>),
     /// Another window trashed (or deleted) this note or folder: if this
@@ -504,6 +507,9 @@ pub struct NoteWindow {
     raw: gio::SimpleAction,
     history: History,
     closed: bool,
+    /// A folder's files are being counted for a Move to Trash; another
+    /// request waits for the answer.
+    counting: bool,
     /// Counts the panes this window has made, to tell their messages apart.
     serial: u32,
     /// The other notes' names in the shown note's folder, read when the
@@ -1211,6 +1217,7 @@ impl Component for NoteWindow {
             raw,
             history: History::default(),
             closed: false,
+            counting: false,
             serial: 0,
             siblings: None,
             char_toast: None,
@@ -1288,6 +1295,10 @@ impl Component for NoteWindow {
             }
             WinMsg::Trash(rel) | WinMsg::Sidebar(SidebarEvent::Trash(rel)) => {
                 self.trash_request(rel, &sender);
+            }
+            WinMsg::FolderCounted(rel, asked, counted) => {
+                self.counting = false;
+                self.folder_counted(rel, asked, counted, &sender);
             }
             WinMsg::TrashConfirmed(rel, asked) => {
                 if self.still_the_item(&rel, asked) {
@@ -2972,34 +2983,59 @@ impl NoteWindow {
     /// it asks first (E4).
     fn trash_request(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
         let abs = self.vault.root().join(&rel);
-        let name = item_name(&rel);
         if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_dir()) {
-            match count_files(&abs) {
-                Ok(0) => {}
-                Ok(files) => {
-                    let (s, parent) =
-                        (sender.input_sender().clone(), self.sidebar.widget().clone());
-                    let asked = file_ident(&abs);
-                    glib::spawn_future_local(async move {
-                        if dialogs::trash_folder(&parent, &name, files).await {
-                            s.send(WinMsg::TrashConfirmed(rel, asked)).ok();
-                        }
-                    });
-                    return;
-                }
-                Err(e) => {
-                    // Not asked, not trashed: nothing is done to what can't
-                    // be read.
-                    eprintln!("burrow: can't read {}: {e}", abs.display());
-                    self.toast(gettext_f(
-                        "Couldn’t move “{name}” to the trash",
-                        &[("name", &name)],
-                    ));
-                    return;
-                }
+            // Counting reads the whole folder: a worker does it, and the
+            // answer comes back as `FolderCounted`. Until then, asking
+            // again does nothing.
+            if self.counting {
+                return;
             }
+            self.counting = true;
+            let asked = file_ident(&abs);
+            let sender = sender.input_sender().clone();
+            glib::spawn_future_local(async move {
+                let counted = gio::spawn_blocking(move || {
+                    count_files(&abs).map_err(|e| format!("{}: {e}", abs.display()))
+                })
+                .await
+                .unwrap_or_else(|_| Err("the count panicked".into()));
+                sender.send(WinMsg::FolderCounted(rel, asked, counted)).ok();
+            });
+            return;
         }
         self.trash_now(rel, sender);
+    }
+
+    /// A folder's count came back: nothing in it trashes at once, files ask
+    /// first (E4), and a folder that can't be read is left alone.
+    fn folder_counted(
+        &mut self,
+        rel: PathBuf,
+        asked: Option<(u64, u64)>,
+        counted: Result<u64, String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        let name = item_name(&rel);
+        match counted {
+            Ok(0) => self.trash_now(rel, sender),
+            Ok(files) => {
+                let (s, parent) = (sender.input_sender().clone(), self.sidebar.widget().clone());
+                glib::spawn_future_local(async move {
+                    if dialogs::trash_folder(&parent, &name, files).await {
+                        s.send(WinMsg::TrashConfirmed(rel, asked)).ok();
+                    }
+                });
+            }
+            Err(e) => {
+                // Not asked, not trashed: nothing is done to what can't be
+                // read.
+                eprintln!("burrow: can't read {e}");
+                self.toast(gettext_f(
+                    "Couldn’t move “{name}” to the trash",
+                    &[("name", &name)],
+                ));
+            }
+        }
     }
 
     /// NOTE-07: hide `rel`, move this window off it, and offer Undo (E3). The
