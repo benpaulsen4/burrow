@@ -106,6 +106,8 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     wide_image(ed, &mut r);
     ed.load(original);
+    image_follows_file(ed, &mut r);
+    ed.load(original);
     links(ed, original, &mut r);
     ed.load(original);
     tag_clicks(ed, original, &mut r);
@@ -1797,6 +1799,17 @@ pub fn pump(ms: u64) {
     }
 }
 
+/// Pump the main loop until `done` or `ms` pass.
+pub fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
+    for _ in 0..ms / 20 {
+        if done() {
+            return true;
+        }
+        pump(20);
+    }
+    done()
+}
+
 /// ED-11: images decode off the main thread and show at their hinted size;
 /// remote and missing ones show placeholders. Prints what it saw, so a
 /// note without images (or without the fixture PNG) is visible in the log.
@@ -3004,6 +3017,55 @@ fn wide_image(ed: &LiveEditor, r: &mut Report) {
     // Let the column go back before the next check loads its note.
     pump(600);
     settle();
+}
+
+/// ED-11: an image that failed to decode is decoded again once the vault's
+/// files change (the window calls `links_changed` on a catalog change), so
+/// a fixed file shows without reopening the note.
+fn image_follows_file(ed: &LiveEditor, r: &mut Report) {
+    use crate::editor::images::{self, Located};
+    use gtk::{gdk, glib};
+    let dir = std::env::temp_dir().join(format!("burrow-fidelity-refresh-{}", std::process::id()));
+    let path = dir.join("a.png");
+    if std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, b"not a png"))
+        .is_err()
+    {
+        r.check("a test image can be written", false, || {
+            format!("{} isn't writable", path.display())
+        });
+        return;
+    }
+    let file = path.clone();
+    ed.set_image_resolver(Box::new(move |_| Some(Located::File(file.clone()))));
+    // The hint tells a decode in progress (hinted size) from a failed one
+    // (the placeholder).
+    ed.load("# T\n\n![[a.png|100x50]]\n\ntext\n");
+    let failed = wait_for(3000, || ed.image_states() == [(images::PLACEHOLDER, false)]);
+    let (w, h) = (40, 30);
+    let pixels = glib::Bytes::from_owned(vec![0x80u8; (w * h * 4) as usize]);
+    let texture =
+        gdk::MemoryTexture::new(w, h, gdk::MemoryFormat::R8g8b8a8, &pixels, (w * 4) as usize);
+    let written = texture.save_to_png(&path).is_ok();
+    // A catalog change (another file arrived in the vault) reaches the
+    // editor as this call; the harness has no vault to watch.
+    ed.links_changed();
+    let decoded = wait_for(3000, || ed.image_states().first().is_some_and(|s| s.1));
+    settle();
+    let fits = ed.image_fits();
+    r.check(
+        "an image that failed to decode shows once its file is fixed and the vault changes",
+        failed && written && decoded && fits == [true],
+        || {
+            format!(
+                "failed first {failed}, fixed file written {written}, states {:?}, fits {fits:?}",
+                ed.image_states()
+            )
+        },
+    );
+    ed.set_image_resolver(Box::new(|_| None));
+    let _ = std::fs::remove_dir_all(&dir);
+    pump(200);
 }
 
 /// ED-16: wikilink autocomplete, driven by key events on a stub vault: `[[`

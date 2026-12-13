@@ -90,6 +90,13 @@ pub(super) enum Texture {
     Failed,
 }
 
+/// A cached texture, with the `texture_generation` it was decoded (or is
+/// being decoded) for.
+pub(super) struct Cached {
+    texture: Texture,
+    generation: u64,
+}
+
 /// An image overlay's size, and whether its picture (not a placeholder)
 /// shows.
 pub type ImageState = ((i32, i32), bool);
@@ -236,7 +243,7 @@ impl Inner {
 
     /// The texture for `path` if one is cached, without starting a load.
     fn cached_texture(&self, path: &PathBuf) -> Option<Texture> {
-        self.textures.borrow().get(path).cloned()
+        self.textures.borrow().get(path).map(|c| c.texture.clone())
     }
 
     /// An image widget's display size, and whether it's a decoded picture
@@ -586,14 +593,31 @@ impl Inner {
     /// The texture for `path`: from the cache, or start decoding it on a
     /// worker thread (ED-11: images are decoded off the main thread). When
     /// it's ready, the space of every image showing it is re-reserved and
-    /// the overlays near the screen are filled again.
+    /// the overlays near the screen are filled again. One cached before the
+    /// vault's files last changed is decoded again, and shows as it was
+    /// until then, so the page doesn't jump.
     fn texture(&self, path: &PathBuf) -> Texture {
-        if let Some(t) = self.cached_texture(path) {
-            return t;
-        }
-        self.textures
-            .borrow_mut()
-            .insert(path.clone(), Texture::Loading);
+        let generation = self.texture_generation.get();
+        let shown = {
+            let mut textures = self.textures.borrow_mut();
+            match textures.get_mut(path) {
+                Some(c) if c.generation == generation => return c.texture.clone(),
+                Some(c) => {
+                    c.generation = generation;
+                    c.texture.clone()
+                }
+                None => {
+                    textures.insert(
+                        path.clone(),
+                        Cached {
+                            texture: Texture::Loading,
+                            generation,
+                        },
+                    );
+                    Texture::Loading
+                }
+            }
+        };
         let p = path.clone();
         // gdk_texture_new_from_filename is thread-safe (GTK documents it).
         let job = gtk::gio::spawn_blocking(move || gdk::Texture::from_filename(&p).ok());
@@ -602,8 +626,19 @@ impl Inner {
         glib::spawn_future_local(async move {
             let tex = job.await.ok().flatten();
             if let Some(i) = w.upgrade() {
-                let t = tex.map_or(Texture::Failed, Texture::Ready);
-                i.textures.borrow_mut().insert(path.clone(), t);
+                // The vault's files changed while this decoded: what it read
+                // may be stale, and the next use decodes again.
+                if i.texture_generation.get() != generation {
+                    return;
+                }
+                let texture = tex.map_or(Texture::Failed, Texture::Ready);
+                i.textures.borrow_mut().insert(
+                    path.clone(),
+                    Cached {
+                        texture,
+                        generation,
+                    },
+                );
                 let wis: Vec<usize> = {
                     let st = i.state.borrow();
                     st.model
@@ -628,7 +663,7 @@ impl Inner {
                 i.schedule_position();
             }
         });
-        Texture::Loading
+        shown
     }
 
     /// Show or hide widget `wi`'s overlay to match its element's state.

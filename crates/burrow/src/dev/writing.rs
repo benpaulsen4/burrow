@@ -23,22 +23,11 @@
 //!   (§20 "Ordered lists are renumbered").
 //! - Every helper is one undo step back to the exact text.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::{Report, wait_for};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::Pos;
 use relm4::gtk::gdk::{Key, ModifierType as Mods};
 use relm4::gtk::{gdk, gio, prelude::*};
-
-/// Pump the main loop until `done` or `ms` pass.
-fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
-    for _ in 0..ms / 20 {
-        if done() {
-            return true;
-        }
-        pump(20);
-    }
-    done()
-}
 
 /// Load `note` with the selection from `a` to `b` (a cursor when equal).
 fn fresh(ed: &LiveEditor, note: &str, a: Pos, b: Pos) {

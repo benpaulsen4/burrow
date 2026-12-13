@@ -147,6 +147,9 @@ impl Inner {
     pub(super) fn links_changed(&self) {
         let old = self.link_states.take();
         self.image_located.take();
+        // ED-11: pictures are decoded again, so one changed on disk shows.
+        self.texture_generation
+            .set(self.texture_generation.get().wrapping_add(1));
         let spans: Vec<LineSpan> = {
             let st = self.state.borrow();
             st.index

@@ -4,7 +4,7 @@
 //! `wl-copy`, so the hooks fill the clipboard from inside the app and emit
 //! the editor's own drop target's `drop` signal, as a real drop would.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::{Report, pump, wait_for};
 use crate::editor::LiveEditor;
 use crate::editor::attach::{AttachTarget, takes_drop};
 use crate::editor::view::LiveView;
@@ -64,17 +64,6 @@ fn test_texture() -> gdk::Texture {
         (w * 4) as usize,
     )
     .upcast()
-}
-
-/// Pump the main loop until `done` or `ms` pass.
-fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
-    for _ in 0..ms / 20 {
-        if done() {
-            return true;
-        }
-        pump(20);
-    }
-    done()
 }
 
 /// The files in `dir`, by name.

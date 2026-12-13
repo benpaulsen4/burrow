@@ -134,7 +134,11 @@ struct Inner {
     state: RefCell<State>,
     overlays: RefCell<overlays::Pools>,
     /// Decoded images by path (ED-11).
-    textures: RefCell<std::collections::HashMap<PathBuf, overlays::Texture>>,
+    textures: RefCell<std::collections::HashMap<PathBuf, overlays::Cached>>,
+    /// Bumped when the vault's files change (`links_changed`): a texture
+    /// cached before is decoded again on its next use, and a decode started
+    /// before doesn't put its (maybe stale) result back.
+    texture_generation: Cell<u64>,
     /// Space-reserving tags, one per (above?, height) (§6.1 G4, G11).
     space_tags: RefCell<std::collections::HashMap<(bool, i32), gtk::TextTag>>,
     /// Measured table grid heights, by (rows hash, column width).
@@ -334,6 +338,7 @@ impl LiveEditor {
             state: RefCell::default(),
             overlays: RefCell::default(),
             textures: RefCell::default(),
+            texture_generation: Cell::new(0),
             space_tags: RefCell::default(),
             table_heights: RefCell::default(),
             space_width: RefCell::new(None),

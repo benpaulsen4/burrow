@@ -19,7 +19,7 @@
 //!   line with text the block goes on a new line after it; Ctrl+A isn't
 //!   the editor's; in a code block or a table it opens nothing.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::{Report, pump, wait_for};
 use crate::editor::LiveEditor;
 use crate::editor::attach::AttachTarget;
 use burrow_core::attach;
@@ -132,16 +132,6 @@ fn changes(ed: &LiveEditor, f: impl FnOnce()) -> u32 {
     f();
     ed.buffer().disconnect(id);
     n.get()
-}
-
-fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
-    for _ in 0..ms / 20 {
-        if done() {
-            return true;
-        }
-        pump(20);
-    }
-    done()
 }
 
 pub fn run(ed: &LiveEditor, r: &mut Report) {
