@@ -3017,7 +3017,13 @@ impl NoteWindow {
     ) {
         let name = item_name(&rel);
         match counted {
-            Ok(0) => self.trash_now(rel, sender),
+            // Only the folder that was counted: if it was renamed or
+            // replaced meanwhile, what is at the path now is counted afresh
+            // (and nothing happens if nothing is).
+            Ok(0) if asked.is_some() && file_ident(&self.vault.root().join(&rel)) == asked => {
+                self.trash_now(rel, sender)
+            }
+            Ok(0) => self.trash_request(rel, sender),
             Ok(files) => {
                 let (s, parent) = (sender.input_sender().clone(), self.sidebar.widget().clone());
                 glib::spawn_future_local(async move {
