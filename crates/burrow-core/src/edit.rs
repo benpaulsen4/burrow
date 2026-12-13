@@ -636,10 +636,10 @@ fn renumber(
 }
 
 /// Renumber after a plain text edit that added or removed a line break
-/// (ED-17, §20 "Ordered lists are renumbered", Ben 2026-12-02): rows
-/// `first..=last` of `lines` are what the edit left changed (the joined
-/// line of a deletion, or the lines an insertion made), and the ordered
-/// lists they and the lines just above and below are in count up from
+/// (ED-17, §20 "Ordered lists are renumbered"): rows `first..=last` of
+/// `lines` are what the edit left changed (the joined line of a deletion,
+/// or the lines an insertion made), and the ordered lists they and the
+/// lines just above and below are in count up from
 /// their first item's number, as [`renumber`] does for Enter. A list whose
 /// first item(s) the edit deleted keeps its start: `starts`
 /// ([`deleted_starts`], rows moved to the text after the edit) give it to
