@@ -88,8 +88,9 @@ structural work in R5 and R6 relies on it.
   - D4: the parser uses the vault's image-extension list, so `.bmp` embeds
     render.
   - D9: middle-click on a sidebar tree row opens the note in a new window.
-  - D10: temporary-file names cannot collide with crash leftovers, and stale
-    `.burrow-*.tmp` files are cleaned up.
+  - D10: temporary-file names cannot collide with crash leftovers. Leftovers
+    are not swept: after a crash mid-batch, a hidden `.burrow-…tmp` backup
+    can be the only copy of a note, so deleting them could lose data.
   - D11: the quick switcher strips `.md` in any case.
   - F84: the date picker's fallback and hand-declared FFI are replaced.
   - F87: trashing a folder no longer counts files on the main thread.
