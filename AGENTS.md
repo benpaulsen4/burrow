@@ -1,38 +1,57 @@
-# Working on Burrow: guide for implementing agents
+# Working on Burrow
 
 Burrow is a native GNOME notes app for plain Markdown vaults (Rust, Relm4,
-GTK 4, libadwaita, GtkSourceView 5). This repository starts as a **work
-package**: a spec, a plan, design assets and a spike. Your job is to build v1
-from it.
+GTK 4, libadwaita, GtkSourceView 5). Version 1 is built: nine milestones,
+each with its own plan, and released as a Flatpak. This guide is for anyone
+changing it, person or coding agent.
 
-## Read these first, in order
+## Read these first
 
 1. `docs/superpowers/specs/2026-11-08-burrow-v1-design.md`: the
-   requirements. The source of truth. Requirement IDs (`ED-04`, `VLT-08`, …)
-   are referenced everywhere.
-2. `docs/superpowers/plans/2026-11-08-burrow-v1.md`: the milestone roadmap,
-   and the detailed plan for milestone 1.
-3. `docs/spike/FINDINGS.md`: what the editor spike proved, and the GTK sharp
-   edges. Skipping this will cost you days. The spike's code in
-   `docs/spike/src/` is a working reference for the editor technique.
+   requirements, and the source of truth. Requirement IDs (`ED-04`,
+   `VLT-08`, …) are used everywhere. §20 is the decision log: what was
+   decided when the spec was silent, and why.
+2. `docs/superpowers/plans/2026-11-08-burrow-v1.md`: the roadmap. Each
+   milestone has its own plan in the same folder, ending in an "As built"
+   section with how it differs from the plan and its known limits. Read the
+   plan for the area you're changing.
+3. Before touching the editor: `docs/spike/FINDINGS.md` and
+   `docs/editor-notes.md`, then spec §6.1. They list the GTK sharp edges the
+   live editor works around. Skipping them will cost you days.
 4. `design/mockups/*.png`: every v1 screen. Board IDs are mapped to
    requirements in spec §19. `R1`/`R2` are the editor element reference.
 
+## Layout
+
+- `crates/burrow-core/`: pure Rust, no GTK. The Markdown model, titles,
+  links and their rewriting, front matter, the vault index, search, trash and
+  safe file I/O. Everything here is unit-tested.
+- `crates/burrow/`: the GTK/Relm4 app.
+  - `src/editor/`: the live editor.
+  - `src/app/`: windows, the sidebar, dialogs and the services behind them.
+  - `src/dev/`: developer modes for headless testing (`--fidelity`,
+    `--bench`, `--nav`, layout and accessibility checks).
+- `data/`: the desktop file, metainfo, GSettings schema, icons and
+  screenshots.
+- `packaging/`: the install and version checks, the pinned CI build image,
+  and the Flatpak manifest and repository scripts.
+- `tools/xvfb/`: scripts that build and drive the app in a throwaway Podman
+  container with Xvfb.
+
 ## How to work
 
-- **One milestone at a time,** in roadmap order.
-  - Milestone 1 is planned in full.
-  - At the start of each later milestone, expand its outline into a detailed
-    plan (the `superpowers:writing-plans` skill, same format as milestone 1),
-    commit it to `docs/superpowers/plans/`, then execute it.
-- **Branches:** work on a branch per milestone (`m1-core`, `m2-editor`, …) off
-  `main`. Ben reviews and merges. Don't push, tag or merge to `main` yourself
-  unless Ben asks.
+- **Branches:** work on a branch off `main`, one per piece of work. Ben
+  reviews and merges. Don't push to `main`, merge, tag or publish a release
+  yourself unless Ben asks.
+- **Plan substantial work first:** write a plan with the
+  `superpowers:writing-plans` skill, in the same format as the milestone
+  plans, and commit it to `docs/superpowers/plans/` before writing code. End
+  it with an "As built" section.
 - **Test-driven development** for everything in `burrow-core`.
-  - **Editor tests:** use the headless fidelity and benchmark harness (spec
-    §17).
-  - **Commits:** commit after each task. The message names the requirement
-    IDs it implements, e.g. `feat(core): wikilink markers (ED-07)`.
+  - **Editor changes:** cover them with the headless fidelity and benchmark
+    harness (spec §17).
+- **Commits:** commit after each task. The message names the requirement
+  IDs it touches, e.g. `feat(core): wikilink markers (ED-07)`.
 - **If the spec is wrong or silent:** stop and ask Ben rather than guessing on
   anything that changes behaviour the user sees, or risks data. Record the
   decision in the spec's decision log (§20) in the same commit as the code.
@@ -43,30 +62,46 @@ from it.
   shells, menus and status pages are declared; hand-built GTK is only for
   genuinely dynamic parts (a widget made per note, a list over a model).
 
-## Rules for this machine (Ben's desktop)
+## Checks
+
+```
+make check               # fmt, clippy, tests, and the packaging checks
+make container-check     # the same, in the pinned build image
+make container-fidelity  # the editor fidelity checks under Xvfb
+```
+
+- **CI:** runs `make container-check` and the fidelity checks on every pull
+  request and every push to `main`.
+- **Packaging:** a pull request that touches the packaging also builds both
+  Flatpaks, without signing or publishing.
+- **Releases:** pushing a `v*` tag builds and signs the bundles and drafts a
+  release. Publishing the release updates the Flatpak repository.
+
+## Running the app
 
 - **Never launch a GUI build on Ben's desktop session and then kill it**
   (`timeout 3 ./burrow`, `kill`, …). That crashed gnome-shell and logged him
-  out. For anything that needs a window, use an isolated display:
-  - build and run inside a throwaway Podman container with Xvfb
-    (`docs/spike/scripts/` has working scripts and a `Containerfile` that adds
-    GtkSourceView, xdotool and ImageMagick to a GTK build image)
-  - drive the app with `xdotool` clicks. Keyboard input doesn't arrive without
-    a window manager, so drive key-dependent behaviour by emitting the
-    relevant GTK signals from a test mode, as the spike's `--nav` does
-  - capture screenshots with `import` and look at them.
+  out. Never launch the installed Flatpak on the host either. For anything
+  that needs a window, use the Xvfb container in `tools/xvfb/`:
+  - **Developer modes:** `tools/xvfb/run.sh --fidelity FILE` (and `--bench`,
+    `--nav`) runs one headless and prints its report.
+  - **The real app:** `tools/xvfb/app.sh NAME "ACTIONS" VAULT` runs it on a
+    throwaway copy of a vault and drives it with clicks, keys and actions.
+    `wshot NAME` saves a screenshot to `shots/`; look at it.
+  - **Sample vaults:** `tools/xvfb/vaults/Notes` is the vault the screenshots
+    use, and `tools/sample-vault.sh DIR` writes a larger one for testing by
+    hand.
 - **Ben runs the app himself** for feel, dark mode, narrow windows and
-  accessibility. Ask him to at each milestone's checklist.
-- Ben's shell is fish. When you give him commands, write `$HOME`, not `~`,
-  inside `VAR=value` assignments.
-- Projects live in `~/source/`.
+  accessibility. Give him a checklist for anything he should try.
+- **Ben's shell is fish.** When you give him commands, write `$HOME`, not
+  `~`, inside `VAR=value` assignments.
 
-## Definition of done for a milestone
+## Definition of done
 
-- All tasks committed; `cargo test --workspace` passes; `cargo clippy
-  --workspace -- -D warnings` is clean.
+- All tasks are committed. `make check` passes, including clippy with
+  `-D warnings`.
 - The relevant fidelity and benchmark checks pass under Xvfb.
-- The milestone's manual checklist (in the plan) has been handed to Ben, and
-  any problems he reports have been fixed or logged.
-- The plan's checkboxes are ticked, and any deviation from the plan or spec
-  is noted in an "As built" section at the end of that milestone's plan.
+- The work's manual checklist has been handed to Ben, and any problems he
+  reports have been fixed or logged.
+- The plan's checkboxes are ticked, and any deviation from the plan or the
+  spec is noted in its "As built" section.
