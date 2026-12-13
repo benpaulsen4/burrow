@@ -90,6 +90,7 @@ version = "0.1.0"
 dependencies = [
  "burrow-core",
  "gettext-rs",
+ "libc",
  "libspelling",
  "relm4",
  "sourceview5",

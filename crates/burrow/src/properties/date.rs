@@ -154,16 +154,13 @@ fn am_pm() -> (String, String) {
     (word(1, || gettext("AM")), word(13, || gettext("PM")))
 }
 
-/// Today on the user's clock.
+/// Today on the user's clock (UTC if the zone can't be read).
 fn today() -> Day {
-    glib::DateTime::now_local()
-        .ok()
-        .and_then(|t| Day::new(t.year(), t.month() as u32, t.day_of_month() as u32))
-        .unwrap_or(Day {
-            year: 2026,
-            month: 1,
-            day: 1,
-        })
+    let now = glib::DateTime::now_local()
+        .or_else(|_| glib::DateTime::now_utc())
+        .expect("the clock has a date");
+    Day::new(now.year(), now.month() as u32, now.day_of_month() as u32)
+        .expect("GLib's date is a real day")
 }
 
 /// The locale's first day of the week, 0 Monday to 6 Sunday: as the locale
@@ -179,16 +176,11 @@ fn is_c_locale(name: &str) -> bool {
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn locale_week_start() -> Option<u32> {
-    use std::ffi::{CStr, c_char, c_int};
-    // glibc's <locale.h> and <langinfo.h>: LC_TIME, _NL_ITEM (LC_TIME, 102)
-    // and _NL_ITEM (LC_TIME, 104).
-    const LC_TIME: c_int = 2;
-    const NL_TIME_WEEK_1STDAY: c_int = 0x20066;
-    const NL_TIME_FIRST_WEEKDAY: c_int = 0x20068;
-    unsafe extern "C" {
-        fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
-        fn nl_langinfo(item: c_int) -> *const c_char;
-    }
+    use std::ffi::CStr;
+    // glibc's <langinfo.h>, which the libc crate doesn't export:
+    // _NL_ITEM (LC_TIME, 102) and _NL_ITEM (LC_TIME, 104).
+    const NL_TIME_WEEK_1STDAY: libc::nl_item = 0x20066;
+    const NL_TIME_FIRST_WEEKDAY: libc::nl_item = 0x20068;
     // SAFETY: both only read the current locale, on the main thread, where
     // GTK set it, and each result is read at once. setlocale with a null
     // locale names the current one. nl_langinfo returns a pointer into the
@@ -196,10 +188,10 @@ fn locale_week_start() -> Option<u32> {
     // number itself, as GtkCalendar reads it; for _NL_TIME_FIRST_WEEKDAY it
     // points at a byte.
     let (c_locale, origin, first) = unsafe {
-        let name = setlocale(LC_TIME, std::ptr::null());
+        let name = libc::setlocale(libc::LC_TIME, std::ptr::null());
         let c_locale = name.is_null() || is_c_locale(&CStr::from_ptr(name).to_string_lossy());
-        let origin = nl_langinfo(NL_TIME_WEEK_1STDAY) as usize as u32;
-        let first = nl_langinfo(NL_TIME_FIRST_WEEKDAY);
+        let origin = libc::nl_langinfo(NL_TIME_WEEK_1STDAY) as usize as u32;
+        let first = libc::nl_langinfo(NL_TIME_FIRST_WEEKDAY);
         (
             c_locale,
             origin,
@@ -972,4 +964,19 @@ fn connect_picker(st: &Rc<DateState>, p: &Rc<Picker>, buttons: [&gtk::Button; 4]
             p.done.set(true);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever locale the process has (the test never sets one), the week
+    /// starts on a real weekday.
+    #[test]
+    fn the_week_starts_on_a_weekday() {
+        assert!(first_weekday() < 7);
+        if let Some(day) = locale_week_start() {
+            assert!(day < 7);
+        }
+    }
 }
