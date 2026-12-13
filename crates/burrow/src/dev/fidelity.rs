@@ -2,6 +2,7 @@
 //! Each check prints `PASS name` or `FAIL name: why`; the process exits 1
 //! if any failed. Run it under Xvfb: `tools/xvfb/run.sh --fidelity FILE`.
 
+use super::harness::{pump, type_text, wait_for};
 use crate::app::window::find_bar::FindBar;
 use crate::app::window::pane::{SearchHits, apply_property_edit};
 use crate::editor::LiveEditor;
@@ -1785,30 +1786,6 @@ fn tables(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
 }
 
-/// Run the main loop for `ms` milliseconds, so idle work and image decoding
-/// finish.
-pub fn pump(ms: u64) {
-    let ctx = gtk::glib::MainContext::default();
-    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-    while std::time::Instant::now() < end {
-        while ctx.pending() {
-            ctx.iteration(false);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
-
-/// Pump the main loop until `done` or `ms` pass.
-pub fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
-    for _ in 0..ms / 20 {
-        if done() {
-            return true;
-        }
-        pump(20);
-    }
-    done()
-}
-
 /// ED-11: images decode off the main thread and show at their hinted size;
 /// remote and missing ones show placeholders. Prints what it saw, so a
 /// note without images (or without the fixture PNG) is visible in the log.
@@ -2109,14 +2086,6 @@ fn front_matter_guard_pending(ed: &LiveEditor, original: &str, r: &mut Report) {
             format!("re-parse pending {pending}; the lines near the body start are now {near:?}")
         },
     );
-}
-
-/// Type `text` at the cursor, as one user action.
-fn type_text(ed: &LiveEditor, text: &str) {
-    let b = ed.buffer();
-    b.begin_user_action();
-    b.insert_at_cursor(text);
-    b.end_user_action();
 }
 
 /// PROP-06, §20: front matter that isn't valid YAML stays visible, and the

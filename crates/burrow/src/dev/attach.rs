@@ -4,7 +4,8 @@
 //! `wl-copy`, so the hooks fill the clipboard from inside the app and emit
 //! the editor's own drop target's `drop` signal, as a real drop would.
 
-use super::fidelity::{Report, pump, wait_for};
+use super::fidelity::Report;
+use super::harness::{pump, wait_for};
 use crate::editor::LiveEditor;
 use crate::editor::attach::{AttachTarget, takes_drop};
 use crate::editor::view::LiveView;

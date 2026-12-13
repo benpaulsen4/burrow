@@ -15,6 +15,7 @@
 //! the window's allocated width, the summary row's text, whether the sheet
 //! or the popover is open.
 
+use super::harness::{StepQueue, all, find};
 use crate::app::quick_switcher::Choice;
 use crate::app::search_view::{self, SearchOut};
 use crate::app::sidebar::SidebarEvent;
@@ -26,7 +27,6 @@ use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -292,21 +292,6 @@ impl Ctx {
     }
 }
 
-/// `w` and everything under it, popovers included.
-fn all(w: &gtk::Widget) -> Vec<gtk::Widget> {
-    let mut out = vec![w.clone()];
-    let mut child = w.first_child();
-    while let Some(c) = child {
-        out.extend(all(&c));
-        child = c.next_sibling();
-    }
-    out
-}
-
-fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget) -> Option<T> {
-    all(w).into_iter().find_map(|w| w.downcast::<T>().ok())
-}
-
 /// The dialogs of type `T` presented over `win`.
 fn dialogs<T: IsA<gtk::Widget>>(win: &adw::ApplicationWindow) -> usize {
     all(win.upcast_ref()).iter().filter(|w| w.is::<T>()).count()
@@ -343,7 +328,7 @@ type Act = fn(&Ctx);
 
 /// The steps, each run `PAUSE` after the one before (time for a resize or a
 /// page change to be drawn).
-const PAUSE: Duration = Duration::from_millis(500);
+const PAUSE_MS: u64 = 500;
 
 fn steps() -> Vec<Step> {
     let mut s: Vec<Step> = Vec::new();
@@ -1205,19 +1190,15 @@ pub fn run(vault: &Vault) {
         };
         let ctx = Rc::new(Ctx { vault, win });
         let report = Rc::new(RefCell::new(Report::default()));
-        let queue: Rc<RefCell<VecDeque<Step>>> = Rc::new(RefCell::new(steps().into()));
-        next(ctx, report, queue);
-    });
-}
-
-fn next(ctx: Rc<Ctx>, report: Rc<RefCell<Report>>, queue: Rc<RefCell<VecDeque<Step>>>) {
-    let step = queue.borrow_mut().pop_front();
-    match step {
-        Some(f) => {
-            f(&ctx, &mut report.borrow_mut());
-            glib::timeout_add_local_once(PAUSE, move || next(ctx, report, queue));
+        let queue = StepQueue::default();
+        for (n, f) in steps().into_iter().enumerate() {
+            let (ctx, report) = (ctx.clone(), report.clone());
+            let pause = if n == 0 { 0 } else { PAUSE_MS };
+            queue.push(pause, Box::new(move || f(&ctx, &mut report.borrow_mut())));
         }
-        None => {
+        // Let the last step settle before the report.
+        queue.push(PAUSE_MS, Box::new(|| {}));
+        queue.run(move || {
             let r = report.borrow();
             eprintln!(
                 "LAYOUT PROBE: {} PASS / {} FAIL -> {}",
@@ -1226,6 +1207,6 @@ fn next(ctx: Rc<Ctx>, report: Rc<RefCell<Report>>, queue: Rc<RefCell<VecDeque<St
                 if r.fail == 0 { "PASS" } else { "FAIL" }
             );
             ctx.vault.close_all();
-        }
-    }
+        });
+    });
 }

@@ -23,13 +23,12 @@
 //! - Esc at the end of a CRLF note adds `\r\n`; a read-only view inserts no
 //!   table.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::Report;
+use super::harness::{Changes, fresh, pump, selection_cols, type_text_parsed, undo};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::Pos;
 use relm4::gtk::gdk::{Key, ModifierType as Mods};
 use relm4::gtk::{self, prelude::*};
-use std::cell::Cell;
-use std::rc::Rc;
 
 /// The table B6 inserts.
 const NEW: &str = "| Column 1 | Column 2 | Column 3 |\n\
@@ -38,75 +37,6 @@ const NEW: &str = "| Column 1 | Column 2 | Column 3 |\n\
 
 /// A note with an unaligned table on lines 2 to 4.
 const NOTE: &str = "Intro\n\n| Name | Port |\n|---|---|\n| web | 80 |\n\nAfter\n";
-
-/// Load `note` with the cursor at `at`.
-fn fresh(ed: &LiveEditor, note: &str, at: Pos) {
-    ed.load(note);
-    ed.place_cursor(at);
-    ed.reparse_now();
-    pump(30);
-}
-
-/// The selection as (line, start column, end column), or the cursor's.
-fn selection(ed: &LiveEditor) -> (i32, i32, i32) {
-    let b = ed.buffer();
-    let (s, e) = b.selection_bounds().unwrap_or_else(|| {
-        (
-            b.iter_at_mark(&b.get_insert()),
-            b.iter_at_mark(&b.get_insert()),
-        )
-    });
-    (s.line(), s.line_index(), e.line_index())
-}
-
-/// Type `text` at the cursor, as a key press does.
-fn type_text(ed: &LiveEditor, text: &str) {
-    let b = ed.buffer();
-    b.begin_user_action();
-    b.insert_at_cursor(text);
-    b.end_user_action();
-    ed.reparse_now();
-}
-
-/// Count the buffer's `changed` signals until the returned guard goes.
-struct Changes {
-    n: Rc<Cell<u32>>,
-    buffer: sourceview5::Buffer,
-    id: Option<gtk::glib::SignalHandlerId>,
-}
-
-impl Changes {
-    fn watch(ed: &LiveEditor) -> Self {
-        let n = Rc::new(Cell::new(0));
-        let c = n.clone();
-        let id = ed.buffer().connect_changed(move |_| c.set(c.get() + 1));
-        Self {
-            n,
-            buffer: ed.buffer().clone(),
-            id: Some(id),
-        }
-    }
-
-    fn count(&self) -> u32 {
-        self.n.get()
-    }
-}
-
-impl Drop for Changes {
-    fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.buffer.disconnect(id);
-        }
-    }
-}
-
-/// One undo, then the text.
-fn undo(ed: &LiveEditor) -> String {
-    ed.buffer().undo();
-    ed.reparse_now();
-    pump(30);
-    ed.text()
-}
 
 pub fn run(ed: &LiveEditor, r: &mut Report) {
     insert(ed, r);
@@ -123,7 +53,7 @@ fn insert(ed: &LiveEditor, r: &mut Report) {
     ed.insert_table();
     pump(100);
     let text = ed.text();
-    let sel = selection(ed);
+    let sel = selection_cols(ed);
     let hint = ed.table_hint_shown();
     let undone = undo(ed) == "a\n\nb\n";
     r.check(
@@ -183,7 +113,7 @@ fn hint_near_the_bottom(ed: &LiveEditor, r: &mut Report) {
     pump(600);
     let shown = ed.table_hint_shown();
     // The table's last line: the row after "Column 1"'s two.
-    let last = selection(ed).0 + 2;
+    let last = selection_cols(ed).0 + 2;
     // Measured as the bar is placed: from the bottom of the line's text.
     let rect = v.pos_rect(&v.iter_at(Pos::new(last, i32::MAX)));
     let (_, wy) = v.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, rect.y());
@@ -209,12 +139,12 @@ fn moves(ed: &LiveEditor, r: &mut Report) {
         (Key::Return, Mods::empty()),
     ] {
         taken &= ed.writing_key(key, mods);
-        path.push(selection(ed));
+        path.push(selection_cols(ed));
     }
     // Shift+Tab in the first cell: taken, nothing happens.
     ed.place_cursor(Pos::new(2, 3));
     let first = ed.writing_key(Key::ISO_Left_Tab, Mods::SHIFT_MASK);
-    let stayed = selection(ed) == (2, 3, 3);
+    let stayed = selection_cols(ed) == (2, 3, 3);
     let want = [
         (2, 9, 13),
         (4, 2, 5),
@@ -237,7 +167,7 @@ fn moves(ed: &LiveEditor, r: &mut Report) {
     let mut got = Vec::new();
     for _ in 0..3 {
         ed.writing_key(Key::Tab, Mods::empty());
-        got.push(selection(ed));
+        got.push(selection_cols(ed));
     }
     r.check(
         "Tab steps over an escaped pipe, and stops at a pipe in inline code as GFM does (ED-14, §20)",
@@ -252,7 +182,7 @@ fn moves(ed: &LiveEditor, r: &mut Report) {
     let mut path = Vec::new();
     for _ in 0..3 {
         ed.writing_key(Key::Tab, Mods::empty());
-        path.push(selection(ed));
+        path.push(selection_cols(ed));
     }
     ed.writing_key(Key::Tab, Mods::empty());
     ed.place_cursor(Pos::new(4, 0));
@@ -260,7 +190,7 @@ fn moves(ed: &LiveEditor, r: &mut Report) {
     let list_out = ed.text();
     let quote = "> | a | b |\n> |---|---|\n> | 1 | 2 |\n";
     fresh(ed, quote, Pos::new(2, 5));
-    type_text(ed, "0");
+    type_text_parsed(ed, "0");
     ed.place_cursor(Pos::new(3, 0));
     pump(100);
     let quote_out = ed.text();
@@ -290,7 +220,7 @@ fn adds(ed: &LiveEditor, r: &mut Report) {
         fresh(ed, t, at);
         let taken = ed.writing_key(key, mods);
         let text = ed.text();
-        let sel = selection(ed);
+        let sel = selection_cols(ed);
         let undone = undo(ed) == t;
         (taken, text, sel, undone)
     };
@@ -334,12 +264,12 @@ fn leaving(ed: &LiveEditor, r: &mut Report) {
     fresh(ed, NOTE, Pos::new(4, 3));
     let taken = ed.writing_key(Key::Escape, Mods::empty());
     pump(50);
-    let mid = (taken, selection(ed), ed.text(), ed.in_table_visit());
+    let mid = (taken, selection_cols(ed), ed.text(), ed.in_table_visit());
     let t = "| a | b |\n|---|---|\n| c | d |";
     fresh(ed, t, Pos::new(2, 3));
     let taken = ed.writing_key(Key::Escape, Mods::empty());
     pump(50);
-    let end = (taken, selection(ed), ed.text());
+    let end = (taken, selection_cols(ed), ed.text());
     let undone = undo(ed) == t;
     let crlf = t.replace('\n', "\r\n");
     fresh(ed, &crlf, Pos::new(2, 3));
@@ -392,7 +322,7 @@ fn realign(ed: &LiveEditor, r: &mut Report) {
 
     // A change, then leaving by a cursor move (Down from the last row).
     fresh(ed, NOTE, Pos::new(4, 5));
-    type_text(ed, "server");
+    type_text_parsed(ed, "server");
     let before = ed.text();
     ed.view().emit_by_name::<()>(
         "move-cursor",
@@ -414,7 +344,7 @@ fn realign(ed: &LiveEditor, r: &mut Report) {
 
     // By a click: not while the button is down, then on the release.
     fresh(ed, NOTE, Pos::new(4, 5));
-    type_text(ed, "server");
+    type_text_parsed(ed, "server");
     ed.set_pointer_down(true);
     ed.place_cursor(Pos::new(0, 2));
     pump(100);
@@ -430,7 +360,7 @@ fn realign(ed: &LiveEditor, r: &mut Report) {
 
     // Esc out of a changed table.
     fresh(ed, NOTE, Pos::new(4, 5));
-    type_text(ed, "server");
+    type_text_parsed(ed, "server");
     ed.writing_key(Key::Escape, Mods::empty());
     pump(100);
     let esc = ed.text();
@@ -465,7 +395,7 @@ fn realign(ed: &LiveEditor, r: &mut Report) {
 
     // A load in the middle of a changed visit re-aligns nothing.
     fresh(ed, NOTE, Pos::new(4, 5));
-    type_text(ed, "server");
+    type_text_parsed(ed, "server");
     ed.load(NOTE);
     ed.place_cursor(Pos::new(4, 3));
     pump(30);

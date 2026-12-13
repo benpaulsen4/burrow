@@ -19,15 +19,14 @@
 //!   line with text the block goes on a new line after it; Ctrl+A isn't
 //!   the editor's; in a code block or a table it opens nothing.
 
-use super::fidelity::{Report, pump, wait_for};
+use super::fidelity::Report;
+use super::harness::{Changes, fresh, pump, undo, wait_for};
 use crate::editor::LiveEditor;
 use crate::editor::attach::AttachTarget;
 use burrow_core::attach;
 use burrow_core::markdown::Pos;
 use relm4::gtk::gdk::{Key, ModifierType as Mods};
 use relm4::gtk::{self, gio, prelude::*};
-use std::cell::Cell;
-use std::rc::Rc;
 
 /// B5's items, in order.
 const ITEMS: [&str; 10] = [
@@ -42,14 +41,6 @@ const ITEMS: [&str; 10] = [
     "Divider",
     "Image…",
 ];
-
-/// Load `note` with the cursor at `at`, laid out.
-fn fresh(ed: &LiveEditor, note: &str, at: Pos) {
-    ed.load(note);
-    ed.place_cursor(at);
-    ed.reparse_now();
-    pump(60);
-}
 
 /// What GTK's idles would do between two keys.
 fn settle(ed: &LiveEditor) {
@@ -116,22 +107,11 @@ fn cursor(ed: &LiveEditor) -> (i32, i32) {
     (p.line, p.col)
 }
 
-/// One undo, then the text.
-fn undo(ed: &LiveEditor) -> String {
-    ed.buffer().undo();
-    ed.reparse_now();
-    pump(30);
-    ed.text()
-}
-
 /// Count the buffer's `changed` signals while `f` runs.
 fn changes(ed: &LiveEditor, f: impl FnOnce()) -> u32 {
-    let n = Rc::new(Cell::new(0));
-    let c = n.clone();
-    let id = ed.buffer().connect_changed(move |_| c.set(c.get() + 1));
+    let changes = Changes::watch(ed);
     f();
-    ed.buffer().disconnect(id);
-    n.get()
+    changes.count()
 }
 
 pub fn run(ed: &LiveEditor, r: &mut Report) {

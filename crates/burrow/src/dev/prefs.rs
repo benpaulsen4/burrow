@@ -6,7 +6,8 @@
 //! The dialog runs on in-memory GSettings and a vault in a temporary folder:
 //! nothing reaches the user's dconf or notes.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::Report;
+use super::harness::pump;
 use crate::app::preferences::{Preferences, PrefsInit, PrefsMsg};
 use crate::app::vault::Vault;
 use crate::editor::LiveEditor;

@@ -4,7 +4,7 @@
 //!
 //! Each target passes when the median meets it and p95 stays within 1.5×.
 
-use super::fidelity::pump;
+use super::harness::pump;
 use crate::editor::LiveEditor;
 use crate::editor::find::Finder;
 use burrow_core::markdown::{Caret, Cursor, Pos, Widget, active_elements, parse};

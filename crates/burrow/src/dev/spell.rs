@@ -15,7 +15,8 @@
 //! - The language: chosen from the menu's action, it is the one a new
 //!   editor starts with (one checker for the app, §20).
 
-use super::fidelity::{Report, pump};
+use super::fidelity::Report;
+use super::harness::pump;
 use crate::editor::LiveEditor;
 use burrow_core::markdown::{ElementKind, Pos};
 use libspelling::prelude::*;

@@ -22,82 +22,21 @@
 //!   the text's.
 //! - A read-only view inserts nothing and opens no picker.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::Report;
+use super::harness::{Changes, fresh, pump, selection_cols, undo};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::{CalloutKind, Pos};
 use relm4::gtk::gdk::{Key, ModifierType as Mods};
-use relm4::gtk::{self, prelude::*};
-use std::cell::Cell;
-use std::rc::Rc;
+use relm4::gtk::prelude::*;
 
 /// The callout B7 inserts.
 const NEW: &str = "> [!note] Note\n> ";
-
-/// Load `note` with the cursor at `at`, laid out.
-fn fresh(ed: &LiveEditor, note: &str, at: Pos) {
-    ed.load(note);
-    ed.place_cursor(at);
-    ed.reparse_now();
-    pump(60);
-}
-
-/// The selection as (line, start column, end column), or the cursor's.
-fn selection(ed: &LiveEditor) -> (i32, i32, i32) {
-    let b = ed.buffer();
-    let (s, e) = b.selection_bounds().unwrap_or_else(|| {
-        (
-            b.iter_at_mark(&b.get_insert()),
-            b.iter_at_mark(&b.get_insert()),
-        )
-    });
-    (s.line(), s.line_index(), e.line_index())
-}
 
 /// A key with no modifiers, as the key controller gets it.
 fn key(ed: &LiveEditor, k: Key) -> bool {
     let taken = ed.key_press(k, Mods::empty());
     ed.reparse_now();
     taken
-}
-
-/// Count the buffer's `changed` signals until the returned guard goes.
-struct Changes {
-    n: Rc<Cell<u32>>,
-    buffer: sourceview5::Buffer,
-    id: Option<gtk::glib::SignalHandlerId>,
-}
-
-impl Changes {
-    fn watch(ed: &LiveEditor) -> Self {
-        let n = Rc::new(Cell::new(0));
-        let c = n.clone();
-        let id = ed.buffer().connect_changed(move |_| c.set(c.get() + 1));
-        Self {
-            n,
-            buffer: ed.buffer().clone(),
-            id: Some(id),
-        }
-    }
-
-    fn count(&self) -> u32 {
-        self.n.get()
-    }
-}
-
-impl Drop for Changes {
-    fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.buffer.disconnect(id);
-        }
-    }
-}
-
-/// One undo, then the text.
-fn undo(ed: &LiveEditor) -> String {
-    ed.buffer().undo();
-    ed.reparse_now();
-    pump(30);
-    ed.text()
 }
 
 /// Click the icon of the callout starting on `line`. False if it isn't
@@ -123,7 +62,7 @@ fn insert(ed: &LiveEditor, r: &mut Report) {
     ed.insert_callout(None);
     pump(150);
     let text = ed.text();
-    let sel = selection(ed);
+    let sel = selection_cols(ed);
     let open = ed.callout_picker();
     let shown = ed.callout_picker_shown();
     let hint = ed.callout_picker_esc_hint();
@@ -148,7 +87,7 @@ fn insert(ed: &LiveEditor, r: &mut Report) {
     ed.insert_callout(Some(CalloutKind::Warning));
     pump(60);
     let warn = ed.text();
-    let warn_sel = selection(ed);
+    let warn_sel = selection_cols(ed);
     let warn_picker = ed.callout_picker();
     let warn_undone = undo(ed) == "a\n";
     r.check(
@@ -201,7 +140,7 @@ fn picker_keys(ed: &LiveEditor, r: &mut Report) {
     let applied = key(ed, Key::Return);
     pump(30);
     let text = ed.text();
-    let sel = selection(ed);
+    let sel = selection_cols(ed);
     let closed = ed.callout_picker().is_none() && !ed.callout_picker_shown();
     let undone = undo(ed);
     let twice = undo(ed);
@@ -246,7 +185,7 @@ fn picker_keys(ed: &LiveEditor, r: &mut Report) {
     pump(30);
     let n = changes.count();
     drop(changes);
-    let sel = selection(ed);
+    let sel = selection_cols(ed);
     r.check(
         "Esc keeps Note: the text and the selected title stay, no change at all (ED-15, FILE-03)",
         esc && n == 0
