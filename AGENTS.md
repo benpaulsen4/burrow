@@ -1,104 +1,23 @@
 # Working on Burrow
 
-Burrow is a native GNOME notes app for plain Markdown vaults (Rust, Relm4,
-GTK 4, libadwaita, GtkSourceView 5). Version 1 is built: nine milestones,
-each with its own plan, and released as a Flatpak. This guide is for anyone
-changing it, person or coding agent.
-
-## Read these first
-
-1. `docs/superpowers/specs/2026-11-08-burrow-v1-design.md`: the
-   requirements, and the source of truth. Requirement IDs (`ED-04`,
-   `VLT-08`, …) are used everywhere. §20 is the decision log: what was
-   decided when the spec was silent, and why.
-2. `docs/superpowers/plans/2026-11-08-burrow-v1.md`: the roadmap. Each
-   milestone has its own plan in the same folder, ending in an "As built"
-   section with how it differs from the plan and its known limits. Read the
-   plan for the area you're changing.
-3. Before touching the editor: `docs/spike/FINDINGS.md` and
-   `docs/editor-notes.md`, then spec §6.1. They list the GTK sharp edges the
-   live editor works around. Skipping them will cost you days.
-4. `design/mockups/*.png`: every v1 screen. Board IDs are mapped to
-   requirements in spec §19. `R1`/`R2` are the editor element reference.
-
-## Layout
-
-- `crates/burrow-core/`: pure Rust, no GTK. The Markdown model, titles,
-  links and their rewriting, front matter, the vault index, search, trash and
-  safe file I/O. Everything here is unit-tested.
-- `crates/burrow/`: the GTK/Relm4 app.
-  - `src/editor/`: the live editor.
-  - `src/app/`: windows, the sidebar, dialogs and the services behind them.
-  - `src/dev/`: developer modes for headless testing (`--fidelity`,
-    `--bench`, `--nav`, layout and accessibility checks).
-- `data/`: the desktop file, metainfo, GSettings schema, icons and
-  screenshots.
-- `packaging/`: the install and version checks, the pinned CI build image,
-  and the Flatpak manifest and repository scripts.
-- `tools/xvfb/`: scripts that build and drive the app in a throwaway Podman
-  container with Xvfb.
-
-## How to work
-
-- **Branches:** work on a branch off `main`, one per piece of work, and
-  open a pull request. The maintainer reviews and merges. Don't push to
-  `main`, merge, tag or publish a release unless the maintainer asks.
-- **Plan substantial work first:** write a plan with the
-  `superpowers:writing-plans` skill, in the same format as the milestone
-  plans, and commit it to `docs/superpowers/plans/` before writing code. End
-  it with an "As built" section.
-- **Test-driven development** for everything in `burrow-core`.
-  - **Editor changes:** cover them with the headless fidelity and benchmark
-    harness (spec §17).
-- **Commits:** commit after each task. The message names the requirement
-  IDs it touches, e.g. `feat(core): wikilink markers (ED-07)`.
-- **If the spec is wrong or silent:** stop and ask the maintainer rather
-  than guessing on anything that changes behaviour the user sees, or risks
-  data. Record the decision in the spec's decision log (§20) in the same
-  commit as the code.
-- **Follow the mockups for layout, spacing and copy.** GNOME HIG wins over the
-  mockups only on platform conventions (for example how a widget behaves);
-  note any such deviation in the PR.
-- **Declare static UI with Relm4's `view!`** (`#[relm4::component]`). Window
-  shells, menus and status pages are declared; hand-built GTK is only for
-  genuinely dynamic parts (a widget made per note, a list over a model).
-
-## Checks
-
-```
-make check               # fmt, clippy, tests, and the packaging checks
-make container-check     # the same, in the pinned build image
-make container-fidelity  # the editor fidelity checks under Xvfb
-```
-
-- **CI:** runs `make container-check` and the fidelity checks on every pull
-  request and every push to `main`.
-- **Packaging:** a pull request that touches the packaging also builds both
-  Flatpaks, without signing or publishing.
-- **Releases:** pushing a `v*` tag builds and signs the bundles and drafts a
-  release. Publishing the release updates the Flatpak repository.
-
-## Running the app
-
-- **Automated runs go in the Xvfb container** in `tools/xvfb/`, not on a
-  desktop session:
-  - **Developer modes:** `tools/xvfb/run.sh --fidelity FILE` (and `--bench`,
-    `--nav`) runs one headless and prints its report.
-  - **The real app:** `tools/xvfb/app.sh NAME "ACTIONS" VAULT` runs it on a
-    throwaway copy of a vault and drives it with clicks, keys and actions.
-    `wshot NAME` saves a screenshot to `shots/`; look at it.
-  - **Sample vaults:** `tools/xvfb/vaults/Notes` is the vault the screenshots
-    use, and `tools/sample-vault.sh DIR` writes a larger one for testing by
-    hand.
-- **Hand testing:** feel, dark mode, narrow windows and accessibility need
-  a person running the app. Write a checklist of what to try.
-
-## Definition of done
-
-- All tasks are committed. `make check` passes, including clippy with
-  `-D warnings`.
-- The relevant fidelity and benchmark checks pass under Xvfb.
-- The work's manual checklist has been run, and any problems it found have
-  been fixed or logged.
-- The plan's checkboxes are ticked, and any deviation from the plan or the
-  spec is noted in its "As built" section.
+- **Spec first.** `docs/superpowers/specs/2026-11-08-burrow-v1-design.md` is
+  the source of truth; requirement IDs (`ED-04`, `VLT-08`, …) are used in
+  code, tests and commits. If it's wrong or silent on anything the user would
+  see, or that risks data, ask the maintainer instead of guessing, and record
+  the decision in its §20 decision log in the same commit.
+- **Before touching the editor,** read `docs/spike/FINDINGS.md`,
+  `docs/editor-notes.md` and spec §6.1: the GTK sharp edges it works around.
+- **Layout, spacing and copy follow `design/mockups/`** (board IDs in spec
+  §19). GNOME HIG wins only on platform conventions; note that in the PR.
+- **Declare static UI with Relm4's `view!`.** Hand-built GTK only for dynamic
+  parts (a widget per note, a list over a model).
+- **Tests:** TDD for `burrow-core`. Editor changes need the fidelity harness
+  (`make container-fidelity`). `make check` must pass, clippy included.
+- **Running the app:** only in the Xvfb container (`tools/xvfb/app.sh`,
+  `tools/xvfb/run.sh`), never on a desktop session. Look at the screenshots
+  it takes. Feel, dark mode and accessibility need a person: write a
+  checklist.
+- **Git:** a branch and PR per change; commit messages name requirement IDs.
+  Don't push to `main`, merge, tag or publish unless the maintainer asks.
+  Substantial work gets a plan in `docs/superpowers/plans/` first, ending
+  with an "As built" section.
