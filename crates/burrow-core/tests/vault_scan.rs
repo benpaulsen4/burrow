@@ -240,13 +240,15 @@ fn unreadable_subfolder_is_skipped_but_unreadable_root_is_an_error() {
     touch(r, "open/a.md", b"x");
     touch(r, "locked/b.md", b"x");
     fs::set_permissions(r.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
-    // Root can read anything; skip the check then.
+    // Root can read anything, so the folder cannot be made unreadable.
     let can_read = fs::read_dir(r.join("locked")).is_ok();
     let got = scan(r).unwrap();
     fs::set_permissions(r.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
-    if !can_read {
-        assert_eq!(paths(&got), ["locked", "open", "open/a.md"]);
+    if can_read {
+        burrow_core::fixture::skip_test("directory permissions are not enforced for this user");
+        return;
     }
+    assert_eq!(paths(&got), ["locked", "open", "open/a.md"]);
     assert!(scan(&r.join("nope")).is_err());
 }
 

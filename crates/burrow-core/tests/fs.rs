@@ -106,7 +106,7 @@ fn failed_write_leaves_original_alone() {
     if privileged {
         // Running as root ignores the mode bits, so the failure cannot be forced.
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        eprintln!("skipping: directory permissions are not enforced for this user");
+        burrow_core::fixture::skip_test("directory permissions are not enforced for this user");
         return;
     }
 

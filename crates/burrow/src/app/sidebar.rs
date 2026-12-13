@@ -2295,7 +2295,7 @@ mod tests {
     #[test]
     fn expansion_survives_moves_and_collapses() {
         if gtk::init().is_err() {
-            eprintln!("no display: skipped");
+            burrow_core::fixture::skip_test("GTK needs a display");
             return;
         }
         a_cleared_selection_stays_empty_until_the_user_picks_a_row();

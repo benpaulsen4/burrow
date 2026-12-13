@@ -1690,9 +1690,9 @@ mod tests {
         let locked = v.root().join("Locked");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::write(locked.join("probe"), "").is_ok() {
-            // Running as root: the folder is writable regardless. The
-            // container run covers this with BURROW_APP_UID.
+            // Running as root: the folder is writable regardless.
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            burrow_core::fixture::skip_test("directory permissions are not enforced for this user");
             return;
         }
         let e = v
@@ -1723,6 +1723,7 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::write(locked.join("probe"), "").is_ok() {
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            burrow_core::fixture::skip_test("directory permissions are not enforced for this user");
             return;
         }
         let e = v

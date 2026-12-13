@@ -18,7 +18,10 @@ CONTAINER ?= podman
 IMAGE ?= burrow-build
 # Runs a command in the build environment with the repository at /src.
 # Cargo's caches go under build/ so they survive between runs.
-CONTAINER_RUN = $(CONTAINER) run --rm -v $(CURDIR):/src -w /src \
+# The tests run as the invoking user, not root, so permission tests are real.
+CONTAINER_USER ?= $(if $(filter podman,$(CONTAINER)),--userns=keep-id,--user $(shell id -u):$(shell id -g))
+CONTAINER_RUN = $(CONTAINER) run --rm $(CONTAINER_USER) -v $(CURDIR):/src -w /src \
+	-e HOME=/src/build/home \
 	-e CARGO_HOME=/src/build/cargo-home \
 	-e CARGO_TARGET_DIR=/src/build/container-target \
 	$(IMAGE)
@@ -107,8 +110,10 @@ image-rebuild:
 	$(CONTAINER) build -t $(IMAGE) -f packaging/Containerfile packaging
 
 # Burrow's GTK tests need a display.
+# Strict mode: a test that can't run here fails instead of skipping.
 container-check: image
-	$(CONTAINER_RUN) xvfb-run -a dbus-run-session -- make check
+	mkdir -p build/home
+	$(CONTAINER_RUN) env BURROW_STRICT_TESTS=1 xvfb-run -a dbus-run-session -- make check
 
 # The fidelity checks (§17) on a virtual display, as tools/xvfb/run.sh runs
 # them. Run it where Xvfb and dbus exist: `make container-fidelity`.
@@ -141,6 +146,8 @@ ci-fidelity:
 		fi; \
 	done; exit $$fail
 
+# Keeps the image's user: its runs write only under build/fidelity-home.
+container-fidelity: CONTAINER_USER =
 container-fidelity: image
 	$(CONTAINER_RUN) make ci-fidelity
 
