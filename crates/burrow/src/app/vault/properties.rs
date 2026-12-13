@@ -7,9 +7,9 @@
 use super::{Inner, Vault};
 use crate::app::window::WinMsg;
 use burrow_core::frontmatter::PropType;
-use burrow_core::frontmatter::types::{TypesError, TypesFile, load, save, types_path};
+use burrow_core::frontmatter::types::{TypeEntry, TypesError, TypesFile, load, save, types_path};
 use relm4::gtk::gio::{self, prelude::*};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// The types file in force: `.obsidian/types.json` when it exists and the
@@ -23,76 +23,93 @@ pub(super) fn read_types(root: &Path, use_obsidian: bool) -> TypesFile {
 /// file isn't one Burrow understands: it is left exactly as it was.
 pub type TypesSaveError = TypesError;
 
+/// What `key`'s entry in a types file was before a type was stored for
+/// it, exactly, whatever its type name: [`Vault::restore_property_type`]
+/// puts it back.
+pub struct TypeBefore {
+    path: PathBuf,
+    key: String,
+    entry: TypeEntry,
+}
+
 /// `key`'s type stored in the vault's types file. `Ok(None)` when it already
-/// was this type, so nothing is written (FILE-03); otherwise the file as
-/// saved. Only that entry changes (PROP-03).
+/// was this type, so nothing is written (FILE-03) and there is nothing to
+/// put back; otherwise the file as saved and what the entry was before.
+/// Only that entry changes (PROP-03).
 fn store_type(
     root: &Path,
     use_obsidian: bool,
     key: &str,
     ty: PropType,
-) -> Result<Option<TypesFile>, TypesSaveError> {
-    change_types(root, use_obsidian, |file| file.set(key, ty))
-}
-
-/// `key`'s entry gone from the vault's types file. `Ok(None)` when it had
-/// none, so nothing is written (FILE-03); otherwise the file as saved.
-fn clear_type(
-    root: &Path,
-    use_obsidian: bool,
-    key: &str,
-) -> Result<Option<TypesFile>, TypesSaveError> {
-    change_types(root, use_obsidian, |file| file.remove(key))
-}
-
-/// The types file loaded, changed by `change` and written back as it was
-/// apart from that change (PROP-03). `change` says whether it changed
-/// anything: if not, nothing is written and this is `Ok(None)`.
-fn change_types(
-    root: &Path,
-    use_obsidian: bool,
-    change: impl FnOnce(&mut TypesFile) -> bool,
-) -> Result<Option<TypesFile>, TypesSaveError> {
+) -> Result<Option<(TypesFile, TypeBefore)>, TypesSaveError> {
     let path = types_path(root, use_obsidian);
-    let mut file = load(&path)?;
-    if !change(&mut file) {
+    change_types(&path, |file| {
+        let entry = file.entry(key);
+        file.set(key, ty).then(|| TypeBefore {
+            path: path.clone(),
+            key: key.to_string(),
+            entry,
+        })
+    })
+}
+
+/// The entry put back in the file it was taken from. `Ok(None)` when it
+/// already was as before, so nothing is written (FILE-03); otherwise the
+/// file as saved.
+fn restore_type(before: TypeBefore) -> Result<Option<TypesFile>, TypesSaveError> {
+    let TypeBefore { path, key, entry } = before;
+    let saved = change_types(&path, |file| file.put_back(&key, entry).then_some(()))?;
+    Ok(saved.map(|(file, ())| file))
+}
+
+/// The types file at `path` loaded, changed by `change` and written back as
+/// it was apart from that change (PROP-03). `change` says what it changed,
+/// or `None` if nothing: then nothing is written and this is `Ok(None)`. A
+/// file Burrow can't read is never overwritten.
+fn change_types<R>(
+    path: &Path,
+    change: impl FnOnce(&mut TypesFile) -> Option<R>,
+) -> Result<Option<(TypesFile, R)>, TypesSaveError> {
+    let mut file = load(path)?;
+    let Some(changed) = change(&mut file) else {
         return Ok(None);
-    }
-    save(&path, &file)?;
-    Ok(Some(file))
+    };
+    save(path, &file)?;
+    Ok(Some((file, changed)))
 }
 
 impl Vault {
     /// PROP-03: store `ty` as the type of `key` across the vault, and tell
     /// every window. No note changes. A types file that can't be read is
-    /// never overwritten.
-    pub fn set_property_type(&self, key: &str, ty: PropType) -> Result<(), TypesSaveError> {
+    /// never overwritten. What the entry was before, if this changed it.
+    pub fn set_property_type(
+        &self,
+        key: &str,
+        ty: PropType,
+    ) -> Result<Option<TypeBefore>, TypesSaveError> {
         let use_obsidian = self.settings().use_obsidian_property_types;
-        let stored = store_type(&self.root(), use_obsidian, key, ty)?;
-        self.took_types(stored);
-        Ok(())
-    }
-
-    /// PROP-03, PROP-04: forget the type stored for `key`, as if it had
-    /// never been set, and tell every window. A refused Add property puts
-    /// back what was there before it.
-    pub fn clear_property_type(&self, key: &str) -> Result<(), TypesSaveError> {
-        let use_obsidian = self.settings().use_obsidian_property_types;
-        let stored = clear_type(&self.root(), use_obsidian, key)?;
-        self.took_types(stored);
-        Ok(())
-    }
-
-    /// The types file this vault just saved, if it saved one.
-    fn took_types(&self, stored: Option<TypesFile>) {
-        if let Some(file) = stored {
-            // The watcher would find this too, but a window shouldn't wait.
-            // Replaced before the message, so the reload that follows the
-            // write finds nothing new and doesn't send it again.
-            if replace_types(&mut self.0.borrow_mut(), file) {
-                self.send_all(|| WinMsg::PropertyTypesChanged);
-            }
+        let Some((file, before)) = store_type(&self.root(), use_obsidian, key, ty)? else {
+            return Ok(None);
+        };
+        // The watcher would find this too, but a window shouldn't wait.
+        // Replaced before the message, so the reload that follows the write
+        // finds nothing new and doesn't send it again.
+        if replace_types(&mut self.0.borrow_mut(), file) {
+            self.send_all(|| WinMsg::PropertyTypesChanged);
         }
+        Ok(Some(before))
+    }
+
+    /// PROP-03, PROP-04: put back the entry `set_property_type` changed,
+    /// exactly as it was in the file (or gone again if there was none), and
+    /// tell every window. A refused Add property does this.
+    pub fn restore_property_type(&self, before: TypeBefore) -> Result<(), TypesSaveError> {
+        if restore_type(before)?.is_some() {
+            // Read back from the file in force, which may not be the one the
+            // entry went back to if the setting changed in between.
+            self.reload_types();
+        }
+        Ok(())
     }
 
     /// PROP-03: the type stored for this key.
@@ -205,8 +222,10 @@ mod tests {
     #[test]
     fn a_new_type_creates_the_burrow_file() {
         let dir = tempfile::tempdir().unwrap();
-        let stored = store_type(dir.path(), true, "due", PropType::Date).unwrap();
-        assert_eq!(stored.unwrap().get("due"), Some(PropType::Date));
+        let (stored, _) = store_type(dir.path(), true, "due", PropType::Date)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.get("due"), Some(PropType::Date));
         assert_eq!(
             fs::read_to_string(dir.path().join(".burrow/types.json")).unwrap(),
             "{\n  \"types\": {\n    \"due\": \"date\"\n  }\n}"
@@ -244,19 +263,39 @@ mod tests {
         );
     }
 
+    /// PROP-03, PROP-04: Obsidian has just stored the type and the window
+    /// hasn't read it yet. Storing it again writes nothing, so a refused
+    /// Add property has nothing to put back.
     #[test]
-    fn clearing_forgets_only_the_one_entry() {
+    fn a_type_the_file_already_holds_has_nothing_to_undo() {
         let dir = tempfile::tempdir().unwrap();
-        let src = "{\n  \"types\": {\n    \"due\": \"date\",\n    \"n\": \"number\"\n  }\n}\n";
-        let path = put(dir.path(), ".burrow/types.json", src);
-        let stored = clear_type(dir.path(), true, "due").unwrap();
-        assert_eq!(stored.unwrap().get("due"), None);
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "{\n  \"types\": {\n    \"n\": \"number\"\n  }\n}\n"
+        let src = "{\n  \"types\": {\n    \"b\": \"date\"\n  }\n}\n";
+        let path = put(dir.path(), ".obsidian/types.json", src);
+        assert!(
+            store_type(dir.path(), true, "b", PropType::Date)
+                .unwrap()
+                .is_none()
         );
-        // Nothing stored for it: nothing written.
-        assert!(clear_type(dir.path(), true, "due").unwrap().is_none());
+        assert_eq!(fs::read_to_string(path).unwrap(), src);
+    }
+
+    /// PROP-03, PROP-04: a type stored and then undone, as a refused Add
+    /// property does, leaves the file byte for byte as it was: an entry
+    /// with a type name Burrow doesn't know comes back as it was, and one
+    /// that wasn't there is gone again.
+    #[test]
+    fn an_undone_type_leaves_the_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = "{\n  \"other\": 1,\n  \"types\": {\n    \"odd\": \"rating\",\n    \"due\": \"text\"\n  }\n}\n";
+        let path = put(dir.path(), ".obsidian/types.json", src);
+        for key in ["odd", "due", "new"] {
+            let (_, before) = store_type(dir.path(), true, key, PropType::Date)
+                .unwrap()
+                .unwrap();
+            assert_ne!(fs::read_to_string(&path).unwrap(), src, "{key}");
+            restore_type(before).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), src, "{key}");
+        }
     }
 
     #[test]

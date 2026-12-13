@@ -22,7 +22,7 @@ use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
-use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal};
+use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal, TypeUndo};
 use burrow_core::attach;
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::frontmatter::edit::EditError;
@@ -537,7 +537,6 @@ fn install_property_lookup(
     let (w1, n1) = (vault.downgrade(), from.clone());
     let w2 = vault.downgrade();
     let (w3, w4, w5) = (vault.downgrade(), vault.downgrade(), vault.downgrade());
-    let w6 = vault.downgrade();
     let slot = follow.clone();
     let tag_slot = tag.clone();
     block.set_lookup(Lookup {
@@ -578,15 +577,18 @@ fn install_property_lookup(
         stored_type: Box::new(move |key| stored_type(&w4, key)),
         set_type: Box::new(move |key, ty| {
             let vault = w5.upgrade().ok_or_else(|| gettext("The vault is closed"))?;
-            vault
-                .set_property_type(key, ty)
-                .map_err(|e| types_error_text(&e))
-        }),
-        clear_type: Box::new(move |key| {
-            let vault = w6.upgrade().ok_or_else(|| gettext("The vault is closed"))?;
-            vault
-                .clear_property_type(key)
-                .map_err(|e| types_error_text(&e))
+            let before = (vault.set_property_type(key, ty)).map_err(|e| types_error_text(&e))?;
+            let weak = vault.downgrade();
+            Ok(before.map(|before| -> TypeUndo {
+                Box::new(move || {
+                    let vault = weak
+                        .upgrade()
+                        .ok_or_else(|| gettext("The vault is closed"))?;
+                    vault
+                        .restore_property_type(before)
+                        .map_err(|e| types_error_text(&e))
+                })
+            }))
         }),
         links: completion_source(vault, from, folder),
     });

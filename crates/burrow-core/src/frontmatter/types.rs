@@ -30,6 +30,11 @@ impl Default for TypesFile {
     }
 }
 
+/// A key's entry in the types file exactly as it was, whatever its type
+/// name, or that it had none: what [`TypesFile::put_back`] restores.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeEntry(Option<Value>);
+
 #[derive(Debug)]
 pub enum TypesError {
     Io(io::Error),
@@ -91,6 +96,36 @@ impl TypesFile {
             return false;
         };
         map.shift_remove(key).is_some()
+    }
+
+    /// A key's entry as it is now, to put back later.
+    pub fn entry(&self, key: &str) -> TypeEntry {
+        TypeEntry(
+            self.root
+                .get("types")
+                .and_then(Value::as_object)
+                .and_then(|map| map.get(key))
+                .cloned(),
+        )
+    }
+
+    /// Put a key's entry back as [`entry`](Self::entry) found it: the same
+    /// value in the same place, or none. `false` when it already was.
+    pub fn put_back(&mut self, key: &str, entry: TypeEntry) -> bool {
+        if self.entry(key) == entry {
+            return false;
+        }
+        let Some(value) = entry.0 else {
+            return self.remove(key);
+        };
+        let types = self
+            .root
+            .entry("types")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(map) = types {
+            map.insert(key.to_string(), value);
+        }
+        true
     }
 
     /// The file's text.
@@ -201,6 +236,21 @@ mod tests {
             "{\n  \"types\": {\n    \"b\": \"date\",\n    \"c\": \"number\"\n  }\n}\n"
         );
         assert!(!TypesFile::default().remove("a"));
+    }
+
+    #[test]
+    fn an_entry_put_back_is_exactly_what_was_there() {
+        let src = "{\n  \"types\": {\n    \"odd\": \"rating\",\n    \"bad\": 3,\n    \"due\": \"date\"\n  }\n}\n";
+        let mut t = TypesFile::parse(src).unwrap();
+        for key in ["odd", "bad", "due", "new"] {
+            let before = t.entry(key);
+            t.set(key, PropType::Number);
+            assert!(t.put_back(key, before), "{key}");
+            assert_eq!(t.to_json(), src, "{key}");
+        }
+        // Already as it was: nothing to write.
+        assert!(!t.put_back("odd", t.entry("odd")));
+        assert!(!t.put_back("new", t.entry("new")));
     }
 
     #[test]

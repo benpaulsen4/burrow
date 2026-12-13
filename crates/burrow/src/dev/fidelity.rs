@@ -940,8 +940,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         tag: Box::new(|_| {}),
         names: Box::new(Vec::new),
         stored_type: Box::new(|_| None),
-        set_type: Box::new(|_, _| Ok(())),
-        clear_type: Box::new(|_| Ok(())),
+        set_type: Box::new(|_, _| Ok(None)),
         links: Source {
             notes: Box::new(|_| {
                 Some(Notes {
