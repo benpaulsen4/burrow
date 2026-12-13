@@ -1,8 +1,8 @@
 //! Burrow: a native GNOME notes app for plain Markdown vaults.
 //!
-//! `burrow` with no arguments runs the app (milestone 3). The developer
-//! modes (`burrow --dev-open FILE`, `--fidelity`, ... see `dev::args`) run the
-//! single-file `DevWindow`.
+//! `burrow` runs the app. The developer modes (`burrow --dev-open FILE`,
+//! `--fidelity`, ... see `dev::args`) run the single-file `DevWindow`, and
+//! exist only in builds with the `dev` feature.
 
 mod app;
 #[cfg(feature = "dev")]
@@ -33,11 +33,31 @@ pub fn add_source_icons(display: &relm4::gtk::gdk::Display) {
 
 fn main() -> relm4::gtk::glib::ExitCode {
     i18n::init();
-    #[cfg(feature = "dev")]
-    if std::env::args().len() != 1 {
-        return run_dev();
+    match route(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        Route::App => app::run(),
+        #[cfg(feature = "dev")]
+        Route::Dev => run_dev(),
     }
-    app::run()
+}
+
+/// Where a command line goes.
+enum Route {
+    /// The app: GApplication reads the arguments (`--help`, `--version`).
+    App,
+    /// A developer mode (`dev` builds only).
+    #[cfg(feature = "dev")]
+    Dev,
+}
+
+/// `args` excludes argv[0]. Only a recognised developer mode flag, first,
+/// starts the harness; everything else is GApplication's.
+fn route(args: &[String]) -> Route {
+    #[cfg(feature = "dev")]
+    if args.first().is_some_and(|a| dev::args::is_mode_flag(a)) {
+        return Route::Dev;
+    }
+    let _ = args;
+    Route::App
 }
 
 /// The developer modes: `burrow --dev-open FILE`, `--fidelity`, ...
@@ -57,4 +77,22 @@ fn run_dev() -> relm4::gtk::glib::ExitCode {
     relm4::set_global_css(include_str!("style.css"));
     app.run::<dev::window::DevWindow>(args);
     relm4::gtk::glib::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(args: &[&str]) -> Route {
+        route(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn only_dev_flags_route_to_the_harness() {
+        assert!(matches!(r(&[]), Route::App));
+        assert!(matches!(r(&["--help"]), Route::App));
+        assert!(matches!(r(&["--version"]), Route::App));
+        #[cfg(feature = "dev")]
+        assert!(matches!(r(&["--fidelity", "x.md"]), Route::Dev));
+    }
 }

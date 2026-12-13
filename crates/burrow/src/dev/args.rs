@@ -48,6 +48,22 @@ pub const USAGE: &str = "usage: burrow (--dev-open | --bench | --nav | --fidelit
 [--raw] [--cursor LINE:COL] [--scroll LINE] [--dark | --light] [--header-spike [--probe]] \
 [--insert-table] [--insert-callout]";
 
+fn mode_of(flag: &str) -> Option<Mode> {
+    match flag {
+        "--dev-open" => Some(Mode::Open),
+        "--bench" => Some(Mode::Bench),
+        "--nav" => Some(Mode::Nav),
+        "--fidelity" => Some(Mode::Fidelity),
+        "--bindings" => Some(Mode::Bindings),
+        _ => None,
+    }
+}
+
+/// Whether `flag` starts a developer mode.
+pub fn is_mode_flag(flag: &str) -> bool {
+    mode_of(flag).is_some()
+}
+
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> {
     let mut mode = None;
     let mut file = None;
@@ -65,15 +81,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> 
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        let m = match a.as_str() {
-            "--dev-open" => Some(Mode::Open),
-            "--bench" => Some(Mode::Bench),
-            "--nav" => Some(Mode::Nav),
-            "--fidelity" => Some(Mode::Fidelity),
-            "--bindings" => Some(Mode::Bindings),
-            _ => None,
-        };
-        if let Some(m) = m {
+        if let Some(m) = mode_of(&a) {
             if mode.replace(m).is_some() {
                 return Err("only one mode may be given".into());
             }

@@ -307,7 +307,7 @@ pub(super) const ACCELS: &[(&str, &[&str])] = &[
     ("app.preferences", &["<Control>comma"]),
 ];
 
-/// Run the app (`burrow` with no arguments).
+/// Run the app. GApplication reads the command line: `--help`, `--version`.
 pub fn run() -> gtk::glib::ExitCode {
     let app = relm4::main_adw_application();
     app.set_application_id(Some(crate::APP_ID));
@@ -344,7 +344,9 @@ pub fn run() -> gtk::glib::ExitCode {
             with_app(|a| a.start());
         }
     });
-    // Only argv[0]: GApplication must not parse Burrow's own options.
-    let argv0: Vec<String> = std::env::args().take(1).collect();
-    app.run_with_args(&argv0)
+    app.set_version(env!("CARGO_PKG_VERSION"));
+    // The whole command line: the app has no options of its own, so
+    // GApplication answers `--help` and `--version` and rejects the rest.
+    let args: Vec<String> = std::env::args().collect();
+    app.run_with_args(&args)
 }
