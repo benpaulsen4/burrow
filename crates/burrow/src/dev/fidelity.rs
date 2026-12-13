@@ -720,11 +720,12 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     });
     let w = ed.downgrade();
     block.connect_edit(move |edit| {
-        if let Some(ed) = w.upgrade()
-            && let Err(refusal) = apply_property_edit(&ed, &edit)
-        {
+        let Some(ed) = w.upgrade() else { return false };
+        let applied = apply_property_edit(&ed, &edit);
+        if let Err(refusal) = &applied {
             println!("info property edit refused: {refusal:?}");
         }
+        applied.is_ok()
     });
     let keys = |block: &PropertiesBlock| -> Vec<String> {
         block
@@ -877,11 +878,12 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     });
     let w = ed.downgrade();
     block.connect_edit(move |edit| {
-        if let Some(ed) = w.upgrade()
-            && let Err(refusal) = apply_property_edit(&ed, &edit)
-        {
+        let Some(ed) = w.upgrade() else { return false };
+        let applied = apply_property_edit(&ed, &edit);
+        if let Err(refusal) = &applied {
             println!("info property edit refused: {refusal:?}");
         }
+        applied.is_ok()
     });
     let start = "---\ntags: [a]\nsee: [x]\n---\nBody\n";
     for (key, typed, want) in [
@@ -937,6 +939,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         names: Box::new(Vec::new),
         stored_type: Box::new(|_| None),
         set_type: Box::new(|_, _| Ok(())),
+        clear_type: Box::new(|_| Ok(())),
         links: Source {
             notes: Box::new(|_| {
                 Some(Notes {

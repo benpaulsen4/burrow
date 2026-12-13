@@ -1976,7 +1976,7 @@ impl Sidebar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn entry(path: &str, kind: EntryKind) -> Entry {
@@ -2291,15 +2291,9 @@ mod tests {
         assert!(!in_root_area(120.0, None, None));
     }
 
-    /// `TreeListModel` needs GTK initialised, so these run only where there
-    /// is a display (the Xvfb container, `tools/xvfb/`); both in one test,
-    /// since GTK can be initialised on one thread only.
-    #[test]
-    fn expansion_survives_moves_and_collapses() {
-        if gtk::init().is_err() {
-            burrow_core::fixture::skip_test("GTK needs a display");
-            return;
-        }
+    /// `TreeListModel` needs GTK initialised: these run from the crate's one
+    /// GTK test (`widgets_with_a_display` in `main.rs`).
+    pub(crate) fn with_display() {
         a_cleared_selection_stays_empty_until_the_user_picks_a_row();
         reapply_restores_expansion_lost_to_a_move();
         nested_folders_reopen_with_their_parent();

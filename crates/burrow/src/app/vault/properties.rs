@@ -25,17 +25,37 @@ pub type TypesSaveError = TypesError;
 
 /// `key`'s type stored in the vault's types file. `Ok(None)` when it already
 /// was this type, so nothing is written (FILE-03); otherwise the file as
-/// saved. Only that entry changes: the file is loaded, one entry set and the
-/// rest written back as it was (PROP-03).
+/// saved. Only that entry changes (PROP-03).
 fn store_type(
     root: &Path,
     use_obsidian: bool,
     key: &str,
     ty: PropType,
 ) -> Result<Option<TypesFile>, TypesSaveError> {
+    change_types(root, use_obsidian, |file| file.set(key, ty))
+}
+
+/// `key`'s entry gone from the vault's types file. `Ok(None)` when it had
+/// none, so nothing is written (FILE-03); otherwise the file as saved.
+fn clear_type(
+    root: &Path,
+    use_obsidian: bool,
+    key: &str,
+) -> Result<Option<TypesFile>, TypesSaveError> {
+    change_types(root, use_obsidian, |file| file.remove(key))
+}
+
+/// The types file loaded, changed by `change` and written back as it was
+/// apart from that change (PROP-03). `change` says whether it changed
+/// anything: if not, nothing is written and this is `Ok(None)`.
+fn change_types(
+    root: &Path,
+    use_obsidian: bool,
+    change: impl FnOnce(&mut TypesFile) -> bool,
+) -> Result<Option<TypesFile>, TypesSaveError> {
     let path = types_path(root, use_obsidian);
     let mut file = load(&path)?;
-    if !file.set(key, ty) {
+    if !change(&mut file) {
         return Ok(None);
     }
     save(&path, &file)?;
@@ -49,6 +69,22 @@ impl Vault {
     pub fn set_property_type(&self, key: &str, ty: PropType) -> Result<(), TypesSaveError> {
         let use_obsidian = self.settings().use_obsidian_property_types;
         let stored = store_type(&self.root(), use_obsidian, key, ty)?;
+        self.took_types(stored);
+        Ok(())
+    }
+
+    /// PROP-03, PROP-04: forget the type stored for `key`, as if it had
+    /// never been set, and tell every window. A refused Add property puts
+    /// back what was there before it.
+    pub fn clear_property_type(&self, key: &str) -> Result<(), TypesSaveError> {
+        let use_obsidian = self.settings().use_obsidian_property_types;
+        let stored = clear_type(&self.root(), use_obsidian, key)?;
+        self.took_types(stored);
+        Ok(())
+    }
+
+    /// The types file this vault just saved, if it saved one.
+    fn took_types(&self, stored: Option<TypesFile>) {
         if let Some(file) = stored {
             // The watcher would find this too, but a window shouldn't wait.
             // Replaced before the message, so the reload that follows the
@@ -57,7 +93,6 @@ impl Vault {
                 self.send_all(|| WinMsg::PropertyTypesChanged);
             }
         }
-        Ok(())
     }
 
     /// PROP-03: the type stored for this key.
@@ -207,6 +242,21 @@ mod tests {
             fs::read_to_string(dir.path().join(".burrow/types.json")).unwrap(),
             "{}"
         );
+    }
+
+    #[test]
+    fn clearing_forgets_only_the_one_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = "{\n  \"types\": {\n    \"due\": \"date\",\n    \"n\": \"number\"\n  }\n}\n";
+        let path = put(dir.path(), ".burrow/types.json", src);
+        let stored = clear_type(dir.path(), true, "due").unwrap();
+        assert_eq!(stored.unwrap().get("due"), None);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\n  \"types\": {\n    \"n\": \"number\"\n  }\n}\n"
+        );
+        // Nothing stored for it: nothing written.
+        assert!(clear_type(dir.path(), true, "due").unwrap().is_none());
     }
 
     #[test]

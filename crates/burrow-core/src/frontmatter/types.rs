@@ -84,6 +84,15 @@ impl TypesFile {
         true
     }
 
+    /// Forget a key's stored type, whatever its name. `false` when there
+    /// was none (nothing to write). The other entries keep their order.
+    pub fn remove(&mut self, key: &str) -> bool {
+        let Some(Value::Object(map)) = self.root.get_mut("types") else {
+            return false;
+        };
+        map.shift_remove(key).is_some()
+    }
+
     /// The file's text.
     pub fn to_json(&self) -> String {
         let mut text = serde_json::to_string_pretty(&self.root)
@@ -177,6 +186,21 @@ mod tests {
         assert!(!t.set("due", PropType::Date));
         assert!(t.set("due", PropType::DateTime));
         assert_eq!(t.get("due"), Some(PropType::DateTime));
+    }
+
+    #[test]
+    fn remove_reports_whether_anything_changed_and_keeps_the_rest() {
+        let src = "{\n  \"types\": {\n    \"a\": \"text\",\n    \"b\": \"date\",\n    \"c\": \"number\"\n  }\n}\n";
+        let mut t = TypesFile::parse(src).unwrap();
+        assert!(t.remove("a"));
+        assert!(!t.remove("a"));
+        assert!(!t.remove("missing"));
+        assert_eq!(t.get("a"), None);
+        assert_eq!(
+            t.to_json(),
+            "{\n  \"types\": {\n    \"b\": \"date\",\n    \"c\": \"number\"\n  }\n}\n"
+        );
+        assert!(!TypesFile::default().remove("a"));
     }
 
     #[test]

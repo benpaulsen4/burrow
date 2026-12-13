@@ -167,6 +167,10 @@ pub type TypeOf = Box<dyn Fn(&str) -> Option<PropType>>;
 /// Stores a key's type, or says why it couldn't (a message for the user).
 pub type SetType = Box<dyn Fn(&str, PropType) -> Result<(), String>>;
 
+/// Forgets a key's stored type, or says why it couldn't (a message for the
+/// user).
+pub type ClearType = Box<dyn Fn(&str) -> Result<(), String>>;
+
 /// A key's values across the vault, with how many notes use each.
 pub type ValuesFn = Box<dyn Fn(&str) -> Option<Vec<(String, usize)>>>;
 
@@ -193,12 +197,17 @@ pub struct Lookup {
     /// PROP-03, PROP-04: store a key's type across the vault. An error is
     /// the reason it couldn't be: nothing changed.
     pub set_type: SetType,
+    /// PROP-03, PROP-04: forget a key's stored type across the vault, as if
+    /// it had never been set. An error is the reason it couldn't be.
+    pub clear_type: ClearType,
     /// ED-16: what `[[` in a Text value or a List's entry completes from,
     /// as in the editor.
     pub links: Source,
 }
 
-type EditHandler = Rc<dyn Fn(PropEdit)>;
+/// Where the rows' edits go: `true` if the edit went in, `false` if it was
+/// refused (the handler has told the user why).
+type EditHandler = Rc<dyn Fn(PropEdit) -> bool>;
 /// What a row menu item does to the row with this index and key.
 type RowAction = fn(&PropertiesBlock, usize, String);
 type NoticeHandler = Rc<dyn Fn(String)>;
@@ -394,6 +403,14 @@ impl Host {
     pub(crate) fn set_type(&self, key: &str, ty: PropType) -> Result<(), String> {
         match self.lookup() {
             Some(l) => (l.set_type)(key, ty),
+            None => Err(gettext("The property type couldn’t be saved")),
+        }
+    }
+
+    /// PROP-03: forget what is stored for `key`, or why it couldn't be.
+    fn clear_type(&self, key: &str) -> Result<(), String> {
+        match self.lookup() {
+            Some(l) => (l.clear_type)(key),
             None => Err(gettext("The property type couldn’t be saved")),
         }
     }
@@ -633,8 +650,9 @@ impl PropertiesBlock {
         WeakBlock(Rc::downgrade(&self.0))
     }
 
-    /// Where the rows' edits go (one handler).
-    pub fn connect_edit(&self, f: impl Fn(PropEdit) + 'static) {
+    /// Where the rows' edits go (one handler). It returns whether the edit
+    /// went in.
+    pub fn connect_edit(&self, f: impl Fn(PropEdit) -> bool + 'static) {
         *self.0.on_edit.borrow_mut() = Some(Rc::new(f));
     }
 
@@ -811,7 +829,9 @@ impl PropertiesBlock {
     /// Add property (PROP-04, PROP-05): store the type the user chose, if
     /// the vault has to hold it, then add the key, last and empty, and give
     /// its editor the focus. A types file Burrow can't read stops it all,
-    /// and the reason comes back for the popover to show.
+    /// and the reason comes back for the popover to show. An add the note
+    /// refuses puts the stored type back as it was: the type is the whole
+    /// vault's (PROP-03), and this note gained nothing.
     pub(crate) fn add_property(&self, key: &str, ty: PropType) -> Result<(), String> {
         let host = Host(Rc::downgrade(&self.0));
         let lookup = host.lookup();
@@ -819,7 +839,8 @@ impl PropertiesBlock {
         let inferred = lookup
             .as_ref()
             .and_then(|l| (l.names)().into_iter().find(|n| n.key == key).map(|n| n.ty));
-        if let Some(store) = add::type_to_store(key, ty, stored, inferred) {
+        let to_store = add::type_to_store(key, ty, stored, inferred);
+        if let Some(store) = to_store {
             host.set_type(key, store)?;
         }
         let count = |block: &PropertiesBlock, key: &str| {
@@ -829,11 +850,22 @@ impl PropertiesBlock {
         };
         let before = count(self, key);
         let handler = self.0.on_edit.borrow().clone();
-        if let Some(f) = handler {
+        let applied = handler.is_some_and(|f| {
             f(PropEdit::Add {
                 key: key.to_string(),
                 ty,
-            });
+            })
+        });
+        if !applied && to_store.is_some() {
+            // The handler has said why the add was refused; a type that
+            // can't be put back is said too.
+            let restored = match stored {
+                Some(previous) => host.set_type(key, previous),
+                None => host.clear_type(key),
+            };
+            if let Err(text) = restored {
+                host.notice(text);
+            }
         }
         // Once the popover has closed and given focus back, and the new
         // row has been made from the edit. It is the last row with the key:
@@ -1153,7 +1185,7 @@ fn summary_text(parts: &[display::Part], rows: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn set(index: usize, key: &str, value: &str) -> PropEdit {
@@ -1349,5 +1381,117 @@ mod tests {
             refusal_text(&Refusal::Core(EditError::NotEditable), &e)
                 .starts_with("Burrow can’t add a property here")
         );
+    }
+
+    /// The vault's stored types, as a block's `Lookup` reaches them.
+    type Stored = Rc<RefCell<std::collections::HashMap<String, PropType>>>;
+
+    /// A block showing `text`, whose types go to and come from `stored`, and
+    /// whose edits go in when `applies` says so. `fails` names the writes
+    /// (`set`, `clear`) a types file that can't be written fails.
+    fn block_with_types(
+        text: &str,
+        stored: &Stored,
+        applies: bool,
+        fails: &'static [&'static str],
+    ) -> (PropertiesBlock, Rc<Cell<usize>>) {
+        let block = PropertiesBlock::new();
+        block.show(&parse(text), &|_| None);
+        let (s1, s2, s3) = (stored.clone(), stored.clone(), stored.clone());
+        let fail = move |write: &str| -> Result<(), String> {
+            if fails.contains(&write) {
+                Err("The property type couldn’t be saved".into())
+            } else {
+                Ok(())
+            }
+        };
+        block.set_lookup(Lookup {
+            resolves: Box::new(|_| true),
+            values: Box::new(|_| None),
+            follow: Box::new(|_| {}),
+            tag: Box::new(|_| {}),
+            names: Box::new(Vec::new),
+            stored_type: Box::new(move |key| s1.borrow().get(key).copied()),
+            set_type: Box::new(move |key, ty| {
+                fail("set")?;
+                s2.borrow_mut().insert(key.to_string(), ty);
+                Ok(())
+            }),
+            clear_type: Box::new(move |key| {
+                fail("clear")?;
+                s3.borrow_mut().remove(key);
+                Ok(())
+            }),
+            links: Source {
+                notes: Box::new(|_| None),
+                resolves: Box::new(|_| true),
+                headings: Box::new(|_| None),
+                create: Box::new(|_| None),
+            },
+        });
+        let edits = Rc::new(Cell::new(0));
+        let n = edits.clone();
+        block.connect_edit(move |_| {
+            n.set(n.get() + 1);
+            applies
+        });
+        (block, edits)
+    }
+
+    /// PROP-03, PROP-04: an add core refuses (a name typed into the front
+    /// matter, one too long, a note not loaded yet) leaves every note's
+    /// type for that name as it was.
+    fn a_refused_add_leaves_the_stored_types_alone() {
+        let stored = Stored::default();
+        let (block, edits) = block_with_types("---\na: 1\n---\n", &stored, false, &[]);
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(edits.get(), 1);
+        assert_eq!(stored.borrow().get("b"), None);
+
+        stored.borrow_mut().insert("b".into(), PropType::Number);
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(stored.borrow().get("b"), Some(&PropType::Number));
+    }
+
+    /// A refused add whose type can't be put back says so, rather than
+    /// leaving the vault's types changed without a word.
+    fn a_type_that_cant_be_put_back_is_said() {
+        let stored = Stored::default();
+        let (block, _) = block_with_types("---\na: 1\n---\n", &stored, false, &["clear"]);
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let s = said.clone();
+        block.connect_notice(move |text| s.borrow_mut().push(text));
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(*said.borrow(), ["The property type couldn’t be saved"]);
+    }
+
+    /// PROP-04: an add that goes in stores the type chosen for it.
+    fn an_add_that_goes_in_stores_its_type() {
+        let stored = Stored::default();
+        let (block, _) = block_with_types("---\na: 1\n---\n", &stored, true, &[]);
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(stored.borrow().get("b"), Some(&PropType::Date));
+    }
+
+    /// PROP-04: a type that can't be stored stops the add, and the popover
+    /// is told why.
+    fn a_type_that_cant_be_stored_stops_the_add() {
+        let stored = Stored::default();
+        let (block, edits) = block_with_types("---\na: 1\n---\n", &stored, true, &["set"]);
+        assert_eq!(
+            block.add_property("b", PropType::Date),
+            Err("The property type couldn’t be saved".to_string())
+        );
+        assert_eq!(edits.get(), 0);
+        assert!(stored.borrow().is_empty());
+    }
+
+    /// The block's widgets need GTK and libadwaita initialised: these run
+    /// from the crate's one GTK test (`widgets_with_a_display` in `main.rs`).
+    pub(crate) fn with_display() {
+        a_refused_add_leaves_the_stored_types_alone();
+        a_type_that_cant_be_put_back_is_said();
+        an_add_that_goes_in_stores_its_type();
+        a_type_that_cant_be_stored_stops_the_add();
     }
 }

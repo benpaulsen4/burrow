@@ -95,4 +95,17 @@ mod tests {
         #[cfg(feature = "dev")]
         assert!(matches!(r(&["--fidelity", "x.md"]), Route::Dev));
     }
+
+    /// Every test that needs GTK runs from this one, since GTK can be
+    /// initialised on one thread only; and only where there is a display
+    /// (the Xvfb container, `tools/xvfb/`).
+    #[test]
+    fn widgets_with_a_display() {
+        if relm4::adw::init().is_err() {
+            burrow_core::fixture::skip_test("GTK needs a display");
+            return;
+        }
+        app::sidebar::tests::with_display();
+        properties::tests::with_display();
+    }
 }
