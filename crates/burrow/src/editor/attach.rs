@@ -171,7 +171,7 @@ impl Inner {
     }
 
     /// Where `spot` is now, and whether it is the place it was made for.
-    /// After a load or reload (Ben, 2026-11-30, §20) the marks no longer
+    /// After a load or reload (§20) the marks no longer
     /// mean anything (a `set_text` collapses them and the end mark follows
     /// the new text to its end, so the spot would cover the whole note):
     /// the place is the cursor, covering nothing, and the links are placed
@@ -434,7 +434,7 @@ impl Inner {
     /// `inline`, else on lines of their own; for the insert menu's block
     /// spot, `edit::place_block`), as one undo step, and the cursor after
     /// them. Never inside a table (an image) or a code block (any link):
-    /// after it, as a block (Ben, 2026-11-30, §20).
+    /// after it, as a block (§20).
     fn insert_links(&self, spot: &Spot, links: &[String], inline: bool) {
         let b = &self.buffer;
         // The model is the text's before the iterators are taken.
@@ -443,8 +443,8 @@ impl Inner {
         // A delete after it leaves it where it is.
         let mut at = to_pos(&s);
         // ED-05: never into hidden front matter. When it ends the note with
-        // no line break, its end is after the closing `---` (final review
-        // M2): an inline link there would break the fence.
+        // no line break, its end is after the closing `---`:
+        // an inline link there would break the fence.
         let mut after_fence = false;
         if let Some(fm) = self.hidden_front_matter()
             && at <= fm.end

@@ -312,11 +312,11 @@ pub fn insertion(
     }
 }
 
-/// Where links pasted or dropped at `line` can't go (§20, final review
-/// I1): inside a table, where an image would be a row that never renders,
-/// or a code block, where any link is plain code. The last line of that
-/// block, to place them after it as the insert menu places a block
-/// (`edit::place_block`); `None` where they go in as usual. `inline` links
+/// Where links pasted or dropped at `line` can't go (§20): inside a table, where an
+/// image would be a row that never renders, or a code block, where any link
+/// is plain code. The last line of that block, to place them after it as the
+/// insert menu places a block (`edit::place_block`); `None` where they go in
+/// as usual. `inline` links
 /// (no image among them) stay in a table cell.
 pub fn block_end(m: &Model, line: i32, inline: bool) -> Option<i32> {
     let holds = |r: &Range| r.start.line <= line && line <= r.end.line;
@@ -708,7 +708,7 @@ mod tests {
             link("/v/n.md", "/v/Other note.md"),
             "[Other note.md](<Other%20note.md>)"
         );
-        // A `|` would split a table cell (final review M6).
+        // A `|` would split a table cell.
         assert_eq!(link("/v/n.md", "/v/a|b.pdf"), r"[a\|b.pdf](<a%7Cb.pdf>)");
     }
 

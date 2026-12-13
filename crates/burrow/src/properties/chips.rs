@@ -220,7 +220,7 @@ impl Chip {
             }
         }
         remove.set_parent(&chip);
-        // What the chip's keys do, since a list item doesn't say (M4).
+        // What the chip's keys do, since a list item doesn't say.
         let keys = if tag {
             gettext("Tag. Press Enter to show its notes, or Delete to remove it.")
         } else if text.has_links() {
@@ -358,7 +358,7 @@ impl ChipState {
     }
 
     /// Send the list as `items` (one undo step), against the list the row
-    /// shows (M1: a list that changed meanwhile refuses the edit as stale).
+    /// shows (a list that changed meanwhile refuses the edit as stale).
     /// True if the note now holds `items`: the edit goes into the buffer and
     /// is parsed back into this row before `edit` returns.
     fn send(&self, items: Vec<String>) -> bool {
@@ -633,7 +633,7 @@ impl ChipState {
         let mods = mods & gtk::accelerator_get_default_mod_mask();
         // An input method composing text owns the keys until it commits:
         // the preedit isn't in the entry's text, so it would look empty
-        // (M4's rule, `editor/complete.rs`).
+        // (as in `editor/complete.rs`).
         if !mods.is_empty() || self.preedit.get() {
             return false;
         }

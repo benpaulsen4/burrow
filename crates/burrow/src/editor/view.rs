@@ -21,7 +21,7 @@ pub const RADIUS: f32 = 10.0;
 /// Below this width the minimum margin is the narrow one (ED-09).
 pub const NARROW_WIDTH: i32 = 600;
 
-/// The Line Width preference (spec ED-09, §12). Milestone 2 uses `Medium`.
+/// The Line Width preference (spec ED-09, §12).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineWidth {
     Narrow,
@@ -105,7 +105,7 @@ mod imp {
         pub margin: Cell<i32>,
         /// The empty last line is code (an unclosed fence runs into it): it
         /// can't carry a tag (§6.1 G14), so the view's own left margin, which
-        /// only that line uses, takes the code's inset (B1, B4).
+        /// only that line uses, takes the code's inset.
         pub tail_inset: Cell<bool>,
         pub on_margin: RefCell<Option<MarginCallback>>,
         pub width: Cell<i32>,
@@ -303,7 +303,7 @@ impl LiveView {
         imp.spell_gen.set(imp.spell_gen.get().wrapping_add(1));
     }
 
-    /// For tests: the misspelled runs drawn on the visible lines.
+    /// The misspelled runs drawn on the visible lines.
     pub fn misspellings_shown(&self) -> Vec<Range> {
         let Some(tag) = self.imp().spell_tag.borrow().clone() else {
             return Vec::new();
@@ -440,7 +440,7 @@ impl LiveView {
         }
     }
 
-    /// Whether the empty last line is a code line (B1, B4): it then starts
+    /// Whether the empty last line is a code line: it then starts
     /// at the code's inset, like the code above it.
     pub fn set_tail_inset(&self, on: bool) {
         if self.imp().tail_inset.replace(on) != on && self.imp().margin.get() >= 0 {

@@ -170,7 +170,7 @@ fn embeds_of_files_and_notes_count_and_missing_ones_are_unresolved() {
         ("a.md", "![[pic.png]]\n\n![[Note]]\n\n![](missing.png)\n"),
     ]);
     assert_eq!(ix.backlinks(Path::new("pic.png")).len(), 1);
-    // Note embeds are links (Ben, 2026-11-15).
+    // Note embeds are links.
     let n = ix.backlinks(Path::new("Note.md"));
     assert_eq!(n.len(), 1);
     assert_eq!(&n[0].snippet[n[0].snippet_range.clone()], "![[Note]]");

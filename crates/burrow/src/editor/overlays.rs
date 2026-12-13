@@ -1082,7 +1082,7 @@ impl Inner {
         }
     }
 
-    /// the model widget index of the `n`th task.
+    /// The model widget index of the `n`th task.
     pub(super) fn nth_task(&self, n: usize) -> Option<usize> {
         self.state
             .borrow()
@@ -1095,7 +1095,7 @@ impl Inner {
             .map(|(i, _)| i)
     }
 
-    /// how many overlays are showing.
+    /// How many overlays are showing.
     pub(super) fn visible_overlays(&self) -> usize {
         let pools = self.overlays.borrow();
         pools.tasks.iter().filter(|t| t.button.is_visible()).count()
@@ -1103,7 +1103,7 @@ impl Inner {
             + pools.tables.iter().filter(|t| t.grid.is_visible()).count()
     }
 
-    /// each showing slot's placed widget (None if it isn't
+    /// Each showing slot's placed widget (None if it isn't
     /// placed) and where it was put.
     pub(super) fn overlay_spots(&self) -> Vec<OverlaySpot> {
         let pools = self.overlays.borrow();
@@ -1142,7 +1142,7 @@ impl Inner {
         v
     }
 
-    /// each bound image frame's real allocated size, in model
+    /// Each bound image frame's real allocated size, in model
     /// order.
     pub(super) fn image_allocations(&self) -> Vec<(i32, i32)> {
         let pools = self.overlays.borrow();
@@ -1155,7 +1155,7 @@ impl Inner {
             .collect()
     }
 
-    /// is each bound image's frame inside its line's reserved
+    /// Is each bound image's frame inside its line's reserved
     /// space? (the frame's bottom is at or above the bottom of the line's
     /// rows).
     pub(super) fn image_fits(&self) -> Vec<bool> {
@@ -1180,7 +1180,7 @@ impl Inner {
             .collect()
     }
 
-    /// the image slots' placeholder icons (the bench counts
+    /// The image slots' placeholder icons (the bench counts
     /// their `icon-name` changes during keystrokes).
     pub(super) fn image_slot_icons(&self) -> Vec<gtk::Image> {
         self.overlays
@@ -1204,7 +1204,7 @@ impl Inner {
             .collect()
     }
 
-    /// the centre of widget `wi`'s overlay, if it's showing.
+    /// The centre of widget `wi`'s overlay, if it's showing.
     pub(super) fn overlay_centre(&self, wi: usize) -> Option<(f64, f64)> {
         let pools = self.overlays.borrow();
         let slot = pools.bound.get(&wi).copied()?;

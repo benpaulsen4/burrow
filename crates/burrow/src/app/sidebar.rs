@@ -38,7 +38,7 @@ mod imp {
         #[property(get, set, construct_only, name = "is-folder")]
         pub is_folder: std::cell::Cell<bool>,
         pub rel: RefCell<PathBuf>,
-        /// The row New Folder shows where the folder will go (Task 9B). It is
+        /// The row New Folder shows where the folder will go. It is
         /// in the shared store but only its owner's sidebar shows it.
         pub placeholder: std::cell::Cell<bool>,
         pub owner: std::cell::Cell<u64>,
@@ -472,7 +472,7 @@ pub enum SidebarEvent {
     /// title.
     Rename(PathBuf),
     /// F2 with a folder row focused (NAV-03): the window opens the folder's
-    /// rename popover (Task 9B).
+    /// rename popover.
     RenameFolder(PathBuf),
     /// NOTE-06: `from` (a note or a folder) was dropped on the folder `into`,
     /// or on the empty area (empty: the vault root). Already checked with
@@ -817,7 +817,7 @@ fn in_root_area(y: f64, strip: Option<(f64, f64)>, end: Option<f64>) -> bool {
 /// vault root's drop area and menu (NOTE-06, NAV-02). That is the space
 /// below the list's last row and, with tags shown, the strip above the Tags
 /// heading (at least a row tall, `style.css`), so the root stays in reach
-/// however many tags there are (Ben). The gaps between the rows and beside
+/// however many tags there are. The gaps between the rows and beside
 /// them are not, so a drag crossing them doesn't light the root up for a
 /// moment. A list longer than the sidebar has no space below it on show.
 fn below_rows(
@@ -1011,7 +1011,7 @@ struct Bound {
 }
 
 /// One window's tree. Cloning shares the widgets: the vault keeps a clone
-/// per window, so a rename can reach every sidebar (Task 10).
+/// per window, so a rename can reach every sidebar.
 #[derive(Clone)]
 pub struct Sidebar {
     overlay: gtk::Overlay,

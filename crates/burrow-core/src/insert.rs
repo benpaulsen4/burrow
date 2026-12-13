@@ -12,10 +12,8 @@
 //!   the editor passes them in). A callout type's name matching the query
 //!   offers that type too, after Callout: `/warn` offers "Warning Callout".
 //!   Matches keep the menu's order; the best one is selected.
-//! - **Placing** (`place`): on a blank line the block replaces it; on a
-//!   line with text it goes on a new line after it; a blank line separates
-//!   it from text before and after, and a divider at the very top of a note
-//!   gets one before it too (`edit::place_block`).
+//! - **Placing** (`place`) follows [`crate::edit::place_block`], which owns
+//!   the rule for where a block goes and what blank lines surround it.
 
 use crate::callout::KINDS;
 use crate::edit::{self, Splice};
@@ -219,12 +217,9 @@ pub struct Inserted {
 }
 
 /// Put `block` at the cursor's line `line`, with `prev` and `next` the
-/// lines around it (`None` at the note's start or end), as
-/// `edit::place_block` places blocks: in place of a blank line or on a new
-/// line after a line with text, a blank line between it and text before
-/// and after, and a divider at the very top of the note after a blank line
-/// (or it would open front matter). Line breaks are `"\n"`; the editor
-/// converts them to the note's (FILE-01).
+/// lines around it (`None` at the note's start or end). Where it goes, and
+/// the blank lines around it, are [`crate::edit::place_block`]'s rule. Line
+/// breaks are `"\n"`; the editor converts them to the note's (FILE-01).
 pub fn place(block: Block, prev: Option<&str>, line: &str, next: Option<&str>) -> Inserted {
     let placed = edit::place_block(prev, line, next, block.text);
     let down = placed.splice.text[..placed.block_at].matches('\n').count();

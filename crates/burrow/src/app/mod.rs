@@ -1,7 +1,7 @@
-//! The app proper (milestone 3): `burrow` with no arguments runs this. The
+//! The app proper: `burrow` with no arguments runs this. The
 //! developer modes keep `DevWindow` (see `main.rs`).
 
-#[allow(clippy::module_inception)] // the brief's layout: app/app.rs holds App
+#[allow(clippy::module_inception)] // app/app.rs holds `App`
 mod app;
 pub mod context_menu;
 pub mod dialogs;

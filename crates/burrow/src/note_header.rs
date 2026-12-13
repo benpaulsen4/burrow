@@ -1,5 +1,5 @@
-//! The note header (spec ED-24): the title field and, from milestone 5, the
-//! properties block. It is an ordinary widget layered over the editor's
+//! The note header (spec ED-24): the title field and the properties
+//! block. It is an ordinary widget layered over the editor's
 //! `ScrolledWindow` with a `GtkOverlay`, not a text-view overlay, so its
 //! entries get focus, keys and clicks normally (overlays can't: §6.1 G5).
 //!
@@ -327,7 +327,7 @@ fn scroll_over_header(header: &HeaderBox, adj: &gtk::Adjustment) {
     let s = stop.clone();
     scroll.connect_scroll_begin(move |_| s());
     // Weak: the adjustment belongs to the scroller, which outlives nothing
-    // here (M3 spike findings §6).
+    // here (spike findings §6).
     let (a, h) = (adj.downgrade(), header.downgrade());
     let s = stop.clone();
     scroll.connect_scroll(move |c, _, dy| {
@@ -433,7 +433,7 @@ impl NoteHeader {
         // or the unfocused GtkText draws it as a grey box. Shift+Tab into
         // the title selects all of it, so this is easy to hit (ED-24).
         let focus = gtk::EventControllerFocus::new();
-        // Weak: the controller belongs to the title (M3 spike findings §6).
+        // Weak: the controller belongs to the title (spike findings §6).
         let t = title.downgrade();
         let st = state.clone();
         focus.connect_enter(move |_| {
@@ -564,7 +564,7 @@ impl NoteHeader {
         });
         // Weak: the adjustment belongs to the scroller inside the overlay,
         // so a strong capture is a cycle GTK never breaks, and every note
-        // switched away from would stay alive (M3 spike findings §6).
+        // switched away from would stay alive (spike findings §6).
         let o = overlay.downgrade();
         adj.connect_value_changed(move |_| {
             if let Some(o) = o.upgrade() {
@@ -762,7 +762,7 @@ impl NoteHeader {
         &self.title
     }
 
-    /// Add a row under the title (the properties block, from milestone 5).
+    /// Add a row under the title (the properties block).
     pub fn append_row(&self, row: &impl IsA<gtk::Widget>) {
         let sep = self.header.last_child();
         match sep {

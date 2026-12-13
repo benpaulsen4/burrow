@@ -863,7 +863,7 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     chip_links(ed, header, r);
 }
 
-/// PROP-02 (Ben's checklist, 2026-11-23): a link typed into a list's chip
+/// PROP-02: a link typed into a list's chip
 /// entry, key by key, goes in as one item on Enter, a separator inside the
 /// `[[…]]` included (a space in Tags, a comma in a List).
 fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
@@ -2115,7 +2115,7 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
             && (0..3).all(|l| ed.hidden_or_styled_chars(l) == 0),
         || "a line of the block carries a hiding tag".into(),
     );
-    // Ben, 2026-11-23: no block, a warning after the opening `---`, in
+    // No block, a warning after the opening `---`, in
     // both modes, and nothing added to the text.
     settle();
     let shown = ed.front_warning_shown();
@@ -2238,7 +2238,7 @@ fn view_top(ed: &LiveEditor) -> (i32, f64, f64) {
     (v.visible_lines().0, value, drawn)
 }
 
-/// ED-06, ED-24 (Ben's M5 checklist): Show Markdown Syntax, switched at the
+/// ED-06, ED-24 Show Markdown Syntax, switched at the
 /// top of a note, keeps the top of the note in view. The switch hides the
 /// properties block, so the header (here a stand-in row as tall as a block)
 /// gets shorter and the text's top margin shrinks; switching back grows it
@@ -2933,7 +2933,7 @@ fn identical_tables(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
-/// ED-11 and milestone 2's deferred item: a real image wider than the text
+/// ED-11: a real image wider than the text
 /// column is shown at the column's width with its ratio kept, and the image
 /// resolver decides what a source points at (found, missing, remote).
 fn wide_image(ed: &LiveEditor, r: &mut Report) {
@@ -3110,7 +3110,7 @@ fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
 
     // Tab fills the target in and stays in the link with the list open
-    // (Ben's ruling, 2026-11-17); `#` then lists the headings, and Enter
+    // (ED-16); `#` then lists the headings, and Enter
     // finishes. Each Tab is one undo step.
     let cursor = || b.iter_at_mark(&b.get_insert()).line_index();
     fresh("See ");
@@ -3371,8 +3371,8 @@ fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
     ed.view().grab_focus();
 
-    // Editing a link that is there already opens the list (Ben's ruling,
-    // 2026-11-17); moving the cursor into it doesn't. A choice replaces the
+    // Editing a link that is there already opens the list
+    // (ED-16); moving the cursor into it doesn't. A choice replaces the
     // whole target and keeps the heading and alias.
     let at = |col: i32| {
         b.place_cursor(&ed.view().iter_at(Pos::new(0, col)));
@@ -3746,7 +3746,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
         active_plain == 0,
         || format!("{active_plain} follows"),
     );
-    // WIN-01 (Ben): Ctrl+click and middle-click follow an active link too.
+    // WIN-01: Ctrl+click and middle-click follow an active link too.
     let mut modified = Vec::new();
     for (button, mods) in [(1, Mods::CONTROL_MASK), (2, none)] {
         follows.borrow_mut().clear();

@@ -120,7 +120,7 @@ impl LiveEditor {
         self.inner.restyle_chunk()
     }
 
-    /// the code token category tagged at `p` (ED-20).
+    /// The code token category tagged at `p` (ED-20).
     pub fn token_at(&self, p: Pos) -> Option<highlight::Cat> {
         let it = self.inner.iter(p);
         highlight::CATS
@@ -128,7 +128,7 @@ impl LiveEditor {
             .find(|c| it.has_tag(self.inner.tags.token(*c)))
     }
 
-    /// every overlay showing now, with the model widget it's
+    /// Every overlay showing now, with the model widget it's
     /// placed for (None: showing but not placed) and its position.
     pub fn overlay_spots(&self) -> Vec<overlays::OverlaySpot> {
         self.inner.overlay_spots()
@@ -235,69 +235,69 @@ impl LiveEditor {
         self.inner.image_slot_icons()
     }
 
-    /// each image frame's allocated size.
+    /// Each image frame's allocated size.
     pub fn image_allocations(&self) -> Vec<(i32, i32)> {
         self.inner.image_allocations()
     }
 
-    /// does each image frame sit inside its line's space?
+    /// Does each image frame sit inside its line's space?
     pub fn image_fits(&self) -> Vec<bool> {
         self.inner.image_fits()
     }
 
-    /// how many overlays are showing.
+    /// How many overlays are showing.
     pub fn visible_overlays(&self) -> usize {
         self.inner.visible_overlays()
     }
 
-    /// the model widget a click at (x, y) would hit.
+    /// The model widget a click at (x, y) would hit.
     pub fn overlay_hit(&self, x: f64, y: f64) -> Option<usize> {
         self.inner.overlay_at(x, y)
     }
 
-    /// what Ctrl+Enter does (ED-23). Returns false when the
+    /// What Ctrl+Enter does (ED-23). Returns false when the
     /// cursor's line has no task.
     pub fn ctrl_enter(&self) -> bool {
         self.inner.toggle_task_at_cursor()
     }
 
-    /// the spell check adapter, once checking is set up.
+    /// The spell check adapter, once checking is set up.
     pub fn spell_adapter(&self) -> Option<libspelling::TextBufferAdapter> {
         self.inner.spell.borrow().as_ref().map(|s| s.adapter())
     }
 
-    /// what a right-click at (x, y) in the view's widget
+    /// What a right-click at (x, y) in the view's widget
     /// coordinates does before the menu opens (ED-22).
     pub fn spell_right_click(&self, x: f64, y: f64) {
         self.inner.spell_at_point(x, y);
     }
 
-    /// a pointer press at (x, y) in the view's widget
+    /// A pointer press at (x, y) in the view's widget
     /// coordinates, as the editor's click handler sees it (§6.1 G5).
     /// Returns true if it hit an overlay or a callout's icon (ED-15).
     pub fn click_at(&self, x: f64, y: f64) -> bool {
         self.inner.click_overlay(x, y) || self.inner.click_callout_icon(x, y, 1)
     }
 
-    /// what the editor's capture-phase key controller does with
+    /// What the editor's capture-phase key controller does with
     /// a key (after the link popup's). True: the key was taken.
     pub fn key_press(&self, key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> bool {
         self.inner.editor_key(key, 0, mods)
     }
 
-    /// the centre of the `n`th task's checkbox, if it's showing.
+    /// The centre of the `n`th task's checkbox, if it's showing.
     pub fn task_centre(&self, n: usize) -> Option<(f64, f64)> {
         self.inner.overlay_centre(self.inner.nth_task(n)?)
     }
 
-    /// toggle the `n`th task directly, with no hit-test.
+    /// Toggle the `n`th task directly, with no hit-test.
     pub fn toggle_nth_task(&self, n: usize) {
         if let Some(wi) = self.inner.nth_task(n) {
             self.inner.toggle_task(wi);
         }
     }
 
-    /// where the `n`th task's `[ ]` symbol is.
+    /// Where the `n`th task's `[ ]` symbol is.
     pub fn nth_task_symbol(&self, n: usize) -> Option<Pos> {
         let wi = self.inner.nth_task(n)?;
         match self.inner.state.borrow().model.widgets.get(wi) {
@@ -306,7 +306,7 @@ impl LiveEditor {
         }
     }
 
-    /// scroll so the `n`th task is at the top of the view.
+    /// Scroll so the `n`th task is at the top of the view.
     pub fn scroll_to_nth_task(&self, n: usize) {
         if let Some(p) = self.nth_task_symbol(n) {
             self.inner.view.scroll_to_pos(p, 0.0);
@@ -318,7 +318,7 @@ impl LiveEditor {
         self.inner.state.borrow().active.clone()
     }
 
-    /// how many characters on `line` carry a hiding tag or an
+    /// How many characters on `line` carry a hiding tag or an
     /// inline style.
     pub fn hidden_or_styled_chars(&self, line: i32) -> usize {
         let mut it = self.inner.view.iter_at(Pos::new(line, 0));
@@ -354,7 +354,7 @@ impl LiveEditor {
             .collect()
     }
 
-    /// where `line`'s text really is, as (top y, bottom y): its
+    /// Where `line`'s text really is, as (top y, bottom y): its
     /// layout line less the space tags applied to it. Measured from the
     /// tags, not the model, so it shows what GTK lays out.
     pub fn text_extent(&self, line: i32) -> (i32, i32) {

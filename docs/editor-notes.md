@@ -327,7 +327,7 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   background.** The buffer has no style scheme, so the view follows
   libadwaita's light and dark.
 - **Invisible text is left out of the accessible text** (ED-23). AT-SPI
-  (the audit's editor-text screen) reports 616 characters
+  (`tools/xvfb/a11y-audit.sh`, screen "editor text") reports 616 characters
   for a 1,054-character buffer. Hidden markers (`**`, `[[`, `- [`, fences,
   front matter) are absent; revealed ones, like the `# ` of the heading
   under the cursor, are present. Orca and IME across hidden markers are on

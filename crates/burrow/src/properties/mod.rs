@@ -905,8 +905,7 @@ impl PropertiesBlock {
     /// Whether the block is only the Add property row: no rows to show.
     /// Front matter that isn't valid has no rows and can't be added to, so
     /// it has no block at all: it shows as text under the title's divider,
-    /// with the editor's warning icon on its opening line (PROP-06, Ben,
-    /// 2026-11-23).
+    /// with the editor's warning icon on its opening line (PROP-06).
     fn faint(&self) -> bool {
         self.0.rows.borrow().is_empty()
     }

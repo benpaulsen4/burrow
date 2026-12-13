@@ -1,7 +1,6 @@
 # Burrow v1: requirements and design
 
-Date: 2026-11-08 · Status: approved for implementation · Owner: Ben Paulsen
-Revision 2: incorporates the independent review of revision 1 (see §21).
+Date: 2026-11-08 · Status: v1 complete (merged 2026-12-13); revision history in §21 · Owner: Ben Paulsen
 
 Burrow is a native GNOME notes app for plain Markdown vaults: Obsidian-style
 linking and organisation, rendered live in a single pane, built with Rust,
@@ -2869,3 +2868,5 @@ with rabbit ears, in `design/icon/`).
   images, LINK-04 table-cell tags.
 - **Rev 4** (2026-11-08): decisions while planning milestone 2 (§20): line
   width, raw-mode widgets, revealed table colour, large-note typing.
+- **Rev 5** (2026-12-13): §20 decisions from milestones 2–9 and the
+  rectification sweep.

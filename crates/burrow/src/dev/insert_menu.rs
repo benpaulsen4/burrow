@@ -557,7 +557,7 @@ fn image(ed: &LiveEditor, r: &mut Report) {
     let other = ed.text();
     // The note is reloaded from disk (VLT-08) before the copy is done: the
     // image goes in at the cursor, placed as a fresh drop there would be,
-    // and nothing is deleted (§20, final review C2).
+    // and nothing is deleted (§20).
     let _ = std::fs::remove_dir_all(vault.join("attachments"));
     fresh(ed, "a\n\nb\n", Pos::new(1, 0));
     ed.set_insert_picks(vec![gio::File::for_path(&pic)]);

@@ -1,4 +1,4 @@
-//! Tab and Shift+Tab inside a fenced code block (Ben, 2026-12-01: B3).
+//! Tab and Shift+Tab inside a fenced code block.
 //! Tab indents by four spaces, never a tab character; Shift+Tab takes up
 //! to four leading spaces (or one leading tab) off each line. Pure text in,
 //! [`LineSplice`]s out; the editor applies them as one undo step.
@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(prefix_len("```", "    a"), 0);
     }
 
-    /// Review I1: Shift+Tab on `  a` in `- x\n\n  ```\n  a\n  ```` must not
+    /// Shift+Tab on `  a` in `- x\n\n  ```\n  a\n  ```` must not
     /// take the list item's indentation, or the block leaves the list (and
     /// its closing fence opens a new one).
     #[test]
@@ -149,7 +149,7 @@ mod tests {
         );
     }
 
-    /// Review I1: Tab over `> a` / `> b` in a quoted block must indent after
+    /// Tab over `> a` / `> b` in a quoted block must indent after
     /// the `> `, or the lines stop being quoted.
     #[test]
     fn a_quotes_markers_are_kept() {

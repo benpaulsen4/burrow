@@ -22,7 +22,7 @@ pub struct MovePlan {
     /// path order:
     /// - notes that link to a moved file (`Index::linking_notes`)
     /// - notes with a link that a moved name could capture
-    ///   (`Index::linking_by_names`, Ben, 2026-11-15)
+    ///   (`Index::linking_by_names`)
     /// - moved notes that have links of their own (NOTE-06)
     pub affected: Vec<PathBuf>,
 }

@@ -149,7 +149,7 @@ fn run_mode(args: &DevArgs, editor: &LiveEditor, header: &NoteHeader, text: &str
 }
 
 /// Window shortcuts the developer window needs (spec §14): Ctrl+M toggles
-/// Show Markdown Syntax (ED-06). Milestone 3's window takes these over.
+/// Show Markdown Syntax (ED-06). The app's window has its own.
 fn add_shortcuts(window: &adw::ApplicationWindow, editor: &LiveEditor) {
     let ed = editor.clone();
     let toggle = gtk::CallbackAction::new(move |_, _| {

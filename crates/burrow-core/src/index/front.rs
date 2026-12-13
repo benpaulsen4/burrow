@@ -4,7 +4,7 @@
 //! The YAML reader is `saphyr`: a maintained pure-Rust YAML 1.2 parser
 //! (the successor to `yaml-rust2`, same author). It returns errors instead
 //! of panicking, and its parser exposes source positions (markers), which
-//! milestone 5's surgical property edits will need. A serde crate would hide
+//! the surgical property edits need. A serde crate would hide
 //! both.
 
 use crate::frontmatter::{self, Parsed, PropType, Value};

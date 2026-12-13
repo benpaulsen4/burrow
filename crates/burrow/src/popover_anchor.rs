@@ -4,8 +4,7 @@
 //! points to, and a popover aligned to the start lines its edge up with that
 //! rectangle's. Pointing a thin rectangle (a `/`, a cursor, a table's first
 //! column) therefore left the arrow on the popover's rounded corner, and
-//! each new menu reintroduced it (Ben's checklists, 2026-11-23 and
-//! 2026-12-01). This module is the one place that points popovers:
+//! each new menu reintroduced it. This module is the one place that points popovers:
 //!
 //! - [`point_at`] and [`point_span`]: an arrowed popover. The anchor is made
 //!   [`ARROW_INSET`] px either side of the arrow's tip, and the popover is

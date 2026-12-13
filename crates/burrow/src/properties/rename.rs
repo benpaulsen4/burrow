@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 /// Whether two keys are the same name as the rows show them: keys show
 /// capitalised, so a name that differs only in case is taken (PROP-01,
-/// PROP-04, Ben's ruling 2026-11-23).
+/// PROP-04).
 pub fn same_key(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_name_that_differs_only_in_case_is_taken() {
-        // Ben's ruling (2026-11-23): rows show keys capitalised, so `due`
+        // Rows show keys capitalised, so `due`
         // and `Due` would look the same. Unicode case, not only ASCII.
         let others = vec!["status".to_string(), "Due".to_string(), "Ärger".to_string()];
         for twin in ["due", "DUE", "Status", "ärger", "ÄRGER"] {

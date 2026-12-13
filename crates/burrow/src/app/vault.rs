@@ -254,7 +254,7 @@ struct Inner {
     written: HashMap<PathBuf, ContentHash>,
     /// A leave confirmation (`confirm_leave`) is running.
     confirming: bool,
-    /// Every window's sidebar, so one rename can reach them all (Task 10).
+    /// Every window's sidebar, so one rename can reach them all.
     sidebars: BTreeMap<WinId, Sidebar>,
     /// Dropping it stops the watch (VLT-08).
     watcher: Option<VaultWatcher>,
@@ -2231,7 +2231,7 @@ impl Vault {
     }
 
     /// The one place a path change goes through (a rename here, an outside
-    /// one in Task 11): `from` (a note or a folder) is now `to`, and the file
+    /// one): `from` (a note or a folder) is now `to`, and the file
     /// is already there. The tree is renamed once; every sidebar's open
     /// folders follow it (G15), as do `state.json`, the claims and the
     /// scan; every window is told, to move its note and its history.

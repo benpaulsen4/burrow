@@ -93,7 +93,7 @@ fn fragment_of(url: &str) -> Option<String> {
     (!frag.trim().is_empty()).then_some(frag)
 }
 
-/// Where the note for an unresolved wikilink goes (ED-10, Ben 2026-11-15):
+/// Where the note for an unresolved wikilink goes (ED-10):
 /// - a bare name: the new-note location;
 /// - `Projects/Plan` or `/Projects/Plan`: that vault path, folders made;
 /// - `./Plan`, `../x/Plan`: against the linking note's folder, and refused if

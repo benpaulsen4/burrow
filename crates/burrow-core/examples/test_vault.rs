@@ -1,4 +1,4 @@
-//! Write Ben's checklist vault: `cargo run -q -p burrow-core --example test_vault -- DIR`.
+//! Write the manual-check vault: `cargo run -q -p burrow-core --example test_vault -- DIR`.
 //! Refuses a non-empty DIR.
 
 use std::path::PathBuf;

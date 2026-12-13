@@ -1452,7 +1452,7 @@ fn the_check_catches_a_first_block_that_swallows_the_note() {
     assert_eq!(got, Err(EditError::Unsafe));
 }
 
-// Fix round 1: removing a key given twice (I1).
+// Removing a key given twice.
 
 #[track_caller]
 fn removed_at(before: &str, index: usize, after: &str) {
@@ -1507,7 +1507,7 @@ fn removing_a_duplicate_still_checks_the_other_keys() {
     assert_eq!(got, Err(EditError::Unsafe));
 }
 
-// Fix round 1: a stale `Parsed::None` (I2).
+// A stale `Parsed::None`.
 
 #[test]
 fn adding_with_a_stale_none_is_refused() {
@@ -1517,7 +1517,7 @@ fn adding_with_a_stale_none_is_refused() {
     }
 }
 
-// Fix round 1: what a removal does to its neighbours' meaning (I3).
+// What a removal does to its neighbours' meaning.
 
 #[test]
 fn removing_an_entry_that_would_change_a_block_scalar_is_unsafe() {
@@ -1589,7 +1589,7 @@ fn the_check_catches_a_changed_read_only_value() {
     assert_eq!(got, Err(EditError::Unsafe));
 }
 
-// Fix round 1: what each kind of edit may touch (I4).
+// What each kind of edit may touch.
 
 #[test]
 fn the_check_catches_a_lost_comment_between_entries() {
@@ -1744,7 +1744,7 @@ fn comments_of_a_rewritten_entry_pass_the_check() {
     renamed("---\na#b: 1 # c\n---\n", "a#b", "z", "---\nz: 1 # c\n---\n");
 }
 
-// Fix round 1: minor findings.
+// Indentation, escaped line breaks and quoting of flow items.
 
 #[test]
 fn adding_after_an_explicit_key_starts_at_the_maps_indentation() {

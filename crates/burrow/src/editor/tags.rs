@@ -90,7 +90,7 @@ pub struct Tags {
     callouts: Vec<gtk::TextTag>,
     callout_titles: Vec<gtk::TextTag>,
     codeblock: gtk::TextTag,
-    /// A fence line: the code's inset, nothing else (B2).
+    /// A fence line: the code's inset, nothing else.
     code_fence: gtk::TextTag,
     block_first: gtk::TextTag,
     task_done: gtk::TextTag,
@@ -354,7 +354,7 @@ impl Tags {
         }
     }
 
-    /// Tab stops every four columns of the code font (Ben, 2026-12-01: B3):
+    /// Tab stops every four columns of the code font:
     /// `width` is four of its characters, in Pango units.
     pub fn set_code_tab(&self, width: i32) {
         let mut tabs = pango::TabArray::new(1, false);

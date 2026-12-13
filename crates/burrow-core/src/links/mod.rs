@@ -12,7 +12,7 @@
 //!   target with a folder part matches any file whose path ends with it on a
 //!   folder boundary. A match on the whole vault-relative path beats a suffix
 //!   match, so the full path always names exactly one file.
-//! - **Exact path first (Ben):** a whole vault-path match beats the linking
+//! - **Exact path first:** a whole vault-path match beats the linking
 //!   note's folder, so `[[A]]` is the root `A.md` from every folder.
 //! - **Relative and anchored:** `[[./A]]` and `[[../x/A]]` resolve against the
 //!   note's folder (`None` outside the vault); a leading `/` anchors at the

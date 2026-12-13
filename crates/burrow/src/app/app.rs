@@ -156,8 +156,7 @@ impl App {
             return;
         };
         // One dialog, app-wide. Ctrl+, again (in any window) brings the
-        // window it is over forward, rather than moving or stacking it (§20,
-        // final review).
+        // window it is over forward, rather than moving or stacking it (§20).
         if let Some(ctl) = &self.preferences
             && let Some(root) = ctl.widget().root()
         {
@@ -230,8 +229,8 @@ impl App {
 
 /// VLT-05: the vault switcher's actions. `open_vault` opens the new vault's
 /// windows and then closes the old vault's (each saves first), so the switch
-/// is "close everything, open the new vault's restored windows" (ruling,
-/// Task 8). It runs from an idle: it closes the window that asked.
+/// is "close everything, open the new vault's restored windows" (ruling).
+/// It runs from an idle: it closes the window that asked.
 fn switch_to(path: PathBuf) {
     glib::idle_add_local_once(move || with_app(|a| a.open_vault(path)));
 }

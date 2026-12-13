@@ -3,7 +3,7 @@
 //! (the title field, the folder popover, Move To…, drag and drop) goes
 //! through [`Vault::move_item`], and Undo through [`Vault::undo_move`].
 //!
-//! How it divides the work (Task 9, decisions in spec §20):
+//! How it divides the work (decisions in spec §20):
 //! - **Planning and finishing are on the main thread; the disk work is on a
 //!   worker.** `prepare` reads the index and the open notes' buffers, the
 //!   worker reads the closed notes, runs `rewrite` and `apply_batch`, and

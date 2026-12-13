@@ -11,8 +11,7 @@
 //!   the same text, read from the note's new path in the new catalog, doesn't
 //!   reach `want`, the link is rewritten. That covers links to moved items,
 //!   links inside moved notes (NOTE-06) and links a move would capture, such
-//!   as `[[Other]]` when another `Other` lands in a better place (Ben,
-//!   2026-11-15). A link that is still right is never touched, so relative
+//!   as `[[Other]]` when another `Other` lands in a better place. A link that is still right is never touched, so relative
 //!   (`./`, `../`), anchored (`/`), `.md`-suffixed and alias links keep their
 //!   form, and a folder renamed together with its notes changes nothing.
 //! - **Edit spans.** A wikilink edit covers the whole `[[…]]` (with its `!`);
@@ -80,8 +79,8 @@ impl Moves {
     /// The names the moves make newly reachable: the folded name of every
     /// moved file in `after` (its stem for a note, the whole file name for
     /// anything else). A move can capture a link written with one of these
-    /// names, so the caller also visits the notes that link by them
-    /// (Ben, 2026-11-15).
+    /// names, so the caller also visits the notes that link by
+    /// them.
     pub fn new_names(&self, after: &Catalog) -> Vec<String> {
         let inverse = self.inverse();
         let mut names: Vec<String> = after

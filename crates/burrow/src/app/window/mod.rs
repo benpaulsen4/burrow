@@ -319,7 +319,7 @@ pub enum WinMsg {
     TreeChanged,
     /// VLT-07: the vault's index is built (or the worker failed; ask
     /// `Vault::index_status`). Links in the open note were treated as
-    /// resolved until now. Task 6 restyles them, Task 8 fills the backlinks.
+    /// resolved until now. Links restyle, and the backlinks fill.
     IndexReady,
     /// LINK-05: what links resolve against changed. Sent once per burst of
     /// changes; the open note's links are restyled.
@@ -681,7 +681,7 @@ fn empty_description(root: &Path) -> String {
     )
 }
 
-/// WIN-03, board D4. Only what milestone 3 builds.
+/// WIN-03, board D4.
 fn main_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let windows = gio::Menu::new();
@@ -774,8 +774,8 @@ impl Component for NoteWindow {
                             set_collapsed: model.layout.get().paged() || !model.sidebar_shown,
 
                             // The sidebar page (A1): the toggle, the vault switcher
-                            // (D3) and New Note, then the tree. The search toggle is
-                            // M6's.
+                            // (D3) and New Note, then the tree. The search toggle sits
+                            // in the header of the note page.
                             #[wrap(Some)]
                             set_sidebar = &adw::NavigationPage {
                                 set_title: &vault_name,
@@ -949,7 +949,7 @@ impl Component for NoteWindow {
                                         },
 
                                         // A vault with notes, in a window with none
-                                        // open: no Ctrl+N hint (Ben, 2026-11-12).
+                                        // open: no Ctrl+N hint.
                                         add_named[Some(Page::NoneOpen.name())] = &adw::StatusPage {
                                             set_icon_name: Some("text-x-generic-symbolic"),
                                             add_css_class: "compact",
@@ -1138,7 +1138,7 @@ impl Component for NoteWindow {
         });
         root.add_action(&new_window);
         // Ctrl+M is per window; the setting only says what a window starts
-        // with (Ben, 2026-11-11).
+        // with.
         let raw = gio::SimpleAction::new_stateful(
             "show-syntax",
             None,
@@ -1374,7 +1374,7 @@ impl Component for NoteWindow {
             WinMsg::IndexReady | WinMsg::CatalogChanged => {
                 let ready = matches!(msg, WinMsg::IndexReady);
                 // NAV-05: the search runs again on the finished index (a
-                // rescan's refill names no paths, Task 3's review).
+                // rescan's refill names no paths).
                 if ready {
                     self.rerun_search();
                     self.rerun_tag();
@@ -1640,8 +1640,8 @@ impl NoteWindow {
         false
     }
 
-    /// A new question generation, for a search or a tag lookup (Task 6
-    /// shares it): `Found::Indexing { generation }` names one question.
+    /// A new question generation, for a search or a tag lookup
+    /// (they share it): `Found::Indexing { generation }` names one question.
     fn next_generation(&mut self) -> u64 {
         self.generation += 1;
         self.generation
@@ -1725,7 +1725,7 @@ impl NoteWindow {
     }
 
     /// An answer from the search service: the newest search's goes to the
-    /// page; anything else is stale (or Task 6's).
+    /// page; anything else is stale (or the tag lookup's).
     fn found(&mut self, found: Found) {
         match found {
             Found::Search {

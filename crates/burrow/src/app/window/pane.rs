@@ -1067,7 +1067,7 @@ impl Pane {
         }
     }
 
-    /// The note was renamed or moved (Task 10, Task 11).
+    /// The note was renamed or moved, here or outside Burrow.
     pub fn set_rel(&mut self, vault: &Vault, rel: &Path) {
         self.rel = rel.to_path_buf();
         // Relative wikilinks resolve from the note's folder (LINK-01).

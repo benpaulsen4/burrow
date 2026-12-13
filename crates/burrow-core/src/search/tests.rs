@@ -930,7 +930,7 @@ fn a_combining_mark_after_a_closing_marker_stays_in_the_match() {
 
 #[test]
 fn a_long_line_with_many_marks_stays_linear() {
-    // The review's case (I1): one 566 KB line with 20,000 bold runs. Before
+    // A worst case: one 566 KB line with 20,000 bold runs. Before
     // the fix this took about 470 ms in a release build; it must stay well
     // inside find's 16 ms there (the bench reports it). The bound here is
     // generous, for debug builds.

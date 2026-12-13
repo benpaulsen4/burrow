@@ -71,8 +71,8 @@ pub enum Style {
     CalloutTitle(CalloutKind),
     CodeBlock,
     /// A fenced code block's fence line (opening, and closing if any): it
-    /// takes the code's inset, so a revealed fence lines up with the code
-    /// (Ben, 2026-12-01: B2). Margins only.
+    /// takes the code's inset, so a revealed fence lines up with the code.
+    /// Margins only.
     CodeFence,
     /// First line of a boxed block (padding inside the box): the opening
     /// fence of a fenced one, which may be hidden (its space carries to the
@@ -111,7 +111,7 @@ pub enum ElementKind {
 }
 
 impl ElementKind {
-    /// A fenced or indented code block, with or without code lines.
+    /// A fenced code block, with or without code lines.
     pub fn is_code_block(self) -> bool {
         matches!(self, Self::CodeBlock | Self::EmptyCodeBlock)
     }

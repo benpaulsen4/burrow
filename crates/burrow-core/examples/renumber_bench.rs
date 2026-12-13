@@ -1,5 +1,4 @@
-//! Times renumbering over a 4000-item ordered list (ED-17, PERF-01, review
-//! I2 of follow-up D): a select-all deletion's `deleted_starts`, and
+//! Times renumbering over a 4000-item ordered list (ED-17, PERF-01): a select-all deletion's `deleted_starts`, and
 //! `renumber_edited` over every row, as after pasting the list.
 //! Run with `cargo run --release -p burrow-core --example renumber_bench`.
 

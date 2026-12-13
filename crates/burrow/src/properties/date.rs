@@ -62,7 +62,7 @@ fn gnome_interface() -> Option<gio::Settings> {
 const CLOCK_FORMAT: &str = "clock-format";
 
 /// Whether times show on a 12-hour clock: GNOME's Time Format, else the
-/// locale's (PROP-02, Ben's ruling 2026-11-23).
+/// locale's (PROP-02).
 fn twelve_hour() -> bool {
     let setting = gnome_interface().map(|s| s.string(CLOCK_FORMAT));
     display::clock_is_twelve_hour(setting.as_deref(), locale_twelve_hour())
@@ -465,7 +465,7 @@ impl DateState {
 
     /// PROP-02: picking a day commits at once, one edit. A Date picker
     /// closes (`close`); a Date & Time one stays open with focus in the
-    /// time, so the time can be set next (Ben's checklist, 2026-11-23). A
+    /// time, so the time can be set next. A
     /// time typed and not yet committed goes with the day.
     /// A time that isn't one keeps the popover open, the entry marked, and
     /// writes nothing. A typed time equal to the value's own is no change,
@@ -819,7 +819,7 @@ fn build_picker(st: &Rc<DateState>) -> Rc<Picker> {
     st.button.set_popover(Some(&popover));
     // B2: the picker's start edge sits just before the value's pill, with
     // its arrow under the pill's first characters, as far in from the
-    // rounded corner as the menus' (Ben's checklist, 2026-11-23).
+    // rounded corner as the menus'.
     crate::popover_anchor::point_rect(
         &popover,
         &menu_anchor(POPOVER_X + MENU_ARROW_INSET, PILL_MARGIN, PILL_HEIGHT),

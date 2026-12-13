@@ -129,7 +129,7 @@ struct Inner {
     view: LiveView,
     buffer: sourceview5::Buffer,
     tags: Tags,
-    /// The note's folder, for resolving images (Task 15).
+    /// The note's folder, for resolving images.
     base_dir: RefCell<PathBuf>,
     state: RefCell<State>,
     overlays: RefCell<overlays::Pools>,
@@ -143,7 +143,7 @@ struct Inner {
     /// measured at; remeasured when either changes (or the monospace font does).
     space_width: RefCell<Option<(String, f32)>>,
     /// The view's font and scale the code tab stops were measured for
-    /// (B3; empty: measure again).
+    /// (empty: measure again).
     code_tab_key: RefCell<String>,
     /// An idle overlay-positioning pass is queued.
     position_pending: Cell<bool>,
@@ -196,7 +196,7 @@ struct Inner {
     /// PROP-01: called when the front matter's text changes.
     on_front_matter: RefCell<Option<FrontMatterHandler>>,
     /// PROP-06: the warning at the end of the opening line of front matter
-    /// that isn't valid (Ben, 2026-11-23).
+    /// that isn't valid.
     front_warning: gtk::Image,
     /// Where the warning was last moved to.
     front_warning_at: Cell<Option<(i32, i32)>>,
@@ -313,7 +313,7 @@ impl LiveEditor {
         let tags = Tags::new(&buffer.tag_table());
         tags.set_monospace(&tags::monospace_family());
         let view = LiveView::new(&buffer);
-        // B3: a tab is four columns wide, in prose (GtkSourceView's own
+        // A tab is four columns wide, in prose (GtkSourceView's own
         // stops) and in code (`sync_code_tabs`).
         view.set_tab_width(4);
         // ED-23: a screen reader names the text it reads.
@@ -1657,7 +1657,7 @@ impl Inner {
                 // ED-22: syntax is never spell-checked, hidden or shown.
                 skips.extend(self.spell_skip(*m, span));
                 let Some(m) = clip(m) else { continue };
-                // A revealed table is body-coloured monospace (Ben, R1), not
+                // A revealed table is body-coloured monospace, not
                 // dim syntax, so it doesn't get the marker tag.
                 if (hide || el.kind != ElementKind::Table) && Self::dimmed(el, k, hide) {
                     self.apply(&self.tags.marker, m);
@@ -1794,10 +1794,10 @@ impl Inner {
         plan
     }
 
-    /// B3: code's tab stops every four characters of the code font, as
+    /// Code's tab stops every four characters of the code font, as
     /// measured in the view's font at code's scale.
     /// Measured again only when the view's font or scale changed (a text
-    /// size or font setting, review Minor 3), or the monospace font did,
+    /// size or font setting), or the monospace font did,
     /// so the re-parse can call it on every edit.
     pub(super) fn sync_code_tabs(&self) {
         let ctx = self.view.pango_context();

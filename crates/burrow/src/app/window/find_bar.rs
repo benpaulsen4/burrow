@@ -56,7 +56,7 @@ impl FindBar {
                     #[name = "entry"]
                     gtk::SearchEntry {
                         set_placeholder_text: Some(&placeholder),
-                        // 28 characters wide, as M6 drew it: its natural
+                        // 28 characters wide, as the mockup draws it: its natural
                         // width. A narrow window (WIN-04, 360 px) squeezes it
                         // towards 6 rather than being held wider by the
                         // hidden bar. No hexpand: the search bar's centre
