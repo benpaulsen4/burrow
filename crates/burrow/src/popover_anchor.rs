@@ -172,12 +172,11 @@ mod tests {
 
     /// The files that build popovers: how many each, and how each is placed.
     /// A new popover isn't here until someone has read this module's rule.
-    const POPOVER_FILES: [(&str, usize, &str); 14] = [
+    const POPOVER_FILES: [(&str, usize, &str); 13] = [
         ("app/switcher.rs", 1, "MenuButton"),
         ("app/folder_popover.rs", 1, "pointed by Sidebar::popup_over"),
         ("app/context_menu.rs", 1, "popup_menu points it"),
         ("app/window/backlinks.rs", 1, "MenuButton"),
-        ("dev/window.rs", 1, "spike, MenuButton"),
         ("editor/complete.rs", 1, "arrowless, point_plain"),
         ("editor/tables.rs", 1, "hint bar, point_span"),
         ("editor/insert_menu.rs", 1, "point_span"),

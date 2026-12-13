@@ -1,5 +1,6 @@
-//! Developer command line (milestone 2 only; milestone 3 replaces it with
-//! the vault UI). Pure, so it is unit-tested without a display.
+//! The developer modes' command line (`--dev-open`, `--bench`, `--nav`,
+//! `--fidelity`, `--bindings`), behind the `dev` feature (spec §17). Pure, so
+//! it is unit-tested without a display.
 
 use std::path::PathBuf;
 
@@ -32,10 +33,6 @@ pub struct DevArgs {
     pub scroll: Option<i32>,
     /// Force the dark (`Some(true)`) or light style instead of the system's.
     pub dark: Option<bool>,
-    /// Add the ED-24 spike's fake properties row to the note header.
-    pub header_spike: bool,
-    /// With `--header-spike`, run the focus/typing/popover probe and print it.
-    pub probe: bool,
     /// Insert a table at the cursor once the window shows (ED-14), as the
     /// insert menu will.
     pub insert_table: bool,
@@ -45,7 +42,7 @@ pub struct DevArgs {
 }
 
 pub const USAGE: &str = "usage: burrow (--dev-open | --bench | --nav | --fidelity | --bindings) FILE \
-[--raw] [--cursor LINE:COL] [--scroll LINE] [--dark | --light] [--header-spike [--probe]] \
+[--raw] [--cursor LINE:COL] [--scroll LINE] [--dark | --light] \
 [--insert-table] [--insert-callout]";
 
 fn mode_of(flag: &str) -> Option<Mode> {
@@ -74,8 +71,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> 
         cursor: None,
         scroll: None,
         dark: None,
-        header_spike: false,
-        probe: false,
         insert_table: false,
         insert_callout: false,
     };
@@ -92,8 +87,6 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<DevArgs, String> 
             "--raw" => out.raw = true,
             "--dark" => out.dark = Some(true),
             "--light" => out.dark = Some(false),
-            "--header-spike" => out.header_spike = true,
-            "--probe" => out.probe = true,
             "--insert-table" => out.insert_table = true,
             "--insert-callout" => out.insert_callout = true,
             "--scroll" => {
@@ -125,21 +118,13 @@ mod tests {
 
     #[test]
     fn dev_open_with_options() {
-        let a = p("--dev-open n.md --cursor 3:4 --raw --scroll 10 --dark --header-spike").unwrap();
+        let a = p("--dev-open n.md --cursor 3:4 --raw --scroll 10 --dark").unwrap();
         assert_eq!(a.mode, Mode::Open);
         assert_eq!(a.file, PathBuf::from("n.md"));
         assert_eq!(a.cursor, Some((3, 4)));
-        assert!(a.raw && a.header_spike);
+        assert!(a.raw);
         assert_eq!(a.scroll, Some(10));
         assert_eq!(a.dark, Some(true));
-    }
-
-    #[test]
-    fn probe_is_a_separate_flag() {
-        let a = p("--dev-open n.md --header-spike").unwrap();
-        assert!(a.header_spike && !a.probe);
-        let a = p("--dev-open n.md --header-spike --probe").unwrap();
-        assert!(a.header_spike && a.probe);
     }
 
     #[test]

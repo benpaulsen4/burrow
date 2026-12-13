@@ -2,7 +2,6 @@
 
 use super::args::{DevArgs, Mode};
 use crate::editor::LiveEditor;
-use crate::editor::view::LiveView;
 use crate::note_header::NoteHeader;
 use burrow_core::markdown::Pos;
 use relm4::adw::prelude::*;
@@ -68,9 +67,6 @@ impl SimpleComponent for DevWindow {
         let header = NoteHeader::new(&scroller, &view);
         let stem = args.file.file_stem().unwrap_or_default().to_string_lossy();
         header.title().set_text(&stem);
-        if args.header_spike {
-            header.append_row(&spike_properties_row());
-        }
         widgets.toolbar.set_content(Some(header.widget()));
         if let Some((line, col)) = args.cursor {
             editor.place_cursor(Pos::new(line, col));
@@ -102,12 +98,6 @@ impl SimpleComponent for DevWindow {
             });
         }
         run_mode(&args, &editor, &header, &text);
-        if args.mode == Mode::Open && args.header_spike && args.probe {
-            let (v, h) = (view.clone(), header.clone());
-            gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
-                header_spike_probe(&v, &h);
-            });
-        }
         ComponentParts {
             model: DevWindow,
             widgets,
@@ -173,114 +163,4 @@ fn add_shortcuts(window: &adw::ApplicationWindow, editor: &LiveEditor) {
         Some(toggle),
     ));
     window.add_controller(shortcuts);
-}
-
-/// A stand-in for one properties row (ED-24 spike): a key, and a value
-/// button that opens a popover.
-fn spike_properties_row() -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    row.add_css_class("spike-row");
-    let key = gtk::Label::new(Some("Due"));
-    key.add_css_class("key");
-    key.set_width_chars(14);
-    key.set_xalign(0.0);
-    let popover = gtk::Popover::builder().child(&gtk::Calendar::new()).build();
-    let value = gtk::MenuButton::builder()
-        .label("14 Nov 2026")
-        .popover(&popover)
-        .css_classes(["flat"])
-        .build();
-    row.append(&key);
-    row.append(&value);
-    row
-}
-
-/// Prints what the ED-24 spike must show, for the Xvfb run to check:
-/// focus order, typing into the title, and the popover opening.
-fn header_spike_probe(view: &LiveView, header: &NoteHeader) {
-    let window = view.root().and_downcast::<gtk::Window>().expect("window");
-    let focused = |w: &gtk::Window| {
-        gtk::prelude::GtkWindowExt::focus(w)
-            .map(|f| {
-                let mut name = f.type_().name().to_string();
-                if f.is_ancestor(header.title()) || &f == header.title().upcast_ref::<gtk::Widget>()
-                {
-                    name = "title".into();
-                } else if f.ancestor(gtk::MenuButton::static_type()).is_some() {
-                    name = "property".into();
-                } else if &f == view.upcast_ref::<gtk::Widget>() {
-                    name = "body".into();
-                }
-                name
-            })
-            .unwrap_or_else(|| "none".into())
-    };
-    header.title().grab_focus();
-    let mut order = vec![focused(&window)];
-    for _ in 0..2 {
-        window.child_focus(gtk::DirectionType::TabForward);
-        order.push(focused(&window));
-    }
-    println!("spike tab order: {}", order.join(" -> "));
-
-    header.title().grab_focus();
-    let mut at = header.title().text().chars().count() as i32;
-    header.title().insert_text(" typed", &mut at);
-    println!("spike title text: {}", header.title().text());
-
-    let mut child = header.widget().first_child();
-    let mut button = None;
-    while let Some(c) = child {
-        if let Some(b) = find_menu_button(&c) {
-            button = Some(b);
-            break;
-        }
-        child = c.next_sibling();
-    }
-    if let Some(b) = button {
-        b.popup();
-        let shown = b.popover().is_some_and(|p| p.is_visible());
-        println!("spike popover shown: {shown}");
-    }
-    println!("spike view top margin: {}", view.top_margin());
-
-    // Scroll in steps; after each frame, the header's top must sit exactly
-    // HEADER_TOP above where the text view's top margin starts.
-    let adj = view.vadjustment().expect("vadjustment");
-    let ctx = gtk::glib::MainContext::default();
-    let mut drift = Vec::new();
-    for value in [0.0, 37.0, 120.0, 400.0, 0.0] {
-        adj.set_value(value);
-        for _ in 0..3 {
-            while ctx.pending() {
-                ctx.iteration(false);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let start = view.buffer().start_iter();
-        let (line_y, _) = view.line_yrange(&start);
-        let (_, text_top) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, line_y);
-        let header_top = header
-            .title()
-            .compute_bounds(header.widget())
-            .map(|b| b.y() as i32)
-            .unwrap_or(i32::MIN);
-        let expect = text_top - view.top_margin() + crate::note_header::HEADER_TOP;
-        drift.push(header_top - expect);
-    }
-    println!("spike scroll drift px: {drift:?}");
-}
-
-fn find_menu_button(w: &gtk::Widget) -> Option<gtk::MenuButton> {
-    if let Some(b) = w.downcast_ref::<gtk::MenuButton>() {
-        return Some(b.clone());
-    }
-    let mut c = w.first_child();
-    while let Some(x) = c {
-        if let Some(b) = find_menu_button(&x) {
-            return Some(b);
-        }
-        c = x.next_sibling();
-    }
-    None
 }
