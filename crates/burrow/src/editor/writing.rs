@@ -871,16 +871,17 @@ impl Inner {
     }
 }
 
+impl LiveEditor {}
+
+#[cfg(feature = "dev")]
 impl LiveEditor {
-    /// For tests: what the editor's key controller does with a writing key
+    /// what the editor's key controller does with a writing key
     /// (ED-17). True: the key was taken.
-    #[cfg(feature = "dev")]
     pub fn writing_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         self.inner.writing_key(key, 0, mods)
     }
 
-    /// For tests: as `writing_key`, with the event's hardware keycode.
-    #[cfg(feature = "dev")]
+    /// as `writing_key`, with the event's hardware keycode.
     pub fn writing_key_code(&self, key: gdk::Key, code: u32, mods: gdk::ModifierType) -> bool {
         self.inner.writing_key(key, code, mods)
     }

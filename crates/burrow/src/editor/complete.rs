@@ -1436,18 +1436,19 @@ impl LiveEditor {
     pub fn set_completion(&self, source: Source) {
         self.inner.complete.set_source(source);
     }
+}
 
-    /// For tests: a key press, as the view's key controller sees it. True if
+#[cfg(feature = "dev")]
+impl LiveEditor {
+    /// a key press, as the view's key controller sees it. True if
     /// the autocomplete or a bracket rule took it.
-    #[cfg(feature = "dev")]
     pub fn complete_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         self.inner.complete_key(key, mods)
     }
 
-    /// For tests: type `text` at the cursor, one character at a time, as
+    /// type `text` at the cursor, one character at a time, as
     /// the view would: the bracket and popover rules first, then the
     /// character itself as one undo step.
-    #[cfg(feature = "dev")]
     pub fn type_text(&self, text: &str) {
         for ch in text.chars() {
             let key = {
@@ -1466,8 +1467,7 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: run the popover's queued update now.
-    #[cfg(feature = "dev")]
+    /// run the popover's queued update now.
     pub fn flush_completion(&self) {
         let c = &self.inner.complete;
         if c.pending.replace(false) || c.active.get() || c.closer.borrow().is_some() {
@@ -1475,9 +1475,8 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: the rows on show (what a screen reader would read) and
+    /// the rows on show (what a screen reader would read) and
     /// the selected one; `None` when the popover is closed.
-    #[cfg(feature = "dev")]
     pub fn completion_rows(&self) -> Option<(Vec<String>, usize)> {
         let c = &self.inner.complete;
         if !c.is_open() {
@@ -1490,17 +1489,15 @@ impl LiveEditor {
         ))
     }
 
-    /// For tests: an input method's preedit, as GTK reports it (an empty
+    /// an input method's preedit, as GTK reports it (an empty
     /// string ends it).
-    #[cfg(feature = "dev")]
     pub fn test_preedit(&self, text: &str) {
         self.inner
             .view
             .emit_by_name::<()>("preedit-changed", &[&text]);
     }
 
-    /// For tests: the popover, to screenshot or measure.
-    #[cfg(feature = "dev")]
+    /// the popover, to screenshot or measure.
     pub fn completion_popover(&self) -> gtk::Popover {
         self.inner.complete.popover.clone()
     }

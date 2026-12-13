@@ -134,17 +134,6 @@ impl LiveEditor {
     pub fn connect_attach_notice(&self, f: impl Fn(String) + 'static) {
         *self.inner.attach.notice.borrow_mut() = Some(Rc::new(f));
     }
-
-    /// ED-18: attach `files` at the cursor, as a drop there would: files
-    /// outside the vault are copied into the attachments folder, files
-    /// inside it are linked in place, one link per line, as one undo step.
-    /// The insert menu's Image… (ED-13) does the same in place of its
-    /// `/query` (`attach_files_at`).
-    #[cfg(feature = "dev")]
-    pub fn attach_files(&self, files: &[gio::File]) {
-        let spot = self.inner.cursor_spot(false);
-        self.inner.attach_files_at(files, spot);
-    }
 }
 
 impl Inner {
@@ -537,5 +526,18 @@ impl Inner {
         b.insert(&mut b.iter_at_mark(&end), rest);
         b.delete_mark(&end);
         cursor
+    }
+}
+
+#[cfg(feature = "dev")]
+impl LiveEditor {
+    /// ED-18: attach `files` at the cursor, as a drop there would: files
+    /// outside the vault are copied into the attachments folder, files
+    /// inside it are linked in place, one link per line, as one undo step.
+    /// The insert menu's Image… (ED-13) does the same in place of its
+    /// `/query` (`attach_files_at`).
+    pub fn attach_files(&self, files: &[gio::File]) {
+        let spot = self.inner.cursor_spot(false);
+        self.inner.attach_files_at(files, spot);
     }
 }

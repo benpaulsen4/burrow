@@ -274,26 +274,6 @@ impl Tags {
         }
     }
 
-    /// Is `t` one that hides text or gives it inline styling (for tests)?
-    #[cfg(feature = "dev")]
-    pub fn is_hiding_or_inline(&self, t: &gtk::TextTag) -> bool {
-        [
-            &self.hidden,
-            &self.ghost,
-            &self.marker,
-            &self.strong,
-            &self.emph,
-            &self.strike,
-            &self.highlight,
-            &self.code,
-            &self.link,
-            &self.wikilink,
-            &self.unresolved,
-            &self.tag,
-        ]
-        .contains(&t)
-    }
-
     /// The tag for code tokens of `cat` (ED-20).
     pub fn token(&self, cat: Cat) -> &gtk::TextTag {
         &self.tokens[cat.index()]
@@ -415,4 +395,26 @@ pub fn monospace_family() -> String {
         .family()
         .map(|f| f.to_string())
         .unwrap_or_else(|| "Monospace".into())
+}
+
+#[cfg(feature = "dev")]
+impl Tags {
+    /// Is `t` one that hides text or gives it inline styling ?
+    pub fn is_hiding_or_inline(&self, t: &gtk::TextTag) -> bool {
+        [
+            &self.hidden,
+            &self.ghost,
+            &self.marker,
+            &self.strong,
+            &self.emph,
+            &self.strike,
+            &self.highlight,
+            &self.code,
+            &self.link,
+            &self.wikilink,
+            &self.unresolved,
+            &self.tag,
+        ]
+        .contains(&t)
+    }
 }
