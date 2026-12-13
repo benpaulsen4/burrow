@@ -1209,8 +1209,8 @@ mod tests {
         let asked = file_ident(&a);
         assert!(asked.is_some());
         assert_eq!(file_ident(&a), asked);
-        // Replaced by another file of the same name.
-        std::fs::remove_file(&a).unwrap();
+        // Replaced by another file of the same name. B is written while A
+        // still exists, so the two inodes differ (a freed inode can be reused).
         write(dir.path(), "B.md", "z");
         std::fs::rename(dir.path().join("B.md"), &a).unwrap();
         assert_ne!(file_ident(&a), asked);

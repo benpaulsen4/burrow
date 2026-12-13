@@ -1,0 +1,7 @@
+# Used only inside the Flatpak build, which has no network. It tells Cargo
+# to read crates from the vendor/ directory that `make flatpak` fills.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

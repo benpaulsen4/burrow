@@ -1,0 +1,99 @@
+name: Flatpak repository
+
+on:
+  release:
+    types: [published]
+  # Run by hand to seed the repository from an existing release, or to
+  # rerun a publish.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, such as v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+# One publish at a time, and never cancel one part-way through.
+concurrency:
+  group: flatpak-repo
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      BUCKET: benpaulsen-flatpak
+      SITE_URL: https://flatpak.benpaulsen.tech
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The scripts come from the default branch, so older releases can be
+      # published too; the bundles come from the release itself.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Install Flatpak and OSTree
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak ostree
+
+      - name: Import the signing key
+        env:
+          PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          key=$(packaging/flatpak/import-key.sh packaging/flatpak/benpaulsen.gpg)
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "KEY_ID=$key" >> "$GITHUB_ENV"
+
+      - name: Download the release's Flatpaks
+        run: |
+          gh release download "$TAG" --pattern '*.flatpak' --dir "$RUNNER_TEMP/bundles"
+          ls -l "$RUNNER_TEMP/bundles"
+
+      - name: Download the repository
+        run: |
+          aws s3 sync "s3://$BUCKET/repo" site/repo --endpoint-url "$R2_ENDPOINT"
+          # Empty if the bucket has no repository yet. The upload refuses to
+          # run if the bucket's summary no longer has this hash, which
+          # catches an overlapping publish by another app.
+          echo "SUMMARY_SHA=$(sha256sum site/repo/summary 2>/dev/null | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          # Only these keys may be deleted from the bucket: anything added
+          # since belongs to another publish in progress. Objects no ref
+          # reaches (another publish's, not yet pointed at) are pruned first
+          # so they never count as ours to delete.
+          packaging/flatpak/snapshot-repo.sh site "$RUNNER_TEMP/downloaded"
+          echo "DOWNLOADED_LIST=$RUNNER_TEMP/downloaded" >> "$GITHUB_ENV"
+
+      - name: Add the release to the repository
+        run: |
+          packaging/flatpak/publish-repo.sh site/repo "${TAG#v}" "$KEY_ID" "$GNUPGHOME" \
+            "$RUNNER_TEMP"/bundles/*.flatpak
+
+      - name: Write the install files
+        run: packaging/flatpak/make-install-files.sh site "$SITE_URL" packaging/flatpak/benpaulsen.gpg
+
+      - name: Upload
+        run: packaging/flatpak/upload-repo.sh site "$BUCKET" "$SUMMARY_SHA" "$DOWNLOADED_LIST"
+
+      # Through Cloudflare, over HTTPS, with signature checking, as a user
+      # would see it.
+      - name: Check the live repository
+        run: |
+          export FLATPAK_USER_DIR="$RUNNER_TEMP/flatpak-check"
+          flatpak --user remote-add --from benpaulsen "$SITE_URL/benpaulsen.flatpakrepo"
+          for arch in x86_64 aarch64; do
+            subject=$(flatpak --user remote-info --arch="$arch" benpaulsen tech.benpaulsen.Burrow//stable | sed -n 's/^ *Subject: //p')
+            echo "$arch: $subject"
+            [ "$subject" = "Burrow ${TAG#v}" ]
+          done
+          # Publishing Burrow must not have broken Punchcard.
+          flatpak --user remote-info benpaulsen tech.benpaulsen.Punchcard//stable

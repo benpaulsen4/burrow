@@ -2809,6 +2809,39 @@ with rabbit ears, in `design/icon/`).
   - `po/POTFILES` lists every source file that calls gettext; a test
     fails if one is missing (`dev/a11y.rs` was).
 
+**Decided while planning milestone 9 (2026-12-08):**
+- **Flatpak only** (Ben, VLT-09, §3): x86_64 and arm64. No AppImage, no
+  distro packages in v1.
+- **Published to the shared Flatpak repository** at flatpak.benpaulsen.tech,
+  beside Punchcard (Ben). The first release is v0.1.0.
+- **An interim icon, plus a symbolic variant** (Ben): the shipped app icon
+  is the existing one, and `tech.benpaulsen.Burrow-symbolic.svg` is a
+  single-colour silhouette of it.
+- **No `MimeType=` in the desktop file** (plan ruling): Burrow opens
+  vaults, not single files, so "Open With Burrow" on a `.md` file would have
+  nothing sensible to do (§4).
+- **Burrow never writes `benpaulsen.flatpakrepo`** (plan ruling): that file
+  belongs to Punchcard's workflow; Burrow uploads only `burrow.flatpakref`.
+- **Publishing guards against an overlapping publish** (plan ruling). The
+  bucket is shared with Punchcard, so `upload-repo.sh` has three
+  protections: (1) it refuses to run if the bucket's `repo/summary` changed
+  after it was downloaded, checking before the content upload and again
+  before the summary and refs are replaced; (2) it deletes only keys that
+  were in the downloaded snapshot; (3) the snapshot is taken after pruning
+  objects no ref reaches, so another publish's in-flight objects, which a
+  download can catch, are never counted as ours. The worst case left is a
+  concurrent publish rolling the other app's ref back to its previous
+  commit; the repository is not left naming a missing object. **Open
+  follow-up for Ben:** Punchcard's own upload has no such guard yet, so a
+  Burrow publish overlapping a Punchcard publish is safe for Punchcard only
+  once Punchcard gets the same guard.
+- **Claude never launches the Flatpak, and CI doesn't** (plan ruling):
+  automated checks inspect the build's files and libraries; Ben launches it
+  on his checklist.
+- **Desktop and metainfo strings aren't translated in v1**: they are not in
+  the pot, and `po/LINGUAS` is empty. `make install` installs a `.mo` for
+  each code `LINGUAS` lists, so adding a language needs no packaging change.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.

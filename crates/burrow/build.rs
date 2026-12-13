@@ -7,6 +7,8 @@ fn main() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
     let schema = data.join("tech.benpaulsen.Burrow.gschema.xml");
     println!("cargo:rerun-if-changed={}", schema.display());
+    // i18n.rs bakes the locale directory in from this (the Makefile sets it).
+    println!("cargo:rerun-if-env-changed=BURROW_LOCALEDIR");
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("schemas");
     std::fs::create_dir_all(&out).unwrap();
     // glib-compile-schemas compiles every *.gschema.xml in a folder; copy

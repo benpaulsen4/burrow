@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>tech.benpaulsen.Burrow</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Burrow</name>
+  <summary>Write and link notes in plain Markdown files</summary>
+  <description>
+    <p>Burrow is a notes app for a folder of Markdown files. Your notes stay ordinary files you can open, sync and back up with anything else.</p>
+    <ul>
+      <li>Formatting shows as you type, and the Markdown comes back when you need it</li>
+      <li>Link notes with [[double brackets]] and see what links back</li>
+      <li>Properties, tags and tasks, kept in each note’s front matter</li>
+      <li>Quick switcher, search across the vault and find in a note</li>
+      <li>Tables, callouts, images, code highlighting and spell check</li>
+      <li>Works in a narrow window beside your other apps</li>
+    </ul>
+    <p>Burrow needs access to your home folder: a vault can be any folder in it, and Burrow watches its files directly so changes made by other apps show at once.</p>
+  </description>
+  <developer id="tech.benpaulsen">
+    <name>Ben Paulsen</name>
+  </developer>
+  <url type="homepage">https://github.com/benpaulsen4/burrow</url>
+  <url type="vcs-browser">https://github.com/benpaulsen4/burrow</url>
+  <url type="bugtracker">https://github.com/benpaulsen4/burrow/issues</url>
+  <launchable type="desktop-id">tech.benpaulsen.Burrow.desktop</launchable>
+  <content_rating type="oars-1.1" />
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>touch</control>
+  </supports>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A note with properties, a callout and a table, shown as you type</caption>
+      <image>https://raw.githubusercontent.com/benpaulsen4/burrow/main/data/screenshots/editor.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The same note in a narrow window beside other apps</caption>
+      <image>https://raw.githubusercontent.com/benpaulsen4/burrow/main/data/screenshots/narrow.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Searching the whole vault, with matches in the sidebar</caption>
+      <image>https://raw.githubusercontent.com/benpaulsen4/burrow/main/data/screenshots/search.png</image>
+    </screenshot>
+  </screenshots>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <branding>
+    <color type="primary" scheme_preference="light">#e8cdb5</color>
+    <color type="primary" scheme_preference="dark">#6b4a32</color>
+  </branding>
+  <releases>
+    <release version="0.1.0" date="2026-12-13">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only by default; nothing here needs to write to the repository.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      # Third-party actions are pinned to a commit, not a tag: a tag can be
+      # moved to different code, a commit hash cannot.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The runner's own libadwaita is too old for Burrow, so the checks
+      # run in a pinned build image.
+      - name: Build the build environment
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: packaging
+          file: packaging/Containerfile
+          tags: burrow-build
+          load: true
+          cache-from: type=gha,scope=build-env-x86_64
+          cache-to: type=gha,mode=max,scope=build-env-x86_64
+
+      - name: Check
+        run: make container-check CONTAINER=docker
+
+      # The editor's fidelity checks, on a virtual display.
+      - name: Fidelity
+        run: make container-fidelity CONTAINER=docker

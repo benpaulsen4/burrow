@@ -1,0 +1,145 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  # A manual run builds the packages without publishing: a dry run.
+  workflow_dispatch:
+  # A change to the packaging builds both arches too, so a broken release is
+  # found on the pull request. It never signs or publishes, and the build job
+  # uses no secrets.
+  pull_request:
+    paths:
+      - packaging/flatpak/**
+      - .github/workflows/release.yml
+      - Makefile
+      - data/*.xml
+      - data/*.desktop
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check that the versions agree
+        # The tag reaches the script through the environment, never pasted
+        # into the command line, so its text cannot be run as shell.
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: packaging/check-version.sh "$TAG"
+
+  build:
+    needs: guard
+    name: ${{ matrix.format }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [flatpak]
+        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the Flatpak tools and SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          # Ubuntu blocks the unprivileged sandboxing flatpak-builder uses.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub \
+            org.gnome.Platform//51 org.gnome.Sdk//51 \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+          cargo --version
+
+      # The same target a developer runs locally.
+      - name: Build the package
+        run: make ${{ matrix.format }}
+
+      - name: Check the built tree
+        run: packaging/flatpak/test-build.sh build/flatpak/app
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Flatpaks are signed by the next job; only signed ones are released.
+          name: unsigned-${{ matrix.format }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # The only job besides the repository workflow that uses the private key.
+  # Signing needs no arm64 code to run, so one runner signs both.
+  sign-flatpaks:
+    # Never on a pull request: no secret reaches one.
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Flatpak and OSTree
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak ostree
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-flatpak-*
+          path: unsigned
+          merge-multiple: true
+
+      - name: Sign the Flatpaks
+        env:
+          PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          key=$(packaging/flatpak/import-key.sh packaging/flatpak/benpaulsen.gpg)
+          mkdir -p signed
+          for bundle in unsigned/*.flatpak; do
+            packaging/flatpak/sign-bundle.sh "$bundle" "signed/$(basename "$bundle")" \
+              "$key" "$GNUPGHOME" packaging/flatpak/benpaulsen.gpg \
+              https://flatpak.benpaulsen.tech/repo/
+          done
+          ls -l signed
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: burrow-flatpak-signed
+          path: signed/*
+          if-no-files-found: error
+
+  publish:
+    # Tags only. A manual run or a pull request stops after the build.
+    if: github.event_name != 'pull_request' && github.ref_type == 'tag'
+    needs: [build, sign-flatpaks]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Only our packages, not the unsigned ones.
+          pattern: burrow-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write the checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --draft --verify-tag \
+            --title "Burrow ${TAG#v}" --generate-notes
