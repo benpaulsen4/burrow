@@ -2846,6 +2846,10 @@ with rabbit ears, in `design/icon/`).
   builds (`make build`) leave it out; tests, the Xvfb scripts and CI fidelity
   build with it. Every `BURROW_*` variable except `BURROW_LOCALEDIR` exists
   only in dev builds.
+- **Dotted wikilinks.** An unresolved target whose last dot is followed by
+  1–5 letters or digits, at least one a letter, is a file name with an
+  extension, so `[[2026.Q1]]` and `[[Mr.Smith]]` get "Couldn't find" and
+  create nothing. Kept on purpose (Ben, 2026-12-13).
 
 ## 21. Revision history
 

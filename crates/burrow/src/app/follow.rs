@@ -217,6 +217,13 @@ mod tests {
         plan(&ix(), Path::new(from), &l)
     }
 
+    #[test]
+    fn a_dotted_target_that_looks_like_an_extension_creates_nothing() {
+        let at = |t: &str| plan_of("x.md", link(LinkKind::Wiki, t, None));
+        assert_eq!(at("2026.Q1"), Plan::Missing("2026.Q1".into()));
+        assert_eq!(at("Mr.Smith"), Plan::Missing("Mr.Smith".into()));
+    }
+
     fn note(p: &str, h: Option<&str>) -> Plan {
         Plan::Note {
             path: p.into(),
