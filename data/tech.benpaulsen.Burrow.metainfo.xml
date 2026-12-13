@@ -10,7 +10,7 @@
     <ul>
       <li>Formatting shows as you type, and the Markdown comes back when you need it</li>
       <li>Link notes with [[double brackets]] and see what links back</li>
-      <li>Properties, tags and tasks, kept in each note’s front matter</li>
+      <li>Properties in front matter, plus tags and task lists</li>
       <li>Quick switcher, search across the vault and find in a note</li>
       <li>Tables, callouts, images, code highlighting and spell check</li>
       <li>Works in a narrow window beside your other apps</li>

@@ -591,7 +591,7 @@ impl Inner {
         let query = match &mark {
             None => String::new(),
             Some(mark) => match self.slash_query(mark) {
-                // B6: a line that has become code (a fence typed above it)
+                // A line that has become code (a fence typed above it)
                 // or front matter takes no block, so the menu goes. Not a
                 // table's: the `/` on the line after a table makes it a row,
                 // and the block still goes in after the table (ED-13).
@@ -972,8 +972,11 @@ impl LiveEditor {
         self.inner.view.grab_focus();
         self.inner.open_insert_menu()
     }
+}
 
-    /// For tests: the menu's rows (labels; "No matches" alone when nothing
+#[cfg(feature = "dev")]
+impl LiveEditor {
+    /// The menu's rows (labels; "No matches" alone when nothing
     /// matches) and the selected one; `None` when it isn't open. Rows show
     /// once the menu has had its update (`flush_insert_menu`).
     pub fn insert_menu_rows(&self) -> Option<(Vec<String>, Option<usize>)> {
@@ -990,12 +993,12 @@ impl LiveEditor {
         Some((rows, m.selected()))
     }
 
-    /// For tests: the menu is on screen.
+    /// The menu is on screen.
     pub fn insert_menu_shown(&self) -> bool {
         self.inner.insert_menu.popover.is_visible()
     }
 
-    /// For tests: run the menu's queued update now.
+    /// Run the menu's queued update now.
     pub fn flush_insert_menu(&self) {
         let m = &self.inner.insert_menu;
         if m.pending.replace(false) {
@@ -1003,7 +1006,7 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: click the row `at` on show.
+    /// Click the row `at` on show.
     pub fn click_insert_row(&self, at: usize) {
         let m = &self.inner.insert_menu;
         let r = m.shown.borrow().get(at).copied();
@@ -1012,7 +1015,7 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: the next Image… attaches `files` instead of opening a
+    /// The next Image… attaches `files` instead of opening a
     /// file chooser.
     pub fn set_insert_picks(&self, files: Vec<gio::File>) {
         *self.inner.insert_menu.picks.borrow_mut() = Some(files);

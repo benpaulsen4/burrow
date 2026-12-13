@@ -716,25 +716,28 @@ impl LiveEditor {
             i.open_callout_picker(first, Anchor::Title, true);
         }
     }
+}
 
-    /// For tests: the picker is open (it takes keys once it shows), and
+#[cfg(feature = "dev")]
+impl LiveEditor {
+    /// The picker is open (it takes keys once it shows), and
     /// its selected type.
     pub fn callout_picker(&self) -> Option<CalloutKind> {
         let c = &self.inner.callouts;
         c.is_open().then(|| c.selected())
     }
 
-    /// For tests: the picker is on screen.
+    /// The picker is on screen.
     pub fn callout_picker_shown(&self) -> bool {
         self.inner.callouts.picker.is_visible()
     }
 
-    /// For tests: the picker's Esc hint.
+    /// The picker's Esc hint.
     pub fn callout_picker_esc_hint(&self) -> String {
         self.inner.callouts.esc_hint.label().to_string()
     }
 
-    /// For tests: click the picker's row for `kind`.
+    /// Click the picker's row for `kind`.
     pub fn click_callout_row(&self, kind: CalloutKind) {
         let at = KINDS.iter().position(|k| *k == kind).unwrap_or(0);
         if let Some(r) = self.inner.callouts.list.row_at_index(at as i32) {
@@ -742,7 +745,7 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: the centre of the icon of the callout whose first line is
+    /// The centre of the icon of the callout whose first line is
     /// `line`, in the view's widget coordinates, if it is drawn.
     pub fn callout_icon_centre(&self, line: i32) -> Option<(f64, f64)> {
         let i = &self.inner;

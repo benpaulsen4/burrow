@@ -1,0 +1,3281 @@
+{
+ "schema_version": 1,
+ "meta": {
+  "repo_name": "burrow",
+  "eyebrow": "AI-slop audit",
+  "facts": [
+   {
+    "label": "Repo",
+    "value": "benpaulsen4/burrow"
+   },
+   {
+    "label": "Commit",
+    "value": "9bea0eb",
+    "mono": true,
+    "suffix": "(367 commits, 8 Nov – 13 Dec 2026)"
+   },
+   {
+    "label": "Source",
+    "value": "71.4k",
+    "suffix": "Rust lines + 21.7k test lines"
+   },
+   {
+    "label": "Run",
+    "value": "13 Dec 2026"
+   }
+  ]
+ },
+ "verdict": [
+  {
+   "lead": "The core holds up.",
+   "text": "burrow-core is careful where it matters — atomic writes, frontmatter edits that preserve unknown YAML, exact-text link rewriting, proptest bounds on Markdown positions, real inotify and filesystem failure tests — and no auditor found data-losing move, trash or rename bugs. Unchecked unwraps are rare (46 in 69k non-test lines)."
+  },
+  {
+   "lead": "The slop is duplication, not fluff.",
+   "text": "Every slice scored S1 at 5–6: text rules, note reading, snippets, dates and small helpers are re-implemented per feature across core, editor, properties and app, and the copies have already drifted. Most of the 11 confirmed defects sit exactly on those seams (bmp embeds, phantom table cells, tag chips, tags in HTML comments)."
+  },
+  {
+   "lead": "Cause: per-task implementers working from plans that spelled out every helper.",
+   "text": "The cross-cutting read found ~95k lines of Rust inside the committed plans; each subagent pasted its own copy without seeing siblings, reviews were per-task, and no refactor pass ever ran. Fixes added in later milestones (ISO_Enter, IME preedit) were not backfilled."
+  },
+  {
+   "lead": "Size is the second problem.",
+   "text": "NoteWindow, the vault service, LiveEditor, Sidebar::new and fidelity.rs are god components (S6 7–8 in four slices): every feature added fields and handlers to the same type."
+  },
+  {
+   "lead": "Fix the test blind spot first.",
+   "text": "CI runs cargo test as root, so every permission-failure test of the riskiest data paths silently skips. Running CI as a non-root user is a small change with the largest safety payoff; process-residue deletion and the dev-feature gate are the other quick wins."
+  }
+ ],
+ "slices": [
+  {
+   "id": "C1",
+   "name": "Core · text model & edits",
+   "scope": "burrow-core markdown/, frontmatter/, doc, edit, insert, table, callout, code_keys, history, title, tags",
+   "scores": {
+    "S1": 5,
+    "S2": 2,
+    "S3": 2,
+    "S4": 2,
+    "S5": 4,
+    "S6": 5,
+    "S7": 3,
+    "S8": null,
+    "S9": 4
+   }
+  },
+  {
+   "id": "C2",
+   "name": "Core · vault, index, links, search",
+   "scope": "burrow-core vault/, index/, links/, search, fs, trash, attach, fuzzy, fixture, lib, examples",
+   "scores": {
+    "S1": 6,
+    "S2": 2,
+    "S3": 2,
+    "S4": 3,
+    "S5": 5,
+    "S6": 4,
+    "S7": 3,
+    "S8": null,
+    "S9": 3
+   }
+  },
+  {
+   "id": "AW",
+   "name": "App · window shell",
+   "scope": "app/window/, app.rs, dialogs, preferences, shortcuts, welcome, follow, probe; main, i18n, settings, note_header, popover_anchor",
+   "scores": {
+    "S1": 5,
+    "S2": 3,
+    "S3": 2,
+    "S4": 3,
+    "S5": 4,
+    "S6": 8,
+    "S7": 5,
+    "S8": null,
+    "S9": 3
+   }
+  },
+  {
+   "id": "AV",
+   "name": "App · vault, sidebar & search",
+   "scope": "app/vault*, sidebar, folder_popover, move_dialog, context_menu, vault_index, search_service/view, switchers, tag_view, suggest",
+   "scores": {
+    "S1": 6,
+    "S2": 4,
+    "S3": 3,
+    "S4": 3,
+    "S5": 5,
+    "S6": 8,
+    "S7": 4,
+    "S8": null,
+    "S9": 2
+   }
+  },
+  {
+   "id": "ED",
+   "name": "Editor",
+   "scope": "crates/burrow/src/editor/",
+   "scores": {
+    "S1": 5,
+    "S2": 3,
+    "S3": 2,
+    "S4": 2,
+    "S5": 4,
+    "S6": 7,
+    "S7": 4,
+    "S8": null,
+    "S9": 3
+   }
+  },
+  {
+   "id": "PR",
+   "name": "Properties",
+   "scope": "crates/burrow/src/properties/",
+   "scores": {
+    "S1": 6,
+    "S2": 2,
+    "S3": 2,
+    "S4": 2,
+    "S5": 4,
+    "S6": 6,
+    "S7": 3,
+    "S8": null,
+    "S9": 3
+   }
+  },
+  {
+   "id": "DV",
+   "name": "Dev & test harness",
+   "scope": "crates/burrow/src/dev/ (fidelity, bench, a11y, nav), tools/, docs/spike/scripts",
+   "scores": {
+    "S1": 6,
+    "S2": 2,
+    "S3": 2,
+    "S4": 4,
+    "S5": 5,
+    "S6": 7,
+    "S7": 4,
+    "S8": 5,
+    "S9": 2
+   }
+  },
+  {
+   "id": "T",
+   "name": "Tests",
+   "scope": "burrow-core/tests/, *_tests.rs, tests.rs, inline #[cfg(test)] modules everywhere",
+   "scores": {
+    "S1": 3,
+    "S2": null,
+    "S3": null,
+    "S4": null,
+    "S5": null,
+    "S6": null,
+    "S7": 2,
+    "S8": 3,
+    "S9": null
+   }
+  },
+  {
+   "id": "X",
+   "name": "Cross-cutting, docs & history",
+   "scope": "whole repo for S1/S4/S5/S7; README, docs/, packaging, CI; git history",
+   "scores": {
+    "S1": 6,
+    "S2": null,
+    "S3": null,
+    "S4": 3,
+    "S5": 5,
+    "S6": null,
+    "S7": 5,
+    "S8": null,
+    "S9": null
+   }
+  }
+ ],
+ "themes": [
+  {
+   "id": "T1",
+   "title": "Text rules re-derived per feature, and drifting",
+   "desc": "List markers, line breaks, table-row splitting, image extensions, callout headers, percent-decoding, tag splitting, YAML dates and line-break sets, key validation and case folding are each re-implemented in 2–7 places across core, editor, properties and app. The copies already disagree, and most of the confirmed defects (bmp embeds, phantom table cell, tag chips naming missing tags, tags in HTML, dotted wikilinks) sit on these seams. One canonical rule per concept in burrow-core, with the app calling it.",
+   "cats": [
+    "S1",
+    "S5",
+    "S9"
+   ],
+   "impact": 5,
+   "effort": "M",
+   "type": "extract & replace",
+   "quick_win": false
+  },
+  {
+   "id": "T2",
+   "title": "Index and search are two parallel pipelines",
+   "desc": "Index and search Corpus each build, rename, scope, title and snippet notes; reading a note as text exists five times with different NUL/size rules; snippets are windowed five times and then re-trimmed and re-stripped of Markdown heuristically in the app. The search worker also lost the index's stack sizing and turns a panic into silent 'no results'. Merge into one note-reading and snippet path that hands the app structured spans.",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "impact": 4,
+   "effort": "M–L",
+   "type": "structural",
+   "quick_win": false
+  },
+  {
+   "id": "T3",
+   "title": "God components in the app shell, editor, vault and harness",
+   "desc": "NoteWindow (3.6k lines, 75 messages), the vault service (~2.4k non-test lines, ~50-field Inner), LiveEditor (400-line constructor, ~50-field Inner), Sidebar::new (~600 lines of closures) and fidelity.rs (4.1k lines) carry most of the app's complexity. Every new feature landed as more fields and handlers on the same type. Split by feature (search, trash, moves, history) behind narrow messages.",
+   "cats": [
+    "S6",
+    "S2"
+   ],
+   "impact": 4,
+   "effort": "L",
+   "type": "structural",
+   "quick_win": false
+  },
+  {
+   "id": "T4",
+   "title": "Sibling handlers and views copy-pasted instead of shared",
+   "desc": "Open-note routing is pasted into four handlers (already disagreeing), SearchView and TagView are near-copies, the property link entry re-implements the editor's autocomplete controller, RenameFailure mirrors MoveError, three component styles coexist in the sidebar, and fixes from M6 onward (ISO_Enter, IME preedit, list stepping) were never backfilled to earlier sites.",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "impact": 3,
+   "effort": "M",
+   "type": "extract & replace",
+   "quick_win": false
+  },
+  {
+   "id": "T5",
+   "title": "Test seams that hide the riskiest paths",
+   "desc": "All permission-failure tests (atomic write failure, batch rollback, move revert) return early as root, and CI runs cargo test as root in docker, so none of them run in CI — while a comment claims the container covers it. ~48 cfg(test) forks mean the vault tests exercise a differently compiled Vault. Run CI tests as a non-root user and make skips loud; shrink the cfg(test) seams to injected traits.",
+   "cats": [
+    "S8"
+   ],
+   "impact": 4,
+   "effort": "S–M",
+   "type": "mechanical",
+   "quick_win": true
+  },
+  {
+   "id": "T6",
+   "title": "Dev harness ships in the product and repeats itself",
+   "desc": "mod dev (12.6k lines), ~60 harness-only pub methods on LiveEditor and ~12 BURROW_* env hooks are compiled into the release binary, and any CLI argument lands in the dev parser. Inside the harness, setup helpers are re-implemented per module, there are four PASS/FAIL reporters, fixed 500 ms sleeps, and checks that print but never fail. Gate behind a Cargo feature, then extract one harness kit.",
+   "cats": [
+    "S4",
+    "S2",
+    "S8",
+    "S1"
+   ],
+   "impact": 3,
+   "effort": "M",
+   "type": "structural",
+   "quick_win": false
+  },
+  {
+   "id": "T7",
+   "title": "Process residue and stale scaffolding",
+   "desc": "Review-round, checklist and plan-task references in comments, #[allow(dead_code)] justified by 'a later task' that keep dead accessors alive, narrated previous implementations, misplaced or stale doc comments and a metainfo claim the app doesn't do. Requirement IDs themselves are a mandated, resolving convention and are not counted here. Mostly deletion.",
+   "cats": [
+    "S7",
+    "S4"
+   ],
+   "impact": 2,
+   "effort": "S",
+   "type": "deletion",
+   "quick_win": true
+  },
+  {
+   "id": "T8",
+   "title": "Small helper copies",
+   "desc": "File-stem title (7 copies), tilde/display path, .obsidian/app.json reading (4), inode helpers, tab-stop columns, the entry invalid-state toggle (5), the dashed link underline, cursor-line text (6 walks), layout magic numbers. Low risk to consolidate one at a time.",
+   "cats": [
+    "S1"
+   ],
+   "impact": 2,
+   "effort": "S",
+   "type": "extract & replace",
+   "quick_win": true
+  },
+  {
+   "id": "T9",
+   "title": "Isolated correctness fixes",
+   "desc": "Defects not caused by a duplicated rule: Add property writes the vault-wide type before the add can be refused; decoded image textures are never invalidated; temp-file names can collide with crash leftovers; a recursive file count blocks the main thread before trashing a folder; hard-coded date fallback in the picker.",
+   "cats": [
+    "S9",
+    "S3"
+   ],
+   "impact": 3,
+   "effort": "S",
+   "type": "mechanical",
+   "quick_win": false
+  }
+ ],
+ "findings": [
+  {
+   "id": "D1",
+   "kind": "defect",
+   "cats": [
+    "S9",
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 88,
+   "title": "Tags are found inside HTML blocks, comments and attributes, where links are not",
+   "evidence": [
+    "crates/burrow-core/src/markdown/parse.rs:882-934",
+    "crates/burrow-core/src/markdown/parse.rs:738",
+    "crates/burrow-core/src/links/scan.rs:135-176"
+   ],
+   "why": "tags() regex-scans raw lines and excludes only the no_tags ranges, and visit() has no HtmlBlock/HtmlInline arm. Verified by a probe: `<!-- #draft -->` gives tag 'draft', `<span style=\"color: #ff0000\">` gives tag 'ff0000', and `<pre>\\n#inpre [[Link]]\\n</pre>` gives tag 'inpre' but no link. So CSS colours and commented-out text become tag pills, index entries and tag-filter hits.",
+   "fix": "Push HtmlBlock/HtmlInline ranges into no_tags in visit(), or reuse links::scan's HTML range finder.",
+   "blast": "~15 lines, 1 file",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T1",
+   "verified": "partial"
+  },
+  {
+   "id": "D2",
+   "kind": "defect",
+   "cats": [
+    "S9"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Add property stores the type vault-wide before the add, and never rolls it back when the add is refused",
+   "evidence": [
+    "crates/burrow/src/properties/mod.rs:805-827",
+    "crates/burrow/src/properties/mod.rs:828-838",
+    "crates/burrow/src/properties/rename.rs:20-33",
+    "crates/burrow-core/src/frontmatter/edit.rs:134-148",
+    "crates/burrow-core/src/frontmatter/edit.rs:327-336",
+    "crates/burrow/src/app/window/pane.rs:744-748"
+   ],
+   "why": "add_property calls host.set_type(key, store)? and only then sends PropEdit::Add. Core can still refuse the add: KeyTaken for a key typed into front matter the block hasn't seen (the code's own comment says 'A refused add ... made no row'), BadInput for keys over MAX_KEY_CHARS (key_problem doesn't check length), or Stale before the note loads. types.json then changes for every note while this note gains nothing.",
+   "fix": "Compute the splice first (or apply the add), and store the type only once the add has gone in; or restore the previous type on refusal.",
+   "blast": "~30 lines, 2 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T9",
+   "verified": true
+  },
+  {
+   "id": "D3",
+   "kind": "defect",
+   "cats": [
+    "S9"
+   ],
+   "sev": "medium",
+   "conf": 70,
+   "title": "Decoded image textures (including failures) are cached for the editor's lifetime and never invalidated",
+   "evidence": [
+    "crates/burrow/src/editor/overlays.rs:589-631",
+    "crates/burrow/src/editor/overlays.rs:237-239",
+    "crates/burrow/src/editor/links.rs:147-149",
+    "crates/burrow/src/editor/mod.rs:131"
+   ],
+   "why": "links_changed (fired on CatalogChanged when vault files change) clears image_located but not `textures`, so an image edited on disk keeps showing the old picture, and one decoded as Failed (e.g. while still being copied in) shows the broken placeholder until the note is reopened.",
+   "fix": "Clear `textures` (or the entries whose path changed, plus all Failed ones) in links_changed; optionally cap the cache.",
+   "blast": "~5 lines, 1 file",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T9",
+   "verified": true
+  },
+  {
+   "id": "D4",
+   "kind": "defect",
+   "cats": [
+    "S1",
+    "S9",
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 90,
+   "title": "The parser's private image-extension list lacks .bmp, which the vault's list has",
+   "evidence": [
+    "crates/burrow-core/src/markdown/parse.rs:22",
+    "crates/burrow-core/src/markdown/parse.rs:163-166",
+    "crates/burrow-core/src/vault/mod.rs:60-66",
+    "crates/burrow-core/src/vault/mod.rs:60-67"
+   ],
+   "why": "parse.rs has its own 7-entry IMAGE_EXTENSIONS, while vault::IMAGE_EXTENSIONS has 8, including bmp, and drives the sidebar's Image kind and the Insert Image chooser. A probe confirms `![[pic.bmp]]` yields no image widget while `![[pic.png]]` does.",
+   "fix": "Delete the parser's copy and call vault::IMAGE_EXTENSIONS or is_image_path.",
+   "blast": "~6 lines, 1 file",
+   "slices": [
+    "C1",
+    "X"
+   ],
+   "theme": "T1",
+   "verified": true
+  },
+  {
+   "id": "D5",
+   "kind": "defect",
+   "cats": [
+    "S9"
+   ],
+   "sev": "low",
+   "conf": 85,
+   "title": "Unresolved wikilinks like [[2026.Q1]] or [[Mr.Smith]] can never be created",
+   "evidence": [
+    "crates/burrow/src/app/follow.rs:104-107",
+    "crates/burrow/src/app/follow.rs:142-155",
+    "crates/burrow/src/app/window/mod.rs:1914-1916",
+    "crates/burrow/src/app/window/mod.rs:2147",
+    "crates/burrow/src/app/follow.rs:301"
+   ],
+   "why": "The spec mandates 'an extension other than .md creates nothing', but has_other_extension treats any 1–5 alphanumerics with a letter after the last dot as an extension, so [[2026.Q1]] and [[Mr.Smith]] — valid titles per validate_title — get 'Couldn't find' instead of being created. The spec is silent on dotted names; tests only cover dotted names containing spaces.",
+   "fix": "Narrow to a known-extension list (images, pdf, attachments) or ask Ben and record the rule in §20.",
+   "blast": "~15 lines, 1 file + tests",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T1",
+   "verified": true
+  },
+  {
+   "id": "D6",
+   "kind": "defect",
+   "cats": [
+    "S1",
+    "S9"
+   ],
+   "sev": "low",
+   "conf": 85,
+   "title": "Two table-row splitters disagree: the grid shows a phantom cell that editing doesn't see",
+   "evidence": [
+    "crates/burrow-core/src/markdown/parse.rs:851-880",
+    "crates/burrow-core/src/table.rs:84-128"
+   ],
+   "why": "The display grid uses parse::split_row, and Tab, re-align and add-column use table::cells_from. The two disagree on a trailing pipe after an escaped backslash. A probe shows that for the row `| x \\\\| y \\\\|` the grid gets [\"x \\\\\\\\\", \"y \\\\\\\\\", \"\"] (three cells) while table::cells gives two. They also trim differently: str::trim versus spaces and tabs only.",
+   "fix": "Build Widget::Table rows from table::cells_from, giving one splitter.",
+   "blast": "~35 lines, 2 files",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T1",
+   "verified": "partial"
+  },
+  {
+   "id": "D7",
+   "kind": "defect",
+   "cats": [
+    "S5",
+    "S9"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "Tag chips split tags differently from the tag index, so a chip can name a tag that doesn't exist",
+   "evidence": [
+    "crates/burrow/src/properties/display.rs:241-256",
+    "crates/burrow-core/src/index/front.rs:127-134",
+    "crates/burrow-core/src/index/front.rs:158-178",
+    "crates/burrow/src/properties/chips.rs:556-561"
+   ],
+   "why": "The index splits every tags item on commas and whitespace and drops all-digit tags, but list_items splits only a scalar. `tags: [a b]` indexes as tags 'a' and 'b' yet shows one chip 'a b', whose click opens the filter for a tag with no notes. A `2024` chip likewise filters on a tag the index dropped.",
+   "fix": "Expose one tag-normalising function from burrow-core and use it in both the index and list_items.",
+   "blast": "~20 lines, 2 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T1",
+   "verified": "partial"
+  },
+  {
+   "id": "D8",
+   "kind": "defect",
+   "cats": [
+    "S9"
+   ],
+   "sev": "low",
+   "conf": 75,
+   "title": "Any command-line argument routes into the dev-mode parser",
+   "evidence": [
+    "crates/burrow/src/main.rs:33-41",
+    "crates/burrow/src/dev/args.rs:46-48"
+   ],
+   "why": "With any argument, `main` skips the app and parses dev flags, so `burrow --help` or `burrow --version` prints 'unknown argument' plus the internal `--dev-open | --bench | --fidelity` usage and exits 2.",
+   "fix": "Only enter dev mode for recognised dev flags (or behind the dev feature), and pass the rest to GApplication.",
+   "blast": "~10 lines, 1 file",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": true
+  },
+  {
+   "id": "D9",
+   "kind": "defect",
+   "cats": [
+    "S5",
+    "S9"
+   ],
+   "sev": "low",
+   "conf": 72,
+   "title": "Middle-click opens search/tag rows in a new window but does nothing on tree rows",
+   "evidence": [
+    "crates/burrow/src/app/search_view.rs:480-483",
+    "crates/burrow/src/app/sidebar.rs:1212-1232"
+   ],
+   "why": "The search row's comment says middle click opens in a new window 'as backlinks and the tree do', but the tree row gesture is `set_button(1)` with Ctrl+click only, so middle-clicking a note in the tree is ignored.",
+   "fix": "Use set_button(0) in the tree row gesture and treat BUTTON_MIDDLE as OpenInNewWindow, or fix the comment.",
+   "blast": "~10 lines, 1 file",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T4",
+   "verified": true
+  },
+  {
+   "id": "D10",
+   "kind": "defect",
+   "cats": [
+    "S9"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Temp/backup names can collide with leftovers from an earlier run, and nothing retries",
+   "evidence": [
+    "crates/burrow-core/src/fs.rs:97-104",
+    "crates/burrow-core/src/fs.rs:126-136",
+    "crates/burrow-core/src/fs.rs:200-203",
+    "crates/burrow-core/src/fs.rs:383-389"
+   ],
+   "why": "Temp names are .burrow-{pid}-{counter}.tmp opened with create_new; a leftover from a crash mid-write (between create and rename) is never cleaned or retried. Under Flatpak's PID namespace the PID repeats across runs, so a later save that reaches the same counter fails with AlreadyExists. Needs a crash at the wrong moment, so rare, but the leftovers also accumulate as hidden files a sync tool copies.",
+   "fix": "Retry with a fresh name on AlreadyExists (or add a random suffix) and sweep stale .burrow-*.tmp on vault open.",
+   "blast": "~25 lines, 1 file",
+   "slices": [
+    "C2"
+   ],
+   "theme": "T9",
+   "verified": "partial"
+  },
+  {
+   "id": "D11",
+   "kind": "defect",
+   "cats": [
+    "S9"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Quick switcher strips only '.md'/'.MD', despite 'ignoring case'",
+   "evidence": [
+    "crates/burrow/src/app/quick_switcher.rs:126-150",
+    "crates/burrow/src/app/quick_switcher.rs:163-166"
+   ],
+   "why": "named_note's doc says matches ignore case, but `strip_suffix(\".md\").or_else(|| strip_suffix(\".MD\"))` leaves 'Plan.Md' unstripped, so before the index is ready Ctrl+Enter on 'Plan.Md' misses plan.md and offers to create 'Plan.Md.md'.",
+   "fix": "Strip the extension case-insensitively (as follow::title_of_target does with eq_ignore_ascii_case).",
+   "blast": "~5 lines, 1 file",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T1",
+   "verified": true
+  },
+  {
+   "id": "F01",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S8"
+   ],
+   "sev": "high",
+   "conf": 95,
+   "title": "Per-feature fidelity modules each re-implement the same setup helpers",
+   "evidence": [
+    "crates/burrow/src/dev/callout.rs:37-101",
+    "crates/burrow/src/dev/tables.rs:43-109",
+    "crates/burrow/src/dev/insert_menu.rs:47-145",
+    "crates/burrow/src/dev/writing.rs:33-52",
+    "crates/burrow/src/dev/code.rs:24-55",
+    "crates/burrow/src/dev/popovers.rs:75-80",
+    "crates/burrow/src/dev/attach.rs:70-78"
+   ],
+   "why": "Six modules each define `fresh` (load, place cursor, reparse, pump). `wait_for` is byte-identical in 3 files, `selection` and `undo` in 2–3, `typ`/`type_text` in 4 and `settle` in 3. The `Changes` signal-counting guard is identical in callout.rs:64 and tables.rs:72.",
+   "fix": "Move these helpers into one `dev::harness` module next to `Report` and `pump`, and delete the copies.",
+   "blast": "~250 lines, 8 files",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F02",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "high",
+   "conf": 92,
+   "title": "vault.rs is a god service: ~2,440 non-test lines around a ~50-field Inner",
+   "evidence": [
+    "crates/burrow/src/app/vault.rs:219-325",
+    "crates/burrow/src/app/vault.rs:362-424",
+    "crates/burrow/src/app/vault.rs:812-1500",
+    "crates/burrow/src/app/vault.rs:1938-2442"
+   ],
+   "why": "One RefCell'd Inner owns windows, claims, the tree, the index state machine, the search service, watcher replay, move holds, the trash queue, commit bookkeeping (commit_seq/commit_win/commit_ids), rename generations and test-only fields, so every subsystem borrows the same struct and re-entrancy rules are implicit.",
+   "fix": "Split Inner into owned sub-states (IndexHub, TrashState, MoveState, WindowRegistry), each with its own methods; vault.rs keeps only coordination.",
+   "blast": "~2,400 lines, 4 files",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T3",
+   "verified": true
+  },
+  {
+   "id": "F03",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "high",
+   "conf": 92,
+   "title": "YAML date and date-time parsing implemented three times with different validation",
+   "evidence": [
+    "crates/burrow-core/src/frontmatter/mod.rs:269-311",
+    "crates/burrow/src/properties/dates.rs:20-51",
+    "crates/burrow/src/properties/dates.rs:165-184",
+    "crates/burrow/src/properties/dates.rs:261-266",
+    "crates/burrow/src/properties/display.rs:281-320",
+    "crates/burrow-core/src/frontmatter/mod.rs:270-311",
+    "crates/burrow/src/properties/dates.rs:20-30",
+    "crates/burrow/src/properties/dates.rs:166-190",
+    "crates/burrow/src/properties/dates.rs:262",
+    "crates/burrow/src/properties/display.rs:283-320"
+   ],
+   "why": "is_leap/days_in_month/digits/YYYY-MM-DD/THH:MM[:SS] parsing exists in core (is_date, is_date_time, digits), in dates.rs (Day::parse, parse_date_time, digits) and again in display.rs (date_parts, number, date_time_text). Core even comments 'Year 0000 isn't a date the picker can show', coupling the copies by hand.",
+   "fix": "Move Day and parse_date_time into burrow-core::frontmatter and build is_date/fits and display's formatting on them.",
+   "blast": "~120 lines, 3 files",
+   "slices": [
+    "PR",
+    "X"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F04",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "high",
+   "conf": 92,
+   "title": "Five separate snippet-windowing implementations, plus a second pass in the app",
+   "evidence": [
+    "crates/burrow-core/src/search.rs:897-930",
+    "crates/burrow-core/src/index/mod.rs:731-761",
+    "crates/burrow-core/src/tags.rs:135-191",
+    "crates/burrow/src/app/window/backlinks.rs:126-185",
+    "crates/burrow/src/app/search_view.rs:276-300",
+    "crates/burrow/src/app/search_view.rs:112-118",
+    "crates/burrow-core/src/tags.rs:175-190",
+    "crates/burrow-core/src/index/mod.rs:730-760",
+    "crates/burrow-core/src/search.rs:77",
+    "crates/burrow-core/src/search.rs:897-920"
+   ],
+   "why": "core search/index/tags each copy the same 'trim, cut ±100 bytes around the first hit, add …, shift ranges' loop. The app then re-cuts the result to 120 characters with two more variants (backlinks::clip, search_view::shorten), so every result is windowed twice under different units.",
+   "fix": "One core `snippet::window(text, ranges, max_chars)` used by search, index and tags; have the app ask core for the final length instead of re-clipping.",
+   "blast": "~250 lines, 5 files",
+   "slices": [
+    "X",
+    "C1"
+   ],
+   "theme": "T2",
+   "verified": false
+  },
+  {
+   "id": "F05",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "high",
+   "conf": 90,
+   "title": "'Read a note as text' implemented five times, and the copies have drifted on NUL and size rules",
+   "evidence": [
+    "crates/burrow-core/src/fs.rs:86-95",
+    "crates/burrow-core/src/index/mod.rs:622-640",
+    "crates/burrow-core/src/search.rs:1200-1212",
+    "crates/burrow/src/app/vault_index.rs:296-302",
+    "crates/burrow/src/app/vault/moving.rs:485-501",
+    "crates/burrow-core/src/index/mod.rs:623-630",
+    "crates/burrow-core/src/search.rs:1201-1208",
+    "crates/burrow-core/src/fs.rs:88-95"
+   ],
+   "why": "Only fs::read_note and moving::read_closed reject NUL bytes (FILE-01 read-only), and only the other four apply LARGE_NOTE_BYTES. So a NUL-containing note is read-only in the editor yet indexed and searched, and each caller re-decides 'what text Burrow edits'.",
+   "fix": "One core fn (e.g. fs::read_editable(path) -> Result<Option<String>>) with size + UTF-8 + NUL rules, used by index, search and the app.",
+   "blast": "~60 lines, 5 files",
+   "slices": [
+    "C2",
+    "AV"
+   ],
+   "theme": "T2",
+   "verified": false
+  },
+  {
+   "id": "F06",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "high",
+   "conf": 90,
+   "title": "Index and search Corpus are parallel copies: build, rename, under, title_of, snippet",
+   "evidence": [
+    "crates/burrow-core/src/index/mod.rs:217-259",
+    "crates/burrow-core/src/search.rs:493-519",
+    "crates/burrow-core/src/index/mod.rs:312-350",
+    "crates/burrow-core/src/search.rs:548-576",
+    "crates/burrow-core/src/index/mod.rs:584-591",
+    "crates/burrow-core/src/search.rs:623-632",
+    "crates/burrow-core/src/index/mod.rs:610-615",
+    "crates/burrow-core/src/search.rs:1194-1199",
+    "crates/burrow-core/src/index/mod.rs:729-762",
+    "crates/burrow-core/src/search.rs:897-932"
+   ],
+   "why": "The chunked scoped-thread reader, the prefix-move rename that overwrites the destination, the BTreeMap range-under scan, title_of and the 300/100-byte snippet window are each written twice. Search's own docs point at the copy ('as Index::rename', 'as index::Backlink cuts').",
+   "fix": "Extract a generic parallel_read(root, paths, f), a BTreeMap move_prefix helper, and one snippet_window(line, first_range) shared by both.",
+   "blast": "~180 lines, 2 files",
+   "slices": [
+    "C2"
+   ],
+   "theme": "T2",
+   "verified": false
+  },
+  {
+   "id": "F07",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "high",
+   "conf": 90,
+   "title": "NoteWindow is a 3,645-line god component that owns every window feature",
+   "evidence": [
+    "crates/burrow/src/app/window/mod.rs:183-382",
+    "crates/burrow/src/app/window/mod.rs:430-527",
+    "crates/burrow/src/app/window/mod.rs:970-1221",
+    "crates/burrow/src/app/window/mod.rs:1243-1564",
+    "crates/burrow/src/app/window/mod.rs:1567-3556"
+   ],
+   "why": "One component holds search, tag filter, trash/undo, moves, folder rename, title rename, history, autosave, layout breakpoints and focus repair: a 75-variant message enum, a 45-field model, a ~320-line `update` and ~110 methods that can't be tested apart from GTK.",
+   "fix": "Split the per-feature controllers (search/tag side, trash, move/rename, layout/focus) into submodules or child components with their own messages.",
+   "blast": "~3,000 lines, 1 file → 5–6",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T3",
+   "verified": true
+  },
+  {
+   "id": "F08",
+   "kind": "slop",
+   "cats": [
+    "S6",
+    "S2"
+   ],
+   "sev": "high",
+   "conf": 90,
+   "title": "Sidebar::new is a ~600-line constructor of nested closures and Rc<RefCell> webs",
+   "evidence": [
+    "crates/burrow/src/app/sidebar.rs:1127-1722",
+    "crates/burrow/src/app/sidebar.rs:1179-1189",
+    "crates/burrow/src/app/sidebar.rs:1009-1020"
+   ],
+   "why": "Factory setup/bind/unbind, click/key/menu/drag-and-drop controllers, the empty-state overlay and the selection tracking are all closures capturing clones of bound/anchored/marks/tags maps keyed by `li.as_ptr() as usize`, so none of it can be tested or read in isolation.",
+   "fix": "Extract the row factory, the DnD controller and the context-menu controller into named fns or small structs; key bound rows by a weak ref or row object rather than a raw pointer address.",
+   "blast": "~600 lines, 1 file",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T3",
+   "verified": false
+  },
+  {
+   "id": "F09",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "high",
+   "conf": 90,
+   "title": "GTK line-break tokenizing (\\n, \\r\\n, lone \\r, U+2029) reimplemented five times",
+   "evidence": [
+    "crates/burrow/src/editor/restyle.rs:41-53",
+    "crates/burrow/src/editor/restyle.rs:58-84",
+    "crates/burrow/src/editor/find.rs:58-84",
+    "crates/burrow-core/src/markdown/pos.rs:113-136",
+    "crates/burrow-core/src/search.rs:952-965"
+   ],
+   "why": "The same delicate rule (CRLF as one break, U+2029 as a break) is hand-rolled with a byte or char loop in each place, so a fix to one (e.g. U+2028 or a stray-CR edge) won't reach the others.",
+   "fix": "Expose one `burrow_core::markdown::gtk_lines`/`line_breaks` iterator (from pos.rs line_table) and use it from restyle, find and search.",
+   "blast": "~100 lines, 4 files",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F10",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "high",
+   "conf": 90,
+   "title": "editor/mod.rs is a god module: 400-line constructor, ~50-field Inner, restyle and spacing engine inline",
+   "evidence": [
+    "crates/burrow/src/editor/mod.rs:122-212",
+    "crates/burrow/src/editor/mod.rs:297-697",
+    "crates/burrow/src/editor/mod.rs:1700-1966",
+    "crates/burrow/src/editor/mod.rs:2023-2135",
+    "crates/burrow/src/editor/mod.rs:2340-2565"
+   ],
+   "why": "LiveEditor::new wires ~25 signal handlers in one function, and mod.rs also holds the restyle (restyle_lines), vertical-space algebra (G11/G14), front-matter guard, clipboard and reveal logic, while restyle.rs holds only part of the restyle; responsibilities can't be read or tested in isolation.",
+   "fix": "Move restyle_lines/pill/space code into restyle.rs (or a spacing.rs), front-matter guard into its own module, and split `new` into per-concern install_* functions as complete/attach already do.",
+   "blast": "~1,500 lines moved, 3-4 files",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T3",
+   "verified": false
+  },
+  {
+   "id": "F11",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "high",
+   "conf": 90,
+   "title": "fidelity.rs is a 4,100-line god file with 350–540-line check functions",
+   "evidence": [
+    "crates/burrow/src/dev/fidelity.rs:3011-3546",
+    "crates/burrow/src/dev/fidelity.rs:269-614",
+    "crates/burrow/src/dev/fidelity.rs:3553-3830",
+    "crates/burrow/src/dev/fidelity.rs:60-177"
+   ],
+   "why": "About 60 check functions covering properties, find, links, completion, tables, images and front matter share one file. `run()` is a 115-line hand-written list with 59 repeated `ed.load(original)` calls, while later features were split into sibling modules (callout.rs, tables.rs, …).",
+   "fix": "Split fidelity.rs by feature into submodules, as later milestones already do, and make `run()` a table of `(name, fn)` with the reload done in one place.",
+   "blast": "~4,100 lines, 1 file",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T3",
+   "verified": false
+  },
+  {
+   "id": "F12",
+   "kind": "slop",
+   "cats": [
+    "S8",
+    "S1",
+    "S7"
+   ],
+   "sev": "high",
+   "conf": 85,
+   "title": "Every permission-failure test silently passes as root, and CI runs cargo test as root",
+   "evidence": [
+    "crates/burrow-core/tests/fs.rs:101-111",
+    "crates/burrow-core/tests/batch.rs:31-40",
+    "crates/burrow-core/tests/batch.rs:135-137",
+    "crates/burrow-core/tests/batch.rs:204-207",
+    "crates/burrow/src/app/vault/moving.rs:1691-1697",
+    "crates/burrow/src/app/vault/moving.rs:1723-1727",
+    "crates/burrow-core/tests/vault_scan.rs:242-250",
+    "Makefile:21-24",
+    "Makefile:110-111",
+    ".github/workflows/ci.yml:35"
+   ],
+   "why": "These tests cover atomic-write failure, batch rollback and move-revert-on-unwritable-note. They probe for root and `return` early, which reports a pass. `make container-check` runs in docker with no USER, so in CI none of the riskiest data-safety paths are ever exercised, and nothing records that they were skipped.",
+   "fix": "Run the container's cargo test as a non-root user (--user or USER in the Containerfile), or panic or #[ignore] instead of returning Ok, with one shared skip helper.",
+   "blast": "~7 tests, 5 files, plus the CI config",
+   "slices": [
+    "T"
+   ],
+   "theme": "T5",
+   "verified": true
+  },
+  {
+   "id": "F13",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "high",
+   "conf": 85,
+   "title": "The app re-strips Markdown markers heuristically from snippets that core already parsed",
+   "evidence": [
+    "crates/burrow-core/src/search.rs:52-55",
+    "crates/burrow/src/app/search_view.rs:146-169",
+    "crates/burrow/src/app/search_view.rs:171-260",
+    "crates/burrow-core/src/tags.rs:195-213",
+    "crates/burrow/src/app/window/backlinks.rs:130-153"
+   ],
+   "why": "core search has exact mark ranges from the parser (fold_text/fold_visible) yet ships the snippet 'as written'. search_view::plain re-detects `[[…]]`, `**`, backticks and block markers byte by byte ('telling `*` from `2 * 3` needs the parser'). tags::marker_len and backlinks::unwrap_link are further partial strippers with different rules.",
+   "fix": "Have core return visible-text snippets (it already computes the marks) and delete the app-side strippers.",
+   "blast": "~200 lines, 4 files",
+   "slices": [
+    "X"
+   ],
+   "theme": "T2",
+   "verified": false
+  },
+  {
+   "id": "F14",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 95,
+   "title": "Identical file-stem 'title' helper copied seven times",
+   "evidence": [
+    "crates/burrow-core/src/index/mod.rs:611",
+    "crates/burrow-core/src/search.rs:1194",
+    "crates/burrow/src/app/search_view.rs:140",
+    "crates/burrow/src/app/quick_switcher.rs:155",
+    "crates/burrow/src/app/vault/moving.rs:128",
+    "crates/burrow/src/app/window/mod.rs:621",
+    "crates/burrow/src/app/window/pane.rs:1467",
+    "crates/burrow/src/app/search_view.rs:140-144",
+    "crates/burrow/src/app/quick_switcher.rs:155-159",
+    "crates/burrow/src/app/vault/moving.rs:128-132"
+   ],
+   "why": "Each is `p.file_stem().map(to_string_lossy).unwrap_or_default()` under a different name (title_of/stem_of/stem). The M3, M4 and M6 plans wrote each copy out verbatim per task (e.g. docs/superpowers/plans/2026-11-24-burrow-m6-finding.md:2417, 5098, 7014).",
+   "fix": "One `burrow_core::title::of_path` (or `vault::stem`) and delete the copies.",
+   "blast": "~40 lines, 7 files",
+   "slices": [
+    "X",
+    "AV"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F15",
+   "kind": "slop",
+   "cats": [
+    "S4",
+    "S7"
+   ],
+   "sev": "medium",
+   "conf": 95,
+   "title": "Plan-scaffolding #[allow(dead_code)]s survive with stale 'later task' / 'for tests' justifications, keeping dead code alive",
+   "evidence": [
+    "crates/burrow/src/app/mod.rs:26",
+    "crates/burrow/src/app/window/mod.rs:181",
+    "crates/burrow/src/app/vault.rs:861",
+    "crates/burrow/src/app/vault.rs:901",
+    "crates/burrow/src/app/search_service.rs:33",
+    "crates/burrow/src/app/mod.rs:4",
+    "crates/burrow/src/app/window/mod.rs:1708-1738",
+    "crates/burrow/src/app/window/mod.rs:1801",
+    "crates/burrow/src/properties/link_entry.rs:549-567",
+    "crates/burrow/src/app/shortcuts.rs:19-20"
+   ],
+   "why": "'// later tasks name `App`', '// the later tasks construct the rest', '// Task 5 calls it' were copied in from the M3 and M6 plans (git log -S shows them in 1b9e163 and 247e0bc). Vault::search and tagged are now called from window/mod.rs:1675 and 1801, every WinMsg variant is constructed, and `App` is still never named, so the allows hide nothing or hide a dead re-export.",
+   "fix": "Delete the five allows and the unused `App` re-export, and let the compiler report anything that is still dead.",
+   "blast": "~8 lines, 4 files",
+   "slices": [
+    "X",
+    "AV",
+    "PR",
+    "AW"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F16",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 90,
+   "title": "'Shown here / owner window / new window / open here' dispatch copy-pasted four times",
+   "evidence": [
+    "crates/burrow/src/app/window/mod.rs:1833-1874",
+    "crates/burrow/src/app/window/mod.rs:1958-1987",
+    "crates/burrow/src/app/window/mod.rs:1989-2011",
+    "crates/burrow/src/app/window/mod.rs:2935-2946"
+   ],
+   "why": "open_result, follow_note, open_backlink and rename_note_row each re-implement the WIN-01 routing with a slightly different 'go' closure, and they already disagree: only rename_note_row filters `owner != self.id`.",
+   "fix": "One `route(path, new_window, then: WinMsg)` helper that returns the target WinId, used by all four.",
+   "blast": "~80 lines, 1 file",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F17",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 90,
+   "title": "Path-for-display `tilde` reimplemented as `display_path`; `stem` duplicated",
+   "evidence": [
+    "crates/burrow/src/app/window/mod.rs:639-646",
+    "crates/burrow/src/app/preferences.rs:75-82",
+    "crates/burrow/src/app/switcher.rs:62",
+    "crates/burrow/src/app/window/mod.rs:621-625",
+    "crates/burrow/src/app/window/pane.rs:1467-1471"
+   ],
+   "why": "preferences.rs repeats the `pub(crate) tilde` logic line for line, and pane.rs copies the window's `stem` helper with the same doc comment.",
+   "fix": "Move `tilde` and `stem` to one shared util module (e.g. app/paths.rs) and delete the copies.",
+   "blast": "~25 lines, 3 files",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F18",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 88,
+   "title": "SearchView and TagView are parallel near-copies",
+   "evidence": [
+    "crates/burrow/src/app/search_view.rs:484-509",
+    "crates/burrow/src/app/tag_view.rs:233-258",
+    "crates/burrow/src/app/search_view.rs:695-718",
+    "crates/burrow/src/app/tag_view.rs:349-366",
+    "crates/burrow/src/app/search_view.rs:962-972",
+    "crates/burrow/src/app/tag_view.rs:574-584",
+    "crates/burrow/src/app/search_view.rs:578-598",
+    "crates/burrow/src/app/tag_view.rs:284-304"
+   ],
+   "why": "The row click gestures are verbatim except for the action prefix ('search.open' vs 'tagfilter.open'), and selected/list_focused/show_rows/open, the open/open-new action registration, the Page enum with name() and keep_selection are each written twice.",
+   "fix": "Factor a shared list-page helper (row click gesture, actions, selection and focus helpers) parameterised by action prefix and row type.",
+   "blast": "~200 lines, 2 files",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F19",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "List and task marker recognition reimplemented about 7 times with drifting rules",
+   "evidence": [
+    "crates/burrow-core/src/edit.rs:94-168",
+    "crates/burrow-core/src/markdown/parse.rs:11-12",
+    "crates/burrow-core/src/markdown/parse.rs:778-799",
+    "crates/burrow-core/src/markdown/parse.rs:837-849",
+    "crates/burrow-core/src/title.rs:20-22",
+    "crates/burrow-core/src/tags.rs:193-213",
+    "crates/burrow-core/src/attach.rs:258-276",
+    "crates/burrow/src/app/search_view.rs:159"
+   ],
+   "why": "edit::prefix is the full recogniser, yet the parser, title, tags snippet, attach and search view each hand-roll their own. The rules already differ: tags::marker_len accepts only a space after the marker and any number of digits, prefix accepts a tab and at most 9 digits, and parse's marker_width takes any run of non-whitespace.",
+   "fix": "Route the callers through edit::prefix, or a shared markdown::marker module, and delete the local copies.",
+   "blast": "~120 lines, 6 files",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F20",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "markdown::parse's visit() is a single 525-line match",
+   "evidence": [
+    "crates/burrow-core/src/markdown/parse.rs:216-740"
+   ],
+   "why": "Every node kind (headings in two styles, inline spans, links, wikilinks and embeds, images, quotes and callouts, code blocks, items, tasks, rules, tables) is inline in one match with deep nesting. Each arm has its own cell, standalone and marker handling, which makes per-kind changes and review hard. This is where clippy pedantic's 85 cast and let_underscore warnings cluster.",
+   "fix": "Split each arm into a per-kind fn (heading, code_block, blockquote, wikilink, …) taking a small context struct.",
+   "blast": "~525 lines, 1 file (mechanical)",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T3",
+   "verified": false
+  },
+  {
+   "id": "F21",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "vault::reprefix exists but is reimplemented in five places, and Moves::map duplicates watch::remap",
+   "evidence": [
+    "crates/burrow-core/src/vault/mod.rs:44-54",
+    "crates/burrow-core/src/trash.rs:83-95",
+    "crates/burrow-core/src/fs.rs:604-618",
+    "crates/burrow-core/src/vault/watch.rs:177-193",
+    "crates/burrow-core/src/links/rewrite.rs:53-64",
+    "crates/burrow/src/app/sidebar.rs:395"
+   ],
+   "why": "Each copy repeats the strip_prefix / `rest.is_empty() ? to : to.join(rest)` dance (and its 'join(\"\") leaves a trailing slash' comment). watch::remap and Moves::map are the same longest-`from`-wins algorithm written twice.",
+   "fix": "Call vault::reprefix everywhere; make one `remap_longest(path, pairs)` used by both watch::remap and Moves::map.",
+   "blast": "~45 lines, 6 files",
+   "slices": [
+    "C2"
+   ],
+   "theme": "T2",
+   "verified": false
+  },
+  {
+   "id": "F22",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": ".obsidian/app.json read and parsed in four places",
+   "evidence": [
+    "crates/burrow/src/app/window/pane.rs:442",
+    "crates/burrow/src/app/preferences.rs:356",
+    "crates/burrow/src/app/vault.rs:368",
+    "crates/burrow/src/app/vault.rs:465"
+   ],
+   "why": "Each caller builds the path, reads the file with `.ok()` and hands it to burrow_core::attach separately, so the 'which attachment folder is in force' rule has four entry points.",
+   "fix": "Add `Vault::obsidian_app_json()` (or `Vault::attachment_folder_for(note)`) and call it from the pane and the preferences.",
+   "blast": "~20 lines, 3 files",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F23",
+   "kind": "slop",
+   "cats": [
+    "S2",
+    "S5",
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "RenameFailure mirrors MoveError, and the window converts it back to MoveError to build text",
+   "evidence": [
+    "crates/burrow/src/app/vault.rs:129-190",
+    "crates/burrow/src/app/window/mod.rs:2838-2862",
+    "crates/burrow/src/app/window/mod.rs:2766-2784",
+    "crates/burrow/src/app/window/mod.rs:2838-2884"
+   ],
+   "why": "`From<MoveError> for RenameFailure` maps variant-for-variant (collapsing Invalid and Changed into Io(InvalidInput)), then rename_failure_text rebuilds MoveError::{Indexing,Busy,NoIndex,PartlyMoved,Links} only to call failure_text, so the extra enum adds a lossy round trip and nothing else.",
+   "fix": "Have rename_note_rewriting return MoveError plus a RenameError case (or an enum wrapping MoveError) and drop the mirror variants.",
+   "blast": "~80 lines, 2 files",
+   "slices": [
+    "AV",
+    "AW"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F24",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S9"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "Two divergent percent_decode implementations (editor vs core)",
+   "evidence": [
+    "crates/burrow/src/editor/images.rs:12-29",
+    "crates/burrow-core/src/links/mod.rs:500-517",
+    "crates/burrow/src/app/follow.rs:6",
+    "crates/burrow/src/editor/overlays.rs:520"
+   ],
+   "why": "The editor's version returns the raw string on invalid UTF-8 where core's is lossy, and it uses u8::from_str_radix, which accepts a sign, so `%+A` decodes to a newline. The fallback image path and the index's resolution can disagree on the same link.",
+   "fix": "Make core's percent_decode pub and delete the editor copy (also used by app/follow.rs).",
+   "blast": "~25 lines, 3 files",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F25",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "link_entry.rs re-implements the editor's wikilink-autocomplete controller",
+   "evidence": [
+    "crates/burrow/src/properties/link_entry.rs:55-92",
+    "crates/burrow/src/properties/link_entry.rs:136-428",
+    "crates/burrow/src/editor/complete.rs:1285-1361",
+    "crates/burrow/src/editor/complete.rs:1348-1430",
+    "crates/burrow/src/properties/link_entry.rs:56-90",
+    "crates/burrow/src/properties/link_entry.rs:343-380",
+    "crates/burrow/src/editor/complete.rs:1219-1240",
+    "crates/burrow/src/editor/complete.rs:1067-1079",
+    "crates/burrow/src/editor/complete.rs:1289",
+    "crates/burrow/src/editor/complete.rs:1325-1360"
+   ],
+   "why": "It shares the pure splice helpers but copies the stateful half (open_brackets' predicate verbatim, backspace pairs, waiting, selected_target, choose, tab, pipe, hash, the Up/Down/Enter/Tab key handling). The copies already diverge: the editor's `]` steps over only the `]]` it inserted (a mark), while the property entry steps over any closing `]]`.",
+   "fix": "Factor the controller over a small text/cursor trait implemented for TextBuffer and Entry, or at least share the bracket predicates.",
+   "blast": "~300 lines, 2 files",
+   "slices": [
+    "PR",
+    "X"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F26",
+   "kind": "slop",
+   "cats": [
+    "S4",
+    "S2"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "Dev harness and its editor hooks ship ungated in the release binary",
+   "evidence": [
+    "crates/burrow/src/main.rs:8",
+    "crates/burrow/src/main.rs:31-48",
+    "crates/burrow/src/app/app.rs:76-78",
+    "crates/burrow/src/app/app.rs:137-145",
+    "crates/burrow/src/app/window/mod.rs:1109-1110",
+    "crates/burrow/src/editor/mod.rs:1082",
+    "crates/burrow/src/editor/mod.rs:1281",
+    "crates/burrow/src/editor/mod.rs:1444"
+   ],
+   "why": "`mod dev` has no cfg or Cargo feature. All 12.6k lines, 47 `pub` editor and app methods called only from dev/ (24 of them in editor/mod.rs) and about 12 `BURROW_*` env hooks (DEV_HOOKS installs clipboard and drop actions on every window) are compiled into the shipped app.",
+   "fix": "Put `dev` and its hook methods behind a `dev-tools` Cargo feature (or `cfg(any(test, feature))`) and build CI's fidelity binary with it.",
+   "blast": "~13k lines gated, 6 files touched",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": true
+  },
+  {
+   "id": "F27",
+   "kind": "slop",
+   "cats": [
+    "S5",
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "Four separate PASS/FAIL reporters across the harness",
+   "evidence": [
+    "crates/burrow/src/dev/fidelity.rs:20-56",
+    "crates/burrow/src/dev/layout.rs:57-73",
+    "crates/burrow/src/dev/bench.rs:58-66",
+    "crates/burrow/src/dev/bench.rs:320-324",
+    "crates/burrow/src/dev/bench.rs:508-519",
+    "crates/burrow/src/dev/nav.rs:28-33"
+   ],
+   "why": "fidelity's `Report` prints to stdout with strict skips. layout.rs has its own `Report` with pass/fail counters on stderr and a `LAYOUT:` prefix. bench mixes `verdict()` with inline `if ok {\"PASS\"} else {\"FAIL\"}` printlns and `ok &=`. nav uses `show(..., failed: &mut bool)`.",
+   "fix": "Use one `Report` (with a prefix and stream option) everywhere, and route bench and nav results through it.",
+   "blast": "~80 lines, 4 files",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F28",
+   "kind": "slop",
+   "cats": [
+    "S8",
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "Vault fixture setup copy-pasted in 60 tests, while two identical vault_of helpers exist",
+   "evidence": [
+    "crates/burrow/src/app/vault.rs:2614-2640",
+    "crates/burrow/src/app/vault/moving.rs:1108-1116",
+    "crates/burrow/src/app/vault/trashing.rs:719-728",
+    "crates/burrow/src/app/vault/properties.rs:163-168",
+    "crates/burrow/src/app/vault.rs:2451-2455",
+    "crates/burrow-core/tests/vault_scan.rs:13"
+   ],
+   "why": "vault.rs repeats `tempdir(); write(..)×N; vault_in(dir.path())` 60 times, and finish_build 21 of those. moving.rs and trashing.rs each define their own vault_of (identical apart from reset()). properties.rs re-implements write as put, and core tests use a fourth, touch.",
+   "fix": "Move vault_of (with an optional built flag) into tests_support and use it everywhere; share one write helper.",
+   "blast": "~200 lines, 5 files",
+   "slices": [
+    "T"
+   ],
+   "theme": "T5",
+   "verified": false
+  },
+  {
+   "id": "F29",
+   "kind": "slop",
+   "cats": [
+    "S7"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "Review-round, checklist and plan-task references in source comments that resolve nowhere",
+   "evidence": [
+    "crates/burrow/src/editor/highlight.rs:464",
+    "crates/burrow/src/dev/attach.rs:163",
+    "crates/burrow/src/dev/attach.rs:520",
+    "crates/burrow/src/dev/code.rs:338",
+    "crates/burrow/src/dev/code.rs:398",
+    "crates/burrow-core/src/attach.rs:315",
+    "crates/burrow-core/src/attach.rs:711",
+    "crates/burrow/src/app/app.rs:170",
+    "crates/burrow/src/app/sidebar.rs:45",
+    "crates/burrow/src/app/sidebar.rs:1019"
+   ],
+   "why": "About 16 src comments cite '(review Minor 5)', 'Finding 12 of the review', '(final review M6)', '(Task 9B)' or 'the brief's layout'. Review findings were never committed, so these resolve nowhere. 'Fix round 1 (I1)…(I4)' section headers organise tests by review round rather than behaviour. The requirement and §20 citations next to them resolve and are fine.",
+   "fix": "Replace each with the behavioural reason or a §20 reference, and retitle the edit_tests sections by behaviour.",
+   "blast": "~25 comment lines, 12 files",
+   "slices": [
+    "X",
+    "ED",
+    "C2",
+    "AV",
+    "DV",
+    "PR"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F30",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 85,
+   "title": "Case-insensitive name/tag comparison hand-rolled in many places with three different folds",
+   "evidence": [
+    "crates/burrow-core/src/title.rs:194-197",
+    "crates/burrow-core/src/fs.rs:279-281",
+    "crates/burrow-core/src/trash.rs:8-12",
+    "crates/burrow/src/app/vault.rs:2039",
+    "crates/burrow/src/app/vault/moving.rs:1075-1083",
+    "crates/burrow/src/app/window/mod.rs:2686-2706",
+    "crates/burrow-core/src/index/mod.rs:618",
+    "crates/burrow-core/src/links/mod.rs:414",
+    "crates/burrow-core/src/vault/mod.rs:153",
+    "crates/burrow/src/properties/chips.rs:52-60"
+   ],
+   "why": "NOTE-04 'any case' collisions are inline `to_lowercase()==` comparisons in six places. Link resolution and the tag index fold with NFC+lowercase (two identical `fold`s in index and links), sorting uses NFD without marks, and chips::same_item claims to match the tag index but skips NFC and the trailing-`/` trim tag_key does.",
+   "fix": "One `names_clash(a,b)` and one `fold` in core, used by title, fs, trash, vault, moving, window and chips.",
+   "blast": "~60 lines, 9 files",
+   "slices": [
+    "X",
+    "C2"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F31",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5",
+    "S4"
+   ],
+   "sev": "medium",
+   "conf": 80,
+   "title": "Two YAML front-matter readers parse every note, with conflicting duplicate-key rules",
+   "evidence": [
+    "crates/burrow-core/src/index/mod.rs:646-647",
+    "crates/burrow-core/src/index/front.rs:85-139",
+    "crates/burrow-core/src/frontmatter/parse.rs:20-24",
+    "crates/burrow-core/src/frontmatter/parse.rs:694-703",
+    "crates/burrow-core/src/index/front.rs:1-19",
+    "crates/burrow-core/src/frontmatter/mod.rs:4-6",
+    "crates/burrow-core/src/index/front.rs:15-19",
+    "crates/burrow-core/src/tags.rs:80"
+   ],
+   "why": "analyze() runs both front::read (saphyr loader, 'a key given twice keeps its last value') and frontmatter::parse (saphyr_parser walk, a duplicate key is read-only) on the same block. The MAX_BYTES/MAX_DEPTH guards are duplicated 'as in index::front'. front.rs's header still says the loader is chosen for what 'milestone 5's surgical property edits will need', but M5 built its own parser.",
+   "fix": "Derive aliases/tags from frontmatter::parse's props in analyze and tags.rs; delete the loader path in index/front.rs and its constants.",
+   "blast": "~110 lines, 3 files",
+   "slices": [
+    "C2",
+    "C1"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F32",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "medium",
+   "conf": 80,
+   "title": "Pane::open is a ~190-line constructor with 7 parameters",
+   "evidence": [
+    "crates/burrow/src/app/window/pane.rs:642-832"
+   ],
+   "why": "One function builds the editor, resolvers, completion, properties wiring, find bar, leak-probe tracking, banners and the deferred load, which makes it hard to reason about which handlers hold what.",
+   "fix": "Split it into build_body / wire_properties / track_for_probe helpers that return parts.",
+   "blast": "~190 lines, 1 file",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T3",
+   "verified": false
+  },
+  {
+   "id": "F33",
+   "kind": "slop",
+   "cats": [
+    "S2",
+    "S5",
+    "S8"
+   ],
+   "sev": "medium",
+   "conf": 80,
+   "title": "~48 #[cfg(test)] forks swap production paths inside the vault service, so 120+ vault tests run a differently compiled Vault",
+   "evidence": [
+    "crates/burrow/src/app/vault.rs:1309-1330",
+    "crates/burrow/src/app/vault.rs:1406-1425",
+    "crates/burrow/src/app/vault/trashing.rs:323-335",
+    "crates/burrow/src/app/vault/trashing.rs:484-497",
+    "crates/burrow/src/app/vault/moving.rs:1036-1040",
+    "crates/burrow/src/app/vault/moving.rs:626-640",
+    "crates/burrow/src/app/vault/trashing.rs:187-215",
+    "crates/burrow/src/app/vault/trashing.rs:488-500",
+    "crates/burrow/src/app/vault/trashing.rs:600-610",
+    "crates/burrow/src/app/vault/trashing.rs:650-656"
+   ],
+   "why": "The test build swaps the debounced IndexChanged, the restyle, the async trash/delete spawn and the move worker for synchronous stand-ins (and injects test_bases into base_hash), so the code paths users run, such as spawn_commit's ask-then-delete, are never exercised by the unit tests.",
+   "fix": "Inject a scheduler/executor (or run tests on a glib MainContext) instead of cfg-forking function bodies.",
+   "blast": "~150 lines, 4 files",
+   "slices": [
+    "AV",
+    "T"
+   ],
+   "theme": "T5",
+   "verified": false
+  },
+  {
+   "id": "F34",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 80,
+   "title": "Marker-tag rules encoded twice: full restyle vs incremental reveal",
+   "evidence": [
+    "crates/burrow/src/editor/mod.rs:2090-2111",
+    "crates/burrow/src/editor/mod.rs:2611-2647",
+    "crates/burrow/src/editor/mod.rs:1666-1670"
+   ],
+   "why": "restyle_lines applies the dim marker tag via `(hide || kind != Table) && dimmed(..)`, while update_active re-derives the same outcome with separate EmptyCodeBlock and Table special cases instead of calling `dimmed`. The two paths can drift, which is why the bench needs a style-mismatch checker.",
+   "fix": "Have update_active compute wanted tags per marker through one shared `marker_tags(el, k, shown)` helper used by both paths.",
+   "blast": "~40 lines, 1 file",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F35",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "medium",
+   "conf": 80,
+   "title": "Two near-identical point-to-iter hit-testers in view.rs, each with its own 'is hidden' test",
+   "evidence": [
+    "crates/burrow/src/editor/view.rs:545-599",
+    "crates/burrow/src/editor/view.rs:642-675",
+    "crates/burrow/src/editor/view.rs:998-1000"
+   ],
+   "why": "pos_at (drops) and iter_at_point (right-click) both walk display lines with forward_display_line and cursor rects to avoid G2. They differ only in the nearest-vs-left-of choice, and pos_at redefines `hidden` inline (`is_invisible_set() && is_invisible()`) beside the module's `is_hidden`.",
+   "fix": "One `display_row_at(y)` and `hit_on_row(row, x, policy)` helper shared by both; use `is_hidden` everywhere.",
+   "blast": "~60 lines, 1 file",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F36",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "medium",
+   "conf": 80,
+   "title": "Three near-1,000-line files that mix concerns",
+   "evidence": [
+    "crates/burrow/src/properties/mod.rs:1-1142",
+    "crates/burrow/src/properties/mod.rs:196-242",
+    "crates/burrow/src/properties/chips.rs:765-930",
+    "crates/burrow/src/properties/date.rs:21-249",
+    "crates/burrow/src/properties/date.rs:682-975"
+   ],
+   "why": "mod.rs holds the PropEdit-to-splice logic, toast wording, popover and focus bookkeeping, narrow-window folding and summary text over a 24-field Inner of Cells and RefCells. date.rs mixes locale formatting, glibc FFI, GSettings and the picker widget. ChipField::connect is about 165 lines of closures.",
+   "fix": "Split mod.rs into edit.rs (PropEdit, splice_for, refusal_text), summary.rs and the block; move date.rs's locale/FFI helpers into their own module.",
+   "blast": "~2,000 lines moved, 3 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T3",
+   "verified": false
+  },
+  {
+   "id": "F37",
+   "kind": "slop",
+   "cats": [
+    "S8"
+   ],
+   "sev": "medium",
+   "conf": 80,
+   "title": "AT-SPI 'editor text' screen prints the hidden-marker counts but never judges them",
+   "evidence": [
+    "tools/xvfb/a11y-audit.py:178-222",
+    "tools/xvfb/a11y-audit.py:283-288"
+   ],
+   "why": "ED-23 requires that screen readers don't get hidden Markdown markers. `editor_text()` prints `contains '**': N` and the caret-offset comparisons, and only fails when no text view is found, so a regression that leaks markers still reports PASS.",
+   "fix": "Fail when any hidden marker count in `get_text(0,-1)` is above zero, and keep the offset mismatch as a listed LIMIT.",
+   "blast": "~20 lines, 1 file",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F38",
+   "kind": "slop",
+   "cats": [
+    "S8"
+   ],
+   "sev": "medium",
+   "conf": 80,
+   "title": "Fixed 500 ms sleep-loop `settle()` is called 70 times in fidelity.rs, while condition waits already exist",
+   "evidence": [
+    "crates/burrow/src/dev/fidelity.rs:1951-1957",
+    "crates/burrow/src/dev/bench.rs:78-87",
+    "crates/burrow/src/dev/writing.rs:33-41",
+    "Makefile:121-122"
+   ],
+   "why": "Each `settle()` is 50 fixed 10 ms sleeps, up to about 35 s of pure waiting per fixture across 6 fixtures. The repo already has `bench::settle`, which waits on `ed.work_pending()`, and `wait_for(cond)`. The CI hang guard was raised to 1,200 s because 'the CI runner is slow'.",
+   "fix": "Replace fixed `settle()` with a shared condition wait (work_pending plus an empty main context) that has a timeout.",
+   "blast": "~70 call sites, 1 file",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F39",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 78,
+   "title": "Fixes adopted from M6 onward never backfilled: ISO_Enter, IME-preedit tracking, list stepping",
+   "evidence": [
+    "crates/burrow/src/editor/complete.rs:1227",
+    "crates/burrow/src/editor/mod.rs:230",
+    "crates/burrow/src/properties/chips.rs:602-606",
+    "crates/burrow/src/properties/link_entry.rs:366",
+    "crates/burrow/src/editor/callout.rs:569",
+    "crates/burrow/src/properties/chips.rs:330-331",
+    "crates/burrow/src/properties/link_entry.rs:116-117",
+    "crates/burrow/src/properties/add.rs:80-81",
+    "crates/burrow/src/app/quick_switcher.rs:472-488",
+    "crates/burrow/src/properties/suggest.rs:62-74",
+    "crates/burrow/src/editor/insert_menu.rs:457-464"
+   ],
+   "why": "ISO_Enter appears in every handler written from M6 (git log -S'ISO_Enter') but not in the M2 to M5 editor link popup, Ctrl+Enter task toggle or chip Enter. Preedit state is tracked in four separate Cells, two of them on the same chip entry, and the editor's copy lives in the link-completion module. Up/Down wraps in three popups and clamps in three others, with no spec rule.",
+   "fix": "One key-classification helper (enter/up/down) and one preedit tracker per widget, applied to every popup; decide on wrap vs clamp once.",
+   "blast": "~80 lines, 8 files",
+   "slices": [
+    "X"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F40",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "edit.rs bundles five unrelated editing features in one file",
+   "evidence": [
+    "crates/burrow-core/src/edit.rs:192-326",
+    "crates/burrow-core/src/edit.rs:476-846",
+    "crates/burrow-core/src/edit.rs:848-1094",
+    "crates/burrow-core/src/edit.rs:1096-1174",
+    "crates/burrow-core/src/edit.rs:1176-1216"
+   ],
+   "why": "The file holds Enter continuation, list indent/outdent plus ordered-list renumbering (about 370 lines), formatting-key wrap/unwrap, the URL-paste rule and block placement. That is 1,217 non-test lines plus 923 inline test lines (2,140 in all), with only the line prefix in common.",
+   "fix": "Split into edit/{enter,lists,format,paste}.rs, keeping Splice and prefix in edit/mod.rs.",
+   "blast": "~1,200 lines moved, 1→5 files",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T3",
+   "verified": false
+  },
+  {
+   "id": "F41",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Main menu hand-built as gio::Menu despite the 'menus are declared' rule",
+   "evidence": [
+    "crates/burrow/src/app/window/mod.rs:661-688",
+    "crates/burrow/src/app/window/mod.rs:871"
+   ],
+   "why": "AGENTS.md says window shells and menus are declared with view!/Relm4. The static main menu is assembled by hand and rebuilt by `main_menu()` inside view!, where Relm4's `menu!` macro would declare it.",
+   "fix": "Declare it with relm4's `menu!` (and the RelmAction types) or move it to a .ui/menu resource.",
+   "blast": "~30 lines, 1 file",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F42",
+   "kind": "slop",
+   "cats": [
+    "S5",
+    "S2"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Pane keeps four copies of its note path and wires callbacks two different ways",
+   "evidence": [
+    "crates/burrow/src/app/window/pane.rs:333-345",
+    "crates/burrow/src/app/window/pane.rs:1067-1079",
+    "crates/burrow/src/app/window/pane.rs:642-650",
+    "crates/burrow/src/app/window/mod.rs:3242-3302"
+   ],
+   "why": "`rel`, `link_from: Rc<RefCell<PathBuf>>`, `full` and NoteDoc's own path must all be updated by hand in set_rel. Some callbacks are constructor parameters (on_edit/on_title/on_notice/on_toast) and others are attached afterwards (connect_follow/connect_tag/set_note_folder/connect_can_insert), which leaves show() juggling sender clones s, s2…s5 (s5 is shadowed).",
+   "fix": "Keep one shared `Rc<RefCell<PathBuf>>` plus derived `full()`, and pass a single callbacks struct (or a relm4 Sender<WinMsg> plus serial) to Pane::open.",
+   "blast": "~120 lines, 2 files",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F43",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Three different component styles for sibling sidebar/search views",
+   "evidence": [
+    "crates/burrow/src/app/search_view.rs:950",
+    "crates/burrow/src/app/tag_view.rs:555",
+    "crates/burrow/src/app/quick_switcher.rs:199-215",
+    "crates/burrow/src/app/sidebar.rs:1021-1043",
+    "crates/burrow/src/app/sidebar.rs:1604-1700"
+   ],
+   "why": "Search and tag views are Relm4 components; the quick switcher and move dialog are an Rc struct over a view! tree with RefCell fields; the Sidebar is a Clone struct of widgets whose static parts (empty label, overlay, root drop target) are hand-built with ::builder() despite AGENTS.md's view! rule.",
+   "fix": "Declare the Sidebar's static shell (overlay, scroller, empty state) with view!, and settle on one pattern for modal pickers.",
+   "blast": "~150 lines, 3 files",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F44",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Core/editor seam drawn inconsistently: pure text logic kept in the GUI crate",
+   "evidence": [
+    "crates/burrow/src/editor/complete.rs:105-320",
+    "crates/burrow/src/editor/find.rs:47-127",
+    "crates/burrow/src/editor/spell.rs:95-110",
+    "crates/burrow/src/editor/images.rs:75-110",
+    "crates/burrow/src/editor/restyle.rs:41-53"
+   ],
+   "why": "writing/tables/callout/insert_menu delegate their text rules to burrow_core (edit, table, callout, insert), but wikilink context and splicing, the position shifting in find::Edit (which also shadows core's markdown::Edit), embed scanning and image sizing are pure functions left in the GTK crate. That goes against AGENTS.md's 'TDD for everything in burrow-core' split.",
+   "fix": "Move complete::{context,splice_*,clean,rank_headings}, find::Edit, spell::embeds and images::display_size into burrow-core (links/, search, markdown).",
+   "blast": "~500 lines, 6 files",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F45",
+   "kind": "slop",
+   "cats": [
+    "S2",
+    "S6"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "~60 test-harness-only pub methods live on the product LiveEditor API",
+   "evidence": [
+    "crates/burrow/src/editor/mod.rs:1055-1471",
+    "crates/burrow/src/editor/overlays.rs:1036-1180",
+    "crates/burrow/src/editor/links.rs:480-494",
+    "crates/burrow/src/editor/complete.rs:1442-1501"
+   ],
+   "why": "Methods documented 'For tests:' (task_count, style_snapshot, g11_violations, image_fits, press_at, test_preedit, ...) are used only by crates/burrow/src/dev and roughly double LiveEditor's public surface, burying the real API.",
+   "fix": "Gather them behind a `dev` extension trait or `pub(crate) mod probe` in one file, so the product API reads on its own.",
+   "blast": "~400 lines moved, 8 files",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F46",
+   "kind": "slop",
+   "cats": [
+    "S8"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Self-contained feature checks rerun unchanged once per fidelity fixture",
+   "evidence": [
+    "Makefile:116-117",
+    "crates/burrow/src/dev/fidelity.rs:157-175",
+    "crates/burrow/src/dev/code.rs:87-94",
+    "crates/burrow/src/dev/insert_menu.rs:147-154"
+   ],
+   "why": "writing, code, tables, callout, insert_menu and popovers ignore the fixture and load their own literal notes through `fresh()`. They run identically for all 6 CI fixtures, about 3,000 lines of checks done 6 times, and each is preceded by an `ed.load(original)` it immediately overwrites.",
+   "fix": "Run the fixture-independent modules once (for example only on r1.md, or as a separate `--fidelity-features` pass) and drop the redundant reloads.",
+   "blast": "~20 lines, 2 files",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F47",
+   "kind": "slop",
+   "cats": [
+    "S8",
+    "S4"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Layout probe can't fail a run: exit status ignores FAILs and it isn't in CI",
+   "evidence": [
+    "crates/burrow/src/dev/layout.rs:1199-1231",
+    "crates/burrow/src/dev/layout.rs:1201-1204",
+    "Makefile:124-142"
+   ],
+   "why": "The 1,231-line WIN-04 probe prints `LAYOUT: … -> FAIL` and then `close_all()`, so the process exits 0. Its 'no window' path prints no FAIL or summary line, and neither app.sh nor CI checks its output; only a human grepping the log sees failures.",
+   "fix": "Exit non-zero on any FAIL or on 'no window', and add it (and the a11y audit) to a make target.",
+   "blast": "~15 lines, 2 files",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F48",
+   "kind": "slop",
+   "cats": [
+    "S8"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Window-message assertions match Debug strings, and the negative ones can pass vacuously",
+   "evidence": [
+    "crates/burrow/src/app/vault.rs:688-695",
+    "crates/burrow/src/app/vault.rs:3262-3270",
+    "crates/burrow/src/app/vault/moving.rs:1630-1636",
+    "crates/burrow/src/app/vault/moving.rs:1671-1676",
+    "crates/burrow/src/app/vault/trashing.rs:1008"
+   ],
+   "why": "send() records `format!(\"{msg:?}\")`. The tests then assert `!m.contains(\"ChangedOnDisk\")`, so renaming the variant or changing Debug output turns the 'no spurious reload' checks into checks that cannot fail.",
+   "fix": "Record the WinMsg values themselves (or a small enum mirror) and match on variants.",
+   "blast": "~10 assertions, 3 files",
+   "slices": [
+    "T"
+   ],
+   "theme": "T5",
+   "verified": false
+  },
+  {
+   "id": "F49",
+   "kind": "slop",
+   "cats": [
+    "S7"
+   ],
+   "sev": "medium",
+   "conf": 75,
+   "title": "Plans embed ~95k lines of Rust: a frozen, diverged shadow of the codebase",
+   "evidence": [
+    "docs/superpowers/plans/2026-11-15-burrow-m4-links.md",
+    "docs/superpowers/plans/2026-11-18-burrow-m5-properties.md",
+    "docs/superpowers/plans/2026-11-28-burrow-m7-writing.md",
+    "docs/superpowers/plans/2026-11-24-burrow-m6-finding.md:2417"
+   ],
+   "why": "Committed plans are a project convention, but M2 to M7 hold 93k code-fence lines (more than the 71k source lines). They now disagree with the code and are where the duplicated helpers were authored. A reader grepping for a function finds several stale copies in docs.",
+   "fix": "Keep the plans' task lists and As-built notes, and replace the embedded code with commit hashes (or move it out of the default grep path).",
+   "blast": "docs only, 6 files",
+   "slices": [
+    "X"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F50",
+   "kind": "slop",
+   "cats": [
+    "S6"
+   ],
+   "sev": "medium",
+   "conf": 70,
+   "title": "search.rs is a 1212-line module with six concerns",
+   "evidence": [
+    "crates/burrow-core/src/search.rs:1-57",
+    "crates/burrow-core/src/search.rs:84-160",
+    "crates/burrow-core/src/search.rs:485-633",
+    "crates/burrow-core/src/search.rs:811-932",
+    "crates/burrow-core/src/search.rs:934-1192"
+   ],
+   "why": "Query parsing, corpus storage and parallel IO, per-body matching, mark unprojection and line mapping, snippet cutting, and Unicode folding all live in one non-test file under a 57-line module doc.",
+   "fix": "Split into search/{query,corpus,body,fold,snippet}.rs; folding moves to the shared text module.",
+   "blast": "~1200 lines moved, 1 file -> 5",
+   "slices": [
+    "C2"
+   ],
+   "theme": "T2",
+   "verified": false
+  },
+  {
+   "id": "F51",
+   "kind": "slop",
+   "cats": [
+    "S5",
+    "S9"
+   ],
+   "sev": "medium",
+   "conf": 65,
+   "title": "Corpus::build parses on default-stack threads; Index::build gives the same parser 8 MiB 'because it recurses'",
+   "evidence": [
+    "crates/burrow-core/src/index/mod.rs:231-235",
+    "crates/burrow-core/src/search.rs:499-508",
+    "crates/burrow-core/src/search.rs:274-277"
+   ],
+   "why": "Both workers call markdown::parse on every note; the index gives its threads 8 MiB 'because the parser recurses with the document's nesting', but the search workers use the 2 MiB default. A deeply nested note the index survives can overflow the search worker, and catch_unwind cannot catch a stack overflow — it aborts the app.",
+   "fix": "Share one parallel-read helper that sets the stack size (see the Index/Corpus finding).",
+   "blast": "~5 lines, 1 file",
+   "slices": [
+    "C2"
+   ],
+   "theme": "T2",
+   "verified": "partial"
+  },
+  {
+   "id": "F52",
+   "kind": "slop",
+   "cats": [
+    "S7",
+    "S4"
+   ],
+   "sev": "low",
+   "conf": 95,
+   "title": "Stale docs: dev modes 'replaced in milestone 3', a misplaced doc comment, and an outdated spec header and AGENTS.md",
+   "evidence": [
+    "crates/burrow/src/dev/args.rs:1-2",
+    "crates/burrow/src/dev/mod.rs:1-2",
+    "crates/burrow-core/src/vault/mod.rs:44-58",
+    "docs/superpowers/specs/2026-11-08-burrow-v1-design.md:3-4",
+    "docs/superpowers/specs/2026-11-08-burrow-v1-design.md:2845-2865",
+    "AGENTS.md:3-6",
+    "crates/burrow-core/src/vault/mod.rs:44-57"
+   ],
+   "why": "--dev-open still exists and the tools/xvfb scripts depend on it. The `is_note_path` doc ('Extension exactly md') sits on top of `reprefix`, which was inserted between them in 6de1e4b. The spec says 'Revision 2 … approved for implementation' and its revision history stops at Rev 4 on 2026-11-08 while §20 runs to December. AGENTS.md still says the repo 'starts as a work package'.",
+   "fix": "Refresh these headers and move the `is_note_path` doc back above its function.",
+   "blast": "~15 lines, 5 files",
+   "slices": [
+    "X",
+    "C2"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F53",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 90,
+   "title": "Identical tab-stop `columns` helper in two modules",
+   "evidence": [
+    "crates/burrow-core/src/edit.rs:328-335",
+    "crates/burrow-core/src/markdown/parse.rs:754-761"
+   ],
+   "why": "The two bodies are byte-identical (`'\\t' => col + 4 - col % 4`) and differ only in return type (usize versus i32).",
+   "fix": "Keep one in markdown::pos or edit and import it.",
+   "blast": "~8 lines, 2 files",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F54",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 90,
+   "title": "The dashed unresolved-link underline is copied from editor/view.rs",
+   "evidence": [
+    "crates/burrow/src/properties/links.rs:11-15",
+    "crates/burrow/src/properties/links.rs:84-97",
+    "crates/burrow/src/editor/view.rs:1024-1028"
+   ],
+   "why": "DASH, DASH_GAP and UNDERLINE_RISE are redeclared with the same values (the comment says 'as the editor draws it'), along with the dash loop, so R1 tweaks have to be made twice.",
+   "fix": "Export the constants and a draw_dashes(snapshot, x1, x2, y, colour) helper from editor/view.rs.",
+   "blast": "~20 lines, 2 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F55",
+   "kind": "slop",
+   "cats": [
+    "S7"
+   ],
+   "sev": "low",
+   "conf": 90,
+   "title": "Agent review-round residue in test files",
+   "evidence": [
+    "crates/burrow-core/src/frontmatter/edit_tests.rs:1455",
+    "crates/burrow-core/src/frontmatter/edit_tests.rs:1510",
+    "crates/burrow-core/src/frontmatter/edit_tests.rs:1520",
+    "crates/burrow-core/src/frontmatter/edit_tests.rs:1592",
+    "crates/burrow-core/src/frontmatter/edit_tests.rs:1747",
+    "crates/burrow-core/tests/title.rs:105",
+    "crates/burrow-core/tests/markdown.rs:477",
+    "crates/burrow-core/src/search/tests.rs:933"
+   ],
+   "why": "Section headers like '// Fix round 1: ... (I1)' and 'The review's case (I1)' point to review findings that resolve nowhere in the repo. They group tests by when they were written, not by what they cover.",
+   "fix": "Drop the round/ID headers and regroup those tests under their topic sections.",
+   "blast": "8 comments, 4 files",
+   "slices": [
+    "T"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F56",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 88,
+   "title": "Identical inode helpers and a third 'name taken in any case' check",
+   "evidence": [
+    "crates/burrow/src/app/vault/trashing.rs:70-75",
+    "crates/burrow/src/app/vault/moving.rs:1096-1101",
+    "crates/burrow/src/app/vault/moving.rs:1071-1084",
+    "crates/burrow/src/app/vault.rs:1966-1975",
+    "crates/burrow/src/app/vault.rs:2038-2040",
+    "crates/burrow-core/src/title.rs:194-197"
+   ],
+   "why": "`file_ident` and `ident` are the same fn in two sibling submodules of Vault. check_move re-reads the directory and redoes entry_names' pending-trash filter plus core's private taken_by_sibling lowercase compare, and new_note inlines that compare again.",
+   "fix": "Keep one ident fn; have check_move use entry_names() plus a public core `is_taken(name, names)`.",
+   "blast": "~30 lines, 4 files",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F57",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 88,
+   "title": "The YAML line-break character set is written out in four places",
+   "evidence": [
+    "crates/burrow/src/properties/editors.rs:81-84",
+    "crates/burrow/src/properties/chips.rs:72-75",
+    "crates/burrow/src/properties/rename.rs:24",
+    "crates/burrow-core/src/frontmatter/edit.rs:195-198"
+   ],
+   "why": "['\\n','\\r','\\u{85}','\\u{2028}','\\u{2029}'] is hand-copied into is_line_break, is_separator, key_problem and core's single_line, so adding a separator means finding all four.",
+   "fix": "Make core's single_line or is_line_break public and reuse it.",
+   "blast": "~10 lines, 4 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F58",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 88,
+   "title": "Layout magic numbers and strings are duplicated instead of shared",
+   "evidence": [
+    "crates/burrow/src/properties/mod.rs:437-439",
+    "crates/burrow/src/properties/row.rs:18-19",
+    "crates/burrow/src/properties/date.rs:434-441",
+    "crates/burrow/src/properties/types_menu.rs:36-49"
+   ],
+   "why": "RENAME_ANCHOR_X = 148 is row.rs's KEY_COLUMN = 148 restated, and DateState::show_value rebuilds type_name(Date|DateTime) with its own gettext calls.",
+   "fix": "Use row::KEY_COLUMN and types_menu::type_name.",
+   "blast": "~8 lines, 2 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F59",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 85,
+   "title": "Callout-header regex copied three times",
+   "evidence": [
+    "crates/burrow-core/src/markdown/parse.rs:13-14",
+    "crates/burrow-core/src/callout.rs:20-23",
+    "crates/burrow-core/src/title.rs:21"
+   ],
+   "why": "callout::HEADER_RE's doc says 'the same rule as the parser's', and title's BLOCK_PREFIX embeds a third copy. They are kept in sync only by comment.",
+   "fix": "Expose one pub(crate) static from markdown and reuse it.",
+   "blast": "~10 lines, 3 files",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F60",
+   "kind": "slop",
+   "cats": [
+    "S7"
+   ],
+   "sev": "low",
+   "conf": 85,
+   "title": "Checklist item IDs B1–B4 in code collide with the spec's board IDs",
+   "evidence": [
+    "crates/burrow-core/src/code_keys.rs:1",
+    "crates/burrow-core/src/markdown/parse.rs:549-552",
+    "crates/burrow-core/src/markdown/parse.rs:606",
+    "crates/burrow-core/src/markdown/model.rs:75",
+    "docs/superpowers/specs/2026-11-08-burrow-v1-design.md:29"
+   ],
+   "why": "The spec says board IDs 'always mean the mockup boards', where B3 is Wikilink autocomplete. In code, '(Ben, 2026-12-01: B3)' means a code-block Tab bug from a checklist batch, recorded at line 17,659 of the 17k-line M7 plan. Together with dated attributions ('Ben, 2026-11-29' at parse.rs:273,693,801 and edit.rs:477), these comments narrate process rather than intent.",
+   "fix": "Replace with the requirement ID or §20 entry title; drop the dates and names.",
+   "blast": "~8 comments, 4 files",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F61",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 85,
+   "title": "History-walk closure and the 'nothing left to show' fallback duplicated",
+   "evidence": [
+    "crates/burrow/src/app/window/mod.rs:2181-2191",
+    "crates/burrow/src/app/window/mod.rs:3109-3119",
+    "crates/burrow/src/app/window/mod.rs:2355-2367",
+    "crates/burrow/src/app/window/mod.rs:3127-3138"
+   ],
+   "why": "step_history and leave_trashed carry an identical Gone/Skip/Shown `try_show` closure, and close_note and leave_trashed end with the same 'recent_unopened → show_empty → narrow shows sidebar' block.",
+   "fix": "Extract `try_show_step(&mut self, rel)` and `show_next_or_empty(&mut self)`.",
+   "blast": "~30 lines, 1 file",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F62",
+   "kind": "slop",
+   "cats": [
+    "S4"
+   ],
+   "sev": "low",
+   "conf": 85,
+   "title": "SidebarItem 'path' GObject property is vestigial",
+   "evidence": [
+    "crates/burrow/src/app/sidebar.rs:38-41",
+    "crates/burrow/src/app/sidebar.rs:96-100",
+    "crates/burrow/src/app/sidebar.rs:2155"
+   ],
+   "why": "Documented as 'for display and bindings', it is set on every set_rel, yet nothing binds or reads it outside one test assert (no `\"path\"` binding or `.path()` call on an item anywhere).",
+   "fix": "Drop the property and update the test to use rel().",
+   "blast": "~8 lines, 1 file",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F63",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 85,
+   "title": "The entry invalid-state toggle is copied five times",
+   "evidence": [
+    "crates/burrow/src/properties/editors.rs:209-224",
+    "crates/burrow/src/properties/date.rs:340-357",
+    "crates/burrow/src/properties/chips.rs:380-393",
+    "crates/burrow/src/properties/rename.rs:96-104",
+    "crates/burrow/src/properties/add.rs:232-244"
+   ],
+   "why": "Each copy adds or removes the 'error' class and updates AccessibleInvalidState (and sometimes the description) by hand.",
+   "fix": "One set_entry_invalid(&gtk::Entry, Option<&str>) helper.",
+   "blast": "~50 lines, 5 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F64",
+   "kind": "slop",
+   "cats": [
+    "S4",
+    "S7"
+   ],
+   "sev": "low",
+   "conf": 85,
+   "title": "Dead bench branch behind an always-true const, citing an old task",
+   "evidence": [
+    "crates/burrow/src/dev/bench.rs:46-47",
+    "crates/burrow/src/dev/bench.rs:505-514"
+   ],
+   "why": "`const REQUIRE_IDLE_CHUNKS: bool = true;` keeps an unreachable `N/A … restyling is not chunked yet (Task 18)` branch from before chunking existed.",
+   "fix": "Delete the const and the N/A branch.",
+   "blast": "~8 lines, 1 file",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F65",
+   "kind": "slop",
+   "cats": [
+    "S4",
+    "S7"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "is_code_block doc promises indented blocks that never produce an element",
+   "evidence": [
+    "crates/burrow-core/src/markdown/model.rs:118-121",
+    "crates/burrow-core/src/markdown/parse.rs:567-575"
+   ],
+   "why": "The doc says 'A fenced or indented code block', but parse returns before element() for !cb.fenced (a probe confirms 0 elements for an indented block). Callers such as links::scan::excluded rely on the Style ranges instead.",
+   "fix": "Correct the doc to say 'fenced' only.",
+   "blast": "1 line",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F66",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "'Not behind a dialog' guard and 'Still updating links' toast repeated inline",
+   "evidence": [
+    "crates/burrow/src/app/window/mod.rs:1288-1289",
+    "crates/burrow/src/app/window/mod.rs:1317",
+    "crates/burrow/src/app/window/mod.rs:1373-1374",
+    "crates/burrow/src/app/window/mod.rs:2068",
+    "crates/burrow/src/app/window/mod.rs:1481",
+    "crates/burrow/src/app/window/mod.rs:1518",
+    "crates/burrow/src/app/window/mod.rs:2215",
+    "crates/burrow/src/app/window/mod.rs:2443"
+   ],
+   "why": "`self.quick.is_some() || root.visible_dialog().is_some()` appears four times, and the same busy-toast string appears six times in mod.rs (eight across the app).",
+   "fix": "Add `fn behind_dialog(&self, root)` and `fn toast_busy(&self)`.",
+   "blast": "~15 lines, 1 file",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F67",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "'Text of the cursor's line' fetched by six hand-rolled iter walks",
+   "evidence": [
+    "crates/burrow/src/editor/writing.rs:371-382",
+    "crates/burrow/src/editor/complete.rs:894-908",
+    "crates/burrow/src/editor/complete.rs:1171-1184",
+    "crates/burrow/src/editor/mod.rs:1625-1642",
+    "crates/burrow/src/editor/mod.rs:2356-2366",
+    "crates/burrow/src/editor/view.rs:513-523"
+   ],
+   "why": "Each repeats set_line_offset(0) / ends_line / forward_to_line_end / buffer.text. Inner::line_text already exists, but complete.rs and mod.rs don't use it.",
+   "fix": "Use Inner::line_text (or a view-level `line_str(it)`) everywhere.",
+   "blast": "~40 lines, 4 files",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F68",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "The app's key validation mirrors core's written_key and has already drifted from it",
+   "evidence": [
+    "crates/burrow/src/properties/rename.rs:20-33",
+    "crates/burrow-core/src/frontmatter/edit.rs:327-336"
+   ],
+   "why": "key_problem re-checks empty, line breaks and '<<' but not core's MAX_KEY_CHARS (1024), so the popover accepts a name that core then refuses with a toast.",
+   "fix": "Have core expose a key_error(key) -> Option<EditError> and map it to messages in the UI.",
+   "blast": "~20 lines, 2 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F69",
+   "kind": "slop",
+   "cats": [
+    "S4"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "splice_for has match arms that can't be reached",
+   "evidence": [
+    "crates/burrow/src/properties/mod.rs:96-107",
+    "crates/burrow/src/properties/mod.rs:123"
+   ],
+   "why": "Add returns early, so `edit.target()` can't be None afterwards and the `PropEdit::Add { .. } => Ok(None)` arm can't run. Both exist only to satisfy exhaustiveness.",
+   "fix": "Split Add into its own function, or match on the edit once and have each arm do its own lookup.",
+   "blast": "~10 lines, 1 file",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F70",
+   "kind": "slop",
+   "cats": [
+    "S4"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "M2 header-spike flags and probe still kept after the real properties block replaced them",
+   "evidence": [
+    "crates/burrow/src/dev/args.rs:36-39",
+    "crates/burrow/src/dev/window.rs:71-73",
+    "crates/burrow/src/dev/window.rs:105-109",
+    "crates/burrow/src/dev/window.rs:180-286",
+    "crates/burrow/src/dev/mod.rs:1-2",
+    "crates/burrow/src/dev/args.rs:1-2"
+   ],
+   "why": "`--header-spike`/`--probe` add a fake properties row for the ED-24 spike. Fidelity now exercises the real `PropertiesBlock`, and nothing runs the spike flags. The module docs still say 'milestone 2 only; milestone 3 replaces it'.",
+   "fix": "Remove the spike row, its probe and its flags, and update the module docs.",
+   "blast": "~120 lines, 3 files",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F71",
+   "kind": "slop",
+   "cats": [
+    "S4"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "Superseded and stale Xvfb scripts",
+   "evidence": [
+    "tools/xvfb/a11y-probe.sh:1-14",
+    "tools/xvfb/a11y-walk.py:1-71",
+    "tools/xvfb/drive.sh:20",
+    "tools/xvfb/shot.sh:4",
+    "docs/superpowers/plans/2026-12-02-burrow-m8-polish.md:761"
+   ],
+   "why": "The M8 plan says a11y-probe.sh and a11y-walk.py are superseded by the audit's 'editor text' screen but were kept. drive.sh sets `BURROW_TRACE=1`, which no code reads. shot.sh's example uses a `tests/fixtures/r1.md` that doesn't exist.",
+   "fix": "Delete the probe and walk pair, drop BURROW_TRACE, and fix the example path.",
+   "blast": "~90 lines, 4 files",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F72",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "a11y.rs and layout.rs each carry their own widget walker and timed step queue; the leak probe lives in app/",
+   "evidence": [
+    "crates/burrow/src/dev/a11y.rs:89-101",
+    "crates/burrow/src/dev/layout.rs:295-308",
+    "crates/burrow/src/dev/a11y.rs:1289-1335",
+    "crates/burrow/src/dev/layout.rs:1213-1231",
+    "crates/burrow/src/app/probe.rs:1-30"
+   ],
+   "why": "`all()` and `find<T>()` are identical in both files even though a11y's `all` is `pub`. Both build a timeout-driven `VecDeque` step runner with a hand-made `Ctx` for window 1. The third env-triggered probe (BURROW_LEAK_PROBE) sits in app/ rather than dev/.",
+   "fix": "Share one walker and step runner in dev/, and move app/probe.rs into dev/.",
+   "blast": "~120 lines, 3 files",
+   "slices": [
+    "DV"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F73",
+   "kind": "slop",
+   "cats": [
+    "S7"
+   ],
+   "sev": "low",
+   "conf": 80,
+   "title": "Metainfo store copy says tasks are kept in front matter",
+   "evidence": [
+    "data/tech.benpaulsen.Burrow.metainfo.xml:13"
+   ],
+   "why": "'Properties, tags and tasks, kept in each note's front matter' is wrong. Tasks are `- [ ]` checkboxes in the body (ED-19), and tags are also inline `#tags`.",
+   "fix": "e.g. 'Properties in front matter, plus tags and task lists'.",
+   "blast": "1 line",
+   "slices": [
+    "X"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F74",
+   "kind": "slop",
+   "cats": [
+    "S7"
+   ],
+   "sev": "low",
+   "conf": 75,
+   "title": "Block-placement rule documented three times",
+   "evidence": [
+    "crates/burrow-core/src/insert.rs:15-18",
+    "crates/burrow-core/src/insert.rs:221-227",
+    "crates/burrow-core/src/edit.rs:1185-1194"
+   ],
+   "why": "insert::place's doc and the insert module doc restate place_block's rules (blank line around it, divider at the top) word for word, so the three copies will drift when the rule changes.",
+   "fix": "Keep the rule on edit::place_block and link to it with [`edit::place_block`].",
+   "blast": "~12 comment lines",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F75",
+   "kind": "slop",
+   "cats": [
+    "S4"
+   ],
+   "sev": "low",
+   "conf": 75,
+   "title": "Test/bench fixture generator compiled into the production library",
+   "evidence": [
+    "crates/burrow-core/src/lib.rs:8",
+    "crates/burrow-core/src/fixture.rs:1-530"
+   ],
+   "why": "`pub mod fixture` (R1 board text, word lists, PERF-05 vault writer) is used only by examples, tests and index/tests.rs, never by the app, yet it's built into every burrow-core build.",
+   "fix": "Gate it behind a `fixture` cargo feature (enabled for examples/tests) or move it to a dev-only crate.",
+   "blast": "~5 lines, 2 files",
+   "slices": [
+    "C2"
+   ],
+   "theme": "T6",
+   "verified": false
+  },
+  {
+   "id": "F76",
+   "kind": "slop",
+   "cats": [
+    "S1",
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 75,
+   "title": "Launcher error handling written three ways despite the LaunchWith abstraction",
+   "evidence": [
+    "crates/burrow/src/app/window/mod.rs:548-576",
+    "crates/burrow/src/app/window/mod.rs:1934-1956",
+    "crates/burrow/src/app/window/mod.rs:3141-3166",
+    "crates/burrow/src/app/app.rs:262-275"
+   ],
+   "why": "A trait is introduced so that `launch` can handle Uri and File launchers. show_in_files then hand-rolls the same 'ignore Dismissed, eprintln, toast' closure, and the app-level show-in-files action only logs, with no Dismissed filter and no feedback to the user.",
+   "fix": "Route all three through one helper that takes a done-callback; drop the trait if a closure suffices.",
+   "blast": "~40 lines, 2 files",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F77",
+   "kind": "slop",
+   "cats": [
+    "S3"
+   ],
+   "sev": "low",
+   "conf": 75,
+   "title": "A panicked search fill silently becomes 'No notes contain …'",
+   "evidence": [
+    "crates/burrow/src/app/search_service.rs:171-177",
+    "crates/burrow/src/app/vault.rs:998-1005"
+   ],
+   "why": "`self.corpus = built.unwrap_or_default()` after a caught panic makes every later search and tag filter answer empty. The `ok` flag reaches the main thread only in a trace eprintln, so the user sees 'No notes contain “x”.' rather than a failure state.",
+   "fix": "Carry `ok` into SearchService and answer Found with a failed/unavailable state the page can show.",
+   "blast": "~30 lines, 3 files",
+   "slices": [
+    "AV"
+   ],
+   "theme": "T2",
+   "verified": true
+  },
+  {
+   "id": "F78",
+   "kind": "slop",
+   "cats": [
+    "S2",
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 72,
+   "title": "Small ceremony: a type alias for nothing, a duplicated app.json read, triple staleness checks",
+   "evidence": [
+    "crates/burrow/src/app/vault/properties.rs:24",
+    "crates/burrow/src/app/vault.rs:368-372",
+    "crates/burrow/src/app/vault.rs:465-470",
+    "crates/burrow/src/app/search_view.rs:733-738",
+    "crates/burrow/src/app/window/mod.rs:1712",
+    "crates/burrow/src/app/vault/properties.rs:21-23",
+    "crates/burrow/src/properties/mod.rs:948-951"
+   ],
+   "why": "`pub type TypesSaveError = TypesError;` renames a core type for no gain. Reading .obsidian/app.json and calling shared_folder is pasted twice. A search answer is filtered as stale by SearchService::is_current, then by the window's generation, then by SearchView's own query compare.",
+   "fix": "Drop the alias, extract an attachments_folder(root, settings) helper, and keep the generation check in one layer.",
+   "blast": "~30 lines, 4 files",
+   "slices": [
+    "AV",
+    "PR"
+   ],
+   "theme": "T8",
+   "verified": false
+  },
+  {
+   "id": "F79",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Four Splice shapes and three line-ending notions across the text layer",
+   "evidence": [
+    "crates/burrow-core/src/edit.rs:12-39",
+    "crates/burrow-core/src/frontmatter/edit.rs:17-22",
+    "crates/burrow/src/editor/complete.rs:157-164",
+    "crates/burrow-core/src/frontmatter/mod.rs:212-221",
+    "crates/burrow-core/src/frontmatter/edit.rs:379-383",
+    "crates/burrow-core/src/fs.rs:23-28"
+   ],
+   "why": "edit::Splice (line bytes), LineSplice, frontmatter::edit::Splice (absolute bytes, the same fields as edit::Splice) and the app's Splice{from,to,cursor} each have their own apply logic. Line endings are detected as LF/CRLF only (fs), plus lone CR (frontmatter newline and first_line_ending), plus U+2029 (Src).",
+   "fix": "Share one range+text Splice type with an apply fn, and name the CR-aware detector once.",
+   "blast": "~60 lines, 4 files",
+   "slices": [
+    "C1"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F80",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Small helpers re-implemented: lexical path normalising x3, hidden-name check, range merge",
+   "evidence": [
+    "crates/burrow-core/src/attach.rs:203-218",
+    "crates/burrow-core/src/links/mod.rs:461-498",
+    "crates/burrow-core/src/vault/watch.rs:74-86",
+    "crates/burrow-core/src/vault/mod.rs:34-38",
+    "crates/burrow-core/src/links/scan.rs:186-197",
+    "crates/burrow-core/src/search.rs:796-806"
+   ],
+   "why": "attach::lexical, links::normalize and links::outside_path each resolve `.`/`..`. watch::relative re-implements vault::is_hidden_name through to_string_lossy, beside entry_at's version. Two private `merge` range coalescers differ only in whether touching ranges join.",
+   "fix": "One path-normalise helper, use is_hidden_name in watch::relative, and one merge(ranges, join_adjacent).",
+   "blast": "~50 lines, 5 files",
+   "slices": [
+    "C2"
+   ],
+   "theme": "T2",
+   "verified": false
+  },
+  {
+   "id": "F81",
+   "kind": "slop",
+   "cats": [
+    "S7"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Spacing code comments narrate the previous tag-based implementation",
+   "evidence": [
+    "crates/burrow/src/editor/mod.rs:1764-1771",
+    "crates/burrow/src/editor/mod.rs:1783",
+    "crates/burrow/src/editor/mod.rs:2697-2699"
+   ],
+   "why": "'Spaces add up the way a below margin and an above margin did ... was always overridden', 'as its tag did' and 'it was decos x elements' explain the code relative to an architecture that no longer exists, not the rule it implements now.",
+   "fix": "State the current rule (e.g. 'block padding beats heading space; padding below a widget line is dropped').",
+   "blast": "~10 lines, 1 file",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T7",
+   "verified": false
+  },
+  {
+   "id": "F82",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Two debounce idioms side by side",
+   "evidence": [
+    "crates/burrow/src/editor/find.rs:355-372",
+    "crates/burrow/src/editor/highlight.rs:370-386"
+   ],
+   "why": "Find stores and removes a glib::SourceId, while highlighting leaves every keystroke's timer running and ignores stale ones with a generation ticket. Both work, but the editor has no single way to debounce.",
+   "fix": "Pick one (a small Debounce helper holding a SourceId) and use it in both places.",
+   "blast": "~30 lines, 2 files",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F83",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Embeds re-scanned from raw line text on every restyle, beside the model's own wikilink parse",
+   "evidence": [
+    "crates/burrow/src/editor/mod.rs:2115-2124",
+    "crates/burrow/src/editor/spell.rs:95-110",
+    "crates/burrow-core/src/markdown/parse.rs:392-446"
+   ],
+   "why": "Core parses `![[...]]` but drops note embeds from the model, so the restyle fetches each line's text again and runs a second ad-hoc `![[`/`]]` scanner, which knows nothing about code spans or multi-line rules.",
+   "fix": "Have core record note embeds (e.g. a Style::Embed range or a no_spell range list) and skip them from the model.",
+   "blast": "~30 lines, 3 files",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T1",
+   "verified": false
+  },
+  {
+   "id": "F84",
+   "kind": "slop",
+   "cats": [
+    "S3",
+    "S9"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Hard-coded date fallback and hand-declared glibc FFI in the date picker",
+   "evidence": [
+    "crates/burrow/src/properties/date.rs:157-167",
+    "crates/burrow/src/properties/date.rs:180-213"
+   ],
+   "why": "today() silently falls back to an invented 2026-01-01. locale_week_start redeclares setlocale/nl_langinfo and hard-codes _NL_ITEM values (0x20066, 0x20068) in unsafe code, although libc is already in the lockfile.",
+   "fix": "Use glib's current date without an invented default, and the libc crate's declarations (or GLib's own week-start API if one is available).",
+   "blast": "~40 lines, 1 file",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T9",
+   "verified": false
+  },
+  {
+   "id": "F85",
+   "kind": "slop",
+   "cats": [
+    "S8"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Source-grepping lint test with a hand-rolled Rust lexer and hard-coded per-file popover counts",
+   "evidence": [
+    "crates/burrow/src/popover_anchor.rs:150-172",
+    "crates/burrow/src/popover_anchor.rs:174-189",
+    "crates/burrow/src/popover_anchor.rs:223-316"
+   ],
+   "why": "The test strips comments with a char-level string tracker and pins how many popovers each of 14 files constructs. That restates the current implementation layout and has to be edited for every refactor, rather than checking behaviour.",
+   "fix": "Keep the rule as a short doc or a clippy disallowed-methods entry, or reduce it to 'no Popover::set_pointing_to outside popover_anchor.rs'.",
+   "blast": "~170 lines, 1 file",
+   "slices": [
+    "T"
+   ],
+   "theme": "T5",
+   "verified": false
+  },
+  {
+   "id": "F86",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 70,
+   "title": "Shared UI helpers live in whichever feature module wrote them first",
+   "evidence": [
+    "crates/burrow/src/app/quick_switcher.rs:12",
+    "crates/burrow/src/properties/suggest.rs:6",
+    "crates/burrow/src/app/search_view.rs:21",
+    "crates/burrow/src/editor/complete.rs:725"
+   ],
+   "why": "The quick switcher (app) and property suggestions import row and highlight helpers from editor::complete, and search_view imports snippet_attrs from app::window::backlinks. Reuse happened, but in place of a shared module, so these feature modules quietly depend on each other.",
+   "fix": "Move row_for/highlight/snippet_attrs into a small `ui::suggest` module.",
+   "blast": "~150 lines moved, 5 files",
+   "slices": [
+    "X"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F87",
+   "kind": "slop",
+   "cats": [
+    "S9",
+    "S3"
+   ],
+   "sev": "low",
+   "conf": 65,
+   "title": "Recursive file count runs synchronously on the main thread before trashing a folder",
+   "evidence": [
+    "crates/burrow/src/app/window/mod.rs:2950-2957",
+    "crates/burrow-core/src/trash.rs:107-118"
+   ],
+   "why": "`count_files` walks the whole tree with blocking read_dir on the GTK thread, so trashing a large folder (or one on a slow mount) freezes the window, and any unreadable subfolder refuses the trash outright.",
+   "fix": "Count on a gio/thread worker and present the dialog from its result.",
+   "blast": "~20 lines, 1 file",
+   "slices": [
+    "AW"
+   ],
+   "theme": "T9",
+   "verified": false
+  },
+  {
+   "id": "F88",
+   "kind": "slop",
+   "cats": [
+    "S1"
+   ],
+   "sev": "low",
+   "conf": 65,
+   "title": "Token-tag application loop duplicated between highlight_edited and highlight_block",
+   "evidence": [
+    "crates/burrow/src/editor/highlight.rs:466-489",
+    "crates/burrow/src/editor/highlight.rs:509-525"
+   ],
+   "why": "Both fetch the text, run the Highlighter, remove token tags and apply offset-shifted tags with clamping. They differ only in the clip window.",
+   "fix": "One `apply_tokens(s, e, clip_lo, clip_hi, lang)` helper.",
+   "blast": "~25 lines, 1 file",
+   "slices": [
+    "ED"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F89",
+   "kind": "slop",
+   "cats": [
+    "S5"
+   ],
+   "sev": "low",
+   "conf": 65,
+   "title": "Set edits have no staleness check, but SetList edits do",
+   "evidence": [
+    "crates/burrow/src/properties/mod.rs:111-120",
+    "crates/burrow/src/properties/editors.rs:449-464"
+   ],
+   "why": "SetList carries `base` and is refused when the note's list changed, but Set is checked only by index and key. A text field that kept typed text across a value change (set_value keeps 'typing') overwrites the newer value on commit.",
+   "fix": "Give Set an optional base (the raw value the field started from) and check it like SetList.",
+   "blast": "~25 lines, 4 files",
+   "slices": [
+    "PR"
+   ],
+   "theme": "T4",
+   "verified": false
+  },
+  {
+   "id": "F90",
+   "kind": "slop",
+   "cats": [
+    "S8"
+   ],
+   "sev": "low",
+   "conf": 65,
+   "title": "Watcher scenarios bundled into one timing-sensitive mega-test",
+   "evidence": [
+    "crates/burrow-core/tests/watch.rs:54-218",
+    "crates/burrow-core/tests/watch.rs:241-258"
+   ],
+   "why": "Fifteen real-inotify scenarios share one #[test], each waiting 700 ms with sleeps, ending in a latency assert. The first failure hides the rest, the test takes 10s+, and the wall-clock bounds (also in start_cost_large_vault) can flake on a loaded runner.",
+   "fix": "Split into one test per scenario (or a rstest table), and move the latency and start-cost checks into the benchmark harness.",
+   "blast": "~200 lines, 1 file",
+   "slices": [
+    "T"
+   ],
+   "theme": "T5",
+   "verified": false
+  },
+  {
+   "id": "F91",
+   "kind": "slop",
+   "cats": [
+    "S8"
+   ],
+   "sev": "low",
+   "conf": 65,
+   "title": "Trivial paths tested twice or as restated config",
+   "evidence": [
+    "crates/burrow/src/app/sidebar.rs:2023-2029",
+    "crates/burrow/src/popover_anchor.rs:130-135",
+    "crates/burrow/src/settings.rs:91-105",
+    "crates/burrow-core/tests/vault_state.rs:9-15",
+    "crates/burrow-core/tests/vault_state.rs:68-72",
+    "crates/burrow-core/tests/doc.rs:215-222",
+    "crates/burrow-core/tests/trash.rs:141-148"
+   ],
+   "why": "menu_anchor is checked identically in two modules. Defaults tests restate gschema/serde defaults. mark_clean asserts the flags it just cleared. The trash remap test asserts the same path twice (as_os_str and to_str).",
+   "fix": "Delete the sidebar copy and the redundant assertions; keep default tests only where a default is a spec decision.",
+   "blast": "~40 lines, 5 files",
+   "slices": [
+    "T"
+   ],
+   "theme": "T5",
+   "verified": false
+  }
+ ],
+ "scanners": [
+  {
+   "name": "aislop@0.24.1",
+   "headline": "69",
+   "headline_unit": "/ 100",
+   "summary": "\"Needs Work\" (higher is better). 118 findings; 75 from the ai-slop engine.",
+   "details": {
+    "title": "aislop findings by rule",
+    "bars": [
+     {
+      "rows": [
+       [
+        "ai-slop/rust-non-test-unwrap",
+        60,
+        "hi"
+       ],
+       [
+        "complexity/file-too-large",
+        21,
+        "warn"
+       ],
+       [
+        "complexity/function-too-long",
+        16,
+        "warn"
+       ],
+       [
+        "ai-slop/narrative-comment",
+        10,
+        "hi"
+       ],
+       [
+        "python-formatting",
+        4,
+        "warn"
+       ],
+       [
+        "ai-slop/meta-comment",
+        3,
+        "hi"
+       ],
+       [
+        "ruff/I001",
+        1,
+        "warn"
+       ],
+       [
+        "complexity/too-many-params",
+        1,
+        "warn"
+       ],
+       [
+        "ai-slop/swallowed-exception",
+        1,
+        "hi"
+       ],
+       [
+        "ai-slop/python-print-debug",
+        1,
+        "hi"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "ai-slop-detector · Python",
+   "headline": "0.3",
+   "headline_unit": "/ 100 deficit",
+   "summary": "LOC-weighted deficit, lower is better (<30 clean). Status \"clean\"; 1 of 137 files flagged.",
+   "details": {
+    "title": "ai-slop-detector: highest-deficit files",
+    "bars": [
+     {
+      "rows": [
+       [
+        "tools/xvfb/a11y-audit.py",
+        38.0,
+        "hi"
+       ],
+       [
+        "design/generator/components.py",
+        19.9,
+        "warn"
+       ],
+       [
+        "tools/xvfb/a11y-walk.py",
+        7.7,
+        "warn"
+       ],
+       [
+        "design/generator/boards.py",
+        5.0,
+        "warn"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "cargo clippy · pedantic",
+   "headline": "1542",
+   "headline_unit": "warnings",
+   "summary": "Pedantic plus restriction picks (unwrap/expect, unexplained #[allow], untyped let _, todo!). Non-test code only; 1299 more in tests (inline #[cfg(test)] modules included) are left out. A style signal; the project's own CI lint level is the bar it set itself.",
+   "details": {
+    "title": "clippy lints by count",
+    "bars": [
+     {
+      "rows": [
+       [
+        "clippy::cast_possible_truncation",
+        243,
+        "warn"
+       ],
+       [
+        "clippy::cast_possible_wrap",
+        181,
+        "warn"
+       ],
+       [
+        "clippy::must_use_candidate",
+        147,
+        "warn"
+       ],
+       [
+        "clippy::cast_sign_loss",
+        104,
+        "warn"
+       ],
+       [
+        "clippy::print_stderr",
+        92,
+        "warn"
+       ],
+       [
+        "clippy::redundant_closure_for_method_calls",
+        57,
+        "warn"
+       ],
+       [
+        "clippy::print_stdout",
+        57,
+        "warn"
+       ],
+       [
+        "clippy::unreadable_literal",
+        54,
+        "warn"
+       ],
+       [
+        "clippy::doc_markdown",
+        54,
+        "warn"
+       ],
+       [
+        "clippy::cast_precision_loss",
+        52,
+        "warn"
+       ],
+       [
+        "clippy::too_many_lines",
+        50,
+        "warn"
+       ],
+       [
+        "clippy::unwrap_used",
+        46,
+        "hi"
+       ],
+       [
+        "clippy::let_underscore_untyped",
+        45,
+        "hi"
+       ],
+       [
+        "clippy::expect_used",
+        35,
+        "hi"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Unused Cargo deps (grep)",
+   "headline": "1",
+   "headline_unit": "candidates",
+   "summary": "Declared dependencies whose crate name no source file in that crate mentions. Check each before reporting.",
+   "details": {
+    "title": "Unused dependency candidates",
+    "lists": [
+     {
+      "rows": [
+       [
+        "crates/burrow/Cargo.toml",
+        "gettext-rs (dependencies)"
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Comment residue (grep)",
+   "details": {
+    "title": "Comment residue (grep)",
+    "lists": [
+     {
+      "rows": [
+       [
+        "Comment lines / all lines",
+        "11,632 / 93.2k"
+       ],
+       [
+        "Ticket-style IDs",
+        "1594"
+       ],
+       [
+        "Review / round / ruling / task refs",
+        "49"
+       ],
+       [
+        "History narration",
+        "30"
+       ],
+       [
+        "Process leakage",
+        "2"
+       ],
+       [
+        "Distinct IDs found in repo docs",
+        "76 / 76"
+       ]
+      ]
+     }
+    ],
+    "note": "Counted on comment lines only. Leads for S7, not findings: check a few hits before quoting them."
+   }
+  },
+  {
+   "name": "Rust idioms (grep)",
+   "headline": "103",
+   "headline_unit": "unwrap/expect",
+   "summary": "Counted on 68,662 non-test Rust lines (inline #[cfg(test)] modules excluded). Leads for S3/S4.",
+   "details": {
+    "title": "Rust idioms, non-test code",
+    "lists": [
+     {
+      "rows": [
+       [
+        ".clone()",
+        "1013 (14.8/kloc)"
+       ],
+       [
+        "unwrap_or_default / unwrap_or(..)",
+        "238 (3.5/kloc)"
+       ],
+       [
+        ".ok(); (discarded error)",
+        "123 (1.8/kloc)"
+       ],
+       [
+        "unwrap()",
+        "64 (0.9/kloc)"
+       ],
+       [
+        "let _ = (discarded value)",
+        "47 (0.7/kloc)"
+       ],
+       [
+        "Rc<RefCell<..>>",
+        "42 (0.6/kloc)"
+       ],
+       [
+        "expect(..)",
+        "39 (0.6/kloc)"
+       ],
+       [
+        "#[allow(..)]",
+        "12 (0.2/kloc)"
+       ],
+       [
+        "unsafe",
+        "10 (0.1/kloc)"
+       ],
+       [
+        "#[allow(dead_code)]",
+        "9 (0.1/kloc)"
+       ],
+       [
+        "panic!/unreachable!",
+        "2 (0.0/kloc)"
+       ]
+      ]
+     }
+    ],
+    "note": "unwrap/expect on GTK lookups and infallible conversions is normal; discarded Results and unexplained #[allow] are the stronger signals."
+   }
+  }
+ ],
+ "method": {
+  "notes": [
+   "Requirement IDs in comments (1,594 hits, 76 distinct) all resolve in the spec and are mandated by AGENTS.md; they were judged as a convention, not as process residue. Only review-round, checklist and plan-task references were counted as S7 residue.",
+   "Unused-dependency candidate gettext-rs is a false positive: the crate is imported as gettextrs.",
+   "clippy pedantic (1,542 non-test warnings) is dominated by numeric casts between GTK i32 offsets and byte columns; the editor auditor read them and found columns are byte indices throughout with snapping in view.rs:iter_at, so no UTF-8 offset bugs. print_stdout/stderr hits are mostly the dev harness and bench, where printing is the job.",
+   "The pre-pass's 123 discarded `.ok();` hits are mostly channel sends to a closed receiver, which is benign; the auditors reported the few that hide user-visible failures.",
+   "D1, D7 and D8 were confirmed by auditor probes run against a scratch copy of burrow-core; the merger read the code paths but did not re-run the probes, so they are marked partial.",
+   "Not covered: visual fidelity, accessibility and performance were not re-measured; the GUI was not launched (project rule). Python tooling (tools/, design/generator) was only skimmed by the dev-harness slice."
+  ]
+ },
+ "positives": [
+  "Front-matter edits re-parse the result and prove that only the promised bytes and meanings changed before returning a splice (PROP-05 safety net): crates/burrow-core/src/frontmatter/edit.rs:674-858",
+  "Careful position model: comrak positions converted through absolute bytes, with BOM, lone CR and U+2029 handled, char-boundary validation, and a grapheme-aware Caret: crates/burrow-core/src/markdown/pos.rs",
+  "One shared front-matter fence rule (front_matter_close) used by the parser, title derivation and frontmatter::parse: crates/burrow-core/src/markdown/parse.rs:80-114",
+  "Per-line model signatures for incremental restyle, with element indices deliberately left out so an insert shifts nothing: crates/burrow-core/src/markdown/diff.rs",
+  "Pure 'text in, splices out' editing helpers (edit, table, callout, code_keys, insert) that the GTK layer applies as one undo step, so they are fully unit-testable",
+  "doc.rs keeps save, conflict and reload decisions pure and hash-based (FILE-03: never write an unchanged note)",
+  "Requirement-ID comments generally explain why code is shaped as it is, not what it does",
+  "fs.rs's write path is careful and well documented: same-folder temp + fsync + rename, permissions preserved without a umask window, symlink targets resolved (FILE-02), renameat2(RENAME_NOREPLACE) with a documented fallback, and caveats stated honestly.",
+  "apply_batch's rollback keeps originals as hard-link backups and restores by rename, so a full disk can't lose the original; renames that couldn't be undone are followed so backups are found again.",
+  "links::rewrite's single 'does the same text still reach want?' rule, plus revert() matching only real link tails, is a clean and testable design; Catalog caches no resolution, so renames can't leave stale answers.",
+  "watch::classify handles inotify's 'override' remove and the remove-then-present replace, and the app consumer judges against disk, so repeated events are idempotent.",
+  "VaultState::sanitize rejects absolute and `..` paths read from state.json; attach::store_one refuses FIFOs and devices before opening, and store_all is all-or-nothing.",
+  "Requirement-ID comments in this slice mostly explain why (e.g. FILE-03 skip-unchanged, VLT-01 no symlink following), not just what.",
+  "Stale-message protection is principled: pane serials on Follow/Title/Notice, search/tag generations and the Reveal/ForgetReveal protocol drop late answers correctly.",
+  "The save path is honest. SaveOutcome distinguishes Held/Conflict/Deleted from Clean, `needs_decision` blocks leaving while edits aren't on disk, Close re-asks rather than closing silently, and retitle reads saved text, never the buffer.",
+  "Signal and timer hygiene is good: LoadHooks disconnects the map and frame-clock handlers on Drop, Backlinks disconnects its StyleManager handlers in shutdown, the autosave SourceId clears itself before firing, and closures hold widgets and the vault weakly where the vault owns them.",
+  "Static shells are genuinely declared with view! (window, welcome, preferences, backlinks, find bar); per-note widgets (Pane, NoteHeader, Breadcrumb) are justified as dynamic.",
+  "follow.rs is a pure, GTK-free planner with a thorough test table; the i18n helpers keep named placeholders and avoid markup in translations.",
+  "popover_anchor centralises a recurring visual bug with a runtime audit and a source-scan guard.",
+  "moving.rs: a clear module doc on the main-thread/worker split. Closed notes are written in one all-or-nothing apply_batch with per-file hashes (FILE-02), open buffers are edited only after the batch succeeds, and saves are held while a move runs.",
+  "Never clobbers: create_new for notes, create_dir (not _all) for New Folder, rename_no_replace for renames; each maps AlreadyExists to Taken.",
+  "Delayed trash never deletes permanently without asking; an item the trash can't take at quit is left on disk.",
+  "IndexOp ops are idempotent and order-tolerant, so changes during a build are replayed on top of it; vault_index.rs is pure and testable.",
+  "suggest::rank is shared by the link autocomplete and the quick switcher, and folder_popover reuses core title::check_rename.",
+  "No dead pub fns found in the slice (every pub fn has a caller); most pre-pass .ok() hits are benign relm4 channel sends.",
+  "Every signal closure holds a Weak<Inner> and every idle/timeout upgrades before acting. Handlers on app-wide objects (StyleManager, Settings, IconTheme, the scroller's adjustment) are disconnected in Drop or dispose.",
+  "Columns are consistently byte indices (line_index) matching burrow-core, and view::iter_at clamps to a char boundary (clamp_col), so the many clippy cast warnings don't hide UTF-8 offset bugs. apply_edits converts byte ranges to char offsets correctly.",
+  "GTK sharp edges (G1/G2/G8/G9/G11/G14) are named at each workaround and resolve to spec §6.1 and docs/editor-notes.md. The reparse-before-reading-the-model rule is applied in handlers (reparse_if_stale).",
+  "Undo integrity is handled deliberately: line-ending conversion goes in as one insertion inside the user action, renumbering joins the user's undo step via end-user-action, and Burrow's own edits run `quietly`.",
+  "Text rules for lists, tables, callouts and the insert menu live in burrow_core (edit, table, callout, insert), leaving the editor modules as thin GTK adapters. Popovers are declared with view!.",
+  "palette.rs is the single source of colour values, tied to the mockup generator and tested against it.",
+  "Each edit is a PropEdit recomputed against the note's current text and turned into one core Splice. Stale or unsafe edits are refused with a specific toast and never applied blindly, and FILE-03's 'no write if nothing changed' is enforced via `touched`/`dirty`.",
+  "Type changes only touch types.json, never note values, so a value that no longer fits shows a Mismatch row with its raw text instead of being lost. Read-only values (multi-line, anchors, comments in lists) are kept off-limits by core.",
+  "The pure logic (dates.rs, display.rs, chips' split/add helpers, suggest::rank, add::type_to_store, link_entry's TextEdit helpers) is kept out of GTK and is unit-testable.",
+  "display::linked reuses the vault's own wikilink scanner rather than a new regex. link_entry reuses complete.rs's pure splice functions and LinkPopover.",
+  "Static widget trees use relm4::view! throughout, even inside builder functions. Hand-built GTK is limited to the date grid, chips and rows.",
+  "Signal handlers and popovers are cleaned up carefully: weak refs everywhere, Drop impls disconnect StyleManager and GSettings handlers and unparent popovers.",
+  "fidelity `Report` strict mode: on the full reference note r1.md a SKIP counts as a FAIL, so checks can't silently pass for lack of elements (fidelity.rs:20-42, window.rs:124)",
+  "Checks consistently guard against vacuous truth: `!centres.is_empty() && all_hit`, `before > 0 && kept == before`, and `broke > 0 && before == 0 && after > 0` (pill_mismatches also tests the harness's own mismatch counter)",
+  "CI's ci-fidelity fails a fixture on non-zero exit, any FAIL line, or zero PASS lines, and isolates XDG dirs under build/ (Makefile:124-142)",
+  "a11y-audit.py fails a run that stops early (screen count mismatch, no A11Y-END, non-zero exit) and caps each LIMIT allowance per screen",
+  "prefs checks run on in-memory GSettings and a temp vault, and common.sh refuses to run a stale binary after a failed build",
+  "Crash-survival checks (G2/G11 pointer sweeps) are documented as such, and each asserts that the probes actually ran",
+  "frontmatter/edit_tests.rs sweeps every edit of every property over a corpus of blocks and checks invariants from the outside (bytes outside the block and every untouched entry_span unchanged, values read back); it is real protection against data loss in round trips.",
+  "markdown_props.rs uses proptest to check that every range the parser emits is in bounds and on a char boundary under GTK's line rules, directly guarding the GTK abort risk.",
+  "tests/rewrite.rs covers link rewriting on rename/move thoroughly with exact before/after text: ambiguity, relative markdown links, code spans, reference definitions, front matter, revert round-trips, and a byte-identity check outside edits.",
+  "tests/watch.rs and tests/batch.rs use real inotify and real filesystem failure injection (0o555/0o000, symlinks, dangling links, case-only renames) rather than mocks.",
+  "Multibyte and CRLF cases appear across the offset-sensitive suites (edit_tests, search, pos_tests, edit.rs, complete.rs).",
+  "Almost no assertions that can't fail: only ~3 bare is_ok() checks in the whole slice; test names state behaviour in plain English.",
+  "One fuzzy matcher (burrow_core::fuzzy) is used by every ranked list: link popup, quick switcher, headings, property values and the insert menu.",
+  "Link scanning was deliberately consolidated in M4 (2769ad6 'shared link scanner'), and the index, rewrite and editor all use it.",
+  "Static UI consistently uses view!: only overlays.rs hand-builds a meaningful number of widgets, and those are dynamic.",
+  "All 76 requirement IDs resolve. Most ID comments are inline citations that explain why the code behaves a certain way, not bare tags.",
+  "Error handling is consistent: typed enums per operation (ReadError, MoveError, TrashError, RenameFailure), with no anyhow/String mix in core.",
+  "After popover regressions recurred, popover_anchor.rs added one helper plus a source-scan guard, a sound response to per-task drift.",
+  "burrow-core is genuinely GTK-free, as spec §16 asks, and the README, Makefile targets and the flatpak manifest agree on runtime 51, the sockets and the install list."
+ ]
+}

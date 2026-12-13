@@ -474,7 +474,7 @@ fn list_item_reveals_only_around_its_marker() {
     assert!(!e.range.touches(Caret::new(Pos::new(0, 5), s)));
 }
 
-// ---- Fix round 1 ----
+// ---- Tags, indented markers, image lines and table tags ----
 
 #[test]
 fn tag_on_the_line_after_front_matter_is_found() {
@@ -701,7 +701,7 @@ fn two_images_on_one_line_stay_inline() {
     assert!(m.widgets.is_empty());
 }
 
-// ---- Milestone 2: parents, remote images, hashing ----
+// ---- Parents, remote images, hashing ----
 
 #[test]
 fn bold_in_a_link_in_a_callout_has_both_as_ancestors() {
@@ -778,7 +778,7 @@ fn models_hash_and_compare_by_value() {
     assert_ne!(a, parse("# H2"));
 }
 
-// ---- Milestone 2: markers inside containers ----
+// ---- Markers inside containers ----
 
 fn all(m: &Model, kind: ElementKind) -> Vec<&Element> {
     m.elements.iter().filter(|e| e.kind == kind).collect()
@@ -848,7 +848,7 @@ fn table_in_a_callout_has_no_quote_column() {
     assert_eq!(rows, [["a", "b"], ["1", "2"]]);
 }
 
-// ---- Milestone 2: setext headings and fences ----
+// ---- Setext headings and fences ----
 
 #[test]
 fn setext_heading_hides_its_underline_and_the_break_before_it() {
@@ -1032,7 +1032,7 @@ fn a_fence_with_no_code_lines_is_an_empty_code_block() {
 
 #[test]
 fn fence_lines_take_the_code_inset() {
-    // Ben, 2026-12-01 (B2): a revealed fence lines up with the code.
+    // A revealed fence lines up with the code.
     let fences = |s: &str| -> Vec<i32> {
         parse(s)
             .styles
@@ -1045,7 +1045,7 @@ fn fence_lines_take_the_code_inset() {
     assert_eq!(fences("```\ncode"), [0]);
     assert_eq!(fences("    indented\n"), [] as [i32; 0]);
     // In a quote and in a list item, but not on the item's own line, where
-    // the inset would move the bullet (review Minor 2).
+    // the inset would move the bullet.
     assert_eq!(fences("> ```\n> a\n> ```\n"), [0, 2]);
     assert_eq!(fences("- x\n\n  ```\n  a\n  ```\n"), [2, 4]);
     assert_eq!(fences("- ```js\n  a\n  ```\n"), [2]);
@@ -1053,7 +1053,7 @@ fn fence_lines_take_the_code_inset() {
 
 #[test]
 fn a_closed_blocks_code_style_takes_its_last_line_break() {
-    // B1: an empty last code line (Enter at the end of the last one) has
+    // An empty last code line (Enter at the end of the last one) has
     // only its line break to carry the code's look.
     let m = parse("```\na\n\n```\n");
     assert!(
@@ -1065,8 +1065,8 @@ fn a_closed_blocks_code_style_takes_its_last_line_break() {
 
 #[test]
 fn an_unclosed_fence_takes_the_empty_last_line() {
-    // Ben, 2026-12-01 (B1, B4): the empty line after an unclosed fence's
-    // last line is where the next code line is typed, so it's in the block.
+    // The empty line after an unclosed fence's last line is where the next
+    // code line is typed, so it's in the block.
     for (s, last) in [
         ("```js\nconst a = 1;\n", 2),
         ("# T\n\n```\na\nb\n", 5),
@@ -1135,7 +1135,7 @@ fn has_heading(m: &Model) -> bool {
 
 #[test]
 fn an_empty_nested_item_is_a_list_item_not_a_setext_underline() {
-    // Ben, 2026-11-29 (spec §20): Enter then Tab under `- a` gives `  - `,
+    // Spec §20: Enter then Tab under `- a` gives `  - `,
     // which CommonMark reads as an underline making `a` a heading.
     for s in ["- a\n  - \n", "- a\n  -\n", "- a\n  -   \n"] {
         let m = parse(s);
@@ -1208,7 +1208,7 @@ fn an_empty_nested_item_in_a_tab_indented_list_is_a_list_item() {
 
 #[test]
 fn a_lone_non_ascii_character_under_a_list_item_does_not_panic() {
-    // Final review C1: the lone-marker check sliced a byte count inside a
+    // The lone-marker check sliced a byte count inside a
     // multi-byte character.
     for s in [
         "- a\n  é\n",
@@ -1267,5 +1267,15 @@ fn images_keep_their_alt_text_without_the_size_hint() {
             None,
             None,
         ]
+    );
+}
+
+#[test]
+fn bmp_embed_is_an_image_like_the_vault_says() {
+    let m = parse("![[scan.bmp]]");
+    assert!(
+        matches!(&m.widgets[..], [Widget::Image { source: ImageSource::Embed(s), .. }] if s == "scan.bmp"),
+        "{:?}",
+        m.widgets
     );
 }

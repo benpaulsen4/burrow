@@ -178,7 +178,7 @@ fn hint_needs_an_editable_view(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
-/// ED-14 (Ben, 2026-12-01): the hint bar shows for any table the cursor is
+/// ED-14: the hint bar shows for any table the cursor is
 /// in, and goes when it leaves.
 fn hint_on_existing_tables(ed: &LiveEditor, r: &mut Report) {
     const NOTE: &str = "intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nafter\n";

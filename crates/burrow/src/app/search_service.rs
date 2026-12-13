@@ -30,7 +30,6 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// What a window asked for, answered on the main thread.
-#[allow(dead_code)] // Tasks 5 and 6 read the answers
 #[derive(Clone, Debug)]
 pub enum Found {
     /// `Vault::search` results for generation `generation`.
@@ -162,12 +161,7 @@ impl Worker {
     fn fill(&mut self, fill: u64, root: &Path, notes: &[PathBuf]) -> Reply {
         // Developer check, as the index's: hold the read back so a test can
         // search (and change the vault) while it waits.
-        if let Some(ms) = std::env::var("BURROW_TRACE_INDEX_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-        {
-            std::thread::sleep(Duration::from_millis(ms));
-        }
+        crate::hooks::delay(crate::hooks::Delay::Index);
         let t = Instant::now();
         let built = catch_unwind(|| Corpus::build(root, notes));
         let ok = built.is_ok();

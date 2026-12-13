@@ -433,7 +433,7 @@ impl Inner {
         Some(t.elapsed().as_micros())
     }
 
-    /// B5: highlight lines `first..=last`, just edited, now: the text typed
+    /// Highlight lines `first..=last`, just edited, now: the text typed
     /// into a token (a comment, say) takes its look on the keystroke's own
     /// frame instead of showing plain until the block's pass after a pause.
     /// The block's code from its first line to `last` goes through the
@@ -461,7 +461,7 @@ impl Inner {
         let s = self.iter(Pos::new(b.first, 0));
         let e = self.iter(Pos::new(last + 1, 0));
         // Long lines (minified JSON, say) wait for the block's pass: the
-        // engine's cost follows the bytes, not the lines (review Minor 5).
+        // engine's cost follows the bytes, not the lines.
         if e.offset() - s.offset() > SYNC_HL_CHARS {
             return;
         }

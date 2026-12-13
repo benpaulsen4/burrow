@@ -473,9 +473,8 @@ fn list_of(leads: &[Lead], t: usize) -> Vec<usize> {
     group
 }
 
-/// How an ordered list started before an edit deleted its first item(s)
-/// (Ben, 2026-12-02): the list keeps it ([`deleted_starts`],
-/// [`renumber_edited`]).
+/// How an ordered list started before an edit deleted its first item(s):
+/// the list keeps it ([`deleted_starts`], [`renumber_edited`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListStart {
     /// Where the list's first item that the deletion leaves has its marker
@@ -563,8 +562,8 @@ pub fn deleted_starts(
     out
 }
 
-/// Renumber the ordered lists `touched` lines of `lines` are in (ED-17, §20,
-/// Ben 2026-12-01): each list (the items at one indentation, one delimiter,
+/// Renumber the ordered lists `touched` lines of `lines` are in (ED-17, §20):
+/// each list (the items at one indentation, one delimiter,
 /// under one parent) counts up from its first item's number, keeping the
 /// delimiter and, when the first item is written with leading zeros, the
 /// width (`08.` → `09.`). A list whose first item is in `reset` starts at 1
@@ -637,10 +636,10 @@ fn renumber(
 }
 
 /// Renumber after a plain text edit that added or removed a line break
-/// (ED-17, §20 "Ordered lists are renumbered", Ben 2026-12-02): rows
-/// `first..=last` of `lines` are what the edit left changed (the joined
-/// line of a deletion, or the lines an insertion made), and the ordered
-/// lists they and the lines just above and below are in count up from
+/// (ED-17, §20 "Ordered lists are renumbered"): rows `first..=last` of
+/// `lines` are what the edit left changed (the joined line of a deletion,
+/// or the lines an insertion made), and the ordered lists they and the
+/// lines just above and below are in count up from
 /// their first item's number, as [`renumber`] does for Enter. A list whose
 /// first item(s) the edit deleted keeps its start: `starts`
 /// ([`deleted_starts`], rows moved to the text after the edit) give it to
@@ -1406,7 +1405,7 @@ mod tests {
 
     #[test]
     fn enter_on_an_empty_nested_item_outdents_it() {
-        // Ben, 2026-11-29: one level out; only the top level ends the list.
+        // One level out; only the top level ends the list.
         let l = ["- a", "  - b", "    - "];
         assert_eq!(enter_in(&l, 2, 6).unwrap(), ["- a", "  - b", "  - "]);
         let l = ["- a", "  - "];
@@ -1598,7 +1597,7 @@ mod tests {
 
     #[test]
     fn enter_renumbers_the_items_below() {
-        // Ben's screenshot: the top level continues after nested items.
+        // The top level continues after nested items.
         let l = ["1. a", "2. b", "3. c"];
         assert_eq!(enter_all(&l, 0, 4), ["1. a", "2. ", "3. b", "4. c"]);
         let l = [
@@ -1718,7 +1717,7 @@ mod tests {
 
     #[test]
     fn deleting_the_first_item_keeps_the_lists_start() {
-        // Ben, 2026-12-02: the new first item takes the old one's number.
+        // The new first item takes the old one's number.
         let l = ["1. a", "2. b", "3. c"];
         assert_eq!(delete(&l, (0, 0), (1, 0)), ["1. b", "2. c"]);
         // Two first items.
@@ -1743,7 +1742,7 @@ mod tests {
 
     #[test]
     fn a_list_deleted_whole_gives_its_start_to_no_other_list() {
-        // Review I1: list B (`5.`, `6.`) keeps its numbers when list A
+        // List B (`5.`, `6.`) keeps its numbers when list A
         // goes whole with the text between them.
         let l = ["1. a", "2. b", "", "para", "", "5. x", "6. y"];
         assert_eq!(delete(&l, (0, 0), (5, 0)), ["5. x", "6. y"]);
@@ -1775,7 +1774,7 @@ mod tests {
 
     #[test]
     fn renumbering_a_long_list_is_linear() {
-        // Review I2: every row of a 4000-item list touched at once (a
+        // Every row of a 4000-item list touched at once (a
         // select-all paste), and a deletion over all of it.
         let owned: Vec<String> = (1..=4000).map(|i| format!("{}. item", i + 1)).collect();
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();

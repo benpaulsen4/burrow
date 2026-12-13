@@ -23,22 +23,11 @@
 //!   (§20 "Ordered lists are renumbered").
 //! - Every helper is one undo step back to the exact text.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::{Report, wait_for};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::Pos;
 use relm4::gtk::gdk::{Key, ModifierType as Mods};
 use relm4::gtk::{gdk, gio, prelude::*};
-
-/// Pump the main loop until `done` or `ms` pass.
-fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
-    for _ in 0..ms / 20 {
-        if done() {
-            return true;
-        }
-        pump(20);
-    }
-    done()
-}
 
 /// Load `note` with the selection from `a` to `b` (a cursor when equal).
 fn fresh(ed: &LiveEditor, note: &str, a: Pos, b: Pos) {
@@ -177,7 +166,7 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
         || format!("{:?}, {:?}, {:?}", item.text, nested.text, quote.text),
     );
 
-    // Ben, 2026-11-29: an empty nested item outdents one level, made the
+    // An empty nested item outdents one level, made the
     // usual way (Enter, Tab), and shows as an item, not a heading.
     fresh(ed, "- a\n", end(0), end(0));
     let key = |k: Key, m: Mods| ed.writing_key(k, m);
@@ -227,7 +216,7 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
         || format!("{back:?} {shifted:?}, {:?}, {:?}", deep.text, deeper.text),
     );
 
-    // Ben, 2026-12-01: Enter and Tab on a callout's header go to the body.
+    // Enter and Tab on a callout's header go to the body.
     let hdr = "> [!note] Title\n> body\n";
     let enter_mid_title = press(ed, hdr, Pos::new(0, 8), Key::Return, Mods::empty());
     let tab_end = press(ed, hdr, end(0), Key::Tab, Mods::empty());
@@ -424,7 +413,7 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
         || format!("{:?} at {:?}; top {}:{:?}", out.text, out.cursor, top.taken, top.text),
     );
 
-    // Ben, 2026-12-01: ordered lists are renumbered after Enter, Tab and
+    // Ordered lists are renumbered after Enter, Tab and
     // Shift+Tab, as one undo step with the edit.
     let nested = "1. a\n2. b\n3. c\n";
     let enter_mid = press(ed, nested, Pos::new(0, 4), Key::Return, Mods::empty());
@@ -494,7 +483,7 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
                 .join(", ")
         },
     );
-    // Ben, 2026-12-01 (B3): in code, a list-like line isn't a list: Tab
+    // In code, a list-like line isn't a list: Tab
     // puts in four spaces (`dev/code.rs` has the rest).
     r.check(
         "Tab on a list-like line in code puts in four spaces, not a list indent",
@@ -663,7 +652,7 @@ fn paste(ed: &LiveEditor, r: &mut Report) {
     );
 
     // Front matter is YAML: a URL replaces the selection as plain text,
-    // as in code (Ben, 2026-11-30, §20).
+    // as in code (§20).
     ed.set_raw(true);
     let yaml = paste_over(
         "---\nsource: TODO\n---\nBody\n",
@@ -678,8 +667,7 @@ fn paste(ed: &LiveEditor, r: &mut Report) {
     );
 
     // The note is reloaded from disk (VLT-08) while the clipboard is read:
-    // the text goes in at the cursor, and nothing is deleted (§20, final
-    // review C2).
+    // the text goes in at the cursor, and nothing is deleted (§20).
     fresh(ed, note, s, e);
     view.emit_paste_clipboard();
     ed.reload_keeping_position("x\n");
@@ -691,7 +679,7 @@ fn paste(ed: &LiveEditor, r: &mut Report) {
         || format!("{raced:?}"),
     );
 
-    // A web address copied as a URI list (Task 5's fallback).
+    // A web address copied as a URI list (the fallback for a file the clipboard can't give).
     let web = gio::File::for_uri("https://example.com/b");
     let list = gdk::FileList::from_array(&[web]);
     cb.set_content(Some(&gdk::ContentProvider::for_value(&list.to_value())))
@@ -718,7 +706,7 @@ fn paste(ed: &LiveEditor, r: &mut Report) {
     cb.set_text("");
 }
 
-/// Ben, 2026-12-02 (§20 "Ordered lists are renumbered"): plain edits that
+/// §20 "Ordered lists are renumbered"): plain edits that
 /// add or remove a line break renumber the lists they reach.
 fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
     let view = ed.view().clone();
@@ -754,7 +742,7 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
         || format!("{joined:?} at {at:?}, undone {undone}"),
     );
 
-    // The first item deleted: the list keeps its start (Ben, 2026-12-02),
+    // The first item deleted: the list keeps its start,
     // and a sub-list stays one.
     fresh(ed, note, Pos::new(0, 0), Pos::new(1, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
@@ -892,12 +880,12 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
         },
     );
 
-    // Review M1: a list in an HTML block isn't a list.
+    // A list in an HTML block isn't a list.
     let html = "<div>\n1. a\n2. b\n</div>\n";
     fresh(ed, html, Pos::new(1, 0), Pos::new(2, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
     let in_html = ed.text();
-    // Review I1: a list deleted whole gives its start to no other list.
+    // A list deleted whole gives its start to no other list.
     let two = "1. a\n2. b\n\npara\n\n5. x\n6. y\n";
     fresh(ed, two, Pos::new(0, 0), Pos::new(5, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);

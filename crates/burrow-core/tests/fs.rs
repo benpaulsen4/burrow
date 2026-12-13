@@ -106,7 +106,7 @@ fn failed_write_leaves_original_alone() {
     if privileged {
         // Running as root ignores the mode bits, so the failure cannot be forced.
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        eprintln!("skipping: directory permissions are not enforced for this user");
+        burrow_core::fixture::skip_test("directory permissions are not enforced for this user");
         return;
     }
 
@@ -323,4 +323,30 @@ fn create_new_leaves_nothing_when_filling_fails() {
     let err = create_new(&p, |_| Err(std::io::Error::other("disk full"))).unwrap_err();
     assert_eq!(err.to_string(), "disk full");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_leftover_temp_file_doesnt_block_the_next_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("Note.md");
+    std::fs::write(&note, "old").unwrap();
+    // Leftovers a crash in an earlier run with this PID could have left.
+    // The counter is process-wide and other tests advance it, so cover
+    // every value this test binary can reach. Stay under the 64 names a save
+    // tries, so the first save always gets past them.
+    for n in 0..60 {
+        let name = format!(".burrow-{}-{n}.tmp", std::process::id());
+        std::fs::write(dir.path().join(name), "stale").unwrap();
+    }
+    for i in 0..8 {
+        write_atomic(&note, &format!("new {i}")).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "new 7");
+    // A save steps past a leftover; it never overwrites or removes one,
+    // since it can't know whose it is.
+    for n in 0..60 {
+        let name = format!(".burrow-{}-{n}.tmp", std::process::id());
+        let left = std::fs::read_to_string(dir.path().join(&name));
+        assert_eq!(left.ok().as_deref(), Some("stale"), "{name}");
+    }
 }

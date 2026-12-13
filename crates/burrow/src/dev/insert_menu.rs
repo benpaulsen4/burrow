@@ -19,7 +19,7 @@
 //!   line with text the block goes on a new line after it; Ctrl+A isn't
 //!   the editor's; in a code block or a table it opens nothing.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::{Report, pump, wait_for};
 use crate::editor::LiveEditor;
 use crate::editor::attach::AttachTarget;
 use burrow_core::attach;
@@ -132,16 +132,6 @@ fn changes(ed: &LiveEditor, f: impl FnOnce()) -> u32 {
     f();
     ed.buffer().disconnect(id);
     n.get()
-}
-
-fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
-    for _ in 0..ms / 20 {
-        if done() {
-            return true;
-        }
-        pump(20);
-    }
-    done()
 }
 
 pub fn run(ed: &LiveEditor, r: &mut Report) {
@@ -557,7 +547,7 @@ fn image(ed: &LiveEditor, r: &mut Report) {
     let other = ed.text();
     // The note is reloaded from disk (VLT-08) before the copy is done: the
     // image goes in at the cursor, placed as a fresh drop there would be,
-    // and nothing is deleted (§20, final review C2).
+    // and nothing is deleted (§20).
     let _ = std::fs::remove_dir_all(vault.join("attachments"));
     fresh(ed, "a\n\nb\n", Pos::new(1, 0));
     ed.set_insert_picks(vec![gio::File::for_path(&pic)]);

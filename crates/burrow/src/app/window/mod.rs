@@ -176,12 +176,14 @@ pub struct WinInit {
     pub state: WindowState,
 }
 
-/// What a window can be asked to do. Variants marked with a task are sent
-/// from code that task adds.
-#[allow(dead_code)] // the later tasks construct the rest
+/// What a window can be asked to do.
 #[derive(Debug)]
 pub enum WinMsg {
     /// Show this note here.
+    #[cfg_attr(
+        not(feature = "dev"),
+        expect(dead_code, reason = "only the developer harness sends it")
+    )]
     Open(PathBuf),
     /// Show this note here, scrolled to a heading (ED-10, LINK-01).
     OpenAt(PathBuf, Option<String>),
@@ -279,6 +281,9 @@ pub enum WinMsg {
     /// E4 was confirmed. The ident is the item's (device, inode) when the
     /// question was asked: the answer applies to that item only.
     TrashConfirmed(PathBuf, Option<(u64, u64)>),
+    /// A folder's files were counted on a worker: the count (or why it
+    /// couldn't be read) and the folder's ident when the count began.
+    FolderCounted(PathBuf, Option<(u64, u64)>, Result<u64, String>),
     /// "Delete Permanently?" was confirmed (no trash here); same ident.
     DeleteConfirmed(PathBuf, Option<(u64, u64)>),
     /// Another window trashed (or deleted) this note or folder: if this
@@ -317,14 +322,27 @@ pub enum WinMsg {
     TreeChanged,
     /// VLT-07: the vault's index is built (or the worker failed; ask
     /// `Vault::index_status`). Links in the open note were treated as
-    /// resolved until now. Task 6 restyles them, Task 8 fills the backlinks.
+    /// resolved until now. Links restyle, and the backlinks fill.
     IndexReady,
-    /// LINK-05: what links resolve against changed, with the catalog
-    /// generation (`Vault::catalog_generation`). Sent once per burst of
-    /// changes; Task 6 restyles the open note's links.
-    CatalogChanged(u64),
+    /// LINK-05: what links resolve against changed. Sent once per burst of
+    /// changes; the open note's links are restyled.
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "the unit tests have no main loop, so only the app sends it"
+        )
+    )]
+    CatalogChanged,
     /// LINK-03: the index took changes to these paths (debounced 150 ms):
     /// the backlinks may differ.
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "the unit tests have no main loop, so only the app sends it"
+        )
+    )]
     IndexChanged(std::sync::Arc<[PathBuf]>),
     /// NAV-05, NAV-06: the answer to this window's `Vault::search` or
     /// `Vault::tagged` (only the newest it asked of each kind arrives).
@@ -337,6 +355,10 @@ pub enum WinMsg {
     /// What the search page asks for.
     SearchEvent(SearchOut),
     /// Open the search with this text (the leak probe).
+    #[cfg_attr(
+        not(feature = "dev"),
+        expect(dead_code, reason = "only the developer harness sends it")
+    )]
     SearchFor(String),
     /// NAV-05: a search result was chosen: open the note there.
     OpenResult(search_view::Open),
@@ -365,6 +387,10 @@ pub enum WinMsg {
     /// ED-21: Ctrl+F (`win.find`): the find bar, its entry focused.
     Find,
     /// Open the find bar with this text (the leak probe).
+    #[cfg_attr(
+        not(feature = "dev"),
+        expect(dead_code, reason = "only the developer harness sends it")
+    )]
     FindFor(String),
     /// ED-21: Ctrl+G (`win.find-next`, true) and Ctrl+Shift+G
     /// (`win.find-previous`): the next or previous match.
@@ -481,6 +507,9 @@ pub struct NoteWindow {
     raw: gio::SimpleAction,
     history: History,
     closed: bool,
+    /// A folder's files are being counted for a Move to Trash; another
+    /// request waits for the answer.
+    counting: bool,
     /// Counts the panes this window has made, to tell their messages apart.
     serial: u32,
     /// The other notes' names in the shown note's folder, read when the
@@ -658,7 +687,7 @@ fn empty_description(root: &Path) -> String {
     )
 }
 
-/// WIN-03, board D4. Only what milestone 3 builds.
+/// WIN-03, board D4.
 fn main_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let windows = gio::Menu::new();
@@ -751,8 +780,8 @@ impl Component for NoteWindow {
                             set_collapsed: model.layout.get().paged() || !model.sidebar_shown,
 
                             // The sidebar page (A1): the toggle, the vault switcher
-                            // (D3) and New Note, then the tree. The search toggle is
-                            // M6's.
+                            // (D3) and New Note, then the tree. The search toggle sits
+                            // in the header of the note page.
                             #[wrap(Some)]
                             set_sidebar = &adw::NavigationPage {
                                 set_title: &vault_name,
@@ -926,7 +955,7 @@ impl Component for NoteWindow {
                                         },
 
                                         // A vault with notes, in a window with none
-                                        // open: no Ctrl+N hint (Ben, 2026-11-12).
+                                        // open: no Ctrl+N hint.
                                         add_named[Some(Page::NoneOpen.name())] = &adw::StatusPage {
                                             set_icon_name: Some("text-x-generic-symbolic"),
                                             add_css_class: "compact",
@@ -1107,7 +1136,7 @@ impl Component for NoteWindow {
         // window actions: no widget in the window uses the key (§6.1 G16).
         action("backlinks", || WinMsg::ShowBacklinks);
         // ED-18: the Xvfb runs' paste and drop hooks (BURROW_DEV_HOOKS=1).
-        crate::dev::attach::install_hooks(&root);
+        crate::hooks::install_window_hooks(&root);
         let new_window = gio::SimpleAction::new("new-window", None);
         let v = init.vault.clone();
         new_window.connect_activate(move |_, _| {
@@ -1115,7 +1144,7 @@ impl Component for NoteWindow {
         });
         root.add_action(&new_window);
         // Ctrl+M is per window; the setting only says what a window starts
-        // with (Ben, 2026-11-11).
+        // with.
         let raw = gio::SimpleAction::new_stateful(
             "show-syntax",
             None,
@@ -1188,6 +1217,7 @@ impl Component for NoteWindow {
             raw,
             history: History::default(),
             closed: false,
+            counting: false,
             serial: 0,
             siblings: None,
             char_toast: None,
@@ -1265,6 +1295,10 @@ impl Component for NoteWindow {
             }
             WinMsg::Trash(rel) | WinMsg::Sidebar(SidebarEvent::Trash(rel)) => {
                 self.trash_request(rel, &sender);
+            }
+            WinMsg::FolderCounted(rel, asked, counted) => {
+                self.counting = false;
+                self.folder_counted(rel, asked, counted, &sender);
             }
             WinMsg::TrashConfirmed(rel, asked) => {
                 if self.still_the_item(&rel, asked) {
@@ -1348,10 +1382,10 @@ impl Component for NoteWindow {
                 }
             }
             // VLT-07, LINK-05: links resolve against something else now.
-            WinMsg::IndexReady | WinMsg::CatalogChanged(_) => {
+            WinMsg::IndexReady | WinMsg::CatalogChanged => {
                 let ready = matches!(msg, WinMsg::IndexReady);
                 // NAV-05: the search runs again on the finished index (a
-                // rescan's refill names no paths, Task 3's review).
+                // rescan's refill names no paths).
                 if ready {
                     self.rerun_search();
                     self.rerun_tag();
@@ -1617,8 +1651,8 @@ impl NoteWindow {
         false
     }
 
-    /// A new question generation, for a search or a tag lookup (Task 6
-    /// shares it): `Found::Indexing { generation }` names one question.
+    /// A new question generation, for a search or a tag lookup
+    /// (they share it): `Found::Indexing { generation }` names one question.
     fn next_generation(&mut self) -> u64 {
         self.generation += 1;
         self.generation
@@ -1702,7 +1736,7 @@ impl NoteWindow {
     }
 
     /// An answer from the search service: the newest search's goes to the
-    /// page; anything else is stale (or Task 6's).
+    /// page; anything else is stale (or the tag lookup's).
     fn found(&mut self, found: Found) {
         match found {
             Found::Search {
@@ -2838,7 +2872,7 @@ impl NoteWindow {
     fn rename_failure_text(&self, e: &RenameFailure, rel: &Path) -> Option<String> {
         let name = stem(rel);
         match e {
-            RenameFailure::Invalid(_) | RenameFailure::Taken => None,
+            RenameFailure::Invalid | RenameFailure::Taken => None,
             RenameFailure::Io(e) => {
                 eprintln!("burrow: can't rename {}: {e}", rel.display());
                 Some(gettext_f("Couldn’t rename “{name}”", &[("name", &name)]))
@@ -2949,34 +2983,65 @@ impl NoteWindow {
     /// it asks first (E4).
     fn trash_request(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
         let abs = self.vault.root().join(&rel);
-        let name = item_name(&rel);
         if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_dir()) {
-            match count_files(&abs) {
-                Ok(0) => {}
-                Ok(files) => {
-                    let (s, parent) =
-                        (sender.input_sender().clone(), self.sidebar.widget().clone());
-                    let asked = file_ident(&abs);
-                    glib::spawn_future_local(async move {
-                        if dialogs::trash_folder(&parent, &name, files).await {
-                            s.send(WinMsg::TrashConfirmed(rel, asked)).ok();
-                        }
-                    });
-                    return;
-                }
-                Err(e) => {
-                    // Not asked, not trashed: nothing is done to what can't
-                    // be read.
-                    eprintln!("burrow: can't read {}: {e}", abs.display());
-                    self.toast(gettext_f(
-                        "Couldn’t move “{name}” to the trash",
-                        &[("name", &name)],
-                    ));
-                    return;
-                }
+            // Counting reads the whole folder: a worker does it, and the
+            // answer comes back as `FolderCounted`. Until then, asking
+            // again does nothing.
+            if self.counting {
+                return;
             }
+            self.counting = true;
+            let asked = file_ident(&abs);
+            let sender = sender.input_sender().clone();
+            glib::spawn_future_local(async move {
+                let counted = gio::spawn_blocking(move || {
+                    count_files(&abs).map_err(|e| format!("{}: {e}", abs.display()))
+                })
+                .await
+                .unwrap_or_else(|_| Err("the count panicked".into()));
+                sender.send(WinMsg::FolderCounted(rel, asked, counted)).ok();
+            });
+            return;
         }
         self.trash_now(rel, sender);
+    }
+
+    /// A folder's count came back: nothing in it trashes at once, files ask
+    /// first (E4), and a folder that can't be read is left alone.
+    fn folder_counted(
+        &mut self,
+        rel: PathBuf,
+        asked: Option<(u64, u64)>,
+        counted: Result<u64, String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        let name = item_name(&rel);
+        match counted {
+            // Only the folder that was counted: if it was renamed or
+            // replaced meanwhile, what is at the path now is counted afresh
+            // (and nothing happens if nothing is).
+            Ok(0) if asked.is_some() && file_ident(&self.vault.root().join(&rel)) == asked => {
+                self.trash_now(rel, sender)
+            }
+            Ok(0) => self.trash_request(rel, sender),
+            Ok(files) => {
+                let (s, parent) = (sender.input_sender().clone(), self.sidebar.widget().clone());
+                glib::spawn_future_local(async move {
+                    if dialogs::trash_folder(&parent, &name, files).await {
+                        s.send(WinMsg::TrashConfirmed(rel, asked)).ok();
+                    }
+                });
+            }
+            Err(e) => {
+                // Not asked, not trashed: nothing is done to what can't be
+                // read.
+                eprintln!("burrow: can't read {e}");
+                self.toast(gettext_f(
+                    "Couldn’t move “{name}” to the trash",
+                    &[("name", &name)],
+                ));
+            }
+        }
     }
 
     /// NOTE-07: hide `rel`, move this window off it, and offer Undo (E3). The

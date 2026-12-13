@@ -31,5 +31,19 @@ if ! strings "$tmp/usr/bin/burrow" | grep -qF /usr/share/locale; then
     exit 1
 fi
 
+# Release builds leave the dev harness out.
+if strings "$tmp/usr/bin/burrow" | grep -qF -- '--fidelity'; then
+    echo "The installed binary contains the dev harness" >&2
+    exit 1
+fi
+
+# `--version` is GApplication's, answered before any window is made, so it
+# needs no display.
+cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+if ! "$tmp/usr/bin/burrow" --version | grep -qF "$cargo_version"; then
+    echo "burrow --version does not report $cargo_version" >&2
+    exit 1
+fi
+
 glib-compile-schemas --strict --dry-run "$tmp/usr/share/glib-2.0/schemas"
 echo "Install tree is as expected"

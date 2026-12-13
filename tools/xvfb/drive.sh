@@ -17,7 +17,7 @@ NAME=$1; ACTIONS=$2; shift 2
 up
 build
 podman exec "$C" sh -c 'pkill -x burrow || true'
-podman exec -d "$C" sh -c "cd /src && $RUN_ENV BURROW_TRACE=1 dbus-run-session -- ./target-container/debug/burrow $* > /src/shots/$NAME.log 2>&1"
+podman exec -d "$C" sh -c "cd /src && $RUN_ENV dbus-run-session -- ./target-container/debug/burrow $* > /src/shots/$NAME.log 2>&1"
 podman exec -e ACTIONS="$ACTIONS" -e NAME="$NAME" "$C" sh -c '
 export DISPLAY=:99
 W=$(timeout 40 xdotool search --sync --onlyvisible --name "^Burrow\$" | head -1); [ -n "$W" ] || exit 1

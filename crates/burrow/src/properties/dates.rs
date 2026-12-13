@@ -504,7 +504,7 @@ mod tests {
 
     #[test]
     fn the_time_entry_reads_short_12_hour_forms() {
-        // Ben's checklist (2026-11-23): either mode reads all of these.
+        // Either mode reads all of these.
         for (text, want) in [
             ("4:45 pm", (16, 45)),
             ("4:45pm", (16, 45)),

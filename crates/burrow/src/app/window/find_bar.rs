@@ -56,7 +56,7 @@ impl FindBar {
                     #[name = "entry"]
                     gtk::SearchEntry {
                         set_placeholder_text: Some(&placeholder),
-                        // 28 characters wide, as M6 drew it: its natural
+                        // 28 characters wide, as the mockup draws it: its natural
                         // width. A narrow window (WIN-04, 360 px) squeezes it
                         // towards 6 rather than being held wider by the
                         // hidden bar. No hexpand: the search bar's centre
@@ -169,6 +169,7 @@ impl FindBar {
         self.0.finder.is_active()
     }
 
+    #[cfg(feature = "dev")]
     pub fn finder(&self) -> &Finder {
         &self.0.finder
     }
@@ -178,6 +179,7 @@ impl FindBar {
     }
 
     /// The count as shown ("2 of 7"; the checks).
+    #[cfg(feature = "dev")]
     pub fn count_text(&self) -> String {
         self.0.count.label().to_string()
     }

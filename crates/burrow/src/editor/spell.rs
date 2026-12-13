@@ -19,8 +19,8 @@
 //!   every note and window. It starts in the system language and the choice
 //!   is remembered in the `spell-language` setting.
 //! - **On and off:** the `spell-check` setting, followed live. Its
-//!   Preferences switch is milestone 8, so libspelling's own "Check
-//!   Spelling" item is left out of the menu.
+//!   Preferences switch turns it off, so libspelling's own "Check Spelling"
+//!   item is left out of the menu.
 
 use crate::settings;
 use burrow_core::markdown::Style;
@@ -35,7 +35,7 @@ pub const NO_SPELL_CHECK: &str = "gtksourceview:context-classes:no-spell-check";
 const GROUP: &str = "spelling";
 
 /// The action behind libspelling's "Check Spelling" item, which Burrow
-/// leaves out: checking follows the `spell-check` setting (M8 adds its
+/// leaves out: checking follows the `spell-check` setting (Preferences has the
 /// switch).
 const ENABLED_ACTION: &str = "spelling.enabled";
 
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn with_nothing_saved_starts_in_the_system_language_or_its_nearest() {
-        // Ben's machine: en_AU locale, only en_US and en_US-large installed.
+        // en_AU locale, only en_US and en_US-large installed.
         let ben = codes(&["en_US-large", "en_US"]);
         assert_eq!(
             start_language(None, Some("en_AU"), &ben).as_deref(),

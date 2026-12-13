@@ -13,6 +13,7 @@
 //!   uses is the list's; and the tags scroll with the tree, in one list
 //!   that stays virtualized.
 
+use super::click::{OpenKind, open_kind};
 use super::context_menu::{self, menu_anchor, popup_menu};
 use super::tag_view::{self, TagEntry};
 use crate::i18n::gettext;
@@ -35,14 +36,10 @@ mod imp {
         /// What the row shows: a note's stem, a folder's name.
         #[property(get, set)]
         pub name: RefCell<String>,
-        /// The vault-relative path, for display and bindings. `rel` is the
-        /// real one (a file name need not be UTF-8).
-        #[property(get, set)]
-        pub path: RefCell<String>,
         #[property(get, set, construct_only, name = "is-folder")]
         pub is_folder: std::cell::Cell<bool>,
         pub rel: RefCell<PathBuf>,
-        /// The row New Folder shows where the folder will go (Task 9B). It is
+        /// The row New Folder shows where the folder will go. It is
         /// in the shared store but only its owner's sidebar shows it.
         pub placeholder: std::cell::Cell<bool>,
         pub owner: std::cell::Cell<u64>,
@@ -96,7 +93,6 @@ impl SidebarItem {
     fn set_rel(&self, rel: &Path) {
         *self.imp().rel.borrow_mut() = rel.to_path_buf();
         self.set_name(display_name(rel, self.is_folder()));
-        self.set_path(rel.to_string_lossy().into_owned());
     }
 
     fn children(&self) -> Option<gio::ListStore> {
@@ -477,7 +473,7 @@ pub enum SidebarEvent {
     /// title.
     Rename(PathBuf),
     /// F2 with a folder row focused (NAV-03): the window opens the folder's
-    /// rename popover (Task 9B).
+    /// rename popover.
     RenameFolder(PathBuf),
     /// NOTE-06: `from` (a note or a folder) was dropped on the folder `into`,
     /// or on the empty area (empty: the vault root). Already checked with
@@ -822,7 +818,7 @@ fn in_root_area(y: f64, strip: Option<(f64, f64)>, end: Option<f64>) -> bool {
 /// vault root's drop area and menu (NOTE-06, NAV-02). That is the space
 /// below the list's last row and, with tags shown, the strip above the Tags
 /// heading (at least a row tall, `style.css`), so the root stays in reach
-/// however many tags there are (Ben). The gaps between the rows and beside
+/// however many tags there are. The gaps between the rows and beside
 /// them are not, so a drag crossing them doesn't light the root up for a
 /// moment. A list longer than the sidebar has no space below it on show.
 fn below_rows(
@@ -1016,7 +1012,7 @@ struct Bound {
 }
 
 /// One window's tree. Cloning shares the widgets: the vault keeps a clone
-/// per window, so a rename can reach every sidebar (Task 10).
+/// per window, so a rename can reach every sidebar.
 #[derive(Clone)]
 pub struct Sidebar {
     overlay: gtk::Overlay,
@@ -1214,26 +1210,29 @@ impl Sidebar {
             // two quick clicks on it open and close the folder.
             li.set_activatable(false);
             let click = gtk::GestureClick::new();
-            click.set_button(1);
+            click.set_button(0);
             let for_drag = on.clone();
             let (weak, on) = (ex.downgrade(), on.clone());
             click.connect_pressed(move |g, _, _, _| {
-                use gtk::gdk::ModifierType;
                 let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-                if mods.is_empty() {
+                // A plain click is the release's; a modifier click or a
+                // middle click is ours: the list would range-select (Shift)
+                // or toggle the selection (Ctrl) otherwise.
+                let kind = open_kind(g.current_button(), mods);
+                let other_modifier =
+                    g.current_button() == gtk::gdk::BUTTON_PRIMARY && !mods.is_empty();
+                if kind != Some(OpenKind::NewWindow) && !other_modifier {
                     return;
                 }
-                // A modifier click is ours: the list would range-select
-                // (Shift) or toggle the selection (Ctrl) otherwise.
                 g.set_state(gtk::EventSequenceState::Claimed);
-                let item = weak
-                    .upgrade()
-                    .and_then(|ex| ex.list_row())
-                    .as_ref()
-                    .and_then(row_item);
-                // Ctrl+click on a note opens it in a new window (WIN-01).
-                if mods == ModifierType::CONTROL_MASK
-                    && let Some(item) = item.filter(|i| !i.is_folder())
+                // A new-window click on a note opens it there (WIN-01).
+                if kind == Some(OpenKind::NewWindow)
+                    && let Some(item) = weak
+                        .upgrade()
+                        .and_then(|ex| ex.list_row())
+                        .as_ref()
+                        .and_then(row_item)
+                        .filter(|i| !i.is_folder())
                 {
                     on(SidebarEvent::OpenInNewWindow(item.rel()));
                 }
@@ -1244,7 +1243,10 @@ impl Sidebar {
                 let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
                 // Shift+click is a plain click; the second click of a double
                 // click does nothing more.
-                if n_press != 1 || !(mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
+                if n_press != 1
+                    || g.current_button() != gtk::gdk::BUTTON_PRIMARY
+                    || !(mods.is_empty() || mods == ModifierType::SHIFT_MASK)
+                {
                     return;
                 }
                 let Some(ex) = weak.upgrade() else { return };
@@ -1974,7 +1976,7 @@ impl Sidebar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn entry(path: &str, kind: EntryKind) -> Entry {
@@ -2152,7 +2154,7 @@ mod tests {
         // Same object, new place, children re-prefixed.
         assert_eq!(t.item(Path::new("Homelab/Diary")), Some(journal.clone()));
         assert_eq!(journal.name(), "Diary");
-        assert_eq!(journal.path(), "Homelab/Diary");
+        assert_eq!(journal.rel(), Path::new("Homelab/Diary"));
         assert!(!t.contains(Path::new("Journal")));
         assert!(t.contains(Path::new("Homelab/Diary/Day 2.md")));
         assert_eq!(names(&children_of(&t, "Homelab")), ["Diary", "NAS"]);
@@ -2289,15 +2291,9 @@ mod tests {
         assert!(!in_root_area(120.0, None, None));
     }
 
-    /// `TreeListModel` needs GTK initialised, so these run only where there
-    /// is a display (the Xvfb container, `tools/xvfb/`); both in one test,
-    /// since GTK can be initialised on one thread only.
-    #[test]
-    fn expansion_survives_moves_and_collapses() {
-        if gtk::init().is_err() {
-            eprintln!("no display: skipped");
-            return;
-        }
+    /// `TreeListModel` needs GTK initialised: these run from the crate's one
+    /// GTK test (`widgets_with_a_display` in `main.rs`).
+    pub(crate) fn with_display() {
         a_cleared_selection_stays_empty_until_the_user_picks_a_row();
         reapply_restores_expansion_lost_to_a_move();
         nested_folders_reopen_with_their_parent();

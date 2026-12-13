@@ -20,7 +20,7 @@ use crate::editor::complete::Source;
 use crate::editor::links::Follow;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::frontmatter::edit::{self, EditError, NewValue, Splice};
-use burrow_core::frontmatter::{Parsed, PropType, parse};
+use burrow_core::frontmatter::{Block, Parsed, PropType, parse};
 use burrow_core::index::PropertyName;
 use burrow_core::markdown::{LinkKind, LinkRef, Pos, Range};
 use display::ValueLink;
@@ -69,19 +69,6 @@ pub enum PropEdit {
     },
 }
 
-impl PropEdit {
-    /// The row an edit of an existing property is for.
-    fn target(&self) -> Option<(usize, &str)> {
-        match self {
-            PropEdit::Set { index, key, .. }
-            | PropEdit::SetList { index, key, .. }
-            | PropEdit::Rename { index, key, .. }
-            | PropEdit::Remove { index, key } => Some((*index, key)),
-            PropEdit::Add { .. } => None,
-        }
-    }
-}
-
 /// Why an edit didn't go in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -93,36 +80,59 @@ pub enum Refusal {
 /// The splice for `edit` against `text`, the note as it is now. `Ok(None)`
 /// when the note already says this (FILE-03).
 pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal> {
-    if let PropEdit::Add { key, .. } = edit {
-        // The first property makes the block, so there may be none yet.
-        return edit::add(text, &parse(text), key, &NewValue::Empty)
-            .map(Some)
-            .map_err(Refusal::Core);
-    }
-    let Parsed::Block(block) = parse(text) else {
-        return Err(Refusal::Stale);
-    };
-    let Some((index, key)) = edit.target() else {
-        return Err(Refusal::Stale);
-    };
-    let Some(prop) = block.props.get(index).filter(|p| p.key == key) else {
-        return Err(Refusal::Stale);
-    };
     match edit {
-        PropEdit::Set { value, .. } => edit::set_value(text, &block, index, value),
-        PropEdit::SetList {
-            ty, base, items, ..
+        PropEdit::Add { key, .. } => add_splice(text, key),
+        PropEdit::Set {
+            index, key, value, ..
         } => {
-            if display::list_items(&prop.value, *ty).as_ref() != Some(base) {
+            let block = existing(text, *index, key)?;
+            edit::set_value(text, &block, *index, value).map_err(Refusal::Core)
+        }
+        PropEdit::SetList {
+            index,
+            key,
+            ty,
+            base,
+            items,
+        } => {
+            let block = existing(text, *index, key)?;
+            if display::list_items(&block.props[*index].value, *ty).as_ref() != Some(base) {
                 return Err(Refusal::Stale);
             }
-            edit::set_value(text, &block, index, &NewValue::List(items.clone()))
+            edit::set_value(text, &block, *index, &NewValue::List(items.clone()))
+                .map_err(Refusal::Core)
         }
-        PropEdit::Rename { new_key, .. } => edit::rename_key(text, &block, index, new_key),
-        PropEdit::Remove { .. } => edit::remove(text, &block, index).map(Some),
-        PropEdit::Add { .. } => Ok(None),
+        PropEdit::Rename {
+            index,
+            key,
+            new_key,
+        } => {
+            let block = existing(text, *index, key)?;
+            edit::rename_key(text, &block, *index, new_key).map_err(Refusal::Core)
+        }
+        PropEdit::Remove { index, key } => {
+            let block = existing(text, *index, key)?;
+            edit::remove(text, &block, *index)
+                .map(Some)
+                .map_err(Refusal::Core)
+        }
     }
-    .map_err(Refusal::Core)
+}
+
+/// Add property: `key` goes last, with an empty value. The first property
+/// makes the block, so there may be none yet.
+fn add_splice(text: &str, key: &str) -> Result<Option<Splice>, Refusal> {
+    edit::add(text, &parse(text), key, &NewValue::Empty)
+        .map(Some)
+        .map_err(Refusal::Core)
+}
+
+/// The note's block, if it still has property `key` at row `index`.
+fn existing(text: &str, index: usize, key: &str) -> Result<Block, Refusal> {
+    match parse(text) {
+        Parsed::Block(block) if block.props.get(index).is_some_and(|p| p.key == key) => Ok(block),
+        _ => Err(Refusal::Stale),
+    }
 }
 
 /// What the toast says about a refused edit (§15, §20).
@@ -155,7 +165,13 @@ pub fn refusal_text(refusal: &Refusal, edit: &PropEdit) -> String {
 pub type TypeOf = Box<dyn Fn(&str) -> Option<PropType>>;
 
 /// Stores a key's type, or says why it couldn't (a message for the user).
-pub type SetType = Box<dyn Fn(&str, PropType) -> Result<(), String>>;
+/// What puts the types file back as it was, if storing it changed the file.
+pub type SetType = Box<dyn Fn(&str, PropType) -> Result<Option<TypeUndo>, String>>;
+
+/// Puts a key's entry in the vault's types file back exactly as it was
+/// before its type was stored, or says why it couldn't (a message for the
+/// user).
+pub type TypeUndo = Box<dyn FnOnce() -> Result<(), String>>;
 
 /// A key's values across the vault, with how many notes use each.
 pub type ValuesFn = Box<dyn Fn(&str) -> Option<Vec<(String, usize)>>>;
@@ -180,15 +196,18 @@ pub struct Lookup {
     pub names: Box<dyn Fn() -> Vec<PropertyName>>,
     /// PROP-03: the type stored for a key.
     pub stored_type: TypeOf,
-    /// PROP-03, PROP-04: store a key's type across the vault. An error is
-    /// the reason it couldn't be: nothing changed.
+    /// PROP-03, PROP-04: store a key's type across the vault, and what
+    /// undoes it if that wrote anything. An error is the reason it couldn't
+    /// be: nothing changed.
     pub set_type: SetType,
     /// ED-16: what `[[` in a Text value or a List's entry completes from,
     /// as in the editor.
     pub links: Source,
 }
 
-type EditHandler = Rc<dyn Fn(PropEdit)>;
+/// Where the rows' edits go: `true` if the edit went in, `false` if it was
+/// refused (the handler has told the user why).
+type EditHandler = Rc<dyn Fn(PropEdit) -> bool>;
 /// What a row menu item does to the row with this index and key.
 type RowAction = fn(&PropertiesBlock, usize, String);
 type NoticeHandler = Rc<dyn Fn(String)>;
@@ -380,8 +399,9 @@ impl Host {
         });
     }
 
-    /// PROP-03: store `ty` for `key`, or why it couldn't be.
-    pub(crate) fn set_type(&self, key: &str, ty: PropType) -> Result<(), String> {
+    /// PROP-03: store `ty` for `key`, or why it couldn't be. What undoes
+    /// it, if the types file changed.
+    pub(crate) fn set_type(&self, key: &str, ty: PropType) -> Result<Option<TypeUndo>, String> {
         match self.lookup() {
             Some(l) => (l.set_type)(key, ty),
             None => Err(gettext("The property type couldn’t be saved")),
@@ -623,8 +643,9 @@ impl PropertiesBlock {
         WeakBlock(Rc::downgrade(&self.0))
     }
 
-    /// Where the rows' edits go (one handler).
-    pub fn connect_edit(&self, f: impl Fn(PropEdit) + 'static) {
+    /// Where the rows' edits go (one handler). It returns whether the edit
+    /// went in.
+    pub fn connect_edit(&self, f: impl Fn(PropEdit) -> bool + 'static) {
         *self.0.on_edit.borrow_mut() = Some(Rc::new(f));
     }
 
@@ -801,7 +822,11 @@ impl PropertiesBlock {
     /// Add property (PROP-04, PROP-05): store the type the user chose, if
     /// the vault has to hold it, then add the key, last and empty, and give
     /// its editor the focus. A types file Burrow can't read stops it all,
-    /// and the reason comes back for the popover to show.
+    /// and the reason comes back for the popover to show. An add the note
+    /// refuses puts the key's entry in the types file back as it was before
+    /// this add wrote it (or gone again, if it had none); if the add wrote
+    /// nothing there, nothing is put back. The type is the whole vault's
+    /// (PROP-03), and this note gained nothing.
     pub(crate) fn add_property(&self, key: &str, ty: PropType) -> Result<(), String> {
         let host = Host(Rc::downgrade(&self.0));
         let lookup = host.lookup();
@@ -809,9 +834,10 @@ impl PropertiesBlock {
         let inferred = lookup
             .as_ref()
             .and_then(|l| (l.names)().into_iter().find(|n| n.key == key).map(|n| n.ty));
-        if let Some(store) = add::type_to_store(key, ty, stored, inferred) {
-            host.set_type(key, store)?;
-        }
+        let undo = match add::type_to_store(key, ty, stored, inferred) {
+            Some(store) => host.set_type(key, store)?,
+            None => None,
+        };
         let count = |block: &PropertiesBlock, key: &str| {
             (block.0.rows.borrow().iter())
                 .filter(|r| r.model().key == key)
@@ -819,11 +845,18 @@ impl PropertiesBlock {
         };
         let before = count(self, key);
         let handler = self.0.on_edit.borrow().clone();
-        if let Some(f) = handler {
+        let applied = handler.is_some_and(|f| {
             f(PropEdit::Add {
                 key: key.to_string(),
                 ty,
-            });
+            })
+        });
+        if !applied && let Some(undo) = undo {
+            // The handler has said why the add was refused; a type that
+            // can't be put back is said too.
+            if let Err(text) = undo() {
+                host.notice(text);
+            }
         }
         // Once the popover has closed and given focus back, and the new
         // row has been made from the edit. It is the last row with the key:
@@ -895,8 +928,7 @@ impl PropertiesBlock {
     /// Whether the block is only the Add property row: no rows to show.
     /// Front matter that isn't valid has no rows and can't be added to, so
     /// it has no block at all: it shows as text under the title's divider,
-    /// with the editor's warning icon on its opening line (PROP-06, Ben,
-    /// 2026-11-23).
+    /// with the editor's warning icon on its opening line (PROP-06).
     fn faint(&self) -> bool {
         self.0.rows.borrow().is_empty()
     }
@@ -932,6 +964,7 @@ impl PropertiesBlock {
     }
 
     /// Each row's key and widget, for the fidelity checks (TEST-02).
+    #[cfg(feature = "dev")]
     pub(crate) fn rows_for_checks(&self) -> Vec<(String, gtk::Widget)> {
         (self.0.rows.borrow().iter())
             .map(|r| (r.model().key.clone(), r.widget().clone().upcast()))
@@ -970,6 +1003,7 @@ impl PropertiesBlock {
     }
 
     /// The row holding the current match now (the fidelity checks).
+    #[cfg(feature = "dev")]
     pub(crate) fn current_row(&self) -> Option<String> {
         let current = self.0.current_match.borrow();
         (self.0.rows.borrow().iter())
@@ -985,6 +1019,7 @@ impl PropertiesBlock {
     }
 
     /// The keys highlighted now (the fidelity checks).
+    #[cfg(feature = "dev")]
     pub(crate) fn matched_rows(&self) -> Vec<String> {
         let keys = self.0.matches.borrow();
         (self.0.rows.borrow().iter())
@@ -1141,7 +1176,7 @@ fn summary_text(parts: &[display::Part], rows: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn set(index: usize, key: &str, value: &str) -> PropEdit {
@@ -1337,5 +1372,140 @@ mod tests {
             refusal_text(&Refusal::Core(EditError::NotEditable), &e)
                 .starts_with("Burrow can’t add a property here")
         );
+    }
+
+    /// The vault's types file, as a block's `Lookup` reaches it.
+    type Stored = Rc<RefCell<std::collections::HashMap<String, PropType>>>;
+
+    /// A block showing `text`, whose types go to and come from `stored`, and
+    /// whose edits go in when `applies` says so. `seen` says whether the
+    /// window has read what `stored` holds: if not, it knows no types yet.
+    /// `fails` names the writes (`set`, `undo`) a types file that can't be
+    /// written fails.
+    fn block_with_types(
+        text: &str,
+        stored: &Stored,
+        seen: bool,
+        applies: bool,
+        fails: &'static [&'static str],
+    ) -> (PropertiesBlock, Rc<Cell<usize>>) {
+        let block = PropertiesBlock::new();
+        block.show(&parse(text), &|_| None);
+        let (s1, s2) = (stored.clone(), stored.clone());
+        let fail = move |write: &str| -> Result<(), String> {
+            if fails.contains(&write) {
+                Err("The property type couldn’t be saved".into())
+            } else {
+                Ok(())
+            }
+        };
+        block.set_lookup(Lookup {
+            resolves: Box::new(|_| true),
+            values: Box::new(|_| None),
+            follow: Box::new(|_| {}),
+            tag: Box::new(|_| {}),
+            names: Box::new(Vec::new),
+            stored_type: Box::new(move |key| s1.borrow().get(key).copied().filter(|_| seen)),
+            set_type: Box::new(move |key, ty| {
+                fail("set")?;
+                let before = s2.borrow_mut().insert(key.to_string(), ty);
+                if before == Some(ty) {
+                    // Already so: nothing written, nothing to undo.
+                    return Ok(None);
+                }
+                let (s, key) = (s2.clone(), key.to_string());
+                Ok(Some(Box::new(move || {
+                    fail("undo")?;
+                    match before {
+                        Some(ty) => s.borrow_mut().insert(key, ty),
+                        None => s.borrow_mut().remove(&key),
+                    };
+                    Ok(())
+                }) as TypeUndo))
+            }),
+            links: Source {
+                notes: Box::new(|_| None),
+                resolves: Box::new(|_| true),
+                headings: Box::new(|_| None),
+                create: Box::new(|_| None),
+            },
+        });
+        let edits = Rc::new(Cell::new(0));
+        let n = edits.clone();
+        block.connect_edit(move |_| {
+            n.set(n.get() + 1);
+            applies
+        });
+        (block, edits)
+    }
+
+    /// PROP-03, PROP-04: an add core refuses (a name typed into the front
+    /// matter, one too long, a note not loaded yet) leaves every note's
+    /// type for that name as it was.
+    fn a_refused_add_leaves_the_stored_types_alone() {
+        let stored = Stored::default();
+        let (block, edits) = block_with_types("---\na: 1\n---\n", &stored, true, false, &[]);
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(edits.get(), 1);
+        assert_eq!(stored.borrow().get("b"), None);
+
+        stored.borrow_mut().insert("b".into(), PropType::Number);
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(stored.borrow().get("b"), Some(&PropType::Number));
+    }
+
+    /// PROP-03, PROP-04: Obsidian has just stored the type and the window
+    /// hasn't read it yet. The add stores it again, which writes nothing, so
+    /// a refused add takes nothing away: the entry isn't this add's.
+    fn a_refused_add_keeps_a_type_it_didnt_write() {
+        let stored = Stored::default();
+        stored.borrow_mut().insert("b".into(), PropType::Date);
+        let (block, edits) = block_with_types("---\na: 1\n---\n", &stored, false, false, &[]);
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(edits.get(), 1);
+        assert_eq!(stored.borrow().get("b"), Some(&PropType::Date));
+    }
+
+    /// A refused add whose type can't be put back says so, rather than
+    /// leaving the vault's types changed without a word.
+    fn a_type_that_cant_be_put_back_is_said() {
+        let stored = Stored::default();
+        let (block, _) = block_with_types("---\na: 1\n---\n", &stored, true, false, &["undo"]);
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let s = said.clone();
+        block.connect_notice(move |text| s.borrow_mut().push(text));
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(*said.borrow(), ["The property type couldn’t be saved"]);
+    }
+
+    /// PROP-04: an add that goes in stores the type chosen for it.
+    fn an_add_that_goes_in_stores_its_type() {
+        let stored = Stored::default();
+        let (block, _) = block_with_types("---\na: 1\n---\n", &stored, true, true, &[]);
+        block.add_property("b", PropType::Date).unwrap();
+        assert_eq!(stored.borrow().get("b"), Some(&PropType::Date));
+    }
+
+    /// PROP-04: a type that can't be stored stops the add, and the popover
+    /// is told why.
+    fn a_type_that_cant_be_stored_stops_the_add() {
+        let stored = Stored::default();
+        let (block, edits) = block_with_types("---\na: 1\n---\n", &stored, true, true, &["set"]);
+        assert_eq!(
+            block.add_property("b", PropType::Date),
+            Err("The property type couldn’t be saved".to_string())
+        );
+        assert_eq!(edits.get(), 0);
+        assert!(stored.borrow().is_empty());
+    }
+
+    /// The block's widgets need GTK and libadwaita initialised: these run
+    /// from the crate's one GTK test (`widgets_with_a_display` in `main.rs`).
+    pub(crate) fn with_display() {
+        a_refused_add_leaves_the_stored_types_alone();
+        a_refused_add_keeps_a_type_it_didnt_write();
+        a_type_that_cant_be_put_back_is_said();
+        an_add_that_goes_in_stores_its_type();
+        a_type_that_cant_be_stored_stops_the_add();
     }
 }

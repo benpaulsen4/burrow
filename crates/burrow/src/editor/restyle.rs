@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 /// Up to this many dirty lines are restyled synchronously.
 const SYNC_LINES: i32 = 400;
 /// An edit over fewer lines than this in a code block has those lines
-/// highlighted on its own frame (B5); its block follows after a pause.
+/// highlighted on its own frame; its block follows after a pause.
 const SYNC_HL_LINES: i32 = 4;
 /// Lines either side of the visible ones that count as visible.
 const VISIBLE_SLACK: i32 = 60;
@@ -433,7 +433,7 @@ impl Inner {
                 }
                 st.line_hashes = hashes;
             }
-            // B5: a keystroke's lines, for highlighting them at once.
+            // A keystroke's lines, for highlighting them at once.
             if !full && edit.first <= edit.last && edit.last - edit.first < SYNC_HL_LINES {
                 edited = Some((edit.first, edit.last));
             }
@@ -545,7 +545,7 @@ impl Inner {
         timing
     }
 
-    /// B1, B4: the empty last line takes the code's inset when an unclosed
+    /// The empty last line takes the code's inset when an unclosed
     /// fence runs into it (no tag reaches that line, §6.1 G14). Only that
     /// line uses the view's own margin, so the inset stays while the note
     /// ends in a top-level unclosed fence, whether or not its last line is

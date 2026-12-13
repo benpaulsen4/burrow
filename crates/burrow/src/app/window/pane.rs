@@ -11,9 +11,10 @@
 
 use super::find_bar::FindBar;
 use super::notice::{DiskNotice, NoticeAction, NoticeKind};
-use crate::app::probe;
 use crate::app::vault::{Vault, WeakVault};
 use crate::app::{follow, suggest};
+#[cfg(feature = "dev")]
+use crate::dev::leak_probe as probe;
 use crate::editor::LiveEditor;
 use crate::editor::attach::AttachTarget;
 use crate::editor::complete::Source;
@@ -21,7 +22,7 @@ use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
-use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal};
+use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal, TypeUndo};
 use burrow_core::attach;
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::frontmatter::edit::EditError;
@@ -175,6 +176,7 @@ pub struct SearchHits {
 
 impl SearchHits {
     /// The matches of `query`, not found yet (the fidelity checks).
+    #[cfg(feature = "dev")]
     pub(crate) fn new(query: Query) -> Self {
         SearchHits {
             query: Some(query),
@@ -575,9 +577,18 @@ fn install_property_lookup(
         stored_type: Box::new(move |key| stored_type(&w4, key)),
         set_type: Box::new(move |key, ty| {
             let vault = w5.upgrade().ok_or_else(|| gettext("The vault is closed"))?;
-            vault
-                .set_property_type(key, ty)
-                .map_err(|e| types_error_text(&e))
+            let before = (vault.set_property_type(key, ty)).map_err(|e| types_error_text(&e))?;
+            let weak = vault.downgrade();
+            Ok(before.map(|before| -> TypeUndo {
+                Box::new(move || {
+                    let vault = weak
+                        .upgrade()
+                        .ok_or_else(|| gettext("The vault is closed"))?;
+                    vault
+                        .restore_property_type(before)
+                        .map_err(|e| types_error_text(&e))
+                })
+            }))
         }),
         links: completion_source(vault, from, folder),
     });
@@ -619,7 +630,7 @@ pub(crate) fn apply_property_edit(editor: &LiveEditor, edit: &PropEdit) -> Resul
 
 /// The pane's start, for the developer trace (`BURROW_TRACE_OPEN=1`).
 fn trace_open() -> bool {
-    std::env::var_os("BURROW_TRACE_OPEN").is_some()
+    crate::hooks::trace(crate::hooks::Trace::Open)
 }
 
 /// The hash of the file as it is now: `None` if it is gone, an error for any
@@ -745,7 +756,7 @@ impl Pane {
                 let Some(ed) = ed.upgrade().filter(|_| l.get()) else {
                     // Not loaded yet, or gone: an edit is never dropped silently.
                     on_toast(properties::refusal_text(&Refusal::Stale, &edit));
-                    return;
+                    return false;
                 };
                 if let Err(refusal) = apply_property_edit(&ed, &edit) {
                     on_toast(properties::refusal_text(&refusal, &edit));
@@ -755,9 +766,12 @@ impl Pane {
                     {
                         block.mark_refused(*index);
                     }
+                    return false;
                 }
+                true
             });
         }
+        #[cfg(feature = "dev")]
         if probe::requested().is_some() {
             // The leak probe (BURROW_LEAK_PROBE): weak handles on what must die.
             let p = properties.downgrade();
@@ -943,6 +957,7 @@ impl Pane {
     }
 
     /// How many search matches the note holds (the leak probe).
+    #[cfg(feature = "dev")]
     pub fn search_hit_count(&self) -> usize {
         self.search.borrow().hits.len()
     }
@@ -1063,7 +1078,7 @@ impl Pane {
         }
     }
 
-    /// The note was renamed or moved (Task 10, Task 11).
+    /// The note was renamed or moved, here or outside Burrow.
     pub fn set_rel(&mut self, vault: &Vault, rel: &Path) {
         self.rel = rel.to_path_buf();
         // Relative wikilinks resolve from the note's folder (LINK-01).

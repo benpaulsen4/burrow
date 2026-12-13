@@ -372,8 +372,8 @@ fn steps() -> Vec<Step> {
         );
         c.send(WinMsg::ToggleSidebar);
     }));
-    // F9 switches pages, and the sidebar page fills the window (Ben's M3
-    // feedback: never two thirds of it).
+    // F9 switches pages, and the sidebar page fills the window (never two
+    // thirds of it).
     step(Box::new(|c, r| {
         r.check(
             "narrow F9: the sidebar page",
@@ -828,7 +828,7 @@ fn steps() -> Vec<Step> {
         c.close_backlinks();
         c.send(WinMsg::Find);
     }));
-    // I1: the find bar's entry keeps M6's width when wide (28 characters,
+    // The find bar's entry keeps its natural width when wide (28 characters,
     // about 312 px), the count and arrows beside it.
     step(Box::new(|c, r| {
         let w = c.find_entry().map_or(0, |e| e.width());
@@ -899,7 +899,7 @@ fn steps() -> Vec<Step> {
         c.send(WinMsg::ToggleSidebar);
         c.resize(700, 640);
     }));
-    // Showing the sidebar never widens the window (Ben's M3 feedback).
+    // Showing the sidebar never widens the window.
     step(Box::new(|c, r| {
         r.check("700 px: side by side", c.pages() == "both", || {
             c.pages().into()
@@ -927,9 +927,9 @@ fn steps() -> Vec<Step> {
             || format!("{w} of {}", c.win.width()),
         );
     }));
-    // Two windows (final review m1 to m4, m6). Window 2 is narrow and has
+    // Two windows. Window 2 is narrow and has
     // the sheet, Keyboard Shortcuts and Preferences used before it closes;
-    // its widgets must still go (I2: the sheet and the backlinks button hold
+    // its widgets must still go (the sheet and the backlinks button hold
     // each other only weakly; every closure on a window holds it weakly).
     let two: Rc<RefCell<Two>> = Rc::default();
     let t = two.clone();
@@ -960,7 +960,7 @@ fn steps() -> Vec<Step> {
             w2.is_active() && !c.win.is_active(),
             || format!("first {}, second {}", c.win.is_active(), w2.is_active()),
         );
-        // m3: Ctrl+, in window 2 while Preferences is open over window 1.
+        // Ctrl+, in window 2 while Preferences is open over window 1.
         relm4::main_application().activate_action("preferences", None);
     }));
     let t = two.clone();
@@ -983,7 +983,7 @@ fn steps() -> Vec<Step> {
         if let Some(d) = c.win.visible_dialog() {
             d.close();
         }
-        // m1: window 1 crosses 500 sp, its body focused, while window 2 is
+        // Window 1 crosses 500 sp, its body focused, while window 2 is
         // the active one.
         if let Some(v) = find::<crate::editor::view::LiveView>(c.note_page().upcast_ref()) {
             v.grab_focus();
@@ -1086,7 +1086,7 @@ fn steps() -> Vec<Step> {
                     .is_some_and(|f| f.is::<crate::editor::view::LiveView>()),
             || format!("{} {:?}", c.pages(), c.focus().map(|f| f.type_().name())),
         );
-        // m2: the summary row has the focus, and goes as the window widens
+        // The summary row has the focus, and goes as the window widens
         // past 500 sp: the note page's own focus, the body, takes it.
         if let Some(b) = c.summary() {
             b.grab_focus();
@@ -1113,7 +1113,7 @@ fn steps() -> Vec<Step> {
     }));
     let t = two.clone();
     step(Box::new(move |c, _| {
-        // m6: window 2, compact, opens and closes its sheet.
+        // Window 2, compact, opens and closes its sheet.
         if let Some(id) = t.borrow().id {
             c.vault.send(id, WinMsg::ShowBacklinks);
         }
@@ -1132,7 +1132,7 @@ fn steps() -> Vec<Step> {
         if let Some(s) = find::<adw::BottomSheet>(w2.upcast_ref()) {
             s.set_open(false);
         }
-        // m4: Ctrl+? twice over window 2.
+        // Ctrl+? twice over window 2.
         for _ in 0..2 {
             WidgetExt::activate_action(&w2, "win.shortcuts", None).ok();
         }

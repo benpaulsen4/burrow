@@ -129,11 +129,7 @@ pub fn results(
 /// matches: the shallowest, then the first by path.
 pub fn named_note<'a>(notes: &'a [PathBuf], name: &str) -> Option<&'a Path> {
     let name = name.trim().trim_start_matches('/');
-    let name = name
-        .strip_suffix(".md")
-        .or_else(|| name.strip_suffix(".MD"))
-        .unwrap_or(name)
-        .to_lowercase();
+    let name = super::follow::strip_md(name).to_lowercase();
     if name.is_empty() {
         return None;
     }
@@ -570,6 +566,13 @@ fn create_row(name: &str) -> gtk::ListBoxRow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn named_note_strips_md_in_any_case() {
+        let notes: Vec<PathBuf> = ["Plan.md"].map(PathBuf::from).into();
+        assert_eq!(named_note(&notes, "Plan.Md"), Some(Path::new("Plan.md")));
+        assert_eq!(named_note(&notes, "plan.mD"), Some(Path::new("Plan.md")));
+    }
+
     use super::*;
 
     fn ix() -> Index {

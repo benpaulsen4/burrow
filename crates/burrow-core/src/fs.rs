@@ -103,6 +103,30 @@ fn temp_path_for(path: &Path) -> PathBuf {
     path.with_file_name(format!(".burrow-{}-{n}.tmp", std::process::id()))
 }
 
+/// How many temporary names to try before giving up on collisions.
+const TEMP_NAME_ATTEMPTS: usize = 64;
+
+/// Run `attempt` (which must create the path it is given and fail with
+/// `AlreadyExists` if something is there) on fresh temporary names beside
+/// `path`. A name taken by a leftover from an earlier run with the same PID
+/// moves on to the next counter value. Leftovers are never touched: after a
+/// crash one can be the only copy of a note.
+fn create_at_temp_name<T>(
+    path: &Path,
+    mut attempt: impl FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(PathBuf, T)> {
+    let mut last = None;
+    for _ in 0..TEMP_NAME_ATTEMPTS {
+        let tmp = temp_path_for(path);
+        match attempt(&tmp) {
+            Ok(v) => return Ok((tmp, v)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.expect("at least one attempt ran"))
+}
+
 /// Write `contents` to `path` atomically: a temporary file in the same folder,
 /// fsync, then rename over the original. Keeps the original's permissions
 /// (the temporary file is created with them, so a 0600 note is never briefly
@@ -124,16 +148,17 @@ pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
 /// original's permissions) and fsync it. The temporary file is removed again
 /// if anything fails.
 fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    let tmp = temp_path_for(path);
-    let result = (|| {
-        let original = fs::metadata(path).ok();
+    let original = fs::metadata(path).ok();
+    let (tmp, mut f) = create_at_temp_name(path, |tmp| {
         // create_new: never truncate or follow a pre-existing path.
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         if let Some(meta) = &original {
             options.mode(meta.permissions().mode() & 0o7777);
         }
-        let mut f = options.open(&tmp)?;
+        options.open(tmp)
+    })?;
+    let result = (|| {
         if let Some(meta) = &original {
             // The creation mode is subject to the umask; restore it exactly.
             f.set_permissions(meta.permissions())?;
@@ -198,9 +223,10 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// (`ErrorKind::AlreadyExists` if `path` is taken). On any error nothing is
 /// left behind, so a full disk never leaves half a file.
 pub fn create_new(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    let tmp = temp_path_for(path);
+    let (tmp, mut f) = create_at_temp_name(path, |tmp| {
+        OpenOptions::new().write(true).create_new(true).open(tmp)
+    })?;
     let result = (|| {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         fill(&mut f)?;
         f.sync_all()?;
         rename_no_replace(&tmp, path)
@@ -381,9 +407,8 @@ struct Replaced {
 /// permissions are untouched whatever happens to the disk later. Where hard
 /// links fail (some filesystems), copy the bytes and fsync.
 fn backup_of(target: &Path, original: &[u8]) -> io::Result<PathBuf> {
-    let bak = temp_path_for(target);
-    match fs::hard_link(target, &bak) {
-        Ok(()) => Ok(bak),
+    match create_at_temp_name(target, |bak| fs::hard_link(target, bak)) {
+        Ok((bak, ())) => Ok(bak),
         Err(_) => write_temp(target, original),
     }
 }

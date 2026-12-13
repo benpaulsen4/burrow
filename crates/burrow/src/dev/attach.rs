@@ -4,7 +4,7 @@
 //! `wl-copy`, so the hooks fill the clipboard from inside the app and emit
 //! the editor's own drop target's `drop` signal, as a real drop would.
 
-use super::fidelity::{Report, pump};
+use super::fidelity::{Report, pump, wait_for};
 use crate::editor::LiveEditor;
 use crate::editor::attach::{AttachTarget, takes_drop};
 use crate::editor::view::LiveView;
@@ -64,17 +64,6 @@ fn test_texture() -> gdk::Texture {
         (w * 4) as usize,
     )
     .upcast()
-}
-
-/// Pump the main loop until `done` or `ms` pass.
-fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
-    for _ in 0..ms / 20 {
-        if done() {
-            return true;
-        }
-        pump(20);
-    }
-    done()
 }
 
 /// The files in `dir`, by name.
@@ -160,7 +149,7 @@ pub fn fidelity(ed: &LiveEditor, original: &str, r: &mut Report) {
             .is_some_and(|t| t.propagation_phase() == gtk::PropagationPhase::Capture),
         || format!("{:?}", target.as_ref().map(|t| t.propagation_phase())),
     );
-    // Finding 1 of the review: GTK's format check is kept in `accept`, so
+    // GTK's format check is kept in `accept`, so
     // dragged text still reaches GtkTextView's own string target.
     let copy_move = gdk::DragAction::COPY | gdk::DragAction::MOVE;
     let takes = |mimes: &[&str]| {
@@ -459,7 +448,7 @@ fn attached(
     ed.text()
 }
 
-/// §20 (Ben, 2026-11-30; the final review's C2, I1 and M2): a reload while
+/// §20: a reload while
 /// the store runs puts the links at the cursor and deletes nothing; links
 /// never go inside a table (an image) or a code block, but after it; an
 /// inline link never lands on the closing `---` of front matter that ends
@@ -507,7 +496,7 @@ fn placement(vault: &Path, photo: &Path, spec: &Path, r: &mut Report) {
         || format!("{in_table:?}, {cell:?}, {in_code:?}"),
     );
 
-    // M2: front matter that ends the note, with no line break after it.
+    // Front matter that ends the note, with no line break after it.
     let front = attached(vault, "---\na: 1\n---", Pos::new(2, 3), &[spec], |_| {});
     r.check(
         "a file link dropped after front matter that ends the note goes on a new line, not on the closing fence (§20)",
@@ -517,7 +506,7 @@ fn placement(vault: &Path, photo: &Path, spec: &Path, r: &mut Report) {
     let _ = std::fs::remove_dir_all(vault.join("attachments"));
 }
 
-/// Finding 12 of the review: a point just left of the first visible
+/// A point just left of the first visible
 /// character after hidden syntax (a heading's `#`s, `==`) maps to a visible
 /// place on that line, never into the hidden markers.
 fn pos_at_over_hidden_syntax(ed: &LiveEditor, original: &str, away: i32, r: &mut Report) {

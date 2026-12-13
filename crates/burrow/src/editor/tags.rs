@@ -90,7 +90,7 @@ pub struct Tags {
     callouts: Vec<gtk::TextTag>,
     callout_titles: Vec<gtk::TextTag>,
     codeblock: gtk::TextTag,
-    /// A fence line: the code's inset, nothing else (B2).
+    /// A fence line: the code's inset, nothing else.
     code_fence: gtk::TextTag,
     block_first: gtk::TextTag,
     task_done: gtk::TextTag,
@@ -274,25 +274,6 @@ impl Tags {
         }
     }
 
-    /// Is `t` one that hides text or gives it inline styling (for tests)?
-    pub fn is_hiding_or_inline(&self, t: &gtk::TextTag) -> bool {
-        [
-            &self.hidden,
-            &self.ghost,
-            &self.marker,
-            &self.strong,
-            &self.emph,
-            &self.strike,
-            &self.highlight,
-            &self.code,
-            &self.link,
-            &self.wikilink,
-            &self.unresolved,
-            &self.tag,
-        ]
-        .contains(&t)
-    }
-
     /// The tag for code tokens of `cat` (ED-20).
     pub fn token(&self, cat: Cat) -> &gtk::TextTag {
         &self.tokens[cat.index()]
@@ -373,7 +354,7 @@ impl Tags {
         }
     }
 
-    /// Tab stops every four columns of the code font (Ben, 2026-12-01: B3):
+    /// Tab stops every four columns of the code font:
     /// `width` is four of its characters, in Pango units.
     pub fn set_code_tab(&self, width: i32) {
         let mut tabs = pango::TabArray::new(1, false);
@@ -414,4 +395,26 @@ pub fn monospace_family() -> String {
         .family()
         .map(|f| f.to_string())
         .unwrap_or_else(|| "Monospace".into())
+}
+
+#[cfg(feature = "dev")]
+impl Tags {
+    /// Is `t` one that hides text or gives it inline styling ?
+    pub fn is_hiding_or_inline(&self, t: &gtk::TextTag) -> bool {
+        [
+            &self.hidden,
+            &self.ghost,
+            &self.marker,
+            &self.strong,
+            &self.emph,
+            &self.strike,
+            &self.highlight,
+            &self.code,
+            &self.link,
+            &self.wikilink,
+            &self.unresolved,
+            &self.tag,
+        ]
+        .contains(&t)
+    }
 }

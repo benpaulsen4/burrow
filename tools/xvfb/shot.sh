@@ -1,7 +1,7 @@
 #!/bin/sh
 # Open a note in the container and screenshot the window to shots/NAME.png.
 # Usage: tools/xvfb/shot.sh NAME [--release] FILE-AND-OPTIONS...
-#   e.g. tools/xvfb/shot.sh bold --dev-open tests/fixtures/r1.md --cursor 14:19
+#   e.g. tools/xvfb/shot.sh bold --dev-open build/fixtures/r1.md --cursor 14:19
 . "$(dirname "$0")/common.sh"
 NAME=$1; shift
 if [ "${1:-}" = "--release" ]; then PROFILE=release; CARGO_FLAG="--release"; shift; fi

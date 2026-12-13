@@ -16,7 +16,7 @@
 //!   `[text](url)`; other text goes in as it is (its line breaks become the
 //!   note's, FILE-01).
 //! - **Renumbering after plain edits** (§20 "Ordered lists are
-//!   renumbered", Ben 2026-12-02): a user action that adds or removes a line
+//!   renumbered"): a user action that adds or removes a line
 //!   break (Backspace or Delete joining lines, a deleted, cut or typed-over
 //!   selection, a paste, a drop) renumbers the ordered lists it reached, in
 //!   the same undo step. Undo and redo, loads and reloads, and Burrow's own
@@ -25,7 +25,7 @@
 //!   about (FILE-03).
 
 use super::attach::Spot;
-use super::{Inner, LiveEditor, to_pos};
+use super::{Inner, to_pos};
 use burrow_core::edit::{self, LineSplice, Marker, Splice};
 use burrow_core::markdown::{ElementKind, Pos, Style};
 use relm4::gtk::{self, gdk, glib, prelude::*};
@@ -44,7 +44,7 @@ pub(super) struct LineKind {
     /// In a code block or the front matter: Enter and Tab are plain.
     pub(super) plain: bool,
     /// On a fenced block's code line (not a fence): that block's opening
-    /// fence line. Tab and Shift+Tab indent by spaces there (B3).
+    /// fence line. Tab and Shift+Tab indent by spaces there.
     pub(super) code: Option<i32>,
     /// In a table (ED-14).
     pub(super) table: bool,
@@ -69,8 +69,7 @@ pub(super) struct Renumber {
     /// gravity) and end (right gravity).
     marks: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
     /// The starts of lists whose first item(s) this user action deleted,
-    /// with a mark at the item that is now first: the lists keep them (Ben,
-    /// 2026-12-02).
+    /// with a mark at the item that is now first: the lists keep them.
     starts: RefCell<Vec<(edit::ListStart, gtk::TextMark)>>,
 }
 
@@ -135,7 +134,7 @@ impl Inner {
 
     /// Connected between the front-matter guard and the PERF-01 edit
     /// recorder on `delete-range`: notes the starts of the lists a deletion
-    /// takes first items from (Ben, 2026-12-02).
+    /// takes first items from.
     pub(super) fn install_deleted_starts(this: &Rc<Self>) {
         let w = Rc::downgrade(this);
         this.buffer.connect_delete_range(move |_, s, e| {
@@ -180,9 +179,8 @@ impl Inner {
     }
 
     /// Before a deletion over lines: the starts of the ordered lists whose
-    /// first item(s) it deletes and that keep an item, so they keep them
-    /// (Ben, 2026-12-02). Only when a deleted line is an ordered item by its
-    /// text (PERF-01). Code, front matter and table lines aren't items: the
+    /// first item(s) it deletes and that keep an item, so they keep them.
+    /// Only when a deleted line is an ordered item by its text (PERF-01). Code, front matter and table lines aren't items: the
     /// model says so without a re-parse (one here would restyle, which
     /// invalidates the deletion's iterators); a stale model notes nothing,
     /// and the list counts from its new first item.
@@ -292,7 +290,7 @@ impl Inner {
         //
         // `line_kind` re-parses first (the edit made the model stale), and
         // the splices make it stale again for the idle re-parse: two parses,
-        // only for an edit that changes numbers (review M2; the bench's
+        // only for an edit that changes numbers (the bench's
         // structural edit is ~3.5 ms p95 on 5000 lines).
         let kept_lines: std::collections::HashSet<usize> = kept_lines.into_iter().collect();
         // Lines of a kept list that read as an item's lazy text: each must
@@ -521,14 +519,14 @@ impl Inner {
         if !ours {
             return false;
         }
-        // Ben, 2026-11-29: an empty nested item outdents one level, and an
+        // An empty nested item outdents one level, and an
         // empty `>` line in a nested quote drops one `>`. The item's case
         // needs the lines above, for its parent.
         let nested_empty = match p.item {
             Some(it) => text[it.content..].trim().is_empty() && it.marker > p.quote,
             None => p.depth > 1 && text[p.quote..].trim().is_empty(),
         };
-        // A new ordered item renumbers the items after it (Ben, 2026-12-01):
+        // A new ordered item renumbers the items after it:
         // those need the lines below.
         let ordered_new = e.text.contains('\n')
             && matches!(
@@ -678,7 +676,7 @@ impl Inner {
         true
     }
 
-    /// Tab and Shift+Tab on code lines (Ben, 2026-12-01: B3): Tab puts
+    /// Tab and Shift+Tab on code lines: Tab puts
     /// four spaces at the cursor (over a selection on one line), or before
     /// each selected line; Shift+Tab takes up to four leading spaces (or a
     /// tab) off the cursor's or each selected line. False: not code.
@@ -699,12 +697,12 @@ impl Inner {
             return false;
         };
         // Both ends in the same block, so only its code lines move: never
-        // a fence, or prose between two blocks (review I1, Minor 1).
+        // a fence, or prose between two blocks.
         if last != first && self.line_kind(last).code != Some(fence) {
             return false;
         }
         let fence_text = self.line_text(fence);
-        // A block in a list item or quote: its prefix stays (review I1).
+        // A block in a list item or quote: its prefix stays.
         let prefix = |text: &str| code_keys::prefix_len(&fence_text, text);
         if !back && s.line() == e.line() {
             // At the cursor, or over a selection on one line, but never
@@ -871,14 +869,15 @@ impl Inner {
     }
 }
 
-impl LiveEditor {
-    /// For tests: what the editor's key controller does with a writing key
+#[cfg(feature = "dev")]
+impl super::LiveEditor {
+    /// What the editor's key controller does with a writing key
     /// (ED-17). True: the key was taken.
     pub fn writing_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         self.inner.writing_key(key, 0, mods)
     }
 
-    /// For tests: as `writing_key`, with the event's hardware keycode.
+    /// As `writing_key`, with the event's hardware keycode.
     pub fn writing_key_code(&self, key: gdk::Key, code: u32, mods: gdk::ModifierType) -> bool {
         self.inner.writing_key(key, code, mods)
     }

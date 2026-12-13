@@ -317,8 +317,7 @@ impl Inner {
                 mark,
                 end,
                 text: self.table_text(first, last).join("\n"),
-                // Any table the cursor comes into shows the bar (Ben,
-                // 2026-12-01), while the view has focus.
+                // Any table the cursor comes into shows the bar, while the view has focus.
                 hint: self.hint_allowed(),
                 fit: false,
             });
@@ -592,13 +591,16 @@ impl LiveEditor {
         i.schedule_position();
         i.view.scroll_mark_onscreen(&b.get_insert());
     }
+}
 
-    /// For tests: the hint bar (B6) is showing.
+#[cfg(feature = "dev")]
+impl LiveEditor {
+    /// The hint bar (ED-14) is showing.
     pub fn table_hint_shown(&self) -> bool {
         self.inner.tables.hint.is_visible()
     }
 
-    /// For tests: a visit is under way (the cursor is in a table, ED-14).
+    /// A visit is under way (the cursor is in a table, ED-14).
     pub fn in_table_visit(&self) -> bool {
         self.inner.tables.visit.borrow().is_some()
     }

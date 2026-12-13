@@ -232,8 +232,6 @@ popover.date-picker .date-grid.keyboard button.date-day:focus {
 }
 popover.date-picker .date-time { margin: 8px 4px 0 4px; }
 popover.date-picker .date-actions { margin: 8px 2px 0 2px; }
-.spike-row { padding: 6px 0; }
-.spike-row label.key { color: alpha(@view_fg_color, 0.62); }
 
 /* Images and their placeholders (ED-11). */
 .md-image { border-radius: 10px; }
@@ -560,7 +558,7 @@ dialog.quick-switcher .complete-hints label.dim-label {
 }
 /* The strip above the heading is the vault root's empty space (D5's menu,
    a drop to the root), at least a row tall, so it stays in reach however
-   many tags there are (Ben, `sidebar.rs` `below_rows`). */
+   many tags there are (`app/sidebar.rs` `below_rows`). */
 .navigation-sidebar.vault-tree label.tags-heading { margin: 38px 0 2px 0; }
 .tag-row { padding-left: 2px; }
 .tag-row label.tag-count { font-size: 13px; }

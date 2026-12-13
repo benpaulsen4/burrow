@@ -4,8 +4,8 @@
 //! wikilinks and embeds (block references and note embeds included),
 //! Markdown links and images, and reference definitions (`[label]: dest`).
 //! [`excluded`] says where links don't count: code, HTML comments and blocks,
-//! and front matter, except inside quoted YAML strings (Ben, 2026-11-15:
-//! `related: "[[Note]]"` is a link).
+//! and front matter, except inside quoted YAML strings (`related: "[[Note]]"`
+//! is a link).
 //!
 //! Choices the spec leaves open:
 //! - **Own scan.** The parsed model leaves out block references, embeds and

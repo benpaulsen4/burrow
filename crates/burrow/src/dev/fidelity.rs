@@ -106,6 +106,8 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
     ed.load(original);
     wide_image(ed, &mut r);
     ed.load(original);
+    image_follows_file(ed, &mut r);
+    ed.load(original);
     links(ed, original, &mut r);
     ed.load(original);
     tag_clicks(ed, original, &mut r);
@@ -720,11 +722,12 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     });
     let w = ed.downgrade();
     block.connect_edit(move |edit| {
-        if let Some(ed) = w.upgrade()
-            && let Err(refusal) = apply_property_edit(&ed, &edit)
-        {
+        let Some(ed) = w.upgrade() else { return false };
+        let applied = apply_property_edit(&ed, &edit);
+        if let Err(refusal) = &applied {
             println!("info property edit refused: {refusal:?}");
         }
+        applied.is_ok()
     });
     let keys = |block: &PropertiesBlock| -> Vec<String> {
         block
@@ -863,7 +866,7 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     chip_links(ed, header, r);
 }
 
-/// PROP-02 (Ben's checklist, 2026-11-23): a link typed into a list's chip
+/// PROP-02: a link typed into a list's chip
 /// entry, key by key, goes in as one item on Enter, a separator inside the
 /// `[[…]]` included (a space in Tags, a comma in a List).
 fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
@@ -877,11 +880,12 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     });
     let w = ed.downgrade();
     block.connect_edit(move |edit| {
-        if let Some(ed) = w.upgrade()
-            && let Err(refusal) = apply_property_edit(&ed, &edit)
-        {
+        let Some(ed) = w.upgrade() else { return false };
+        let applied = apply_property_edit(&ed, &edit);
+        if let Err(refusal) = &applied {
             println!("info property edit refused: {refusal:?}");
         }
+        applied.is_ok()
     });
     let start = "---\ntags: [a]\nsee: [x]\n---\nBody\n";
     for (key, typed, want) in [
@@ -936,7 +940,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         tag: Box::new(|_| {}),
         names: Box::new(Vec::new),
         stored_type: Box::new(|_| None),
-        set_type: Box::new(|_, _| Ok(())),
+        set_type: Box::new(|_, _| Ok(None)),
         links: Source {
             notes: Box::new(|_| {
                 Some(Notes {
@@ -1794,6 +1798,17 @@ pub fn pump(ms: u64) {
     }
 }
 
+/// Pump the main loop until `done` or `ms` pass.
+pub fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
+    for _ in 0..ms / 20 {
+        if done() {
+            return true;
+        }
+        pump(20);
+    }
+    done()
+}
+
 /// ED-11: images decode off the main thread and show at their hinted size;
 /// remote and missing ones show placeholders. Prints what it saw, so a
 /// note without images (or without the fixture PNG) is visible in the log.
@@ -2115,7 +2130,7 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
             && (0..3).all(|l| ed.hidden_or_styled_chars(l) == 0),
         || "a line of the block carries a hiding tag".into(),
     );
-    // Ben, 2026-11-23: no block, a warning after the opening `---`, in
+    // No block, a warning after the opening `---`, in
     // both modes, and nothing added to the text.
     settle();
     let shown = ed.front_warning_shown();
@@ -2238,7 +2253,7 @@ fn view_top(ed: &LiveEditor) -> (i32, f64, f64) {
     (v.visible_lines().0, value, drawn)
 }
 
-/// ED-06, ED-24 (Ben's M5 checklist): Show Markdown Syntax, switched at the
+/// ED-06, ED-24 Show Markdown Syntax, switched at the
 /// top of a note, keeps the top of the note in view. The switch hides the
 /// properties block, so the header (here a stand-in row as tall as a block)
 /// gets shorter and the text's top margin shrinks; switching back grows it
@@ -2933,7 +2948,7 @@ fn identical_tables(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
-/// ED-11 and milestone 2's deferred item: a real image wider than the text
+/// ED-11: a real image wider than the text
 /// column is shown at the column's width with its ratio kept, and the image
 /// resolver decides what a source points at (found, missing, remote).
 fn wide_image(ed: &LiveEditor, r: &mut Report) {
@@ -3001,6 +3016,55 @@ fn wide_image(ed: &LiveEditor, r: &mut Report) {
     // Let the column go back before the next check loads its note.
     pump(600);
     settle();
+}
+
+/// ED-11: an image that failed to decode is decoded again once the vault's
+/// files change (the window calls `links_changed` on a catalog change), so
+/// a fixed file shows without reopening the note.
+fn image_follows_file(ed: &LiveEditor, r: &mut Report) {
+    use crate::editor::images::{self, Located};
+    use gtk::{gdk, glib};
+    let dir = std::env::temp_dir().join(format!("burrow-fidelity-refresh-{}", std::process::id()));
+    let path = dir.join("a.png");
+    if std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, b"not a png"))
+        .is_err()
+    {
+        r.check("a test image can be written", false, || {
+            format!("{} isn't writable", path.display())
+        });
+        return;
+    }
+    let file = path.clone();
+    ed.set_image_resolver(Box::new(move |_| Some(Located::File(file.clone()))));
+    // The hint tells a decode in progress (hinted size) from a failed one
+    // (the placeholder).
+    ed.load("# T\n\n![[a.png|100x50]]\n\ntext\n");
+    let failed = wait_for(3000, || ed.image_states() == [(images::PLACEHOLDER, false)]);
+    let (w, h) = (40, 30);
+    let pixels = glib::Bytes::from_owned(vec![0x80u8; (w * h * 4) as usize]);
+    let texture =
+        gdk::MemoryTexture::new(w, h, gdk::MemoryFormat::R8g8b8a8, &pixels, (w * 4) as usize);
+    let written = texture.save_to_png(&path).is_ok();
+    // A catalog change (another file arrived in the vault) reaches the
+    // editor as this call; the harness has no vault to watch.
+    ed.links_changed();
+    let decoded = wait_for(3000, || ed.image_states().first().is_some_and(|s| s.1));
+    settle();
+    let fits = ed.image_fits();
+    r.check(
+        "an image that failed to decode shows once its file is fixed and the vault changes",
+        failed && written && decoded && fits == [true],
+        || {
+            format!(
+                "failed first {failed}, fixed file written {written}, states {:?}, fits {fits:?}",
+                ed.image_states()
+            )
+        },
+    );
+    ed.set_image_resolver(Box::new(|_| None));
+    let _ = std::fs::remove_dir_all(&dir);
+    pump(200);
 }
 
 /// ED-16: wikilink autocomplete, driven by key events on a stub vault: `[[`
@@ -3110,7 +3174,7 @@ fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
 
     // Tab fills the target in and stays in the link with the list open
-    // (Ben's ruling, 2026-11-17); `#` then lists the headings, and Enter
+    // (ED-16); `#` then lists the headings, and Enter
     // finishes. Each Tab is one undo step.
     let cursor = || b.iter_at_mark(&b.get_insert()).line_index();
     fresh("See ");
@@ -3371,8 +3435,8 @@ fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
     ed.view().grab_focus();
 
-    // Editing a link that is there already opens the list (Ben's ruling,
-    // 2026-11-17); moving the cursor into it doesn't. A choice replaces the
+    // Editing a link that is there already opens the list
+    // (ED-16); moving the cursor into it doesn't. A choice replaces the
     // whole target and keeps the heading and alias.
     let at = |col: i32| {
         b.place_cursor(&ed.view().iter_at(Pos::new(0, col)));
@@ -3746,7 +3810,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
         active_plain == 0,
         || format!("{active_plain} follows"),
     );
-    // WIN-01 (Ben): Ctrl+click and middle-click follow an active link too.
+    // WIN-01: Ctrl+click and middle-click follow an active link too.
     let mut modified = Vec::new();
     for (button, mods) in [(1, Mods::CONTROL_MASK), (2, none)] {
         follows.borrow_mut().clear();

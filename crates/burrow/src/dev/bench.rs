@@ -43,10 +43,6 @@ fn watch_image_icons(ed: &LiveEditor) {
     }
 }
 
-/// Restyling runs in idle chunks (Task 18), so a structural edit that
-/// produces no chunks means the chunking isn't happening: a FAIL.
-const REQUIRE_IDLE_CHUNKS: bool = true;
-
 /// Milliseconds, from a list of microsecond samples.
 fn stats(mut v: Vec<u128>) -> (f64, f64) {
     v.sort_unstable();
@@ -182,8 +178,8 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
     )
 }
 
-/// B1, B4, PERF-01: typing code at the end of the note in a fence that
-/// isn't closed yet (Ben's flow): Enter, then a character, alternately.
+/// PERF-01: typing code at the end of the note in a fence that
+/// isn't closed yet: Enter, then a character, alternately.
 /// Each is timed until the main loop reaches `DEFAULT_IDLE`, so GTK's
 /// re-validation of any lines the keystroke invalidated (§6.1 G17) is in
 /// the figure; the time until everything settles is reported too.
@@ -339,7 +335,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     );
     settle(ed);
     if large {
-        // Ben (Task 18): typing in a 1 MB note may stay around 50 ms in v1
+        // Typing in a 1 MB note may stay around 50 ms in v1
         // (the whole note is re-parsed per keystroke). Measured, not judged.
         let plain = plain_lines(ed, original);
         let picks: Vec<i32> = plain
@@ -377,8 +373,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     }
     // Every slot the keystrokes will use exists once each pick has been
     // scrolled to. This also lets GTK measure those lines first, so the
-    // timed keystrokes (from Task 1's review fixes on) run over a warmed
-    // layout: their figures aren't strictly comparable with earlier runs'.
+    // timed keystrokes run over a warmed layout, so their figures aren't
+    // strictly comparable with runs from before the pre-scroll.
     for l in &picks {
         ed.place_cursor(Pos::new(*l, 0));
         let mut it = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
@@ -504,13 +500,13 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     ok &= verdict("PERF-01 structural edit, visible region", warm(sync), 16.0);
     if no_chunks == 0 {
         ok &= verdict("PERF-01 structural edit, idle chunk", warm(chunk_max), 8.0);
-    } else if REQUIRE_IDLE_CHUNKS {
+    } else {
+        // Restyling runs in idle chunks, so an edit with none means the
+        // chunking isn't happening.
         println!(
             "FAIL PERF-01 structural edit, idle chunk: no chunks ran ({no_chunks} of 6 edits)"
         );
         ok = false;
-    } else {
-        println!("N/A PERF-01 structural edit, idle chunk: restyling is not chunked yet (Task 18)");
     }
     ok &= verdict("PERF-01 structural edit, whole note", warm(total), 250.0);
     println!(

@@ -209,7 +209,7 @@ fn filled(ctx: &Context, insert: &str, alias: Option<&str>) -> String {
     text
 }
 
-/// Tab (ED-16, Ben's ruling 2026-11-17): fill the chosen result in where
+/// Tab (ED-16): fill the chosen result in where
 /// the typed part was, and leave the cursor at its end, still inside the
 /// link, so `#`, `|` or Enter can follow. An alias result fills
 /// `Target|alias` with the cursor after the alias. A link with no `]]` yet
@@ -439,7 +439,7 @@ impl LinkPopover {
                             },
                             gtk::Label {
                                 // Tab fills the chosen result in and stays
-                                // in the link (ED-16, Ben's ruling).
+                                // in the link (ED-16).
                                 set_label: &gettext("Complete"),
                                 add_css_class: "dim-label",
                             },
@@ -945,7 +945,7 @@ impl Inner {
         }
     }
 
-    /// ED-16 (Ben's ruling, 2026-11-17): typing or deleting inside the
+    /// ED-16: typing or deleting inside the
     /// target or the heading of a link that is there already starts a
     /// session, as typing `[[` does, so the list shows what the link could
     /// say. Moving the cursor into a link doesn't; nor does an edit in the
@@ -1436,14 +1436,17 @@ impl LiveEditor {
     pub fn set_completion(&self, source: Source) {
         self.inner.complete.set_source(source);
     }
+}
 
-    /// For tests: a key press, as the view's key controller sees it. True if
+#[cfg(feature = "dev")]
+impl LiveEditor {
+    /// A key press, as the view's key controller sees it. True if
     /// the autocomplete or a bracket rule took it.
     pub fn complete_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         self.inner.complete_key(key, mods)
     }
 
-    /// For tests: type `text` at the cursor, one character at a time, as
+    /// Type `text` at the cursor, one character at a time, as
     /// the view would: the bracket and popover rules first, then the
     /// character itself as one undo step.
     pub fn type_text(&self, text: &str) {
@@ -1464,7 +1467,7 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: run the popover's queued update now.
+    /// Run the popover's queued update now.
     pub fn flush_completion(&self) {
         let c = &self.inner.complete;
         if c.pending.replace(false) || c.active.get() || c.closer.borrow().is_some() {
@@ -1472,7 +1475,7 @@ impl LiveEditor {
         }
     }
 
-    /// For tests: the rows on show (what a screen reader would read) and
+    /// The rows on show (what a screen reader would read) and
     /// the selected one; `None` when the popover is closed.
     pub fn completion_rows(&self) -> Option<(Vec<String>, usize)> {
         let c = &self.inner.complete;
@@ -1486,7 +1489,7 @@ impl LiveEditor {
         ))
     }
 
-    /// For tests: an input method's preedit, as GTK reports it (an empty
+    /// An input method's preedit, as GTK reports it (an empty
     /// string ends it).
     pub fn test_preedit(&self, text: &str) {
         self.inner
@@ -1494,7 +1497,7 @@ impl LiveEditor {
             .emit_by_name::<()>("preedit-changed", &[&text]);
     }
 
-    /// For tests: the popover, to screenshot or measure.
+    /// The popover, to screenshot or measure.
     pub fn completion_popover(&self) -> gtk::Popover {
         self.inner.complete.popover.clone()
     }

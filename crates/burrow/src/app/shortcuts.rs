@@ -16,7 +16,8 @@ use relm4::gtk;
 pub struct Entry {
     pub title: String,
     pub accel: &'static str,
-    #[allow(dead_code)] // read by the guard tests
+    /// Read by the guard tests.
+    #[cfg(test)]
     pub scope: Scope,
 }
 
@@ -31,7 +32,8 @@ pub enum Scope {
 
 /// A section's id (stable, not translated) and its rows.
 pub struct Section {
-    #[allow(dead_code)] // read by the guard tests
+    /// Read by the guard tests.
+    #[cfg(test)]
     pub id: &'static str,
     pub title: String,
     pub entries: Vec<Entry>,
@@ -55,13 +57,19 @@ fn scoped(title: String, accel: &'static str, scope: Scope) -> Entry {
     Entry {
         title: titled(title, scope),
         accel,
+        #[cfg(test)]
         scope,
     }
 }
 
 /// Every shortcut of §14, by section.
 pub fn sections() -> Vec<Section> {
-    let section = |id, title, entries| Section { id, title, entries };
+    let section = |_id: &'static str, title, entries| Section {
+        #[cfg(test)]
+        id: _id,
+        title,
+        entries,
+    };
     vec![
         section(
             "general",

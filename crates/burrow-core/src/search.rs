@@ -37,7 +37,7 @@
 //!   scalars (`frontmatter::Prop::scalar_spans`): every other character of
 //!   the block (keys, a nested map's keys, fences, comments, list dashes, a
 //!   block scalar's header) folds to a NUL, which no query contains. A
-//!   read-only value is searched the same way (milestone 6 review ruling).
+//!   read-only value is searched the same way.
 //!   Formatting marks don't apply there.
 //! - **Matches:** the terms' hits on a line are merged where they overlap, so
 //!   `rest forest` on "forest" is one match. `matches` and `total` count the
@@ -480,7 +480,7 @@ impl Note {
     }
 }
 
-/// Every note's text, for search. Lives on a worker thread (Task 3).
+/// Every note's text, for search. Lives on a worker thread.
 #[derive(Default)]
 pub struct Corpus {
     notes: BTreeMap<PathBuf, Note>,

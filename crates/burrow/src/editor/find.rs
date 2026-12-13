@@ -3,7 +3,7 @@
 //! `burrow_core::search::match_groups`, case- and accent-folded and across
 //! formatting marks (§20). Its whole text is one phrase, exactly as typed,
 //! quotes and spaces at its ends included (`Query::phrase`), as in GNOME
-//! Text Editor (Ben, 2026-11-26). The matches are drawn by Burrow's match
+//! Text Editor. The matches are drawn by Burrow's match
 //! layer (`LiveView::set_matches`), as the sidebar search's are.
 //!
 //! The current match is selected in the buffer, which reveals the syntax of

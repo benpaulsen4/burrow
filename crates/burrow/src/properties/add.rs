@@ -77,7 +77,7 @@ struct State {
     init: Init,
     /// The user picked a type: the name no longer changes it.
     chosen: Cell<bool>,
-    /// An input method is composing text, so the keys are its (M4's rule).
+    /// An input method is composing text, so the keys are its.
     preedit: Cell<bool>,
     /// The name is being set by the program (a suggestion taken).
     programmatic: Cell<bool>,

@@ -8,8 +8,8 @@
 //! `BURROW_LEAK_PROBE_FIND=word` opens find in note with that text in each
 //! pane before it is left (ED-21).
 
-use super::vault::{Vault, WinId};
-use super::window::WinMsg;
+use crate::app::vault::{Vault, WinId};
+use crate::app::window::WinMsg;
 use relm4::gtk::glib;
 use std::cell::RefCell;
 use std::time::Duration;

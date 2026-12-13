@@ -1,5 +1,5 @@
 //! Move To… (NAV-02, NOTE-06): an `AdwDialog` with a filter entry over a flat
-//! list of every folder by path (Ben, 2026-11-15). "Vault root" comes first
+//! list of every folder by path. "Vault root" comes first
 //! and the item's current folder is dimmed. A folder can't go into itself or
 //! below itself, so those aren't listed.
 

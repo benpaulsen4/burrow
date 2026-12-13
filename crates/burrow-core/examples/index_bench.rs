@@ -225,7 +225,7 @@ fn main() {
         ms(worst),
     );
 
-    // One long unwrapped paragraph full of marks (the review's case): find
+    // One long unwrapped paragraph full of marks (a worst case): find
     // runs `match_groups` on the main thread per keystroke, 16 ms budget.
     let long = "word **bold** more text here ".repeat(20_000);
     let query = Query::parse("bold");

@@ -18,7 +18,14 @@ CONTAINER ?= podman
 IMAGE ?= burrow-build
 # Runs a command in the build environment with the repository at /src.
 # Cargo's caches go under build/ so they survive between runs.
-CONTAINER_RUN = $(CONTAINER) run --rm -v $(CURDIR):/src -w /src \
+# The tests run as the invoking user, not root, so permission tests are real.
+# podman's --userns=keep-id gives the container a passwd entry for the user.
+# docker's --user does not, and dbus-daemon refuses to run without one, so
+# there the container starts as root and AS_USER drops to the user inside it.
+CONTAINER_USER ?= $(if $(filter podman,$(CONTAINER)),--userns=keep-id)
+AS_USER ?= $(if $(filter podman,$(CONTAINER)),,packaging/as-user.sh $(shell id -u) $(shell id -g))
+CONTAINER_RUN = $(CONTAINER) run --rm $(CONTAINER_USER) -v $(CURDIR):/src -w /src \
+	-e HOME=/src/build/home \
 	-e CARGO_HOME=/src/build/cargo-home \
 	-e CARGO_TARGET_DIR=/src/build/container-target \
 	$(IMAGE)
@@ -34,7 +41,7 @@ LINGUAS := $(shell sed -e '/^[[:space:]]*\#/d' -e '/^[[:space:]]*$$/d' po/LINGUA
 # i18n.rs bakes the locale directory in from BURROW_LOCALEDIR (build.rs
 # reruns when it changes), so a new PREFIX rebuilds.
 build:
-	BURROW_LOCALEDIR=$(PREFIX)/share/locale $(CARGO) build --release --locked -p burrow $(CARGO_FLAGS)
+	BURROW_LOCALEDIR=$(PREFIX)/share/locale $(CARGO) build --release --locked -p burrow --no-default-features $(CARGO_FLAGS)
 
 install: build
 	install -Dm755 $(TARGET_DIR)/release/burrow $(bindir)/burrow
@@ -72,6 +79,7 @@ uninstall:
 check:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
+	$(CARGO) clippy -p burrow --no-default-features --locked -- -D warnings
 	$(CARGO) test --workspace --locked
 	desktop-file-validate data/$(APP_ID).desktop
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
@@ -107,8 +115,10 @@ image-rebuild:
 	$(CONTAINER) build -t $(IMAGE) -f packaging/Containerfile packaging
 
 # Burrow's GTK tests need a display.
+# Strict mode: a test that can't run here fails instead of skipping.
 container-check: image
-	$(CONTAINER_RUN) xvfb-run -a dbus-run-session -- make check
+	mkdir -p build/home
+	$(CONTAINER_RUN) $(AS_USER) env BURROW_STRICT_TESTS=1 xvfb-run -a dbus-run-session -- make check
 
 # The fidelity checks (§17) on a virtual display, as tools/xvfb/run.sh runs
 # them. Run it where Xvfb and dbus exist: `make container-fidelity`.
@@ -141,6 +151,8 @@ ci-fidelity:
 		fi; \
 	done; exit $$fail
 
+# Keeps the image's user: its runs write only under build/fidelity-home.
+container-fidelity: CONTAINER_USER =
 container-fidelity: image
 	$(CONTAINER_RUN) make ci-fidelity
 

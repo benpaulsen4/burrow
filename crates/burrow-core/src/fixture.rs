@@ -197,7 +197,7 @@ const PIXEL_PNG: &[u8] = &[
     0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
-/// Write Ben's checklist vault into `dir` (M3 manual checks): folders, natural
+/// Write the manual-check vault into `dir`: folders, natural
 /// sort names, the R1 and long notes, awkward encodings, a note over the
 /// large-note limit, symlinks and hidden entries. Deterministic.
 pub fn write_test_vault(dir: &Path) -> io::Result<()> {
@@ -526,6 +526,17 @@ fn decoration(
         10 => format!("[[Alias {}]]", rng.below(notes.div_ceil(10).max(1)) * 10),
         _ => format!("#{}", rng.pick(&TAGS)),
     }
+}
+
+/// Ends a test that cannot run in this environment (no display, no portal).
+/// With `BURROW_STRICT_TESTS` set (CI, `make container-check`) the skip is a
+/// failure; otherwise it prints why to stderr and returns, and the caller
+/// returns straight after.
+pub fn skip_test(reason: &str) {
+    if std::env::var_os("BURROW_STRICT_TESTS").is_some() {
+        panic!("test cannot run here: {reason}");
+    }
+    eprintln!("skipped: {reason}");
 }
 
 #[cfg(test)]

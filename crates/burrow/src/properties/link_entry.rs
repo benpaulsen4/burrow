@@ -1,5 +1,4 @@
-//! Wikilink autocomplete in a property value's entry (ED-16, Ben's ruling
-//! 2026-11-23): typing `[[` in a Text value or a List's chip entry opens the
+//! Wikilink autocomplete in a property value's entry (ED-16): typing `[[` in a Text value or a List's chip entry opens the
 //! editor's own popover (`editor/complete.rs`: the same rows, ranking,
 //! headings after `#`, aliases, "Create note …" and hint footer), pointed
 //! at the entry. Focus stays in the entry: its owner sends the keys here
@@ -544,25 +543,6 @@ impl EntryLinks {
     /// The list, for the entry's accessible relations.
     pub fn list(&self) -> gtk::ListBox {
         self.0.ui.list.clone()
-    }
-
-    /// For tests: the rows on show (as a screen reader reads them) and the
-    /// selected one; `None` when the popover is closed.
-    #[allow(dead_code)]
-    pub fn rows(&self) -> Option<(Vec<String>, usize)> {
-        let st = &self.0;
-        st.is_open().then(|| {
-            (
-                st.entries.borrow().iter().map(Entry::spoken).collect(),
-                st.selected.get(),
-            )
-        })
-    }
-
-    /// For tests: the popover, to screenshot.
-    #[allow(dead_code)]
-    pub fn popover(&self) -> gtk::Popover {
-        self.0.ui.popover.clone()
     }
 }
 

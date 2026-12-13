@@ -1,17 +1,17 @@
-//! Editing inside fenced code blocks (Ben's milestone 7 checklist,
-//! 2026-12-01: B1 to B6), run by `--fidelity` after the writing checks.
+//! Editing inside fenced code blocks, run by `--fidelity` after the writing
+//! checks.
 //! Measurements are taken right after the re-parse GTK's `HIGH_IDLE` runs
 //! before it paints, with no idle restyle or highlight pass drained, so
 //! they show the keystroke's own frame.
 //!
-//! - B1, B4: after Enter in a code block (closed, or unclosed and at the
+//! - Enter: after Enter in a code block (closed, or unclosed and at the
 //!   note's end, where the new line is the empty last line), the cursor
 //!   is at the code's inset and inside the block's box, which is revealed.
-//! - B2: a revealed fence starts where the code does.
-//! - B3: Tab in code puts in four spaces, Shift+Tab takes up to four off,
+//! - Fences: a revealed fence starts where the code does.
+//! - Tab: Tab in code puts in four spaces, Shift+Tab takes up to four off,
 //!   each one undo step; a tab character is four code columns wide.
-//! - B5: text typed onto a comment is a comment on that frame.
-//! - B6: `/` on a code line never opens the insert menu.
+//! - Highlighting: text typed onto a comment is a comment on that frame.
+//! - Insert menu: `/` on a code line never opens the insert menu.
 
 use super::fidelity::{Report, pump};
 use crate::editor::LiveEditor;
@@ -93,7 +93,7 @@ pub fn run(ed: &LiveEditor, r: &mut Report) {
     no_insert_menu(ed, r);
 }
 
-/// B1, B4: Enter in code.
+/// Enter in code.
 fn new_lines(ed: &LiveEditor, r: &mut Report) {
     // An unclosed block being typed at the end of the note.
     let note = "# T\n\nSome text.\n\n```js\nconst a = 1;";
@@ -174,7 +174,7 @@ fn new_lines(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
-/// B2: revealed fences line up with the code.
+/// Revealed fences line up with the code.
 fn fences(ed: &LiveEditor, r: &mut Report) {
     let note = "# T\n\n```js\nconst a = 1;\n```\n\nAfter.\n";
     fresh(ed, note, Pos::new(3, 3));
@@ -188,7 +188,7 @@ fn fences(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
-/// B3: Tab and Shift+Tab in code, and how wide a tab shows.
+/// Tab and Shift+Tab in code, and how wide a tab shows.
 fn tabs(ed: &LiveEditor, r: &mut Report) {
     let note = "```py\nif a:\nb\n```\n";
     fresh(ed, note, Pos::new(2, 0));
@@ -258,7 +258,7 @@ fn block_in_container(ed: &LiveEditor, fence: i32, last: i32) -> bool {
     })
 }
 
-/// Review I1: in a list item or a quote, Tab and Shift+Tab work after the
+/// In a list item or a quote, Tab and Shift+Tab work after the
 /// container's prefix, and the block stays in its container.
 fn containers(ed: &LiveEditor, r: &mut Report) {
     let note = "- x\n\n  ```py\n  a\n      b\n  ```\n\nafter\n";
@@ -310,7 +310,7 @@ fn containers(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
-/// B5: typing onto a highlighted token keeps its look on the same frame.
+/// Typing onto a highlighted token keeps its look on the same frame.
 fn typing_into_tokens(ed: &LiveEditor, r: &mut Report) {
     let note = "```python\nx = 1  # note\ny = 2\n```\n";
     fresh(ed, note, Pos::new(1, 13));
@@ -335,7 +335,7 @@ fn typing_into_tokens(ed: &LiveEditor, r: &mut Report) {
         ed.token_at(Pos::new(3, 0)) == Some(Cat::Keyword),
         || format!("{:?}", ed.token_at(Pos::new(3, 0))),
     );
-    // Inside a comment that started lines above (review Minor 7).
+    // Inside a comment that started lines above.
     let note2 = "```js\n/* start\nmid\n*/\nlet x = 1;\n```\n";
     fresh(ed, note2, Pos::new(2, 3));
     typ(ed, " let");
@@ -359,7 +359,7 @@ fn typing_into_tokens(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
-/// B5, PERF-01: a keystroke at the end of the longest block that is
+/// PERF-01: a keystroke at the end of the longest block that is
 /// highlighted (149 code lines) puts all of them through the engine.
 /// Release builds are held to PERF-01's 16 ms; debug builds only report.
 fn keystroke_in_a_long_block(ed: &LiveEditor, r: &mut Report) {
@@ -394,8 +394,8 @@ fn keystroke_in_a_long_block(ed: &LiveEditor, r: &mut Report) {
     }
 }
 
-/// B6: no insert menu in code, closed or not; one typed on the line after
-/// a table (which makes it a row) stays open (review I2).
+/// No insert menu in code, closed or not; one typed on the line after
+/// a table (which makes it a row) stays open.
 fn no_insert_menu(ed: &LiveEditor, r: &mut Report) {
     fresh(ed, "| a | b |\n|---|---|\n| c | d |\n", Pos::new(3, 0));
     typ(ed, "/");

@@ -3,7 +3,7 @@
 //! (the title field, the folder popover, Move To…, drag and drop) goes
 //! through [`Vault::move_item`], and Undo through [`Vault::undo_move`].
 //!
-//! How it divides the work (Task 9, decisions in spec §20):
+//! How it divides the work (decisions in spec §20):
 //! - **Planning and finishing are on the main thread; the disk work is on a
 //!   worker.** `prepare` reads the index and the open notes' buffers, the
 //!   worker reads the closed notes, runs `rewrite` and `apply_batch`, and
@@ -379,12 +379,7 @@ impl Task {
     fn run(mut self) -> Done {
         // Developer check: make the worker slow, to watch the window stay
         // alive (`BURROW_TRACE_MOVE_DELAY_MS`).
-        if let Some(ms) = std::env::var("BURROW_TRACE_MOVE_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-        {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-        }
+        crate::hooks::delay(crate::hooks::Delay::Move);
         let mut jobs = Vec::new();
         let mut skipped = 0;
         for c in std::mem::take(&mut self.cands) {
@@ -873,7 +868,7 @@ impl Vault {
         let finishing = std::time::Instant::now();
         let (began, planned) = (prep.began, prep.planned);
         let r = self.finish_inner(prep, done);
-        if std::env::var_os("BURROW_TRACE_MOVE").is_some() {
+        if crate::hooks::trace(crate::hooks::Trace::Move) {
             eprintln!(
                 "burrow: move: planned on the main thread in {:.0} ms, worker and wait {:.0} ms, finished on the main thread in {:.0} ms",
                 planned.as_secs_f64() * 1000.0,
@@ -1690,9 +1685,9 @@ mod tests {
         let locked = v.root().join("Locked");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::write(locked.join("probe"), "").is_ok() {
-            // Running as root: the folder is writable regardless. The
-            // container run covers this with BURROW_APP_UID.
+            // Running as root: the folder is writable regardless.
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            burrow_core::fixture::skip_test("directory permissions are not enforced for this user");
             return;
         }
         let e = v
@@ -1723,6 +1718,7 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::write(locked.join("probe"), "").is_ok() {
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            burrow_core::fixture::skip_test("directory permissions are not enforced for this user");
             return;
         }
         let e = v

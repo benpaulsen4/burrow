@@ -15,7 +15,7 @@
 //!   only supplies where code is): wikilinks, Markdown links, reference
 //!   definitions, block references (`[[A#^id]]`, no heading) and quoted
 //!   front matter links. Embeds (`![[x]]`, `![](x)`, notes included) are
-//!   links with `embed: true` and resolve like any other (Ben, 2026-11-15);
+//!   links with `embed: true` and resolve like any other;
 //!   a missing one is an unresolved link. Bare URLs aren't links.
 //! - **Self links** (`[[Self]]`, `[](#heading)`) are never backlinks, but
 //!   `linking_notes` includes the note itself, since rewriting its own links
@@ -193,7 +193,7 @@ fn link_of(text: &str, src: &Src, s: &LinkSpan) -> Link {
 }
 
 /// What a link points at right now. An embed resolves like any other link:
-/// to a note or a file (Ben, 2026-11-15).
+/// to a note or a file.
 enum Res {
     To(PathBuf),
     Missing,

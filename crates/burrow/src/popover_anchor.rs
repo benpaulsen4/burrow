@@ -4,8 +4,7 @@
 //! points to, and a popover aligned to the start lines its edge up with that
 //! rectangle's. Pointing a thin rectangle (a `/`, a cursor, a table's first
 //! column) therefore left the arrow on the popover's rounded corner, and
-//! each new menu reintroduced it (Ben's checklists, 2026-11-23 and
-//! 2026-12-01). This module is the one place that points popovers:
+//! each new menu reintroduced it. This module is the one place that points popovers:
 //!
 //! - [`point_at`] and [`point_span`]: an arrowed popover. The anchor is made
 //!   [`ARROW_INSET`] px either side of the arrow's tip, and the popover is
@@ -87,6 +86,7 @@ pub fn point_plain(popover: &impl IsA<gtk::Popover>, at: &gdk::Rectangle) {
 /// Every popover under `root` (parked or shown) whose arrow can land on a
 /// rounded corner, as one line each. A popover opened from a `GtkMenuButton`
 /// is placed by the button, so is left alone unless it was pointed by hand.
+#[cfg(feature = "dev")]
 pub fn audit(root: &gtk::Widget) -> Vec<String> {
     let mut bad = Vec::new();
     let mut stack = vec![root.clone()];
@@ -171,12 +171,11 @@ mod tests {
 
     /// The files that build popovers: how many each, and how each is placed.
     /// A new popover isn't here until someone has read this module's rule.
-    const POPOVER_FILES: [(&str, usize, &str); 14] = [
+    const POPOVER_FILES: [(&str, usize, &str); 13] = [
         ("app/switcher.rs", 1, "MenuButton"),
         ("app/folder_popover.rs", 1, "pointed by Sidebar::popup_over"),
         ("app/context_menu.rs", 1, "popup_menu points it"),
         ("app/window/backlinks.rs", 1, "MenuButton"),
-        ("dev/window.rs", 1, "spike, MenuButton"),
         ("editor/complete.rs", 1, "arrowless, point_plain"),
         ("editor/tables.rs", 1, "hint bar, point_span"),
         ("editor/insert_menu.rs", 1, "point_span"),

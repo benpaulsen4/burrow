@@ -19,8 +19,6 @@ static SIZE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\|(\d+)(?:x(\d+)
 static CLOSING_HASHES_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[ \t]+#+[ \t]*$").unwrap());
 
-const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif"];
-
 fn options() -> Options<'static> {
     let mut o = Options::default();
     o.extension.strikethrough = true;
@@ -161,8 +159,7 @@ fn delimited(r: Range, n: i32) -> Vec<Range> {
 }
 
 fn is_image_name(name: &str) -> bool {
-    name.rsplit_once('.')
-        .is_some_and(|(_, ext)| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+    crate::vault::is_image_path(std::path::Path::new(name))
 }
 
 fn size_hint(s: &str) -> Option<SizeHint> {
@@ -270,7 +267,7 @@ fn visit<'a>(
             if last <= first {
                 return;
             }
-            // Ben, 2026-11-29: a lone `-` under a list item's text is an
+            // A lone `-` under a list item's text is an
             // empty nested item, not an underline.
             if h.level == 2
                 && let Some(col) = item_content_col(node, src)
@@ -547,10 +544,10 @@ fn visit<'a>(
             let (first, mut last) = (r.start.line, r.end.line);
             // An unclosed fence runs to the end of the note, and a note
             // ending in a line break has an empty last line after it. That
-            // line is where the next code line is typed (Ben, 2026-12-01:
-            // B1, B4), so it's the block's: the cursor there reveals the
-            // block, and the box and the code's inset reach it. Not in a
-            // container (a quote or list), which that line isn't part of.
+            // line is where the next code line is typed, so it's the
+            // block's: the cursor there reveals the block, and the box and
+            // the code's inset reach it. Not in a container (a quote or
+            // list), which that line isn't part of.
             let end = src.line_count() - 1;
             if cb.fenced
                 && !cb.closed
@@ -603,7 +600,7 @@ fn visit<'a>(
             } else {
                 // Through the last code line's line break, when it has one:
                 // an empty last code line's only character is that break,
-                // and Enter at the end of the last line makes one (B1).
+                // and Enter at the end of the last line makes one.
                 let end = if closed {
                     Pos::new(last, 0)
                 } else {
@@ -690,7 +687,7 @@ fn visit<'a>(
             }
         }
         NodeValue::Paragraph => {
-            // Ben, 2026-11-29: a lone marker line that CommonMark folds into
+            // A lone marker line that CommonMark folds into
             // a list item's text (an empty item can't interrupt a paragraph)
             // is an empty nested item.
             if let Some(col) = item_content_col(node, src) {

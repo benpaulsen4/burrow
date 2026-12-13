@@ -262,8 +262,7 @@ pub fn twelve_hour_clock(thirteen_hundred: &str) -> bool {
     !thirteen_hundred.contains("13")
 }
 
-/// Whether times show on a 12-hour clock (PROP-02, Ben's ruling
-/// 2026-11-23): GNOME's Time Format setting (`clock-format`, `12h` or
+/// Whether times show on a 12-hour clock (PROP-02): GNOME's Time Format setting (`clock-format`, `12h` or
 /// `24h`) when there is one, else the locale's clock.
 pub fn clock_is_twelve_hour(setting: Option<&str>, locale_twelve: bool) -> bool {
     match setting {

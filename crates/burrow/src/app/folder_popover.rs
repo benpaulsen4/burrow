@@ -1,6 +1,6 @@
 //! The folder name popover (NAV-02, NAV-03): Rename… on a folder row and New
 //! Folder, a popover on the tree row with a name entry and a button, errors
-//! inline (Ben, 2026-11-15). The same character rules as a note's title
+//! inline. The same character rules as a note's title
 //! (NOTE-04) and the same case-insensitive "taken" check.
 
 use crate::i18n::{gettext, gettext_f};

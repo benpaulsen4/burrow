@@ -73,9 +73,7 @@ impl App {
         relm4::main_application().add_window(&window);
         self.welcome = Some(ctl);
         window.present();
-        if crate::dev::a11y::requested() {
-            crate::dev::a11y::run(None);
-        }
+        crate::hooks::after_welcome();
     }
 
     /// Open `root` as the vault and remember it (VLT-04): its windows
@@ -134,15 +132,7 @@ impl App {
         vault.start_indexing();
         vault.restore_windows();
         vault.start_watching();
-        if let Some(n) = super::probe::requested() {
-            super::probe::run(&vault, n);
-        }
-        if crate::dev::layout::requested() {
-            crate::dev::layout::run(&vault);
-        }
-        if crate::dev::a11y::requested() {
-            crate::dev::a11y::run(Some(&vault));
-        }
+        crate::hooks::after_vault_open(&vault);
         self.retiring.retain(Vault::has_windows);
         // Its Vault page was the old vault's. Closed first: a window of the
         // old vault can stay (a failed save), and the dialog on it would
@@ -166,8 +156,7 @@ impl App {
             return;
         };
         // One dialog, app-wide. Ctrl+, again (in any window) brings the
-        // window it is over forward, rather than moving or stacking it (§20,
-        // final review).
+        // window it is over forward, rather than moving or stacking it (§20).
         if let Some(ctl) = &self.preferences
             && let Some(root) = ctl.widget().root()
         {
@@ -240,8 +229,8 @@ impl App {
 
 /// VLT-05: the vault switcher's actions. `open_vault` opens the new vault's
 /// windows and then closes the old vault's (each saves first), so the switch
-/// is "close everything, open the new vault's restored windows" (ruling,
-/// Task 8). It runs from an idle: it closes the window that asked.
+/// is "close everything, open the new vault's restored windows" (ruling).
+/// It runs from an idle: it closes the window that asked.
 fn switch_to(path: PathBuf) {
     glib::idle_add_local_once(move || with_app(|a| a.open_vault(path)));
 }
@@ -317,7 +306,7 @@ pub(super) const ACCELS: &[(&str, &[&str])] = &[
     ("app.preferences", &["<Control>comma"]),
 ];
 
-/// Run the app (`burrow` with no arguments).
+/// Run the app. GApplication reads the command line: `--help`, `--version`.
 pub fn run() -> gtk::glib::ExitCode {
     let app = relm4::main_adw_application();
     app.set_application_id(Some(crate::APP_ID));
@@ -354,7 +343,9 @@ pub fn run() -> gtk::glib::ExitCode {
             with_app(|a| a.start());
         }
     });
-    // Only argv[0]: GApplication must not parse Burrow's own options.
-    let argv0: Vec<String> = std::env::args().take(1).collect();
-    app.run_with_args(&argv0)
+    app.set_version(env!("CARGO_PKG_VERSION"));
+    // The whole command line: the app has no options of its own, so
+    // GApplication answers `--help` and `--version` and rejects the rest.
+    let args: Vec<String> = std::env::args().collect();
+    app.run_with_args(&args)
 }

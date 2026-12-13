@@ -90,12 +90,20 @@ pub(super) enum Texture {
     Failed,
 }
 
+/// A cached texture, with the `texture_generation` it was decoded (or is
+/// being decoded) for.
+pub(super) struct Cached {
+    texture: Texture,
+    generation: u64,
+}
+
 /// An image overlay's size, and whether its picture (not a placeholder)
 /// shows.
 pub type ImageState = ((i32, i32), bool);
 
 /// A showing overlay: the widget it's placed for (None if it isn't placed)
 /// and where it was put.
+#[cfg(feature = "dev")]
 pub type OverlaySpot = (Option<usize>, Option<(i32, i32)>);
 
 /// The pools, and which slot each bound model widget uses.
@@ -235,7 +243,7 @@ impl Inner {
 
     /// The texture for `path` if one is cached, without starting a load.
     fn cached_texture(&self, path: &PathBuf) -> Option<Texture> {
-        self.textures.borrow().get(path).cloned()
+        self.textures.borrow().get(path).map(|c| c.texture.clone())
     }
 
     /// An image widget's display size, and whether it's a decoded picture
@@ -585,14 +593,31 @@ impl Inner {
     /// The texture for `path`: from the cache, or start decoding it on a
     /// worker thread (ED-11: images are decoded off the main thread). When
     /// it's ready, the space of every image showing it is re-reserved and
-    /// the overlays near the screen are filled again.
+    /// the overlays near the screen are filled again. One cached before the
+    /// vault's files last changed is decoded again, and shows as it was
+    /// until then, so the page doesn't jump.
     fn texture(&self, path: &PathBuf) -> Texture {
-        if let Some(t) = self.cached_texture(path) {
-            return t;
-        }
-        self.textures
-            .borrow_mut()
-            .insert(path.clone(), Texture::Loading);
+        let generation = self.texture_generation.get();
+        let shown = {
+            let mut textures = self.textures.borrow_mut();
+            match textures.get_mut(path) {
+                Some(c) if c.generation == generation => return c.texture.clone(),
+                Some(c) => {
+                    c.generation = generation;
+                    c.texture.clone()
+                }
+                None => {
+                    textures.insert(
+                        path.clone(),
+                        Cached {
+                            texture: Texture::Loading,
+                            generation,
+                        },
+                    );
+                    Texture::Loading
+                }
+            }
+        };
         let p = path.clone();
         // gdk_texture_new_from_filename is thread-safe (GTK documents it).
         let job = gtk::gio::spawn_blocking(move || gdk::Texture::from_filename(&p).ok());
@@ -601,8 +626,19 @@ impl Inner {
         glib::spawn_future_local(async move {
             let tex = job.await.ok().flatten();
             if let Some(i) = w.upgrade() {
-                let t = tex.map_or(Texture::Failed, Texture::Ready);
-                i.textures.borrow_mut().insert(path.clone(), t);
+                // The vault's files changed while this decoded: what it read
+                // may be stale, and the next use decodes again.
+                if i.texture_generation.get() != generation {
+                    return;
+                }
+                let texture = tex.map_or(Texture::Failed, Texture::Ready);
+                i.textures.borrow_mut().insert(
+                    path.clone(),
+                    Cached {
+                        texture,
+                        generation,
+                    },
+                );
                 let wis: Vec<usize> = {
                     let st = i.state.borrow();
                     st.model
@@ -627,7 +663,7 @@ impl Inner {
                 i.schedule_position();
             }
         });
-        Texture::Loading
+        shown
     }
 
     /// Show or hide widget `wi`'s overlay to match its element's state.
@@ -677,24 +713,6 @@ impl Inner {
         };
         for wi in wis {
             self.sync_widget(wi);
-        }
-    }
-
-    /// Forget where every overlay was put, so the next pass places them all
-    /// again (the bench's worst case for PERF-02).
-    pub(super) fn invalidate_positions(&self) {
-        let mut pools = self.overlays.borrow_mut();
-        for t in &mut pools.tasks {
-            t.at = None;
-            t.placed = false;
-        }
-        for t in &mut pools.tables {
-            t.at = None;
-            t.placed = false;
-        }
-        for t in &mut pools.images {
-            t.at = None;
-            t.placed = false;
         }
     }
 
@@ -1031,143 +1049,6 @@ impl Inner {
             None => false,
         }
     }
-
-    /// For tests: the model widget index of the `n`th task.
-    pub(super) fn nth_task(&self, n: usize) -> Option<usize> {
-        self.state
-            .borrow()
-            .model
-            .widgets
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| matches!(w, Widget::Task { .. }))
-            .nth(n)
-            .map(|(i, _)| i)
-    }
-
-    /// For tests: how many overlays are showing.
-    pub(super) fn visible_overlays(&self) -> usize {
-        let pools = self.overlays.borrow();
-        pools.tasks.iter().filter(|t| t.button.is_visible()).count()
-            + pools.images.iter().filter(|t| t.frame.is_visible()).count()
-            + pools.tables.iter().filter(|t| t.grid.is_visible()).count()
-    }
-
-    /// For tests: each showing slot's placed widget (None if it isn't
-    /// placed) and where it was put.
-    pub(super) fn overlay_spots(&self) -> Vec<OverlaySpot> {
-        let pools = self.overlays.borrow();
-        let tasks = pools
-            .tasks
-            .iter()
-            .map(|s| (s.button.is_visible(), s.placed, s.wi, s.at));
-        let images = pools
-            .images
-            .iter()
-            .map(|s| (s.frame.is_visible(), s.placed, s.wi, s.at));
-        let tables = pools
-            .tables
-            .iter()
-            .map(|s| (s.grid.is_visible(), s.placed, s.wi, s.at));
-        tasks
-            .chain(images)
-            .chain(tables)
-            .filter(|(visible, ..)| *visible)
-            .map(|(_, placed, wi, at)| (wi.filter(|_| placed), at))
-            .collect()
-    }
-
-    /// The bound image slots, in model order.
-    fn bound_images(&self) -> Vec<(usize, usize)> {
-        let pools = self.overlays.borrow();
-        let mut v: Vec<(usize, usize)> = pools
-            .bound
-            .iter()
-            .filter_map(|(wi, s)| match s {
-                Slot::Image(k) => Some((*wi, *k)),
-                _ => None,
-            })
-            .collect();
-        v.sort_unstable();
-        v
-    }
-
-    /// For tests: each bound image frame's real allocated size, in model
-    /// order.
-    pub(super) fn image_allocations(&self) -> Vec<(i32, i32)> {
-        let pools = self.overlays.borrow();
-        self.bound_images()
-            .into_iter()
-            .map(|(_, k)| {
-                let f = &pools.images[k].frame;
-                (f.width(), f.height())
-            })
-            .collect()
-    }
-
-    /// For tests: is each bound image's frame inside its line's reserved
-    /// space? (the frame's bottom is at or above the bottom of the line's
-    /// rows).
-    pub(super) fn image_fits(&self) -> Vec<bool> {
-        let pools = self.overlays.borrow();
-        let st = self.state.borrow();
-        self.bound_images()
-            .into_iter()
-            .filter_map(|(wi, k)| {
-                let Widget::Image { line, .. } = st.model.widgets.get(wi)? else {
-                    return None;
-                };
-                let f = &pools.images[k].frame;
-                let (y, h) = self
-                    .view
-                    .line_yrange(&self.view.iter_at(Pos::new(*line, 0)));
-                let b = f.compute_bounds(&self.view)?;
-                let (_, wy) =
-                    self.view
-                        .buffer_to_window_coords(gtk::TextWindowType::Widget, 0, y + h);
-                Some(f.is_visible() && b.y() + b.height() <= wy as f32 + 1.0)
-            })
-            .collect()
-    }
-
-    /// For tests: the image slots' placeholder icons (the bench counts
-    /// their `icon-name` changes during keystrokes).
-    pub(super) fn image_slot_icons(&self) -> Vec<gtk::Image> {
-        self.overlays
-            .borrow()
-            .images
-            .iter()
-            .map(|s| s.icon.clone())
-            .collect()
-    }
-
-    /// For tests and the bench: every image widget's display size and
-    /// whether a picture (not a placeholder) shows, in model order, bound
-    /// or not.
-    pub(super) fn image_states(&self) -> Vec<ImageState> {
-        let st = self.state.borrow();
-        st.model
-            .widgets
-            .iter()
-            .filter(|w| matches!(w, Widget::Image { .. }))
-            .map(|w| self.image_size(w))
-            .collect()
-    }
-
-    /// For tests: the centre of widget `wi`'s overlay, if it's showing.
-    pub(super) fn overlay_centre(&self, wi: usize) -> Option<(f64, f64)> {
-        let pools = self.overlays.borrow();
-        let slot = pools.bound.get(&wi).copied()?;
-        let w = pools.widget(slot);
-        if !pools.placed(slot) || !w.is_visible() {
-            return None;
-        }
-        let b = w.compute_bounds(&self.view)?;
-        Some((
-            (b.x() + b.width() / 2.0) as f64,
-            (b.y() + b.height() / 2.0) as f64,
-        ))
-    }
 }
 
 /// Space between the opening `---` and the PROP-06 warning, in px.
@@ -1213,5 +1094,163 @@ fn fill_grid(grid: &gtk::Grid, rows: &[Vec<String>]) {
             l.add_css_class(if r == 0 { "head" } else { "cell" });
             grid.attach(&l, c as i32, r as i32, 1, 1);
         }
+    }
+}
+
+#[cfg(feature = "dev")]
+impl Inner {
+    /// Forget where every overlay was put, so the next pass places them all
+    /// again (the bench's worst case for PERF-02).
+    pub(super) fn invalidate_positions(&self) {
+        let mut pools = self.overlays.borrow_mut();
+        for t in &mut pools.tasks {
+            t.at = None;
+            t.placed = false;
+        }
+        for t in &mut pools.tables {
+            t.at = None;
+            t.placed = false;
+        }
+        for t in &mut pools.images {
+            t.at = None;
+            t.placed = false;
+        }
+    }
+
+    /// The model widget index of the `n`th task.
+    pub(super) fn nth_task(&self, n: usize) -> Option<usize> {
+        self.state
+            .borrow()
+            .model
+            .widgets
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| matches!(w, Widget::Task { .. }))
+            .nth(n)
+            .map(|(i, _)| i)
+    }
+
+    /// How many overlays are showing.
+    pub(super) fn visible_overlays(&self) -> usize {
+        let pools = self.overlays.borrow();
+        pools.tasks.iter().filter(|t| t.button.is_visible()).count()
+            + pools.images.iter().filter(|t| t.frame.is_visible()).count()
+            + pools.tables.iter().filter(|t| t.grid.is_visible()).count()
+    }
+
+    /// Each showing slot's placed widget (None if it isn't
+    /// placed) and where it was put.
+    pub(super) fn overlay_spots(&self) -> Vec<OverlaySpot> {
+        let pools = self.overlays.borrow();
+        let tasks = pools
+            .tasks
+            .iter()
+            .map(|s| (s.button.is_visible(), s.placed, s.wi, s.at));
+        let images = pools
+            .images
+            .iter()
+            .map(|s| (s.frame.is_visible(), s.placed, s.wi, s.at));
+        let tables = pools
+            .tables
+            .iter()
+            .map(|s| (s.grid.is_visible(), s.placed, s.wi, s.at));
+        tasks
+            .chain(images)
+            .chain(tables)
+            .filter(|(visible, ..)| *visible)
+            .map(|(_, placed, wi, at)| (wi.filter(|_| placed), at))
+            .collect()
+    }
+
+    /// The bound image slots, in model order.
+    fn bound_images(&self) -> Vec<(usize, usize)> {
+        let pools = self.overlays.borrow();
+        let mut v: Vec<(usize, usize)> = pools
+            .bound
+            .iter()
+            .filter_map(|(wi, s)| match s {
+                Slot::Image(k) => Some((*wi, *k)),
+                _ => None,
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Each bound image frame's real allocated size, in model
+    /// order.
+    pub(super) fn image_allocations(&self) -> Vec<(i32, i32)> {
+        let pools = self.overlays.borrow();
+        self.bound_images()
+            .into_iter()
+            .map(|(_, k)| {
+                let f = &pools.images[k].frame;
+                (f.width(), f.height())
+            })
+            .collect()
+    }
+
+    /// Is each bound image's frame inside its line's reserved
+    /// space? (the frame's bottom is at or above the bottom of the line's
+    /// rows).
+    pub(super) fn image_fits(&self) -> Vec<bool> {
+        let pools = self.overlays.borrow();
+        let st = self.state.borrow();
+        self.bound_images()
+            .into_iter()
+            .filter_map(|(wi, k)| {
+                let Widget::Image { line, .. } = st.model.widgets.get(wi)? else {
+                    return None;
+                };
+                let f = &pools.images[k].frame;
+                let (y, h) = self
+                    .view
+                    .line_yrange(&self.view.iter_at(Pos::new(*line, 0)));
+                let b = f.compute_bounds(&self.view)?;
+                let (_, wy) =
+                    self.view
+                        .buffer_to_window_coords(gtk::TextWindowType::Widget, 0, y + h);
+                Some(f.is_visible() && b.y() + b.height() <= wy as f32 + 1.0)
+            })
+            .collect()
+    }
+
+    /// The image slots' placeholder icons (the bench counts
+    /// their `icon-name` changes during keystrokes).
+    pub(super) fn image_slot_icons(&self) -> Vec<gtk::Image> {
+        self.overlays
+            .borrow()
+            .images
+            .iter()
+            .map(|s| s.icon.clone())
+            .collect()
+    }
+
+    /// Every image widget's display size and
+    /// whether a picture (not a placeholder) shows, in model order, bound
+    /// or not.
+    pub(super) fn image_states(&self) -> Vec<ImageState> {
+        let st = self.state.borrow();
+        st.model
+            .widgets
+            .iter()
+            .filter(|w| matches!(w, Widget::Image { .. }))
+            .map(|w| self.image_size(w))
+            .collect()
+    }
+
+    /// The centre of widget `wi`'s overlay, if it's showing.
+    pub(super) fn overlay_centre(&self, wi: usize) -> Option<(f64, f64)> {
+        let pools = self.overlays.borrow();
+        let slot = pools.bound.get(&wi).copied()?;
+        let w = pools.widget(slot);
+        if !pools.placed(slot) || !w.is_visible() {
+            return None;
+        }
+        let b = w.compute_bounds(&self.view)?;
+        Some((
+            (b.x() + b.width() / 2.0) as f64,
+            (b.y() + b.height() / 2.0) as f64,
+        ))
     }
 }

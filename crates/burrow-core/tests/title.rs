@@ -102,7 +102,7 @@ fn wikilink_characters_are_not_allowed_in_titles() {
     assert_eq!(derive_title("Issue #12 [draft]."), "Issue 12 draft");
 }
 
-// --- Fix round 1 -----------------------------------------------------------
+// --- Front matter, line endings and truncation edge cases ------------------
 
 #[test]
 fn unclosed_front_matter_fence_is_a_plain_line() {
@@ -221,7 +221,7 @@ proptest::proptest! {
     }
 }
 
-// --- Milestone 3, task 5 ---------------------------------------------------
+// --- Graphemes, sibling names and renames ----------------------------------
 
 #[test]
 fn lone_setext_underline_never_titles_a_note() {

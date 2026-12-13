@@ -34,9 +34,6 @@ fn privileged(dir: &Path) -> bool {
     let yes = fs::File::create(&probe).is_ok();
     let _ = fs::remove_file(&probe);
     fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
-    if yes {
-        eprintln!("skipping: directory permissions are not enforced for this user");
-    }
     yes
 }
 
@@ -134,6 +131,7 @@ fn rollback_restores_original_bytes_exactly() {
 fn write_failure_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     if privileged(dir.path()) {
+        burrow_core::fixture::skip_test("directory permissions are not enforced for this user");
         return;
     }
     let ro = dir.path().join("ro");
@@ -203,7 +201,7 @@ fn step2_failure_restores_earlier_replacements() {
     fs::write(&b, "old b").unwrap();
     fs::set_permissions(&b, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read(&b).is_ok() {
-        eprintln!("skipping: file permissions are not enforced for this user");
+        burrow_core::fixture::skip_test("file permissions are not enforced for this user");
         return;
     }
     let r = apply_batch(&[w(&a, "new a"), w(&b, "new b")], &[]);

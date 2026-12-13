@@ -82,7 +82,13 @@ pub(super) enum TrashEnd {
     /// The location has no trash.
     NoTrash,
     /// The user said no to the permanent delete: the item stays.
-    #[cfg_attr(test, allow(dead_code))] // only the worker asks
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "only the worker asks, and the tests do not run it"
+        )
+    )]
     Cancelled,
     Failed(String),
 }
@@ -158,7 +164,7 @@ fn can_trash(abs: &Path) -> bool {
 /// filesystem can be made.
 #[cfg(not(test))]
 fn no_trash_forced() -> bool {
-    std::env::var_os("BURROW_TRACE_NO_TRASH").is_some()
+    crate::hooks::trace(crate::hooks::Trace::NoTrash)
 }
 
 #[cfg(not(test))]
