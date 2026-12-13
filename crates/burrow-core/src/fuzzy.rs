@@ -384,7 +384,9 @@ mod tests {
                 "ubersicht nr uber gro stra kase fur muller",
             ),
         ];
-        let limit = if cfg!(debug_assertions) { 500.0 } else { 10.0 };
+        // The release limit is the requirement. The debug one only catches a
+        // gross slowdown, sized for a loaded 2-CPU CI runner.
+        let limit = if cfg!(debug_assertions) { 2000.0 } else { 10.0 };
         for (name, titles, query) in cases {
             let start = std::time::Instant::now();
             let hits = titles
