@@ -19,7 +19,11 @@ IMAGE ?= burrow-build
 # Runs a command in the build environment with the repository at /src.
 # Cargo's caches go under build/ so they survive between runs.
 # The tests run as the invoking user, not root, so permission tests are real.
-CONTAINER_USER ?= $(if $(filter podman,$(CONTAINER)),--userns=keep-id,--user $(shell id -u):$(shell id -g))
+# podman's --userns=keep-id gives the container a passwd entry for the user.
+# docker's --user does not, and dbus-daemon refuses to run without one, so
+# there the container starts as root and AS_USER drops to the user inside it.
+CONTAINER_USER ?= $(if $(filter podman,$(CONTAINER)),--userns=keep-id)
+AS_USER ?= $(if $(filter podman,$(CONTAINER)),,packaging/as-user.sh $(shell id -u) $(shell id -g))
 CONTAINER_RUN = $(CONTAINER) run --rm $(CONTAINER_USER) -v $(CURDIR):/src -w /src \
 	-e HOME=/src/build/home \
 	-e CARGO_HOME=/src/build/cargo-home \
@@ -114,7 +118,7 @@ image-rebuild:
 # Strict mode: a test that can't run here fails instead of skipping.
 container-check: image
 	mkdir -p build/home
-	$(CONTAINER_RUN) env BURROW_STRICT_TESTS=1 xvfb-run -a dbus-run-session -- make check
+	$(CONTAINER_RUN) $(AS_USER) env BURROW_STRICT_TESTS=1 xvfb-run -a dbus-run-session -- make check
 
 # The fidelity checks (§17) on a virtual display, as tools/xvfb/run.sh runs
 # them. Run it where Xvfb and dbus exist: `make container-fidelity`.
