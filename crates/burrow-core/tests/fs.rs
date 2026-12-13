@@ -324,3 +324,22 @@ fn create_new_leaves_nothing_when_filling_fails() {
     assert_eq!(err.to_string(), "disk full");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn a_leftover_temp_file_doesnt_block_the_next_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("Note.md");
+    std::fs::write(&note, "old").unwrap();
+    // Leftovers a crash in an earlier run with this PID could have left.
+    // The counter is process-wide and other tests advance it, so cover
+    // every value this test binary can reach. Stay under the 64 names a save
+    // tries, so the first save always gets past them.
+    for n in 0..60 {
+        let name = format!(".burrow-{}-{n}.tmp", std::process::id());
+        std::fs::write(dir.path().join(name), "stale").unwrap();
+    }
+    for i in 0..8 {
+        write_atomic(&note, &format!("new {i}")).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "new 7");
+}
