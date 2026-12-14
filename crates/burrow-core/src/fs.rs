@@ -676,16 +676,27 @@ mod collision_tests {
     /// tests advance it, so the range starts where it is now; a test that
     /// plants well ahead of what its neighbours take always meets a leftover.
     /// `span` stays under the 64 names one call tries.
-    fn plant_ahead(dir: &Path, span: u64, keep: impl Fn(u64) -> bool) -> Vec<String> {
+    fn plant_ahead(dir: &Path, span: u64, keep: impl Fn(u64) -> bool) -> (u64, Vec<String>) {
         let start = TMP_COUNTER.load(Ordering::Relaxed);
-        (0..span)
+        let names = (0..span)
             .filter(|i| keep(*i))
             .map(|i| {
                 let name = format!(".burrow-{}-{}.tmp", std::process::id(), start + i);
                 fs::write(dir.join(&name), "stale").unwrap();
                 name
             })
-            .collect()
+            .collect();
+        (start, names)
+    }
+
+    /// The counter has moved at least `passed` names since `start`: the call
+    /// really did step over leftovers, rather than just being likely to.
+    fn assert_counter_passed(start: u64, passed: u64) {
+        let moved = TMP_COUNTER.load(Ordering::Relaxed) - start;
+        assert!(
+            moved >= passed,
+            "the counter moved {moved}, so fewer than {passed} names were tried"
+        );
     }
 
     /// A save steps past a leftover; it never overwrites or removes one,
@@ -702,10 +713,12 @@ mod collision_tests {
         let dir = tempfile::tempdir().unwrap();
         let note = dir.path().join("Note.md");
         fs::write(&note, "old").unwrap();
-        let leftovers = plant_ahead(dir.path(), 32, |_| true);
+        let (start, leftovers) = plant_ahead(dir.path(), 32, |_| true);
         for i in 0..8 {
             write_atomic(&note, &format!("new {i}")).unwrap();
         }
+        // All 32 planted names come first, then one free name per save.
+        assert_counter_passed(start, 32 + 8);
         assert_eq!(fs::read_to_string(&note).unwrap(), "new 7");
         assert_all_stale(dir.path(), &leftovers);
     }
@@ -713,9 +726,10 @@ mod collision_tests {
     #[test]
     fn a_leftover_temp_file_doesnt_block_a_new_note() {
         let dir = tempfile::tempdir().unwrap();
-        let leftovers = plant_ahead(dir.path(), 32, |_| true);
+        let (start, leftovers) = plant_ahead(dir.path(), 32, |_| true);
         let note = dir.path().join("New.md");
         create_new(&note, |f| f.write_all(b"fresh")).unwrap();
+        assert_counter_passed(start, 32 + 1);
         assert_eq!(fs::read_to_string(&note).unwrap(), "fresh");
         assert_all_stale(dir.path(), &leftovers);
     }
@@ -729,7 +743,7 @@ mod collision_tests {
         // A batch takes a temporary name for the new bytes, then one for the
         // backup. A free slot every 8 names, each followed by leftovers, puts
         // a collision right in front of the backup's name.
-        let leftovers = plant_ahead(dir.path(), 48, |i| i % 8 != 0);
+        let (start, leftovers) = plant_ahead(dir.path(), 48, |i| i % 8 != 0);
         let r = apply_batch(
             &[BatchWrite {
                 path: note.clone(),
@@ -741,6 +755,9 @@ mod collision_tests {
                 to: dir.path().join("elsewhere.md"),
             }],
         );
+        // Two names are taken; free slots are 8 apart, so the second sits at
+        // least 8 past the start, with 7 leftovers stepped over.
+        assert_counter_passed(start, 8 + 1);
         // The rename fails, so the batch rolls back: the backup is renamed
         // over the note. A hard-linked backup is the original inode; the copy
         // that follows a failed link is a new one.

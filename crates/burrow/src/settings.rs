@@ -33,7 +33,7 @@ pub fn settings() -> gio::Settings {
 
 /// Settings in memory, for tests and the developer modes: nothing reaches
 /// the user's dconf.
-#[cfg(feature = "dev")]
+#[cfg(any(test, feature = "dev"))]
 pub fn in_memory() -> gio::Settings {
     let schema = schema().expect("schema");
     gio::Settings::new_full(&schema, Some(&gio::memory_settings_backend_new()), None)

@@ -81,6 +81,7 @@ check:
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 	$(CARGO) clippy -p burrow --no-default-features --locked -- -D warnings
 	$(CARGO) test --workspace --locked
+	$(CARGO) test -p burrow-core --no-default-features --locked
 	desktop-file-validate data/$(APP_ID).desktop
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
 	packaging/check-version.sh

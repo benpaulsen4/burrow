@@ -393,7 +393,7 @@ again, with its own offset, so the rule is now structural:
   width.
 - **No x offset on an arrowed popover** (`set_offset: (0, dy)`): the helper
   owns the horizontal placement.
-- **Guards** (two layers):
+- **Guards** (three layers):
   - `popover_anchor::audit(root)` walks a widget tree at run time and
     reports any arrowed popover that isn't start-aligned, has an x offset,
     or is shown pointing at nothing (a popover from a `GtkMenuButton` is
@@ -411,10 +411,14 @@ again, with its own offset, so the rule is now structural:
     site with a reason (an arrowless popover, a y-only offset, a popover a
     `MenuButton` places) carries `#[expect(clippy::disallowed_methods,
     reason = "...")]`, which is where a new popover is read against this
-    rule. Not covered: `gtk::Popover { .. }` in `view!` expands to
-    `Default::default()`, which can't be banned for one type, and
-    `set_property("has-arrow", ..)`; `audit` catches an unpointed arrowed
-    popover at run time.
+    rule. Clippy does not see `gtk::Popover { .. }` in `view!` (it expands
+    to `Default::default()`, which can't be banned for one type) or
+    `set_property("has-arrow", ..)`; the next guard and `audit` cover those.
+  - The test `no_new_file_declares_a_popover_unread` scans the sources for a
+    `gtk::Popover { .. }` in `view!`. A file that declares one must be listed
+    in `VIEW_POPOVER_FILES` (in `popover_anchor.rs`), so a new one is read
+    against this rule. `audit` still catches an unpointed arrowed popover at
+    run time.
 - A popover opened from a `GtkMenuButton` is placed by the button and needs
   none of this. A menu popped up with no anchor (`popup_menu`, `None`) points
   at the middle of its parent.

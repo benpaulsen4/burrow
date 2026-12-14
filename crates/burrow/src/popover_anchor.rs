@@ -14,7 +14,7 @@
 //! - [`point_plain`]: a popover with no arrow (`has_arrow: false`), which
 //!   has no corner to clear and keeps its own alignment and offset.
 //!
-//! The rule is enforced two ways:
+//! The rule is enforced three ways:
 //!
 //! - [`audit`] walks a widget tree at run time and reports any arrowed
 //!   popover that is not start-aligned, has an x offset, or (shown) points
@@ -28,6 +28,10 @@
 //!   the same call), and the explicit popover constructors. A site with a
 //!   reason carries `#[expect(clippy::disallowed_methods, reason = "...")]`,
 //!   so a new popover is read against this rule at review.
+//! - The test `no_new_file_declares_a_popover_unread` scans the sources for
+//!   a `gtk::Popover { .. }` in `view!`, which clippy can't see (it expands
+//!   to `Default::default()`). A file that declares one must be listed in
+//!   `VIEW_POPOVER_FILES`, so a new one is read against this rule too.
 
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gdk};

@@ -1,6 +1,6 @@
-//! Times the watcher: first-batch delivery latency for 4 of the 15 operations `tests/watch.rs` covers, and
-//! the cost of starting a watch on a big vault (VLT-08). Prints numbers and
-//! asserts nothing; the event shapes are checked by `tests/watch.rs`.
+//! Times the watcher: first-batch delivery latency for 4 of the 15 operations
+//! `tests/watch.rs` covers, and the cost of starting a watch on a big vault
+//! (VLT-08). Prints numbers and asserts nothing; the event shapes are checked by `tests/watch.rs`.
 //!
 //! Run with `cargo run --release -p burrow-core --example watch_bench`.
 use burrow_core::vault::watch::{Change, VaultWatcher};
