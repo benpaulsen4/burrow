@@ -58,6 +58,12 @@ impl Report {
         }
     }
 
+    /// A line that says something about the run and is not a check, so it
+    /// starts with `NOTE`, which the Makefile's greps don't count.
+    pub fn note(&self, text: &str) {
+        self.line(format!("NOTE {text}"));
+    }
+
     /// A check that has nothing to look at in this note. Fails on the
     /// reference note, which has everything (TEST-02).
     pub fn skip(&mut self, name: &str, why: &str) {

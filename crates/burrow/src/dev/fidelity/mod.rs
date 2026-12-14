@@ -35,12 +35,12 @@ struct Ctx<'a> {
 }
 
 /// Whether a check reads the fixture file. `run` reloads the fixture before
-/// every `Fixture` entry.
-#[allow(dead_code)]
+/// every `Fixture` entry, and runs `Feature` entries on the reference note
+/// only.
 enum Kind {
     /// Reads the file under test, so starts from a fresh load of it.
     Fixture,
-    /// Loads its own text.
+    /// Loads its own text, so another fixture adds nothing to it.
     Feature,
 }
 
@@ -199,20 +199,20 @@ const CHECKS: &[Check] = &[
     ("spell", Kind::Fixture, |c, r| {
         super::spell::run(c.ed, c.original, r)
     }),
-    ("writing", Kind::Fixture, |c, r| {
+    ("writing", Kind::Feature, |c, r| {
         super::writing::run(c.ed, r)
     }),
-    ("code", Kind::Fixture, |c, r| super::code::run(c.ed, r)),
-    ("tables module", Kind::Fixture, |c, r| {
+    ("code", Kind::Feature, |c, r| super::code::run(c.ed, r)),
+    ("tables module", Kind::Feature, |c, r| {
         super::tables::run(c.ed, r)
     }),
-    ("callout", Kind::Fixture, |c, r| {
+    ("callout", Kind::Feature, |c, r| {
         super::callout::run(c.ed, r)
     }),
-    ("insert menu", Kind::Fixture, |c, r| {
+    ("insert menu", Kind::Feature, |c, r| {
         super::insert_menu::run(c.ed, r)
     }),
-    ("popovers", Kind::Fixture, |c, r| {
+    ("popovers", Kind::Feature, |c, r| {
         super::popovers::run(c.ed, r)
     }),
     ("prefs", Kind::Fixture, |c, r| super::prefs::run(c.ed, r)),
@@ -227,9 +227,14 @@ pub fn run(ed: &LiveEditor, header: &NoteHeader, original: &str, strict: bool) -
         header,
         original,
     };
+    if !strict {
+        r.note("features run on the reference note only");
+    }
     for (_, kind, check) in CHECKS {
-        if matches!(kind, Kind::Fixture) {
-            ed.load(original);
+        match kind {
+            Kind::Fixture => ed.load(original),
+            Kind::Feature if !strict => continue,
+            Kind::Feature => {}
         }
         check(&ctx, &mut r);
     }
