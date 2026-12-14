@@ -6,9 +6,9 @@
 //! The dialog runs on in-memory GSettings and a vault in a temporary folder:
 //! nothing reaches the user's dconf or notes.
 
-use super::fidelity::{Report, pump};
+use super::harness::{Report, pump};
 use crate::app::preferences::{Preferences, PrefsInit, PrefsMsg};
-use crate::app::vault::Vault;
+use crate::app::vault::{GioEffects, Vault};
 use crate::editor::LiveEditor;
 use crate::editor::prefs::{self, EditorFont};
 use crate::editor::view::column_margin;
@@ -19,6 +19,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk::{self, pango};
 use relm4::prelude::*;
 use std::path::Path;
+use std::rc::Rc;
 
 /// The height of the first line that starts with `start`, if there is one.
 fn line_height(ed: &LiveEditor, start: &str) -> Option<i32> {
@@ -84,7 +85,7 @@ pub fn run(ed: &LiveEditor, r: &mut Report) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("Media")).ok();
     std::fs::create_dir_all(dir.join(".git")).ok();
-    let vault = match Vault::open(dir.clone(), settings.clone()) {
+    let vault = match Vault::open(dir.clone(), settings.clone(), Rc::new(GioEffects)) {
         Ok(v) => v,
         Err(e) => {
             r.check("Preferences opens on a vault", false, || e.to_string());
@@ -327,9 +328,13 @@ fn vault_page(ctl: &Controller<Preferences>, vault: &Vault, dir: &Path, r: &mut 
         vault.settings().attachment_folder == "Media" && saved().attachment_folder == "Media",
         || format!("vault {:?}, file {:?}", vault.settings(), saved()),
     );
-    let reopened = Vault::open(dir.to_path_buf(), crate::settings::in_memory())
-        .map(|v| v.settings())
-        .ok();
+    let reopened = Vault::open(
+        dir.to_path_buf(),
+        crate::settings::in_memory(),
+        Rc::new(GioEffects),
+    )
+    .map(|v| v.settings())
+    .ok();
     r.check(
         "the vault settings round-trip through .burrow/settings.json",
         reopened.as_ref() == Some(&vault.settings()),
@@ -352,7 +357,8 @@ fn obsidian_folder_wins(
         (r#"{"attachmentFolderPath": ""}"#, "/"),
     ] {
         std::fs::write(dir.join(".obsidian/app.json"), json).ok();
-        let Ok(vault) = Vault::open(dir.to_path_buf(), settings.clone()) else {
+        let Ok(vault) = Vault::open(dir.to_path_buf(), settings.clone(), Rc::new(GioEffects))
+        else {
             r.check("Preferences opens on an Obsidian vault", false, || {
                 "can't open".into()
             });

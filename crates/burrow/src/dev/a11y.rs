@@ -33,6 +33,7 @@
 //! - `A11Y-TEXT`, `A11Y-BUFFER`: the editor-text screen's buffer side.
 //! - `A11Y-END`: every screen is done; the app quits.
 
+use super::harness::{StepQueue, all, find};
 use crate::app::vault::{Vault, WinId};
 use crate::app::window::WinMsg;
 use crate::i18n::gettext;
@@ -40,7 +41,6 @@ use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -83,21 +83,6 @@ impl Ctx {
             win.set_default_size(w, h);
         }
     }
-}
-
-/// `w` and everything under it, popovers included.
-pub fn all(w: &gtk::Widget) -> Vec<gtk::Widget> {
-    let mut out = vec![w.clone()];
-    let mut child = w.first_child();
-    while let Some(c) = child {
-        out.extend(all(&c));
-        child = c.next_sibling();
-    }
-    out
-}
-
-fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget) -> Option<T> {
-    all(w).into_iter().find_map(|w| w.downcast::<T>().ok())
 }
 
 /// The widget a screen is about: an open dialog, else the newest open
@@ -1249,7 +1234,6 @@ fn screens() -> Vec<Screen> {
 /// The audit's run: each screen opened, settled, checked and closed.
 struct Run {
     ctx: Ctx,
-    queue: RefCell<VecDeque<Screen>>,
     lines: mpsc::Receiver<()>,
 }
 
@@ -1266,29 +1250,28 @@ pub fn run(vault: Option<&Vault>) {
             }
         }
     });
-    let queue = if vault.is_some() {
+    let screens = if vault.is_some() {
         screens()
     } else {
         vec![screen("welcome window", nothing, nothing)]
     };
     // The walker fails the run unless this many screens arrive.
-    eprintln!("A11Y-SCREENS {}", queue.len());
+    eprintln!("A11Y-SCREENS {}", screens.len());
     let run = Rc::new(Run {
         ctx: Ctx {
             vault: vault.cloned(),
         },
-        queue: RefCell::new(queue.into()),
         lines: rx,
     });
-    // Let the window open and the index build.
-    glib::timeout_add_local_once(Duration::from_millis(2500), move || next(run));
-}
-
-const SETTLE: Duration = Duration::from_millis(700);
-
-fn next(run: Rc<Run>) {
-    let screen = run.queue.borrow_mut().pop_front();
-    let Some(screen) = screen else {
+    let queue = StepQueue::default();
+    for (n, screen) in screens.into_iter().enumerate() {
+        // Let the window open and the index build, before the first.
+        let wait = if n == 0 { 2500 } else { SETTLE_MS };
+        push_screen(&queue, &run, Rc::new(screen), wait);
+    }
+    // Let the last screen's close settle.
+    queue.push(SETTLE_MS, Box::new(|| {}));
+    queue.run(move || {
         eprintln!("A11Y-END");
         match &run.ctx.vault {
             Some(v) => v.close_all(),
@@ -1300,37 +1283,61 @@ fn next(run: Rc<Run>) {
                 }
             }
         }
-        return;
-    };
-    (screen.open)(&run.ctx);
-    glib::timeout_add_local_once(SETTLE, move || {
-        let root = screen_root(&run.ctx);
-        match (&root, expected(screen.name)) {
-            (Some(r), Some(e)) if root_matches(r, e) => {}
-            (r, e) => eprintln!(
-                "A11Y-KEYS {} UNREACHED the screen didn't open: expected {e:?}, the root is {}",
-                screen.name,
-                r.as_ref().map_or("none".to_string(), describe)
-            ),
-        }
-        // The AT-SPI walk first: the Tab walk moves the focus, and a popover
-        // that follows the editor's focus (the link completion) would close.
-        eprintln!("A11Y-SCREEN {}", screen.name);
-        // Wait for the walker's line, then close and go on.
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            match run.lines.try_recv() {
-                Ok(()) => {}
-                Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
-                Err(mpsc::TryRecvError::Disconnected) => {}
-            }
-            match &root {
-                Some(root) if root.is_mapped() => keys_report(screen.name, root),
-                _ => eprintln!("A11Y-KEYS {} UNREACHED no screen", screen.name),
-            }
-            (screen.close)(&run.ctx);
-            let run = run.clone();
-            glib::timeout_add_local_once(SETTLE, move || next(run));
-            glib::ControlFlow::Break
-        });
     });
+}
+
+const SETTLE_MS: u64 = 700;
+
+/// The steps for one screen: open it, check it has opened once it has
+/// settled, wait for the walker's line, then close it.
+fn push_screen(queue: &StepQueue, run: &Rc<Run>, screen: Rc<Screen>, wait: u64) {
+    let root = Rc::new(RefCell::new(None));
+    let (r, s) = (run.clone(), screen.clone());
+    queue.push(wait, Box::new(move || (s.open)(&r.ctx)));
+    let (r, s, slot) = (run.clone(), screen.clone(), root.clone());
+    queue.push(
+        SETTLE_MS,
+        Box::new(move || {
+            let root = screen_root(&r.ctx);
+            match (&root, expected(s.name)) {
+                (Some(r), Some(e)) if root_matches(r, e) => {}
+                (r, e) => eprintln!(
+                    "A11Y-KEYS {} UNREACHED the screen didn't open: expected {e:?}, the root is {}",
+                    s.name,
+                    r.as_ref().map_or("none".to_string(), describe)
+                ),
+            }
+            // The AT-SPI walk first: the Tab walk moves the focus, and a
+            // popover that follows the editor's focus (the link completion)
+            // would close.
+            eprintln!("A11Y-SCREEN {}", s.name);
+            *slot.borrow_mut() = root;
+        }),
+    );
+    queue.push(50, finish(queue.clone(), run.clone(), screen, root));
+}
+
+/// Wait for the walker's line, then report the keys and close the screen.
+fn finish(
+    queue: StepQueue,
+    run: Rc<Run>,
+    screen: Rc<Screen>,
+    root: Rc<RefCell<Option<gtk::Widget>>>,
+) -> Box<dyn FnOnce()> {
+    Box::new(move || {
+        match run.lines.try_recv() {
+            Ok(()) => {}
+            Err(mpsc::TryRecvError::Empty) => {
+                let again = finish(queue.clone(), run, screen, root);
+                queue.push_front(50, again);
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+        match &*root.borrow() {
+            Some(root) if root.is_mapped() => keys_report(screen.name, root),
+            _ => eprintln!("A11Y-KEYS {} UNREACHED no screen", screen.name),
+        }
+        (screen.close)(&run.ctx);
+    })
 }

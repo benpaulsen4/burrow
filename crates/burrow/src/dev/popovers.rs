@@ -10,7 +10,7 @@
 //! - The hint bar shows whenever the cursor is in a table, whether it was
 //!   just inserted or not, and goes when the cursor leaves it.
 
-use super::fidelity::{Report, pump};
+use super::harness::{Report, fresh, pump};
 use crate::editor::LiveEditor;
 use crate::popover_anchor::MIN_ARROW_INSET;
 use burrow_core::markdown::Pos;
@@ -70,13 +70,6 @@ fn check(r: &mut Report, ed: &LiveEditor, name: &str, class: &str) {
         got.as_ref().is_ok_and(|c| *c >= MIN_ARROW_INSET),
         || format!("clearance {got:?}, need {MIN_ARROW_INSET} px"),
     );
-}
-
-fn fresh(ed: &LiveEditor, note: &str, at: Pos) {
-    ed.load(note);
-    ed.place_cursor(at);
-    ed.reparse_now();
-    pump(60);
 }
 
 /// `/` typed at the cursor, as the view would.

@@ -65,10 +65,11 @@ fn state_round_trip() {
 }
 
 #[test]
-fn window_defaults() {
-    let w: WindowState = serde_json::from_str("{}").unwrap();
-    assert_eq!(w.note, None);
-    assert_eq!((w.width, w.height, w.sidebar_shown), (1000, 760, true));
+fn a_window_entry_missing_fields_keeps_the_rest_of_the_state() {
+    let s: VaultState =
+        serde_json::from_str(r#"{"recent":["r.md"],"windows":[{"note":"a.md"}]}"#).unwrap();
+    assert_eq!(s.windows[0].note, Some(p("a.md")));
+    assert_eq!(s.recent, vec![p("r.md")]);
 }
 
 #[test]

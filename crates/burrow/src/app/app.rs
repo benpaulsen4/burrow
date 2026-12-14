@@ -2,7 +2,7 @@
 //! which window shows when.
 
 use super::preferences::{Preferences, PrefsInit};
-use super::vault::Vault;
+use super::vault::{GioEffects, Vault};
 use super::welcome::{Welcome, WelcomeMsg, pick_folder};
 use crate::i18n::gettext;
 use relm4::adw::prelude::*;
@@ -11,6 +11,7 @@ use relm4::prelude::*;
 use relm4::{adw, gtk};
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// The app's state: settings and whichever window is up. Reached from
 /// anywhere on the main thread through [`with_app`].
@@ -105,7 +106,7 @@ impl App {
             v.present_any();
             return;
         }
-        let vault = match Vault::open(root.clone(), self.settings.clone()) {
+        let vault = match Vault::open(root.clone(), self.settings.clone(), Rc::new(GioEffects)) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("burrow: can't open {}: {e}", root.display());

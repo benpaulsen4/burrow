@@ -81,6 +81,10 @@ pub(super) fn kind_label(kind: CalloutKind) -> String {
 }
 
 /// B7's picker: the title, a row per type, and the key hints.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the popover's offset has x 0 and only drops it clear of the line (spec 6.1); popover_anchor owns the x"
+)]
 fn picker() -> (gtk::Popover, gtk::ListBox, gtk::Label) {
     view! {
         popover = gtk::Popover {

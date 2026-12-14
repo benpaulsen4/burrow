@@ -77,18 +77,11 @@ pub fn file_ident(path: &Path) -> Option<(u64, u64)> {
 
 /// How a trash (or delete) ended.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum TrashEnd {
+pub(crate) enum TrashEnd {
     Done,
     /// The location has no trash.
     NoTrash,
     /// The user said no to the permanent delete: the item stays.
-    #[cfg_attr(
-        test,
-        expect(
-            dead_code,
-            reason = "only the worker asks, and the tests do not run it"
-        )
-    )]
     Cancelled,
     Failed(String),
 }
@@ -142,135 +135,7 @@ impl Meta {
     }
 }
 
-/// Whether the file's location has a trash. A query that fails (or doesn't
-/// answer) says yes: the trash call itself will say if it can't.
-#[cfg(not(test))]
-fn can_trash(abs: &Path) -> bool {
-    if no_trash_forced() {
-        return false;
-    }
-    gio::File::for_path(abs)
-        .query_info(
-            "access::can-trash",
-            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-            gio::Cancellable::NONE,
-        )
-        .map(|i| !i.has_attribute("access::can-trash") || i.boolean("access::can-trash"))
-        .unwrap_or(true)
-}
-
-/// Developer check: `BURROW_TRACE_NO_TRASH=1` makes every location look like
-/// one without a trash, for the "Delete Permanently?" flow where no such
-/// filesystem can be made.
-#[cfg(not(test))]
-fn no_trash_forced() -> bool {
-    crate::hooks::trace(crate::hooks::Trace::NoTrash)
-}
-
-#[cfg(not(test))]
-fn classify(r: Result<(), glib::Error>) -> TrashEnd {
-    match r {
-        Ok(()) => TrashEnd::Done,
-        // Already gone (or moved by someone): nothing left to trash.
-        Err(e) if e.matches(gio::IOErrorEnum::NotFound) => TrashEnd::Done,
-        Err(e) if e.matches(gio::IOErrorEnum::NotSupported) => TrashEnd::NoTrash,
-        Err(e) => TrashEnd::Failed(e.message().to_string()),
-    }
-}
-
-/// `gio::File::trash`, blocking: for quit and for name conflicts, which need
-/// the name free now.
-#[cfg(not(test))]
-fn trash_blocking(abs: &Path) -> TrashEnd {
-    if no_trash_forced() {
-        return TrashEnd::NoTrash;
-    }
-    classify(gio::File::for_path(abs).trash(gio::Cancellable::NONE))
-}
-
-// The unit tests stand in for the trash: the file leaves the folder, and
-// what was trashed is recorded. They must never touch the real trash.
-#[cfg(test)]
-thread_local! {
-    pub(super) static FAKE_TRASH: RefCell<FakeTrash> = RefCell::new(FakeTrash::default());
-}
-
-#[cfg(test)]
-#[derive(Default)]
-pub(super) struct FakeTrash {
-    pub no_trash: bool,
-    pub trashed: Vec<PathBuf>,
-}
-
-#[cfg(test)]
-fn can_trash(_: &Path) -> bool {
-    !FAKE_TRASH.with(|f| f.borrow().no_trash)
-}
-
-#[cfg(test)]
-fn trash_blocking(abs: &Path) -> TrashEnd {
-    if FAKE_TRASH.with(|f| f.borrow().no_trash) {
-        return TrashEnd::NoTrash;
-    }
-    let gone = if abs.is_dir() {
-        std::fs::remove_dir_all(abs)
-    } else {
-        std::fs::remove_file(abs)
-    };
-    match gone {
-        Ok(()) => {
-            FAKE_TRASH.with(|f| f.borrow_mut().trashed.push(abs.to_path_buf()));
-            TrashEnd::Done
-        }
-        Err(e) => TrashEnd::Failed(e.to_string()),
-    }
-}
-
-/// Delete for good. Only after the user said yes.
-fn remove_all(abs: &Path) -> io::Result<()> {
-    let r = match std::fs::symlink_metadata(abs) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(abs),
-        Ok(_) => std::fs::remove_file(abs),
-        Err(e) => Err(e),
-    };
-    match r {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
-
-/// Keeps the application alive while a trash or a delete runs on a worker.
-#[cfg(not(test))]
-fn app_hold() -> gio::ApplicationHoldGuard {
-    gio::prelude::ApplicationExtManual::hold(&relm4::main_application())
-}
-
-#[cfg(not(test))]
-async fn trash_async(abs: &Path) -> TrashEnd {
-    if no_trash_forced() {
-        return TrashEnd::NoTrash;
-    }
-    let _hold = app_hold();
-    classify(
-        gio::File::for_path(abs)
-            .trash_future(glib::Priority::DEFAULT)
-            .await,
-    )
-}
-
-#[cfg(not(test))]
-async fn delete_async(abs: &Path) -> TrashEnd {
-    let _hold = app_hold();
-    let abs = abs.to_path_buf();
-    match gio::spawn_blocking(move || remove_all(&abs)).await {
-        Ok(Ok(())) => TrashEnd::Done,
-        Ok(Err(e)) => TrashEnd::Failed(e.to_string()),
-        Err(_) => TrashEnd::Failed("the delete panicked".into()),
-    }
-}
-
 /// What a worker commit does when the trash says "not supported".
-#[cfg(not(test))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     /// Trash it; on "not supported" ask, then delete.
@@ -289,12 +154,13 @@ impl Vault {
     /// toast.
     pub fn trash_item(&self, win: WinId, rel: &Path) -> Result<u64, TrashError> {
         self.check_deletable(rel)?;
-        if !can_trash(&self.root().join(rel)) {
+        if !self.fx().can_trash(&self.root().join(rel)) {
             return Err(TrashError::NoTrash);
         }
+        let now = self.fx().now();
         let (id, committed) = {
             let mut b = self.0.borrow_mut();
-            let (id, committed) = b.trash.push(rel.to_path_buf(), Instant::now());
+            let (id, committed) = b.trash.push(rel.to_path_buf(), now);
             let meta = Meta::of(id, win, &b.state, rel);
             b.trash_meta.push(meta);
             // The trash is a path change for the Undo tokens of moves.
@@ -324,17 +190,8 @@ impl Vault {
             vec![(key, rel.to_path_buf())]
         };
         self.hide(Some(win), rel);
-        #[cfg(not(test))]
         for (key, rel) in items {
             self.spawn_commit(key, rel, Mode::Delete);
-        }
-        #[cfg(test)]
-        for (key, rel) in items {
-            let end = match remove_all(&self.root().join(&rel)) {
-                Ok(()) => TrashEnd::Done,
-                Err(e) => TrashEnd::Failed(e.to_string()),
-            };
-            self.commit_done(key, &rel, end);
         }
         Ok(())
     }
@@ -427,9 +284,10 @@ impl Vault {
             drop(b);
             self.begin_commit(taken)
         };
+        let fx = self.fx();
         let mut failed = None;
         for (key, path) in items {
-            let end = trash_blocking(&self.root().join(&path));
+            let end = fx.trash_blocking(&self.root().join(&path));
             if end != TrashEnd::Done {
                 failed = Some(match &end {
                     TrashEnd::Failed(m) => m.clone(),
@@ -454,8 +312,9 @@ impl Vault {
             drop(b);
             self.begin_commit(all)
         };
+        let fx = self.fx();
         for (key, path) in items {
-            let end = trash_blocking(&self.root().join(&path));
+            let end = fx.trash_blocking(&self.root().join(&path));
             if end != TrashEnd::Done {
                 eprintln!(
                     "burrow: couldn't trash {} at quit ({end:?}); it stays where it is",
@@ -493,23 +352,17 @@ impl Vault {
     /// Run the commits of items from the queue: on a worker, asynchronously.
     fn start_commits(&self, items: Vec<(u64, PathBuf)>) {
         for (key, rel) in items {
-            #[cfg(not(test))]
             self.spawn_commit(key, rel, Mode::Trash);
-            #[cfg(test)]
-            {
-                let end = trash_blocking(&self.root().join(&rel));
-                self.commit_done(key, &rel, end);
-            }
         }
     }
 
-    #[cfg(not(test))]
     fn spawn_commit(&self, key: u64, rel: PathBuf, mode: Mode) {
         let vault = self.clone();
-        glib::spawn_future_local(async move {
+        let fx = self.fx();
+        self.fx().spawn(Box::pin(async move {
             let abs = vault.root().join(&rel);
             let mut end = match mode {
-                Mode::Trash => trash_async(&abs).await,
+                Mode::Trash => fx.trash(abs.clone()).await,
                 Mode::Delete => TrashEnd::NoTrash,
             };
             if end == TrashEnd::NoTrash {
@@ -520,18 +373,17 @@ impl Vault {
                 let agreed = mode == Mode::Delete
                     || (vault.ask_delete_permanently(key, &rel).await && file_ident(&abs) == asked);
                 end = if agreed {
-                    delete_async(&abs).await
+                    fx.delete(abs.clone()).await
                 } else {
                     TrashEnd::Cancelled
                 };
             }
             vault.commit_done(key, &rel, end);
-        });
+        }));
     }
 
     /// "Delete “Name” Permanently?", for a commit whose trash said "not
     /// supported". No window to ask in (the app is closing) means no.
-    #[cfg(not(test))]
     async fn ask_delete_permanently(&self, key: u64, rel: &Path) -> bool {
         // The window that deleted the item, else any.
         let win = {
@@ -542,10 +394,8 @@ impl Vault {
                 .or_else(|| b.windows.values().next())
                 .map(|e| e.ctl.widget().clone())
         };
-        let Some(win) = win else {
-            return false;
-        };
-        super::super::dialogs::delete_permanently(&win, &item_label(rel)).await
+        let fx = self.fx();
+        fx.ask_delete_permanently(win, item_label(rel)).await
     }
 
     fn end_commit(&self, key: u64) {
@@ -575,43 +425,32 @@ impl Vault {
 
     /// The six seconds are up (or a move that held it back is over): commit
     /// what is due.
-    #[cfg(not(test))]
     fn commit_due(&self) {
         if self.move_running() {
             // The move's renames could pass under a trash.
             self.arm_timer_after(Duration::from_millis(500));
             return;
         }
-        let due = self.0.borrow_mut().trash.due(Instant::now());
+        let now = self.fx().now();
+        let due = self.0.borrow_mut().trash.due(now);
         let items = self.begin_commit(due);
         self.start_commits(items);
     }
 
-    #[cfg(not(test))]
     fn arm_timer(&self) {
         self.arm_timer_after(TrashQueue::DELAY + Duration::from_millis(50));
     }
 
-    #[cfg(not(test))]
     fn arm_timer_after(&self, after: Duration) {
         let weak = self.downgrade();
-        glib::timeout_add_local_once(after, move || {
-            if let Some(v) = weak.upgrade() {
-                v.commit_due();
-            }
-        });
-    }
-
-    /// The unit tests have no main loop: they call `commit_due_at`.
-    #[cfg(test)]
-    fn arm_timer(&self) {}
-
-    /// Tests: commit what is due at `now`.
-    #[cfg(test)]
-    pub(super) fn commit_due_at(&self, now: Instant) {
-        let due = self.0.borrow_mut().trash.due(now);
-        let items = self.begin_commit(due);
-        self.start_commits(items);
+        self.fx().after(
+            after,
+            Box::new(move || {
+                if let Some(v) = weak.upgrade() {
+                    v.commit_due();
+                }
+            }),
+        );
     }
 
     /// Hide `rel`: nobody has it open, the other windows are told, and the
@@ -653,14 +492,11 @@ impl Vault {
 
     /// Say something in a window (any): a failure with nobody to ask.
     fn say(&self, text: String) {
-        #[cfg(test)]
-        self.0
-            .borrow_mut()
-            .sent
-            .push((WinId(0), format!("{:?}", WinMsg::Toast(text.clone()))));
+        let msg = WinMsg::Toast(text);
+        self.fx().sending(WinId(0), &msg);
         let first = self.0.borrow().windows.keys().next().copied();
         if let Some(id) = first {
-            self.send(id, WinMsg::Toast(text));
+            self.send(id, msg);
         }
     }
 }
@@ -711,31 +547,60 @@ fn item_label(rel: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests_support::*;
+    use super::super::test_support::*;
     use super::*;
 
-    fn reset() {
-        FAKE_TRASH.with(|f| *f.borrow_mut() = FakeTrash::default());
+    fn trashed(v: &Vault) -> Vec<PathBuf> {
+        v.fake_effects().trashed()
     }
 
-    fn trashed() -> Vec<PathBuf> {
-        FAKE_TRASH.with(|f| f.borrow().trashed.clone())
+    #[test]
+    fn a_trash_the_platform_refuses_asks_then_deletes() {
+        let (dir, v) = built_vault_of(&[("a.md", "x")]);
+        let fx = v.fake_effects();
+        // `access::can-trash` didn't know; the trash call says "not supported".
+        fx.set_trash_supported(false);
+        fx.set_trash_query(true);
+        fx.answer_delete_permanently(true);
+        v.trash_item(WinId(1), Path::new("a.md")).unwrap();
+        fx.advance(TrashQueue::DELAY + Duration::from_millis(60));
+        run_until(&v, || !dir.path().join("a.md").exists());
+        assert_eq!(fx.asked_delete_permanently(), ["a"]);
+        assert!(!v.knows(Path::new("a.md")));
+        assert!(v.0.borrow().committing.is_empty());
     }
 
-    fn vault_of(files: &[(&str, &str)]) -> (tempfile::TempDir, Vault) {
-        reset();
-        let dir = tempfile::tempdir().unwrap();
-        for (p, t) in files {
-            write(dir.path(), p, t);
-        }
-        let v = vault_in(dir.path());
-        finish_build(&v);
-        (dir, v)
+    #[test]
+    fn a_trash_the_platform_refuses_is_kept_when_the_user_says_no() {
+        let (dir, v) = built_vault_of(&[("a.md", "x")]);
+        let fx = v.fake_effects();
+        fx.set_trash_supported(false);
+        fx.set_trash_query(true);
+        v.trash_item(WinId(1), Path::new("a.md")).unwrap();
+        fx.advance(TrashQueue::DELAY + Duration::from_millis(60));
+        settle(&v);
+        assert_eq!(fx.asked_delete_permanently(), ["a"]);
+        assert!(dir.path().join("a.md").exists());
+        assert!(v.knows(Path::new("a.md")), "back in the vault");
+        assert!(v.tree().contains(Path::new("a.md")));
+        assert!(v.0.borrow().committing.is_empty());
+    }
+
+    #[test]
+    fn a_permanent_delete_that_fails_brings_the_item_back_and_says_so() {
+        let (dir, v) = built_vault_of(&[("A.md", "x")]);
+        v.fake_effects().fail_deletes("denied");
+        v.delete_permanently(WinId(1), Path::new("A.md")).unwrap();
+        assert!(!v.knows(Path::new("A.md")));
+        settle(&v);
+        assert!(dir.path().join("A.md").exists());
+        assert!(v.knows(Path::new("A.md")), "visible again");
+        assert!(sent(&v).iter().any(|(_, m)| matches!(m, Sent::Toast(_))));
     }
 
     #[test]
     fn a_trashed_note_is_gone_from_the_vault_but_not_the_disk() {
-        let (dir, v) = vault_of(&[
+        let (dir, v) = built_vault_of(&[
             ("Gift ideas.md", "x"),
             ("Plan.md", "see [[Gift ideas]]"),
             ("Other.md", "y"),
@@ -752,12 +617,12 @@ mod tests {
             v.with_index(|ix| ix.note(Path::new("Gift ideas.md")).is_none())
                 .unwrap()
         );
-        assert!(trashed().is_empty());
+        assert!(trashed(&v).is_empty());
     }
 
     #[test]
     fn undo_puts_everything_back() {
-        let (dir, v) = vault_of(&[("Gift ideas.md", "x"), ("Plan.md", "see [[Gift ideas]]")]);
+        let (dir, v) = built_vault_of(&[("Gift ideas.md", "x"), ("Plan.md", "see [[Gift ideas]]")]);
         v.note_viewed(Path::new("Gift ideas.md"));
         v.0.borrow_mut()
             .state
@@ -790,19 +655,21 @@ mod tests {
         assert!(backlinked(&v, "Gift ideas.md"), "the link resolves again");
         assert!(dir.path().join("Gift ideas.md").exists());
         // Nothing is left to commit.
-        v.commit_due_at(Instant::now() + Duration::from_secs(60));
-        assert!(trashed().is_empty());
+        v.fake_effects().advance(Duration::from_secs(60));
+        assert!(trashed(&v).is_empty());
         assert_eq!(v.undo_trash(id), Err(UndoError::Committed));
     }
 
     #[test]
     fn the_time_running_out_trashes_it() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
-        v.commit_due_at(Instant::now() + Duration::from_secs(1));
-        assert!(trashed().is_empty(), "not before the delay");
-        v.commit_due_at(Instant::now() + TrashQueue::DELAY + Duration::from_secs(1));
-        assert_eq!(trashed(), [dir.path().join("A.md")]);
+        let fx = v.fake_effects();
+        fx.advance(Duration::from_secs(1));
+        assert!(trashed(&v).is_empty(), "not before the delay");
+        fx.advance(TrashQueue::DELAY);
+        settle(&v);
+        assert_eq!(trashed(&v), [dir.path().join("A.md")]);
         assert!(!dir.path().join("A.md").exists());
         assert!(dir.path().join("B.md").exists());
         assert!(v.0.borrow().committing.is_empty());
@@ -810,10 +677,12 @@ mod tests {
 
     #[test]
     fn a_second_deletion_commits_the_first() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         let first = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         let second = v.trash_item(WinId(1), Path::new("B.md")).unwrap();
-        assert_eq!(trashed(), [dir.path().join("A.md")]);
+        assert_eq!(v.undo_trash(first), Err(UndoError::Committing));
+        settle(&v);
+        assert_eq!(trashed(&v), [dir.path().join("A.md")]);
         assert_eq!(v.undo_trash(first), Err(UndoError::Committed));
         assert!(!v.knows(Path::new("A.md")), "the first stays gone");
         assert!(!v.knows(Path::new("B.md")));
@@ -823,20 +692,20 @@ mod tests {
 
     #[test]
     fn quitting_commits_everything_pending() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("F/B.md", "y")]);
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("F/B.md", "y")]);
         v.trash_item(WinId(1), Path::new("F")).unwrap();
         v.commit_all_now();
-        assert_eq!(trashed(), [dir.path().join("F")]);
+        assert_eq!(trashed(&v), [dir.path().join("F")]);
         assert!(!dir.path().join("F").exists());
         assert!(dir.path().join("A.md").exists());
         // Again: nothing more.
         v.commit_all_now();
-        assert_eq!(trashed().len(), 1);
+        assert_eq!(trashed(&v).len(), 1);
     }
 
     #[test]
     fn a_folder_goes_with_what_is_in_it_and_comes_back_whole() {
-        let (_dir, v) = vault_of(&[
+        let (_dir, v) = built_vault_of(&[
             ("Recipes/Pie.md", "x"),
             ("Recipes/Soups/Gazpacho.md", "y"),
             ("Plan.md", "[[Pie]]"),
@@ -860,7 +729,7 @@ mod tests {
 
     #[test]
     fn the_watcher_neither_flickers_a_pending_item_back_nor_minds_its_removal() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         // Events for the item and a rescan, with the file still on disk.
         v.apply(vec![present("A.md", false), Change::Removed("B.md".into())]);
@@ -878,7 +747,7 @@ mod tests {
 
     #[test]
     fn an_outside_rename_of_a_pending_item_remaps_it() {
-        let (dir, v) = vault_of(&[("A.md", "x")]);
+        let (dir, v) = built_vault_of(&[("A.md", "x")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         std::fs::rename(dir.path().join("A.md"), dir.path().join("Z.md")).unwrap();
         v.apply(vec![Change::Renamed {
@@ -891,22 +760,22 @@ mod tests {
         );
         assert!(!v.tree().contains(Path::new("Z.md")));
         v.commit_all_now();
-        assert_eq!(trashed(), [dir.path().join("Z.md")]);
+        assert_eq!(trashed(&v), [dir.path().join("Z.md")]);
     }
 
     #[test]
     fn renaming_the_folder_around_a_pending_note_remaps_it() {
-        let (dir, v) = vault_of(&[("F/A.md", "x"), ("F/B.md", "y")]);
+        let (dir, v) = built_vault_of(&[("F/A.md", "x"), ("F/B.md", "y")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         std::fs::rename(dir.path().join("F"), dir.path().join("G")).unwrap();
         v.path_renamed(Path::new("F"), Path::new("G"));
         v.commit_all_now();
-        assert_eq!(trashed(), [dir.path().join("G/A.md")]);
+        assert_eq!(trashed(&v), [dir.path().join("G/A.md")]);
     }
 
     #[test]
     fn a_pending_name_is_free_and_taking_it_commits_the_trash() {
-        let (dir, v) = vault_of(&[("Gift ideas.md", "old"), ("Other.md", "o")]);
+        let (dir, v) = built_vault_of(&[("Gift ideas.md", "old"), ("Other.md", "o")]);
         v.trash_item(WinId(1), Path::new("Gift ideas.md")).unwrap();
         // The name checks call it free.
         assert!(
@@ -922,7 +791,7 @@ mod tests {
         // Renaming another note to it commits the trash first.
         let to = v.rename_note(Path::new("Other.md"), "Gift ideas").unwrap();
         assert_eq!(to, Path::new("Gift ideas.md"));
-        assert_eq!(trashed(), [dir.path().join("Gift ideas.md")]);
+        assert_eq!(trashed(&v), [dir.path().join("Gift ideas.md")]);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("Gift ideas.md")).unwrap(),
             "o"
@@ -931,7 +800,7 @@ mod tests {
 
     #[test]
     fn new_notes_and_folders_take_a_pending_name() {
-        let (dir, v) = vault_of(&[("Untitled.md", ""), ("Plans/x.md", "x")]);
+        let (dir, v) = built_vault_of(&[("Untitled.md", ""), ("Plans/x.md", "x")]);
         v.trash_item(WinId(1), Path::new("Untitled.md")).unwrap();
         let rel = v.new_note(Path::new("")).unwrap();
         assert_eq!(
@@ -939,22 +808,22 @@ mod tests {
             Path::new("Untitled.md"),
             "the free name, after the trash"
         );
-        assert_eq!(trashed(), [dir.path().join("Untitled.md")]);
+        assert_eq!(trashed(&v), [dir.path().join("Untitled.md")]);
         v.trash_item(WinId(1), Path::new("Plans")).unwrap();
         assert_eq!(
             v.create_folder(Path::new(""), "plans").unwrap(),
             Path::new("plans")
         );
-        assert_eq!(trashed().len(), 2);
+        assert_eq!(trashed(&v).len(), 2);
     }
 
     #[test]
     fn a_move_onto_a_pending_name_commits_it() {
-        let (dir, v) = vault_of(&[("A.md", "a"), ("F/A.md", "old")]);
+        let (dir, v) = built_vault_of(&[("A.md", "a"), ("F/A.md", "old")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         v.move_item_now(Path::new("A.md"), Path::new("F/A.md"))
             .unwrap();
-        assert_eq!(trashed(), [dir.path().join("F/A.md")]);
+        assert_eq!(trashed(&v), [dir.path().join("F/A.md")]);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("F/A.md")).unwrap(),
             "a"
@@ -963,9 +832,9 @@ mod tests {
 
     #[test]
     fn a_trash_that_cannot_be_made_refuses_and_restores_the_item() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
-        FAKE_TRASH.with(|f| f.borrow_mut().no_trash = true);
+        v.fake_effects().set_trash_supported(false);
         let e = v.rename_note(Path::new("B.md"), "A").unwrap_err();
         assert!(matches!(e, RenameFailure::Io(_)));
         // Nothing was deleted: A is back in the vault, B untouched.
@@ -975,8 +844,8 @@ mod tests {
 
     #[test]
     fn no_trash_asks_before_anything_and_deletes_only_when_told() {
-        let (dir, v) = vault_of(&[("A.md", "x")]);
-        FAKE_TRASH.with(|f| f.borrow_mut().no_trash = true);
+        let (dir, v) = built_vault_of(&[("A.md", "x")]);
+        v.fake_effects().set_trash_supported(false);
         assert!(matches!(
             v.trash_item(WinId(1), Path::new("A.md")),
             Err(TrashError::NoTrash)
@@ -984,6 +853,8 @@ mod tests {
         assert!(dir.path().join("A.md").exists(), "refusing deletes nothing");
         assert!(v.knows(Path::new("A.md")));
         v.delete_permanently(WinId(1), Path::new("A.md")).unwrap();
+        assert!(!v.knows(Path::new("A.md")), "hidden at once");
+        settle(&v);
         assert!(!dir.path().join("A.md").exists());
         assert!(!v.knows(Path::new("A.md")));
         assert!(!v.tree().contains(Path::new("A.md")));
@@ -991,15 +862,16 @@ mod tests {
 
     #[test]
     fn a_folder_is_deleted_recursively_for_good() {
-        let (dir, v) = vault_of(&[("F/A.md", "x"), ("F/G/B.md", "y"), ("K.md", "k")]);
+        let (dir, v) = built_vault_of(&[("F/A.md", "x"), ("F/G/B.md", "y"), ("K.md", "k")]);
         v.delete_permanently(WinId(1), Path::new("F")).unwrap();
+        settle(&v);
         assert!(!dir.path().join("F").exists());
         assert_eq!(note_paths(&v), ["K.md"]);
     }
 
     #[test]
     fn a_failed_trash_brings_the_item_back() {
-        let (dir, v) = vault_of(&[("A.md", "x")]);
+        let (dir, v) = built_vault_of(&[("A.md", "x")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         // The timer's commit failed (as `commit_done` is told by the worker).
         let key = {
@@ -1011,12 +883,12 @@ mod tests {
         v.commit_done(key, Path::new("A.md"), TrashEnd::Failed("denied".into()));
         assert!(v.knows(Path::new("A.md")), "visible again");
         assert!(dir.path().join("A.md").exists());
-        assert!(sent(&v).iter().any(|(_, m)| m.contains("Toast")));
+        assert!(sent(&v).iter().any(|(_, m)| matches!(m, Sent::Toast(_))));
     }
 
     #[test]
     fn trash_and_undo_refuse_while_a_move_runs() {
-        let (_dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        let (_dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         v.hold_for_tests(true);
         assert!(matches!(
@@ -1031,7 +903,7 @@ mod tests {
 
     #[test]
     fn a_trash_voids_the_undo_of_an_earlier_move_that_touched_it() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("L.md", "[[A]]")]);
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("L.md", "[[A]]")]);
         let moved = v
             .move_item_now(Path::new("A.md"), Path::new("B.md"))
             .unwrap();
@@ -1050,7 +922,7 @@ mod tests {
 
     #[test]
     fn a_trash_undone_leaves_the_move_undo_able_to_revert_the_note() {
-        let (dir, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "x\n")]);
+        let (dir, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "x\n")]);
         let moved = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1066,7 +938,7 @@ mod tests {
 
     #[test]
     fn what_is_missing_or_already_pending_is_refused_quietly() {
-        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        let (_dir, v) = built_vault_of(&[("A.md", "x")]);
         assert!(matches!(
             v.trash_item(WinId(1), Path::new("nope.md")),
             Err(TrashError::Missing)
@@ -1084,7 +956,7 @@ mod tests {
 
     #[test]
     fn other_windows_are_told_and_the_open_note_is_released() {
-        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        let (_dir, v) = built_vault_of(&[("A.md", "x")]);
         v.claim(WinId(2), Path::new("A.md")).unwrap();
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         assert_eq!(v.owner_of(Path::new("A.md")), None);
@@ -1093,7 +965,7 @@ mod tests {
 
     #[test]
     fn recent_and_new_windows_skip_a_pending_note() {
-        let (_dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        let (_dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.note_viewed(Path::new("B.md"));
         v.note_viewed(Path::new("A.md"));
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
@@ -1102,7 +974,7 @@ mod tests {
 
     #[test]
     fn an_undo_asked_during_a_move_runs_when_the_move_is_over() {
-        let (_dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        let (_dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         v.hold_for_tests(true);
         let got = std::rc::Rc::new(RefCell::new(None));
@@ -1115,13 +987,13 @@ mod tests {
         assert_eq!(got.borrow().as_ref(), Some(&Ok(PathBuf::from("A.md"))));
         assert!(v.knows(Path::new("A.md")));
         // And nothing commits it afterwards.
-        v.commit_due_at(Instant::now() + Duration::from_secs(60));
-        assert!(trashed().is_empty());
+        v.fake_effects().advance(Duration::from_secs(60));
+        assert!(trashed(&v).is_empty());
     }
 
     #[test]
     fn an_undo_with_no_move_running_answers_at_once() {
-        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        let (_dir, v) = built_vault_of(&[("A.md", "x")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         let got = std::rc::Rc::new(RefCell::new(None));
         let g = got.clone();
@@ -1131,7 +1003,7 @@ mod tests {
 
     #[test]
     fn a_hidden_note_is_not_written_or_saved_back_into_the_index() {
-        let (_dir, v) = vault_of(&[("A.md", "x"), ("L.md", "see [[A]]")]);
+        let (_dir, v) = built_vault_of(&[("A.md", "x"), ("L.md", "see [[A]]")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         // A pane that was still saving (another window's autosave).
         v.note_written(Path::new("A.md"), content_hash(b"later"));
@@ -1152,48 +1024,48 @@ mod tests {
 
     #[test]
     fn a_refused_move_leaves_a_pending_trash_pending() {
-        let (dir, v) = vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("G/B.md", "b")]);
+        let (dir, v) = built_vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("G/B.md", "b")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         // The index isn't ready: the move is refused after the name checks.
         v.0.borrow_mut().index.retire();
         let e = v.move_item_now(Path::new("A.md"), Path::new("F/A.md"));
         assert!(e.is_err());
-        assert!(trashed().is_empty(), "a refusal commits nothing");
+        assert!(trashed(&v).is_empty(), "a refusal commits nothing");
         assert!(dir.path().join("F/A.md").exists());
         // A refusal for the name itself (taken by a visible item) doesn't either.
-        let (dir, v) = vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("F/B.md", "b")]);
+        let (dir, v) = built_vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("F/B.md", "b")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         let e = v.move_item_now(Path::new("A.md"), Path::new("F/b.md"));
         assert!(matches!(e, Err(MoveError::Taken)));
-        assert!(trashed().is_empty());
+        assert!(trashed(&v).is_empty());
         assert!(dir.path().join("F/A.md").exists());
     }
 
     #[test]
     fn an_item_waiting_for_the_trash_can_not_be_moved_or_renamed() {
         // A Move To… dialog left open while another window trashed the item.
-        let (dir, v) = vault_of(&[("Draft.md", "d"), ("G/b.md", "")]);
+        let (dir, v) = built_vault_of(&[("Draft.md", "d"), ("G/b.md", "")]);
         v.trash_item(WinId(1), Path::new("Draft.md")).unwrap();
         for to in ["G/Draft.md", "Draft 2.md"] {
             let e = v.move_item_now(Path::new("Draft.md"), Path::new(to));
             assert!(matches!(e, Err(MoveError::Invalid)), "{to}: {e:?}");
         }
         assert!(dir.path().join("Draft.md").exists());
-        assert!(trashed().is_empty(), "a refusal commits nothing");
+        assert!(trashed(&v).is_empty(), "a refusal commits nothing");
         // A folder, and a note inside it.
-        let (dir, v) = vault_of(&[("F/a.md", "a"), ("G/b.md", "")]);
+        let (dir, v) = built_vault_of(&[("F/a.md", "a"), ("G/b.md", "")]);
         v.trash_item(WinId(1), Path::new("F")).unwrap();
         for (from, to) in [("F", "G/F"), ("F/a.md", "G/a.md")] {
             let e = v.move_item_now(Path::new(from), Path::new(to));
             assert!(matches!(e, Err(MoveError::Invalid)), "{from}: {e:?}");
         }
         assert!(dir.path().join("F/a.md").exists());
-        assert!(trashed().is_empty());
+        assert!(trashed(&v).is_empty());
     }
 
     #[test]
     fn undo_while_the_trash_is_in_flight_is_not_already_in_the_trash() {
-        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        let (_dir, v) = built_vault_of(&[("A.md", "x")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         // The timer took it out of the queue; the worker hasn't finished.
         let due =

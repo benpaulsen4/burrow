@@ -15,6 +15,7 @@
 //! the window's allocated width, the summary row's text, whether the sheet
 //! or the popover is open.
 
+use super::harness::{Report, StepQueue, Stream, all, find};
 use crate::app::quick_switcher::Choice;
 use crate::app::search_view::{self, SearchOut};
 use crate::app::sidebar::SidebarEvent;
@@ -26,7 +27,6 @@ use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -54,24 +54,6 @@ fn summary_now() -> String {
 }
 /// What the focus checks type, which must never reach the note's file.
 const TYPED: &str = "ZQZ";
-
-#[derive(Default)]
-struct Report {
-    pass: u32,
-    fail: u32,
-}
-
-impl Report {
-    fn check(&mut self, name: &str, ok: bool, detail: impl FnOnce() -> String) {
-        if ok {
-            self.pass += 1;
-            eprintln!("LAYOUT: PASS {name}");
-        } else {
-            self.fail += 1;
-            eprintln!("LAYOUT: FAIL {name}: {}", detail());
-        }
-    }
-}
 
 /// What a step sees.
 struct Ctx {
@@ -292,21 +274,6 @@ impl Ctx {
     }
 }
 
-/// `w` and everything under it, popovers included.
-fn all(w: &gtk::Widget) -> Vec<gtk::Widget> {
-    let mut out = vec![w.clone()];
-    let mut child = w.first_child();
-    while let Some(c) = child {
-        out.extend(all(&c));
-        child = c.next_sibling();
-    }
-    out
-}
-
-fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget) -> Option<T> {
-    all(w).into_iter().find_map(|w| w.downcast::<T>().ok())
-}
-
 /// The dialogs of type `T` presented over `win`.
 fn dialogs<T: IsA<gtk::Widget>>(win: &adw::ApplicationWindow) -> usize {
     all(win.upcast_ref()).iter().filter(|w| w.is::<T>()).count()
@@ -343,7 +310,7 @@ type Act = fn(&Ctx);
 
 /// The steps, each run `PAUSE` after the one before (time for a resize or a
 /// page change to be drawn).
-const PAUSE: Duration = Duration::from_millis(500);
+const PAUSE_MS: u64 = 500;
 
 fn steps() -> Vec<Step> {
     let mut s: Vec<Step> = Vec::new();
@@ -833,7 +800,7 @@ fn steps() -> Vec<Step> {
     step(Box::new(|c, r| {
         let w = c.find_entry().map_or(0, |e| e.width());
         r.check(
-            "1000 px: the find bar's entry is M6's width",
+            "1000 px: the find bar's entry is its natural width",
             (280..=340).contains(&w),
             || format!("{w} px"),
         );
@@ -1199,33 +1166,39 @@ pub fn run(vault: &Vault) {
     // Let the window open and the index build.
     glib::timeout_add_local_once(Duration::from_millis(2500), move || {
         let Some((win, _)) = vault.window_for_checks(WinId(1)) else {
-            eprintln!("LAYOUT PROBE: no window");
+            Report::new(false)
+                .with_prefix("LAYOUT: ", Stream::Stderr)
+                .check("a window opened for the probe", false, || {
+                    "no window 1".into()
+                });
             vault.close_all();
-            return;
+            std::process::exit(1);
         };
         let ctx = Rc::new(Ctx { vault, win });
-        let report = Rc::new(RefCell::new(Report::default()));
-        let queue: Rc<RefCell<VecDeque<Step>>> = Rc::new(RefCell::new(steps().into()));
-        next(ctx, report, queue);
-    });
-}
-
-fn next(ctx: Rc<Ctx>, report: Rc<RefCell<Report>>, queue: Rc<RefCell<VecDeque<Step>>>) {
-    let step = queue.borrow_mut().pop_front();
-    match step {
-        Some(f) => {
-            f(&ctx, &mut report.borrow_mut());
-            glib::timeout_add_local_once(PAUSE, move || next(ctx, report, queue));
+        let report = Rc::new(RefCell::new(
+            Report::new(false).with_prefix("LAYOUT: ", Stream::Stderr),
+        ));
+        let queue = StepQueue::default();
+        for (n, f) in steps().into_iter().enumerate() {
+            let (ctx, report) = (ctx.clone(), report.clone());
+            let pause = if n == 0 { 0 } else { PAUSE_MS };
+            queue.push(pause, Box::new(move || f(&ctx, &mut report.borrow_mut())));
         }
-        None => {
+        // Let the last step settle before the report.
+        queue.push(PAUSE_MS, Box::new(|| {}));
+        queue.run(move || {
             let r = report.borrow();
             eprintln!(
                 "LAYOUT PROBE: {} PASS / {} FAIL -> {}",
-                r.pass,
-                r.fail,
-                if r.fail == 0 { "PASS" } else { "FAIL" }
+                r.passed(),
+                r.failed(),
+                if r.ok() { "PASS" } else { "FAIL" }
             );
+            let code = i32::from(!r.ok());
             ctx.vault.close_all();
-        }
-    }
+            if code != 0 {
+                std::process::exit(code);
+            }
+        });
+    });
 }

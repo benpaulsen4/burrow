@@ -104,15 +104,14 @@ pub enum MoveError {
 /// What a running move keeps from being saved: the notes it affects.
 #[derive(Debug)]
 pub struct MoveHold {
-    from: PathBuf,
-    to: PathBuf,
+    pub(super) from: PathBuf,
+    pub(super) to: PathBuf,
     /// The notes the move may write: the open ones it will edit, and every
     /// closed one it plans to write in the batch (a pane opened on one of
     /// those during the move must not autosave into the batch).
-    open: BTreeSet<PathBuf>,
+    pub(super) open: BTreeSet<PathBuf>,
     /// Keeps the application alive until the move is over.
-    #[cfg(not(test))]
-    _app: Option<gio::ApplicationHoldGuard>,
+    pub(super) _app: Option<gio::ApplicationHoldGuard>,
 }
 
 impl MoveHold {
@@ -526,16 +525,6 @@ impl Vault {
         self.0.borrow().moving.is_some()
     }
 
-    /// Tests: pretend a move is (or isn't) running.
-    #[cfg(test)]
-    pub(super) fn hold_for_tests(&self, on: bool) {
-        self.0.borrow_mut().moving = on.then(|| MoveHold {
-            from: PathBuf::new(),
-            to: PathBuf::new(),
-            open: BTreeSet::new(),
-        });
-    }
-
     /// Whether a save of `rel` is held by the move that is running.
     pub fn save_held(&self, rel: &Path) -> bool {
         self.0
@@ -610,21 +599,6 @@ impl Vault {
         Ok(())
     }
 
-    /// The whole thing on this thread, for the tests (no main loop).
-    #[cfg(test)]
-    pub(super) fn move_item_now(&self, from: &Path, to: &Path) -> Result<MoveOutcome, MoveError> {
-        let mut prep = self.prepare_move(from, to)?;
-        let done = prep.task.take().map(Task::run).ok_or(MoveError::Invalid)?;
-        self.finish(prep, done)
-    }
-
-    #[cfg(test)]
-    pub(super) fn undo_move_now(&self, undo: &MoveUndo) -> Result<MoveOutcome, MoveError> {
-        let mut prep = self.prepare_undo(undo)?;
-        let done = prep.task.take().map(Task::run).ok_or(MoveError::Invalid)?;
-        self.finish(prep, done)
-    }
-
     /// Run `prep.task` on a worker; `finish` on the main loop when it is
     /// back.
     fn start(&self, mut prep: Prepared, cb: Box<dyn FnOnce(Result<MoveOutcome, MoveError>)>) {
@@ -634,20 +608,17 @@ impl Vault {
             cb(Err(MoveError::Invalid));
             return;
         };
-        // Generous stack: the Markdown parser recurses with the nesting.
-        let spawned = std::thread::Builder::new()
-            .name("burrow-move".into())
-            .stack_size(8 << 20)
-            .spawn(move || {
-                tx.send(task.run()).ok();
-            });
+        let fx = self.fx();
+        let spawned = fx.spawn_move_worker(Box::new(move || {
+            tx.send(task.run()).ok();
+        }));
         if let Err(e) = spawned {
             self.release_move();
             cb(Err(MoveError::Rename(e)));
             return;
         }
         let weak = Rc::downgrade(&self.0);
-        relm4::spawn_local(async move {
+        fx.spawn(Box::pin(async move {
             let done = rx.recv().await;
             let Some(inner) = weak.upgrade() else { return };
             let v = Vault(inner);
@@ -662,7 +633,7 @@ impl Vault {
                 }
             };
             cb(result);
-        });
+        }));
     }
 
     /// Plan a move on the main thread: refusals, the index, the open notes.
@@ -817,15 +788,13 @@ impl Vault {
             })
             .map(|c| c.path.clone())
             .collect();
+        // The process must not exit mid-batch, whatever the windows say.
+        let app = self.fx().hold_app();
         self.0.borrow_mut().moving = Some(MoveHold {
             from: prep.from.clone(),
             to: prep.to.clone(),
             open,
-            // The process must not exit mid-batch, whatever the windows say.
-            #[cfg(not(test))]
-            _app: Some(gio::prelude::ApplicationExtManual::hold(
-                &relm4::main_application(),
-            )),
+            _app: app,
         });
         prep.planned = prep.began.elapsed();
         Ok(prep)
@@ -1029,9 +998,8 @@ impl Vault {
 
     /// What the pane open on `note` last read or wrote.
     fn base_hash(&self, note: &Path) -> Option<ContentHash> {
-        #[cfg(test)]
-        if let Some(h) = self.0.borrow().test_bases.get(note) {
-            return Some(*h);
+        if let Some(h) = self.fx().pane_base(note) {
+            return Some(h);
         }
         let slot = {
             let b = self.0.borrow();
@@ -1091,7 +1059,7 @@ enum OpenState {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests_support::*;
+    use super::super::test_support::*;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1099,20 +1067,9 @@ mod tests {
         std::fs::read_to_string(v.root().join(rel)).unwrap()
     }
 
-    /// A vault of `files`, index built.
-    fn vault_of(files: &[(&str, &str)]) -> (tempfile::TempDir, Vault) {
-        let dir = tempfile::tempdir().unwrap();
-        for (p, t) in files {
-            write(dir.path(), p, t);
-        }
-        let v = vault_in(dir.path());
-        finish_build(&v);
-        (dir, v)
-    }
-
     #[test]
     fn a_rename_rewrites_the_notes_that_link_and_only_those() {
-        let (_d, v) = vault_of(&[
+        let (_d, v) = built_vault_of(&[
             ("A.md", "See [[Old]] and [x](Old.md).\n"),
             ("B.md", "Nothing here.\n"),
             ("Old.md", "# Old\n"),
@@ -1139,7 +1096,7 @@ mod tests {
 
     #[test]
     fn a_move_that_changes_nothing_reports_zero_and_offers_no_undo() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("Dir/x.md", "")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("Dir/x.md", "")]);
         // Moving into a folder: [[Old]] still resolves by name.
         let out = v
             .move_item_now(Path::new("Old.md"), Path::new("Dir/Old.md"))
@@ -1151,7 +1108,7 @@ mod tests {
 
     #[test]
     fn a_folder_move_rewrites_what_changes_and_links_inside_it() {
-        let (_d, v) = vault_of(&[
+        let (_d, v) = built_vault_of(&[
             ("F/Inner.md", "[[Out]] and [rel](../Out.md)\n"),
             ("Out.md", "[[Inner]]\n"),
             ("Other/Out.md", ""),
@@ -1172,7 +1129,7 @@ mod tests {
 
     #[test]
     fn undo_puts_back_the_rename_and_the_links_but_keeps_later_edits() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]] one\n"), ("Old.md", "x\n")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]] one\n"), ("Old.md", "x\n")]);
         let out = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1186,7 +1143,7 @@ mod tests {
 
     #[test]
     fn undo_skips_a_note_whose_links_changed_and_says_so() {
-        let (_d, v) = vault_of(&[
+        let (_d, v) = built_vault_of(&[
             ("A.md", "[[Old]]\n"),
             ("B.md", "[[Old]]\n"),
             ("Old.md", "x\n"),
@@ -1205,7 +1162,7 @@ mod tests {
 
     #[test]
     fn undo_follows_a_rewritten_note_renamed_since() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "x\n")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "x\n")]);
         let out = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1219,7 +1176,7 @@ mod tests {
 
     #[test]
     fn undo_counts_a_rewritten_note_that_is_gone() {
-        let (_d, v) = vault_of(&[
+        let (_d, v) = built_vault_of(&[
             ("A.md", "[[Old]]\n"),
             ("B.md", "[[Old]]\n"),
             ("Old.md", "x\n"),
@@ -1236,7 +1193,7 @@ mod tests {
 
     #[test]
     fn while_a_move_runs_notes_are_not_made_renamed_or_deleted() {
-        let (_d, v) = vault_of(&[("A.md", "a\n")]);
+        let (_d, v) = built_vault_of(&[("A.md", "a\n")]);
         let blank = v.new_note(Path::new("")).unwrap();
         v.hold_for_tests(true);
         let busy = |e: std::io::Error| e.kind() == std::io::ErrorKind::ResourceBusy;
@@ -1264,7 +1221,8 @@ mod tests {
 
     #[test]
     fn a_taken_name_is_refused_in_any_case_and_nothing_changes() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("new.md", "mine\n")]);
+        let (_d, v) =
+            built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("new.md", "mine\n")]);
         let e = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap_err();
@@ -1275,7 +1233,7 @@ mod tests {
 
     #[test]
     fn a_folder_into_itself_or_a_missing_folder_is_refused() {
-        let (_d, v) = vault_of(&[("F/a.md", ""), ("F/G/b.md", "")]);
+        let (_d, v) = built_vault_of(&[("F/a.md", ""), ("F/G/b.md", "")]);
         for to in ["F/G/F", "F/F", "Nowhere/F"] {
             let e = v.move_item_now(Path::new("F"), Path::new(to)).unwrap_err();
             assert!(matches!(e, MoveError::Invalid), "{to}: {e:?}");
@@ -1284,10 +1242,7 @@ mod tests {
 
     #[test]
     fn while_the_index_builds_a_move_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "A.md", "[[Old]]");
-        write(dir.path(), "Old.md", "");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("A.md", "[[Old]]"), ("Old.md", "")]);
         let e = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap_err();
@@ -1297,10 +1252,7 @@ mod tests {
 
     #[test]
     fn a_failed_index_is_built_again_and_the_move_still_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "A.md", "[[Old]]");
-        write(dir.path(), "Old.md", "");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("A.md", "[[Old]]"), ("Old.md", "")]);
         let fail = |v: &Vault| {
             let mut b = v.0.borrow_mut();
             let build = b.index.start();
@@ -1333,7 +1285,7 @@ mod tests {
 
     #[test]
     fn create_folder_waits_for_a_running_move() {
-        let (d, v) = vault_of(&[("a.md", "x")]);
+        let (d, v) = built_vault_of(&[("a.md", "x")]);
         let mut prep = v
             .prepare_move(Path::new("a.md"), Path::new("b.md"))
             .unwrap();
@@ -1350,7 +1302,7 @@ mod tests {
 
     #[test]
     fn a_second_move_is_refused_while_one_runs_and_saves_are_held() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("Z.md", "")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", ""), ("Z.md", "")]);
         assert!(!v.move_running());
         let mut prep = v
             .prepare_move(Path::new("Old.md"), Path::new("New.md"))
@@ -1381,7 +1333,7 @@ mod tests {
         // Planning reads nothing; the worker reads A, then an outside program
         // changes it before the batch: simulated by running the worker's
         // steps by hand with A's old bytes.
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
         let mut prep = v
             .prepare_move(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1410,7 +1362,7 @@ mod tests {
 
     #[test]
     fn undo_refuses_when_the_moved_item_is_no_longer_there() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
         let out = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1430,6 +1382,7 @@ mod tests {
             from: "F".into(),
             to: "Other/F".into(),
             open: ["Links.md".into()].into(),
+            _app: None,
         };
         // The moved item and what is under it, before and after.
         assert!(h.holds(Path::new("F")));
@@ -1442,7 +1395,7 @@ mod tests {
         assert!(!h.holds(Path::new("Other/x.md")));
         assert!(!h.holds(Path::new("Fx/a.md")));
         // And through the vault, for as long as the move runs.
-        let (_d, v) = vault_of(&[("F/a.md", ""), ("Unrelated.md", "")]);
+        let (_d, v) = built_vault_of(&[("F/a.md", ""), ("Unrelated.md", "")]);
         assert!(!v.save_held(Path::new("F/a.md")));
         let mut prep = v.prepare_move(Path::new("F"), Path::new("G")).unwrap();
         assert!(v.save_held(Path::new("F/a.md")));
@@ -1458,12 +1411,13 @@ mod tests {
             from: "Old.md".into(),
             to: "New.md".into(),
             open: ["Linking.md".into(), "Dir/Other.md".into()].into(),
+            _app: None,
         };
         assert!(h.holds(Path::new("Linking.md")));
         assert!(h.holds(Path::new("Dir/Other.md")));
         assert!(!h.holds(Path::new("Dir/Else.md")));
         // Through the vault: every closed candidate is held from planning.
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Z.md", "x\n"), ("Old.md", "")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Z.md", "x\n"), ("Old.md", "")]);
         let mut prep = v
             .prepare_move(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1476,7 +1430,7 @@ mod tests {
 
     #[test]
     fn quit_and_the_last_window_wait_for_a_running_move_even_with_nothing_dirty() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
         let ask = |v: &Vault, wins: Option<&[WinId]>| {
             glib::MainContext::new().block_on(v.confirm_leave(wins))
         };
@@ -1495,7 +1449,7 @@ mod tests {
     #[test]
     fn watcher_batches_wait_for_a_running_move_and_replay_after_it() {
         use burrow_core::vault::watch::Change;
-        let (d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let (d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
         let mut prep = v
             .prepare_move(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1534,7 +1488,7 @@ mod tests {
 
     #[test]
     fn undo_is_void_once_a_later_rename_touched_the_names() {
-        let (d, v) = vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
+        let (d, v) = built_vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
         let out = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1548,7 +1502,7 @@ mod tests {
         assert_eq!(read(&v, "New.md"), "a different note\n");
         assert_eq!(read(&v, "A.md"), "[[New]] x\n");
         // A rename elsewhere doesn't void it.
-        let (_d, v) = vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", ""), ("Z.md", "")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", ""), ("Z.md", "")]);
         let out = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1559,7 +1513,7 @@ mod tests {
 
     #[test]
     fn a_move_whose_task_is_gone_lets_go_instead_of_staying_running() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
         let mut prep = v
             .prepare_move(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1576,7 +1530,7 @@ mod tests {
 
     #[test]
     fn undo_accepts_a_moved_note_that_burrow_saved_since() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]] x\n"), ("Old.md", "mine\n")]);
         let out = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1592,7 +1546,7 @@ mod tests {
     #[test]
     fn the_watchers_report_of_a_note_move_changes_nothing() {
         use burrow_core::vault::watch::Change;
-        let (_d, v) = vault_of(&[
+        let (d, v) = built_vault_of(&[
             ("A.md", "[[Old]] a\n"),
             ("B.md", "[[Old]] b\n"),
             ("Old.md", "# Old\n"),
@@ -1601,9 +1555,8 @@ mod tests {
         v.claim(WinId(1), Path::new("A.md")).unwrap();
         v.claim(WinId(2), Path::new("Old.md")).unwrap();
         // What the moved note's pane last read.
-        v.0.borrow_mut()
-            .test_bases
-            .insert("New.md".into(), content_hash(b"# Old\n"));
+        v.fake_effects()
+            .set_pane_base("New.md", content_hash(b"# Old\n"));
         v.move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
         let _ = sent(&v);
@@ -1626,7 +1579,7 @@ mod tests {
         assert!(
             !msgs
                 .iter()
-                .any(|(_, m)| m.contains("ChangedOnDisk") || m.contains("DeletedOnDisk")),
+                .any(|(_, m)| matches!(m, Sent::ChangedOnDisk(_) | Sent::DeletedOnDisk(_))),
             "{msgs:?}"
         );
         // The index still holds the rewritten links, and the claim followed.
@@ -1634,20 +1587,21 @@ mod tests {
         assert_eq!(links_of(&v, "B.md"), ["New"]);
         assert!(backlinked(&v, "New.md"));
         assert_eq!(v.owner_of(Path::new("New.md")), Some(WinId(2)));
+        a_real_edit_is_reported(&d, &v, "A.md", WinId(1));
     }
 
     #[test]
     fn the_watchers_report_of_a_folder_move_changes_nothing() {
         use burrow_core::vault::watch::Change;
-        let (_d, v) = vault_of(&[
+        let (d, v) = built_vault_of(&[
             ("F/Inner.md", "[[Out]] and [r](../Out.md)\n"),
             ("Out.md", "[[Inner]]\n"),
             ("Other/x.md", ""),
         ]);
         v.claim(WinId(1), Path::new("F/Inner.md")).unwrap();
         v.claim(WinId(2), Path::new("Out.md")).unwrap();
-        v.0.borrow_mut().test_bases.insert(
-            "Other/F/Inner.md".into(),
+        v.fake_effects().set_pane_base(
+            "Other/F/Inner.md",
             content_hash(b"[[Out]] and [r](../Out.md)\n"),
         );
         v.move_item_now(Path::new("F"), Path::new("Other/F"))
@@ -1667,17 +1621,32 @@ mod tests {
         assert!(
             !msgs
                 .iter()
-                .any(|(_, m)| m.contains("ChangedOnDisk") || m.contains("DeletedOnDisk")),
+                .any(|(_, m)| matches!(m, Sent::ChangedOnDisk(_) | Sent::DeletedOnDisk(_))),
             "{msgs:?}"
         );
         assert_eq!(links_of(&v, "Other/F/Inner.md"), ["Out", "../../Out.md"]);
         assert_eq!(v.owner_of(Path::new("Other/F/Inner.md")), Some(WinId(1)));
         assert!(v.is_own_write(Path::new("Other/F/Inner.md")));
+        a_real_edit_is_reported(&d, &v, "Out.md", WinId(2));
+    }
+
+    /// The control for "nothing was reported": the same recorder does see
+    /// an edit from outside, so an empty result above isn't an empty
+    /// recording.
+    fn a_real_edit_is_reported(d: &tempfile::TempDir, v: &Vault, rel: &str, win: WinId) {
+        let _ = sent(v);
+        write(d.path(), rel, "edited elsewhere\n");
+        v.apply(vec![present(rel, false)]);
+        let msgs = sent(v);
+        assert!(
+            msgs.contains(&(win, Sent::ChangedOnDisk(rel.into()))),
+            "{msgs:?}"
+        );
     }
 
     #[test]
     fn an_unwritable_linking_note_fails_the_move_and_reverts_everything() {
-        let (_d, v) = vault_of(&[
+        let (_d, v) = built_vault_of(&[
             ("Ok.md", "[[Old]]\n"),
             ("Locked/L.md", "[[Old]]\n"),
             ("Old.md", "x\n"),
@@ -1713,7 +1682,7 @@ mod tests {
 
     #[test]
     fn a_rename_the_disk_refuses_is_a_plain_rename_failure() {
-        let (_d, v) = vault_of(&[("Locked/Old.md", "x\n"), ("A.md", "[[Old]]\n")]);
+        let (_d, v) = built_vault_of(&[("Locked/Old.md", "x\n"), ("A.md", "[[Old]]\n")]);
         let locked = v.root().join("Locked");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::write(locked.join("probe"), "").is_ok() {
@@ -1735,7 +1704,7 @@ mod tests {
 
     #[test]
     fn burrows_own_rewrites_and_rename_are_not_outside_changes() {
-        let (_d, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
+        let (_d, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "")]);
         v.move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
         // A was written by Burrow, and its hash is remembered under its path.
@@ -1746,7 +1715,7 @@ mod tests {
 
     #[test]
     fn a_copied_link_is_the_shortest_name_that_is_unambiguous() {
-        let (_d, v) = vault_of(&[
+        let (_d, v) = built_vault_of(&[
             ("Homelab/NAS.md", ""),
             ("Work/Plan.md", ""),
             ("Work/Notes.md", ""),

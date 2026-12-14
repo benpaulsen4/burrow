@@ -15,7 +15,7 @@
 //! - The language: chosen from the menu's action, it is the one a new
 //!   editor starts with (one checker for the app, §20).
 
-use super::fidelity::{Report, pump};
+use super::harness::{Report, pump};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::{ElementKind, Pos};
 use libspelling::prelude::*;
@@ -315,7 +315,7 @@ fn menu(ed: &LiveEditor, adapter: &libspelling::TextBufferAdapter, r: &mut Repor
         || format!("actions {acts:?}"),
     );
     r.check(
-        "the right-click menu leaves out Check Spelling (its switch is M8)",
+        "the right-click menu leaves out Check Spelling (its switch is in Preferences)",
         !has("spelling.enabled"),
         || format!("actions {acts:?}"),
     );

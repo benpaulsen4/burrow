@@ -1,6 +1,7 @@
 //! The developer window: one note in the editor, under a header bar.
 
 use super::args::{DevArgs, Mode};
+use super::harness::Report;
 use crate::editor::LiveEditor;
 use crate::note_header::NoteHeader;
 use burrow_core::markdown::Pos;
@@ -116,34 +117,15 @@ fn run_mode(args: &DevArgs, editor: &LiveEditor, header: &NoteHeader, text: &str
         return;
     }
     gtk::glib::timeout_add_local_once(Duration::from_millis(800), move || {
-        let code = match mode {
-            Mode::Fidelity => {
-                if super::fidelity::run(&ed, &header, &text, strict).ok() {
-                    0
-                } else {
-                    1
-                }
-            }
-            Mode::Nav => {
-                if super::nav::run(&ed) {
-                    0
-                } else {
-                    1
-                }
-            }
-            Mode::Bench => {
-                if super::bench::run(&ed, &text) {
-                    0
-                } else {
-                    1
-                }
-            }
-            Mode::Bindings => {
-                super::bindings::run(&ed);
-                0
-            }
-            Mode::Open => 0,
-        };
+        let mut r = Report::new(strict);
+        match mode {
+            Mode::Fidelity => r = super::fidelity::run(&ed, &header, &text, strict),
+            Mode::Nav => super::nav::run(&ed, &mut r),
+            Mode::Bench => super::bench::run(&ed, &text, &mut r),
+            Mode::Bindings => super::bindings::run(&ed),
+            Mode::Open => {}
+        }
+        let code = i32::from(!r.ok());
         std::process::exit(code);
     });
 }

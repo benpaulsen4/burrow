@@ -23,34 +23,11 @@
 //!   (§20 "Ordered lists are renumbered").
 //! - Every helper is one undo step back to the exact text.
 
-use super::fidelity::{Report, wait_for};
+use super::harness::{Report, fresh_selected, selection, wait_for};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::Pos;
 use relm4::gtk::gdk::{Key, ModifierType as Mods};
 use relm4::gtk::{gdk, gio, prelude::*};
-
-/// Load `note` with the selection from `a` to `b` (a cursor when equal).
-fn fresh(ed: &LiveEditor, note: &str, a: Pos, b: Pos) {
-    ed.load(note);
-    let v = ed.view();
-    ed.buffer().select_range(&v.iter_at(b), &v.iter_at(a));
-    ed.reparse_now();
-}
-
-/// The selection as (start, end) positions.
-fn selection(ed: &LiveEditor) -> (Pos, Pos) {
-    let b = ed.buffer();
-    let (s, e) = b.selection_bounds().unwrap_or_else(|| {
-        (
-            b.iter_at_mark(&b.get_insert()),
-            b.iter_at_mark(&b.get_insert()),
-        )
-    });
-    (
-        Pos::new(s.line(), s.line_index()),
-        Pos::new(e.line(), e.line_index()),
-    )
-}
 
 /// One undo, then whether the text is `note` again.
 fn one_undo(ed: &LiveEditor, note: &str) -> bool {
@@ -69,7 +46,7 @@ struct Outcome {
 }
 
 fn press(ed: &LiveEditor, note: &str, at: Pos, key: Key, mods: Mods) -> Outcome {
-    fresh(ed, note, at, at);
+    fresh_selected(ed, note, at, at);
     let taken = ed.writing_key(key, mods);
     let text = ed.text();
     let cursor = selection(ed).1;
@@ -168,7 +145,7 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
 
     // An empty nested item outdents one level, made the
     // usual way (Enter, Tab), and shows as an item, not a heading.
-    fresh(ed, "- a\n", end(0), end(0));
+    fresh_selected(ed, "- a\n", end(0), end(0));
     let key = |k: Key, m: Mods| ed.writing_key(k, m);
     let steps = [
         key(Key::Return, Mods::empty()),
@@ -196,7 +173,7 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
             && done == "- a\n\n",
         || format!("{steps:?} {tabbed:?} heading {heading}, {outdented:?}, {done:?}"),
     );
-    fresh(ed, "- a\n", end(0), end(0));
+    fresh_selected(ed, "- a\n", end(0), end(0));
     let back = [
         key(Key::Return, Mods::empty()),
         key(Key::Tab, Mods::empty()),
@@ -238,7 +215,7 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
     // A bodyless callout inside a list item: the new line is indented to the `>`.
     let in_item = press(ed, "- > [!note] T\n", end(0), Key::Return, Mods::empty());
     // The title selected, as a new callout leaves it.
-    fresh(ed, "> [!note] Note\n> \n", Pos::new(0, 10), Pos::new(0, 14));
+    fresh_selected(ed, "> [!note] Note\n> \n", Pos::new(0, 10), Pos::new(0, 14));
     let taken = ed.writing_key(Key::Return, Mods::empty());
     let selected = (ed.text(), selection(ed));
     r.check(
@@ -318,7 +295,7 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
     );
 
     // An input method composing owns Enter.
-    fresh(ed, "- a\n", end(0), end(0));
+    fresh_selected(ed, "- a\n", end(0), end(0));
     ed.test_preedit("か");
     let composing = ed.writing_key(Key::Return, Mods::empty());
     ed.test_preedit("");
@@ -329,7 +306,7 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
     );
 
     // FILE-01: the new line break is the note's.
-    fresh(ed, "- a\r\n- b\r\n", end(1), end(1));
+    fresh_selected(ed, "- a\r\n- b\r\n", end(1), end(1));
     ed.set_newline("\r\n");
     let taken = ed.writing_key(Key::Return, Mods::empty());
     let crlf = ed.text();
@@ -341,7 +318,7 @@ fn enter(ed: &LiveEditor, r: &mut Report) {
     );
 
     // Edits just before the key: the model is re-parsed first.
-    fresh(ed, "plain\n", end(0), end(0));
+    fresh_selected(ed, "plain\n", end(0), end(0));
     let b = ed.buffer();
     b.select_range(
         &ed.view().iter_at(Pos::new(0, 0)),
@@ -448,7 +425,7 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
     );
 
     // A selection over two items moves both.
-    fresh(ed, "- a\n- b\n- c\n", Pos::new(1, 2), Pos::new(2, 3));
+    fresh_selected(ed, "- a\n- b\n- c\n", Pos::new(1, 2), Pos::new(2, 3));
     let taken = ed.writing_key(Key::Tab, Mods::empty());
     let both = ed.text();
     r.check(
@@ -507,7 +484,7 @@ fn formatting(ed: &LiveEditor, r: &mut Report) {
     let mut bad = Vec::new();
     for (key, mods, open, close) in keys {
         // With a selection: wrapped, the word still selected.
-        fresh(ed, note, Pos::new(0, 2), Pos::new(0, 6));
+        fresh_selected(ed, note, Pos::new(0, 2), Pos::new(0, 6));
         let taken = ed.writing_key(key, mods);
         let wrapped = ed.text();
         let sel = selection(ed);
@@ -550,7 +527,7 @@ fn formatting(ed: &LiveEditor, r: &mut Report) {
         || bad.join("; "),
     );
 
-    fresh(ed, "see docs now\n", Pos::new(0, 4), Pos::new(0, 8));
+    fresh_selected(ed, "see docs now\n", Pos::new(0, 4), Pos::new(0, 8));
     let taken = ed.writing_key(K::k, ctrl);
     let link = (ed.text(), selection(ed));
     let undone = one_undo(ed, "see docs now\n");
@@ -571,7 +548,7 @@ fn formatting(ed: &LiveEditor, r: &mut Report) {
     // history would merge one insert with the typed word.
     let mut bad = Vec::new();
     for (key, mods) in [(K::b, ctrl), (K::k, ctrl), (K::e, ctrl), (K::X, cs)] {
-        fresh(ed, "see\n", Pos::new(0, 3), Pos::new(0, 3));
+        fresh_selected(ed, "see\n", Pos::new(0, 3), Pos::new(0, 3));
         let b = ed.buffer();
         b.begin_user_action();
         b.insert_at_cursor(" x");
@@ -591,7 +568,7 @@ fn formatting(ed: &LiveEditor, r: &mut Report) {
 
     // A non-Latin layout: Ctrl+B is the key in B's place (the X keycode
     // 56 under Xvfb), as GTK's accelerators do.
-    fresh(ed, "a word b\n", Pos::new(0, 2), Pos::new(0, 6));
+    fresh_selected(ed, "a word b\n", Pos::new(0, 2), Pos::new(0, 6));
     let cyrillic = ed.writing_key_code(K::Cyrillic_i, 56, ctrl);
     let bold = ed.text();
     r.check(
@@ -603,7 +580,7 @@ fn formatting(ed: &LiveEditor, r: &mut Report) {
     // Ctrl+Shift+X is GtkSourceView's change-number (−1): never reached.
     let num = press(ed, "n 5\n", Pos::new(0, 3), K::X, cs);
     // Over several lines: taken, nothing changes.
-    fresh(ed, "a\nb\n", Pos::new(0, 0), Pos::new(1, 1));
+    fresh_selected(ed, "a\nb\n", Pos::new(0, 0), Pos::new(1, 1));
     let multi = ed.writing_key(K::b, ctrl);
     r.check(
         "Ctrl+Shift+X never reaches GtkSourceView's change-number, and a selection over lines is left alone",
@@ -616,7 +593,7 @@ fn paste(ed: &LiveEditor, r: &mut Report) {
     let view = ed.view().clone();
     let cb = view.clipboard();
     let paste_over = |note: &str, a: Pos, b: Pos| {
-        fresh(ed, note, a, b);
+        fresh_selected(ed, note, a, b);
         view.emit_paste_clipboard();
         wait_for(2000, || ed.text() != note);
         let text = ed.text();
@@ -668,7 +645,7 @@ fn paste(ed: &LiveEditor, r: &mut Report) {
 
     // The note is reloaded from disk (VLT-08) while the clipboard is read:
     // the text goes in at the cursor, and nothing is deleted (§20).
-    fresh(ed, note, s, e);
+    fresh_selected(ed, note, s, e);
     view.emit_paste_clipboard();
     ed.reload_keeping_position("x\n");
     let reloaded = wait_for(2000, || ed.text() != "x\n");
@@ -692,7 +669,7 @@ fn paste(ed: &LiveEditor, r: &mut Report) {
     );
 
     // FILE-01: pasted line breaks become the note's.
-    fresh(ed, "a b\r\n", Pos::new(0, 2), Pos::new(0, 3));
+    fresh_selected(ed, "a b\r\n", Pos::new(0, 2), Pos::new(0, 3));
     ed.set_newline("\r\n");
     cb.set_text("x\ny");
     view.emit_paste_clipboard();
@@ -714,7 +691,7 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
     let note = "1. a\n2. b\n3. c\n";
 
     // A selection over a whole item, deleted.
-    fresh(ed, note, Pos::new(1, 0), Pos::new(2, 0));
+    fresh_selected(ed, note, Pos::new(1, 0), Pos::new(2, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
     let deleted = ed.text();
     let cursor = selection(ed);
@@ -731,7 +708,7 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
     );
 
     // Backspace at a line's start joins it to the item above.
-    fresh(ed, note, Pos::new(1, 0), Pos::new(1, 0));
+    fresh_selected(ed, note, Pos::new(1, 0), Pos::new(1, 0));
     view.emit_backspace();
     let joined = ed.text();
     let at = selection(ed).1;
@@ -744,12 +721,12 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
 
     // The first item deleted: the list keeps its start,
     // and a sub-list stays one.
-    fresh(ed, note, Pos::new(0, 0), Pos::new(1, 0));
+    fresh_selected(ed, note, Pos::new(0, 0), Pos::new(1, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
     let first = ed.text();
     let first_undone = one_undo(ed, note);
     let sub = "1. a\n   1. x\n   2. y\n2. b\n";
-    fresh(ed, sub, Pos::new(1, 0), Pos::new(2, 0));
+    fresh_selected(ed, sub, Pos::new(1, 0), Pos::new(2, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
     let sub_first = ed.text();
     let sub_undone = one_undo(ed, sub);
@@ -764,11 +741,11 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
 
     // GtkSourceView's move-lines and join-lines add and remove line
     // breaks too.
-    fresh(ed, note, Pos::new(0, 2), Pos::new(0, 2));
+    fresh_selected(ed, note, Pos::new(0, 2), Pos::new(0, 2));
     view.emit_by_name::<()>("move-lines", &[&true]);
     let moved = ed.text();
     let moved_undone = one_undo(ed, note);
-    fresh(ed, note, Pos::new(0, 1), Pos::new(1, 1));
+    fresh_selected(ed, note, Pos::new(0, 1), Pos::new(1, 1));
     view.emit_by_name::<()>("join-lines", &[]);
     let joined_lines = ed.text();
     let joined_undone = one_undo(ed, note);
@@ -789,7 +766,7 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
     let cb = view.clipboard();
     cb.set_text("2. x\n3. y\n");
     let short = "1. a\n2. b\n";
-    fresh(ed, short, Pos::new(1, 0), Pos::new(1, 0));
+    fresh_selected(ed, short, Pos::new(1, 0), Pos::new(1, 0));
     view.emit_paste_clipboard();
     wait_for(2000, || ed.text() != short);
     let pasted = ed.text();
@@ -805,7 +782,7 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
     // Undo brings back the old numbers, even a hand-typed one, without
     // renumbering them.
     let typed = "1. a\n2. b\n7. c\n";
-    fresh(ed, typed, Pos::new(1, 0), Pos::new(2, 0));
+    fresh_selected(ed, typed, Pos::new(1, 0), Pos::new(2, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
     let deleted = ed.text();
     b.undo();
@@ -817,7 +794,7 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
     );
 
     // An edit in one line leaves a hand-typed number alone; so does a load.
-    fresh(ed, "1. a\n2. b\n", Pos::new(1, 1), Pos::new(1, 1));
+    fresh_selected(ed, "1. a\n2. b\n", Pos::new(1, 1), Pos::new(1, 1));
     view.emit_backspace();
     view.emit_insert_at_cursor("5");
     let hand = ed.text();
@@ -851,14 +828,14 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
     // one line (Burrow's paste) and at a cursor (GTK's).
     let narrow = "8. h\n9. i\n";
     cb.set_text("\n12. ");
-    fresh(ed, narrow, Pos::new(1, 0), Pos::new(1, 3));
+    fresh_selected(ed, narrow, Pos::new(1, 0), Pos::new(1, 3));
     view.emit_paste_clipboard();
     wait_for(2000, || ed.text() != narrow);
     let shrunk = ed.text();
     let shrunk_at = selection(ed);
     let shrunk_undone = one_undo(ed, narrow);
     cb.set_text("x\n9. ");
-    fresh(ed, narrow, Pos::new(1, 3), Pos::new(1, 3));
+    fresh_selected(ed, narrow, Pos::new(1, 3), Pos::new(1, 3));
     view.emit_paste_clipboard();
     wait_for(2000, || ed.text() != narrow);
     let grown = ed.text();
@@ -882,12 +859,12 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
 
     // A list in an HTML block isn't a list.
     let html = "<div>\n1. a\n2. b\n</div>\n";
-    fresh(ed, html, Pos::new(1, 0), Pos::new(2, 0));
+    fresh_selected(ed, html, Pos::new(1, 0), Pos::new(2, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
     let in_html = ed.text();
     // A list deleted whole gives its start to no other list.
     let two = "1. a\n2. b\n\npara\n\n5. x\n6. y\n";
-    fresh(ed, two, Pos::new(0, 0), Pos::new(5, 0));
+    fresh_selected(ed, two, Pos::new(0, 0), Pos::new(5, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
     let whole = ed.text();
     r.check(
@@ -898,7 +875,7 @@ fn renumber_edits(ed: &LiveEditor, r: &mut Report) {
 
     // Lines in a code block are never renumbered.
     let code = "```\n1. a\n2. b\n5. c\n```\n";
-    fresh(ed, code, Pos::new(2, 0), Pos::new(3, 0));
+    fresh_selected(ed, code, Pos::new(2, 0), Pos::new(3, 0));
     view.emit_delete_from_cursor(relm4::gtk::DeleteType::Chars, 1);
     let in_code = ed.text();
     let undone = one_undo(ed, code);

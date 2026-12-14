@@ -122,6 +122,10 @@ fn group_name(group: Group) -> &'static str {
 }
 
 /// B5's menu: the rows (made per query) and the key hints.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the popover's offset has x 0 and only drops it clear of the line (spec 6.1); popover_anchor owns the x"
+)]
 fn menu() -> (gtk::Popover, gtk::ScrolledWindow, gtk::ListBox, gtk::Box) {
     view! {
         popover = gtk::Popover {

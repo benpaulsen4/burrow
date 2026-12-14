@@ -390,6 +390,10 @@ pub(crate) struct LinkPopover {
 
 impl LinkPopover {
     /// Unparented: the caller parents it to the widget it points into.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "arrowless popover, so no arrow to clear and its own x offset; pointed with point_plain (spec 6.1)"
+    )]
     pub(crate) fn new() -> Self {
         view! {
             popover = gtk::Popover {

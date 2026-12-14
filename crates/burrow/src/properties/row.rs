@@ -192,6 +192,10 @@ impl TypeIcon {
         // The menu is built when it opens, not for every row.
         button.set_create_popup_func(move |button| {
             let (host, key) = (host.clone(), key.clone());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "placed by its MenuButton, which points it itself (spec 6.1)"
+            )]
             let popover = gtk::Popover::new();
             popover.add_css_class("type-menu");
             let weak = popover.downgrade();

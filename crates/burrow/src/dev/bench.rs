@@ -4,7 +4,7 @@
 //!
 //! Each target passes when the median meets it and p95 stays within 1.5×.
 
-use super::fidelity::pump;
+use super::harness::{Report, idle_quietly, pump, settle_quietly};
 use crate::editor::LiveEditor;
 use crate::editor::find::Finder;
 use burrow_core::markdown::{Caret, Cursor, Pos, Widget, active_elements, parse};
@@ -50,15 +50,13 @@ fn stats(mut v: Vec<u128>) -> (f64, f64) {
     (pick(50), pick(95))
 }
 
-/// Print one result line and say whether it passed.
-fn verdict(name: &str, samples: Vec<u128>, target_ms: f64) -> bool {
+/// Print the timing line, then the verdict through the report.
+fn verdict(r: &mut Report, name: &str, samples: Vec<u128>, target_ms: f64) {
     let (median, p95) = stats(samples);
     let ok = median <= target_ms && p95 <= target_ms * 1.5;
-    println!(
-        "{} {name}: median {median:.2} ms, p95 {p95:.2} ms (target {target_ms} ms)",
-        if ok { "PASS" } else { "FAIL" }
-    );
-    ok
+    let timing = format!("median {median:.2} ms, p95 {p95:.2} ms (target {target_ms} ms)");
+    println!("info {name}: {timing}");
+    r.check(name, ok, || timing);
 }
 
 /// The first sample of a series is a warm-up (caches, first allocation).
@@ -69,16 +67,18 @@ fn warm(mut v: Vec<u128>) -> Vec<u128> {
     v
 }
 
+thread_local! {
+    /// Set when a `settle` gave up; `run` fails the bench on it.
+    static UNSETTLED: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Run the main loop until nothing is queued: no pending idle work of the
-/// editor's and nothing ready in the context, so the next sample starts clean.
+/// editor's and nothing ready in the context, so the next sample starts
+/// clean. No paint wait, so a timed region measures the same layout work as
+/// before. A bench that never settles fails the run.
 fn settle(ed: &LiveEditor) {
-    let ctx = glib::MainContext::default();
-    let end = Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        pump(10);
-        if (!ed.work_pending() && !ctx.pending()) || Instant::now() > end {
-            break;
-        }
+    if !idle_quietly(ed) {
+        UNSETTLED.set(true);
     }
 }
 
@@ -183,7 +183,7 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
 /// Each is timed until the main loop reaches `DEFAULT_IDLE`, so GTK's
 /// re-validation of any lines the keystroke invalidated (§6.1 G17) is in
 /// the figure; the time until everything settles is reported too.
-fn typing_at_an_unclosed_end(ed: &LiveEditor, original: &str) -> bool {
+fn typing_at_an_unclosed_end(ed: &LiveEditor, original: &str, r: &mut Report) {
     let mut text = original.to_string();
     if !text.ends_with('\n') {
         text.push('\n');
@@ -217,13 +217,14 @@ fn typing_at_an_unclosed_end(ed: &LiveEditor, original: &str) -> bool {
     }
     let (median, p95) = stats(settles);
     println!(
-        "info B1 typing at an unclosed fence at the note's end, until all idle work is done (ED-20's 150 ms pause before the block's highlight included): median {median:.2} ms, p95 {p95:.2} ms"
+        "info typing at an unclosed fence at the note's end, until all idle work is done (ED-20's 150 ms pause before the block's highlight included): median {median:.2} ms, p95 {p95:.2} ms"
     );
     verdict(
+        r,
         "PERF-01 keystroke at an unclosed fence at the note's end",
         warm(keys),
         16.0,
-    )
+    );
 }
 
 /// The fenced blocks of `text` as (info string, code).
@@ -274,8 +275,14 @@ fn highlight_info(text: &str) {
     );
 }
 
-pub fn run(ed: &LiveEditor, original: &str) -> bool {
-    let mut ok = true;
+pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
+    run_checks(ed, original, r);
+    if UNSETTLED.get() {
+        r.check("settle", false, || "still busy after 10 s".into());
+    }
+}
+
+fn run_checks(ed: &LiveEditor, original: &str, r: &mut Report) {
     let large = original.len() > LARGE_NOTE;
     let lines = ed.buffer().line_count();
     println!("== {} lines, {} bytes", lines, original.len());
@@ -312,13 +319,12 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
             us
         })
         .collect();
-    ok &= verdict("PERF-03 open, first screen styled", warm(samples), 200.0);
-    let styled = unstyled == 0;
-    println!(
-        "{} PERF-03 first screen tags match the model ({unstyled} mismatches)",
-        if styled { "PASS" } else { "FAIL" }
+    verdict(r, "PERF-03 open, first screen styled", warm(samples), 200.0);
+    r.check(
+        &format!("PERF-03 first screen tags match the model ({unstyled} mismatches)"),
+        unstyled == 0,
+        || "the first screen's tags differ from the model".into(),
     );
-    ok &= styled;
     // Overlays wait until GTK has measured the new lines (§6.1 G9): how
     // long after a load the first one shows. Reported, not judged.
     ed.load(original);
@@ -348,10 +354,10 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         let samples: Vec<u128> = picks.iter().map(|l| keystroke(ed, *l).0).collect();
         let (median, p95) = stats(warm(samples));
         println!(
-            "info keystroke in the 1 MB note: median {median:.2} ms, p95 {p95:.2} ms (not judged: Ben, Task 18)"
+            "info keystroke in the 1 MB note: median {median:.2} ms, p95 {p95:.2} ms (not judged against a target)"
         );
         println!("info the other targets are measured on the 5,000-line note");
-        return ok;
+        return;
     }
 
     // PERF-01: a non-structural keystroke at the cursor, on a line in view,
@@ -379,7 +385,11 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         ed.place_cursor(Pos::new(*l, 0));
         let mut it = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
         ed.view().scroll_to_iter(&mut it, 0.0, true, 0.0, 0.5);
-        settle(ed);
+        // Painted, so GTK has made each line's image slots and set their
+        // icons before the watchers start (not part of any timed region).
+        if !settle_quietly(ed) {
+            UNSETTLED.set(true);
+        }
     }
     watch_image_icons(ed);
     ICON_SETS.with(|n| n.set(0));
@@ -400,14 +410,16 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
             us
         })
         .collect();
-    ok &= verdict("PERF-01 keystroke", warm(samples), 16.0);
+    verdict(r, "PERF-01 keystroke", warm(samples), 16.0);
     let sets = ICON_SETS.with(Cell::get);
-    println!(
-        "{} PERF-01 keystrokes set no image placeholder icon ({sets} set over {} keystrokes)",
-        if sets == 0 { "PASS" } else { "FAIL" },
-        picks.len()
+    r.check(
+        &format!(
+            "PERF-01 keystrokes set no image placeholder icon ({sets} set over {} keystrokes)",
+            picks.len()
+        ),
+        sets == 0,
+        || "a keystroke set an image placeholder icon".into(),
     );
-    ok &= sets == 0;
     // ED-20: a keystroke on a code line, which doesn't highlight the block
     // (that waits for a pause), then the block's highlighting after the
     // pause, which runs in one idle callback.
@@ -427,8 +439,9 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
             keys.push(keystroke(ed, *l).0);
             idles.extend(ed.drain_highlights());
         }
-        ok &= verdict("PERF-01 keystroke in a code block", warm(keys), 16.0);
-        ok &= verdict(
+        verdict(r, "PERF-01 keystroke in a code block", warm(keys), 16.0);
+        verdict(
+            r,
             "PERF-01 code block re-highlighted after a pause (idle callback)",
             warm(idles),
             8.0,
@@ -451,7 +464,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
                 keystroke(ed, top[i as usize % top.len()]).0
             })
             .collect();
-        ok &= verdict(
+        verdict(
+            r,
             "PERF-01 keystroke during the first spell check after a load",
             warm(samples),
             16.0,
@@ -462,14 +476,15 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         stats(parse_us).0,
         stats(style_us).0
     );
-    let styled = stale == 0;
-    println!(
-        "{} PERF-01 keystroke left the visible lines styled ({stale} of {} stale)",
-        if styled { "PASS" } else { "FAIL" },
-        picks.len()
+    r.check(
+        &format!(
+            "PERF-01 keystroke left the visible lines styled ({stale} of {} stale)",
+            picks.len()
+        ),
+        stale == 0,
+        || "a keystroke left visible lines unstyled".into(),
     );
-    ok &= styled;
-    ok &= typing_at_an_unclosed_end(ed, original);
+    typing_at_an_unclosed_end(ed, original, r);
     ed.load(original);
     settle(ed);
 
@@ -497,23 +512,32 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
         chunk_max.push(chunks.into_iter().max().unwrap_or(0));
         lingering |= ed.restyle_pending();
     }
-    ok &= verdict("PERF-01 structural edit, visible region", warm(sync), 16.0);
+    verdict(
+        r,
+        "PERF-01 structural edit, visible region",
+        warm(sync),
+        16.0,
+    );
     if no_chunks == 0 {
-        ok &= verdict("PERF-01 structural edit, idle chunk", warm(chunk_max), 8.0);
+        verdict(
+            r,
+            "PERF-01 structural edit, idle chunk",
+            warm(chunk_max),
+            8.0,
+        );
     } else {
         // Restyling runs in idle chunks, so an edit with none means the
         // chunking isn't happening.
-        println!(
-            "FAIL PERF-01 structural edit, idle chunk: no chunks ran ({no_chunks} of 6 edits)"
-        );
-        ok = false;
+        r.check("PERF-01 structural edit, idle chunk", false, || {
+            format!("no chunks ran ({no_chunks} of 6 edits)")
+        });
     }
-    ok &= verdict("PERF-01 structural edit, whole note", warm(total), 250.0);
-    println!(
-        "{} PERF-01 no restyle left pending after the whole-note figure",
-        if lingering { "FAIL" } else { "PASS" }
+    verdict(r, "PERF-01 structural edit, whole note", warm(total), 250.0);
+    r.check(
+        "PERF-01 no restyle left pending after the whole-note figure",
+        !lingering,
+        || "a restyle was still pending".into(),
     );
-    ok &= !lingering;
     ed.load(original);
     settle(ed);
 
@@ -536,7 +560,12 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
             us
         })
         .collect();
-    ok &= verdict("PERF-02 position overlays after scroll", warm(samples), 4.0);
+    verdict(
+        r,
+        "PERF-02 position overlays after scroll",
+        warm(samples),
+        4.0,
+    );
     let mut moved_all = 0;
     let samples: Vec<u128> = (0..21)
         .map(|i| {
@@ -548,7 +577,8 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
             us
         })
         .collect();
-    ok &= verdict(
+    verdict(
+        r,
         "PERF-02 position overlays, all re-placed",
         warm(samples),
         4.0,
@@ -563,12 +593,13 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
     println!(
         "info PERF-02 an immediate second pass moved {second_moved} overlays (lazy line-height validation)"
     );
-    let idle_ok = settled_moved == 0;
-    println!(
-        "{} PERF-02 a pass after the layout settled, with nothing changed, moved {settled_moved} overlays (must be 0)",
-        if idle_ok { "PASS" } else { "FAIL" }
+    r.check(
+        &format!(
+            "PERF-02 a pass after the layout settled, with nothing changed, moved {settled_moved} overlays (must be 0)"
+        ),
+        settled_moved == 0,
+        || "an unchanged layout moved overlays".into(),
     );
-    ok &= idle_ok;
     adj.set_value(0.0);
     settle(ed);
 
@@ -587,7 +618,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
             })
             .collect()
     });
-    ok &= verdict("PERF-04 active_elements alone", warm(samples), 1.0);
+    verdict(r, "PERF-04 active_elements alone", warm(samples), 1.0);
 
     // PERF-04: cursor moves that reveal and hide, end to end.
     let samples: Vec<u128> = (0..lines.min(3000))
@@ -597,14 +628,13 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
             t.elapsed().as_micros()
         })
         .collect();
-    ok &= verdict("PERF-04 cursor move", warm(samples), 1.0);
+    verdict(r, "PERF-04 cursor move", warm(samples), 1.0);
 
     println!(
         "text unchanged after the cursor sweep: {}",
         ed.text() == original
     );
-    ok &= find_in_note(ed, original);
-    ok
+    find_in_note(ed, original, r);
 }
 
 /// ED-21: find in note on this note stays responsive. "Found" is typing a
@@ -613,7 +643,7 @@ pub fn run(ed: &LiveEditor, original: &str) -> bool {
 /// after edits costs (off the keystroke path). Reported, not asserted: §6.2
 /// has no find target. Then PERF-01's keystroke with the bar open, which
 /// must stay within 16 ms: an edit only moves the drawn matches.
-fn find_in_note(ed: &LiveEditor, original: &str) -> bool {
+fn find_in_note(ed: &LiveEditor, original: &str, r: &mut Report) {
     let finder = Finder::new(ed);
     finder.start(Pos::new(0, 0));
     for query in ["the", "jellyfin", "restic snapshots", "café"] {
@@ -652,7 +682,7 @@ fn find_in_note(ed: &LiveEditor, original: &str) -> bool {
             keystroke(ed, *l).0
         })
         .collect();
-    let ok = verdict("PERF-01 keystroke with find open", warm(samples), 16.0);
+    verdict(r, "PERF-01 keystroke with find open", warm(samples), 16.0);
     pump(250);
     println!(
         "info ED-21 matches after the keystrokes: {} (found again after the pause)",
@@ -660,5 +690,4 @@ fn find_in_note(ed: &LiveEditor, original: &str) -> bool {
     );
     finder.stop();
     settle(ed);
-    ok
 }

@@ -664,3 +664,117 @@ mod sync_tests {
         assert_eq!(dirs, ["/v/a", "/v/b", "."]);
     }
 }
+
+#[cfg(test)]
+mod collision_tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    /// Plant a leftover `.burrow-{pid}-{n}.tmp` holding "stale" for each `n`
+    /// that `keep` accepts, among the `span` counter values from the
+    /// counter's current value on. The counter is process-wide and other
+    /// tests advance it, so the range starts where it is now; a test that
+    /// plants well ahead of what its neighbours take always meets a leftover.
+    /// `span` stays under the 64 names one call tries.
+    fn plant_ahead(dir: &Path, span: u64, keep: impl Fn(u64) -> bool) -> (u64, Vec<String>) {
+        let start = TMP_COUNTER.load(Ordering::Relaxed);
+        let names = (0..span)
+            .filter(|i| keep(*i))
+            .map(|i| {
+                let name = format!(".burrow-{}-{}.tmp", std::process::id(), start + i);
+                fs::write(dir.join(&name), "stale").unwrap();
+                name
+            })
+            .collect();
+        (start, names)
+    }
+
+    /// The counter has moved at least `passed` names since `start`: the call
+    /// really did step over leftovers, rather than just being likely to.
+    fn assert_counter_passed(start: u64, passed: u64) {
+        let moved = TMP_COUNTER.load(Ordering::Relaxed) - start;
+        assert!(
+            moved >= passed,
+            "the counter moved {moved}, so fewer than {passed} names were tried"
+        );
+    }
+
+    /// A save steps past a leftover; it never overwrites or removes one,
+    /// since it can't know whose it is.
+    fn assert_all_stale(dir: &Path, leftovers: &[String]) {
+        for name in leftovers {
+            let left = fs::read_to_string(dir.join(name));
+            assert_eq!(left.ok().as_deref(), Some("stale"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_leftover_temp_file_doesnt_block_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("Note.md");
+        fs::write(&note, "old").unwrap();
+        let (start, leftovers) = plant_ahead(dir.path(), 32, |_| true);
+        for i in 0..8 {
+            write_atomic(&note, &format!("new {i}")).unwrap();
+        }
+        // All 32 planted names come first, then one free name per save.
+        assert_counter_passed(start, 32 + 8);
+        assert_eq!(fs::read_to_string(&note).unwrap(), "new 7");
+        assert_all_stale(dir.path(), &leftovers);
+    }
+
+    #[test]
+    fn a_leftover_temp_file_doesnt_block_a_new_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (start, leftovers) = plant_ahead(dir.path(), 32, |_| true);
+        let note = dir.path().join("New.md");
+        create_new(&note, |f| f.write_all(b"fresh")).unwrap();
+        assert_counter_passed(start, 32 + 1);
+        assert_eq!(fs::read_to_string(&note).unwrap(), "fresh");
+        assert_all_stale(dir.path(), &leftovers);
+    }
+
+    #[test]
+    fn a_leftover_temp_file_doesnt_push_a_backup_off_its_hard_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("Note.md");
+        fs::write(&note, "old").unwrap();
+        let inode = fs::metadata(&note).unwrap().ino();
+        // A batch takes a temporary name for the new bytes, then one for the
+        // backup. A free slot every 8 names, each followed by leftovers, puts
+        // a collision right in front of the backup's name.
+        let (start, leftovers) = plant_ahead(dir.path(), 48, |i| i % 8 != 0);
+        let r = apply_batch(
+            &[BatchWrite {
+                path: note.clone(),
+                contents: "new".into(),
+                expected: None,
+            }],
+            &[BatchRename {
+                from: dir.path().join("missing.md"),
+                to: dir.path().join("elsewhere.md"),
+            }],
+        );
+        // Two names are taken; free slots are 8 apart, so the second sits at
+        // least 8 past the start, with 7 leftovers stepped over.
+        assert_counter_passed(start, 8 + 1);
+        // The rename fails, so the batch rolls back: the backup is renamed
+        // over the note. A hard-linked backup is the original inode; the copy
+        // that follows a failed link is a new one.
+        assert!(
+            matches!(r, Err(BatchError::Rename { ref unrestored, .. }) if unrestored.is_empty())
+        );
+        assert_eq!(fs::read_to_string(&note).unwrap(), "old");
+        assert_eq!(fs::metadata(&note).unwrap().ino(), inode);
+        assert_all_stale(dir.path(), &leftovers);
+        let extra = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != "Note.md" && !leftovers.contains(n))
+            .collect::<Vec<_>>();
+        assert!(
+            extra.is_empty(),
+            "the batch cleaned up after itself: {extra:?}"
+        );
+    }
+}

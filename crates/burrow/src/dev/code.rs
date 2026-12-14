@@ -13,21 +13,12 @@
 //! - Highlighting: text typed onto a comment is a comment on that frame.
 //! - Insert menu: `/` on a code line never opens the insert menu.
 
-use super::fidelity::{Report, pump};
+use super::harness::{Report, fresh_styled, pump};
 use crate::editor::LiveEditor;
 use crate::editor::highlight::Cat;
 use burrow_core::markdown::Pos;
 use relm4::gtk::gdk::{Key, ModifierType as Mods};
 use relm4::gtk::prelude::*;
-
-/// Load `note`, highlighted and laid out, with the cursor at `at`.
-fn fresh(ed: &LiveEditor, note: &str, at: Pos) {
-    ed.load(note);
-    ed.place_cursor(at);
-    ed.reparse_now();
-    ed.drain_restyle();
-    pump(60);
-}
 
 /// A key as the view would have it: the editor's controller first, else
 /// GTK's own (`text` typed, if any), then the re-parse before the paint.
@@ -97,7 +88,7 @@ pub fn run(ed: &LiveEditor, r: &mut Report) {
 fn new_lines(ed: &LiveEditor, r: &mut Report) {
     // An unclosed block being typed at the end of the note.
     let note = "# T\n\nSome text.\n\n```js\nconst a = 1;";
-    fresh(ed, note, Pos::new(5, 12));
+    fresh_styled(ed, note, Pos::new(5, 12));
     let code_x = at(ed, Pos::new(5, 0)).0;
     key(ed, Key::Return, Mods::empty(), "\n");
     let (x, ..) = cursor_rect(ed);
@@ -124,7 +115,7 @@ fn new_lines(ed: &LiveEditor, r: &mut Report) {
         || format!("{x} then {typed_x}"),
     );
     // The fence alone, then Enter: the block's first code line.
-    fresh(ed, "a\n\n```js", Pos::new(2, 5));
+    fresh_styled(ed, "a\n\n```js", Pos::new(2, 5));
     key(ed, Key::Return, Mods::empty(), "\n");
     let (x0, ..) = cursor_rect(ed);
     typ(ed, "y");
@@ -141,7 +132,7 @@ fn new_lines(ed: &LiveEditor, r: &mut Report) {
     );
     // A closed block, Enter at the end of its last code line.
     let note = "# T\n\n```js\nconst a = 1;\nlet b = 2;\n```\n\nAfter.\n";
-    fresh(ed, note, Pos::new(4, 10));
+    fresh_styled(ed, note, Pos::new(4, 10));
     let code_x = at(ed, Pos::new(4, 0)).0;
     key(ed, Key::Return, Mods::empty(), "\n");
     let (x, ..) = cursor_rect(ed);
@@ -164,7 +155,7 @@ fn new_lines(ed: &LiveEditor, r: &mut Report) {
         || "differs".into(),
     );
     // Leaving the note's empty last line for prose puts it back.
-    fresh(ed, "para\n\n```\ncode\n```\n", Pos::new(5, 0));
+    fresh_styled(ed, "para\n\n```\ncode\n```\n", Pos::new(5, 0));
     let prose_x = at(ed, Pos::new(0, 0)).0;
     let (x, ..) = cursor_rect(ed);
     r.check(
@@ -177,7 +168,7 @@ fn new_lines(ed: &LiveEditor, r: &mut Report) {
 /// Revealed fences line up with the code.
 fn fences(ed: &LiveEditor, r: &mut Report) {
     let note = "# T\n\n```js\nconst a = 1;\n```\n\nAfter.\n";
-    fresh(ed, note, Pos::new(3, 3));
+    fresh_styled(ed, note, Pos::new(3, 3));
     let code = at(ed, Pos::new(3, 0)).0;
     let open = at(ed, Pos::new(2, 0)).0;
     let close = at(ed, Pos::new(4, 0)).0;
@@ -191,7 +182,7 @@ fn fences(ed: &LiveEditor, r: &mut Report) {
 /// Tab and Shift+Tab in code, and how wide a tab shows.
 fn tabs(ed: &LiveEditor, r: &mut Report) {
     let note = "```py\nif a:\nb\n```\n";
-    fresh(ed, note, Pos::new(2, 0));
+    fresh_styled(ed, note, Pos::new(2, 0));
     let taken = key(ed, Key::Tab, Mods::empty(), "\t");
     r.check(
         "Tab on a code line puts in four spaces",
@@ -205,7 +196,7 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
         ed.text() == note,
         || format!("{:?}", ed.text()),
     );
-    fresh(ed, "```py\n      b\n\tc\n```\n", Pos::new(1, 6));
+    fresh_styled(ed, "```py\n      b\n\tc\n```\n", Pos::new(1, 6));
     key(ed, Key::ISO_Left_Tab, Mods::SHIFT_MASK, "");
     let one = ed.text();
     ed.place_cursor(Pos::new(2, 1));
@@ -216,7 +207,7 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
         || format!("{one:?} then {:?}", ed.text()),
     );
     // A selection over two code lines indents both.
-    fresh(ed, "```py\na\nb\n```\n", Pos::new(1, 0));
+    fresh_styled(ed, "```py\na\nb\n```\n", Pos::new(1, 0));
     let v = ed.view();
     ed.buffer()
         .select_range(&v.iter_at(Pos::new(1, 0)), &v.iter_at(Pos::new(2, 1)));
@@ -227,7 +218,7 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
         || format!("{:?}", ed.text()),
     );
     // A tab shows four columns wide in code.
-    fresh(ed, "```\n\tx\n    x\n```\n\npara\n", Pos::new(1, 1));
+    fresh_styled(ed, "```\n\tx\n    x\n```\n\npara\n", Pos::new(1, 1));
     let tab = at(ed, Pos::new(1, 1)).0 - at(ed, Pos::new(1, 0)).0;
     let spaces = at(ed, Pos::new(2, 4)).0 - at(ed, Pos::new(2, 0)).0;
     r.check(
@@ -237,7 +228,7 @@ fn tabs(ed: &LiveEditor, r: &mut Report) {
     );
     containers(ed, r);
     // Off code, Tab is GTK's (a fence line too).
-    fresh(ed, "```py\nb\n```\n", Pos::new(0, 5));
+    fresh_styled(ed, "```py\nb\n```\n", Pos::new(0, 5));
     let taken = ed.key_press(Key::Tab, Mods::empty());
     r.check("Tab on a fence line is GTK's own", !taken, || {
         "taken".into()
@@ -262,7 +253,7 @@ fn block_in_container(ed: &LiveEditor, fence: i32, last: i32) -> bool {
 /// container's prefix, and the block stays in its container.
 fn containers(ed: &LiveEditor, r: &mut Report) {
     let note = "- x\n\n  ```py\n  a\n      b\n  ```\n\nafter\n";
-    fresh(ed, note, Pos::new(3, 2));
+    fresh_styled(ed, note, Pos::new(3, 2));
     let taken = key(ed, Key::ISO_Left_Tab, Mods::SHIFT_MASK, "");
     let kept = ed.text() == note && block_in_container(ed, 2, 5);
     ed.place_cursor(Pos::new(4, 7));
@@ -280,7 +271,7 @@ fn containers(ed: &LiveEditor, r: &mut Report) {
         || format!("taken {taken}, kept {kept}; {out:?} then {:?}", ed.text()),
     );
     let note = "> [!note]\n> ```py\n> a\n> b\n> ```\n\nafter\n";
-    fresh(ed, note, Pos::new(2, 0));
+    fresh_styled(ed, note, Pos::new(2, 0));
     let v = ed.view();
     ed.buffer()
         .select_range(&v.iter_at(Pos::new(2, 0)), &v.iter_at(Pos::new(3, 3)));
@@ -298,7 +289,7 @@ fn containers(ed: &LiveEditor, r: &mut Report) {
     );
     // A selection from one block's code into another's is not code's.
     let note = "```\na\n```\n\npara\n\n```\nb\n```\n";
-    fresh(ed, note, Pos::new(1, 0));
+    fresh_styled(ed, note, Pos::new(1, 0));
     let v = ed.view();
     ed.buffer()
         .select_range(&v.iter_at(Pos::new(1, 0)), &v.iter_at(Pos::new(7, 1)));
@@ -313,7 +304,7 @@ fn containers(ed: &LiveEditor, r: &mut Report) {
 /// Typing onto a highlighted token keeps its look on the same frame.
 fn typing_into_tokens(ed: &LiveEditor, r: &mut Report) {
     let note = "```python\nx = 1  # note\ny = 2\n```\n";
-    fresh(ed, note, Pos::new(1, 13));
+    fresh_styled(ed, note, Pos::new(1, 13));
     r.check(
         "the comment is highlighted before typing",
         ed.token_at(Pos::new(1, 8)) == Some(Cat::Comment),
@@ -337,7 +328,7 @@ fn typing_into_tokens(ed: &LiveEditor, r: &mut Report) {
     );
     // Inside a comment that started lines above.
     let note2 = "```js\n/* start\nmid\n*/\nlet x = 1;\n```\n";
-    fresh(ed, note2, Pos::new(2, 3));
+    fresh_styled(ed, note2, Pos::new(2, 3));
     typ(ed, " let");
     let got: Vec<_> = (0..7).map(|c| ed.token_at(Pos::new(2, c))).collect();
     r.check(
@@ -345,7 +336,7 @@ fn typing_into_tokens(ed: &LiveEditor, r: &mut Report) {
         got.iter().all(|c| *c == Some(Cat::Comment)),
         || format!("{got:?}"),
     );
-    fresh(ed, note, Pos::new(1, 13));
+    fresh_styled(ed, note, Pos::new(1, 13));
     typ(ed, "s here");
     ed.place_cursor(Pos::new(2, 5));
     key(ed, Key::Return, Mods::empty(), "\n");
@@ -368,7 +359,7 @@ fn keystroke_in_a_long_block(ed: &LiveEditor, r: &mut Report) {
         note.push_str(&format!("def f{i}(x):  # {i}\n"));
     }
     note.push_str("```\n");
-    fresh(ed, &note, Pos::new(149, 0));
+    fresh_styled(ed, &note, Pos::new(149, 0));
     let mut times = Vec::new();
     for ch in "return 'abc'  # tail".chars() {
         let b = ed.buffer();
@@ -382,7 +373,7 @@ fn keystroke_in_a_long_block(ed: &LiveEditor, r: &mut Report) {
     times.sort_by(f64::total_cmp);
     let p95 = times[(times.len() * 95 / 100).min(times.len() - 1)];
     println!(
-        "info B5 keystroke at a 149-line block's end: median {:.2} ms, p95 {p95:.2} ms",
+        "info keystroke at a 149-line block's end: median {:.2} ms, p95 {p95:.2} ms",
         times[times.len() / 2]
     );
     if !cfg!(debug_assertions) {
@@ -397,7 +388,7 @@ fn keystroke_in_a_long_block(ed: &LiveEditor, r: &mut Report) {
 /// No insert menu in code, closed or not; one typed on the line after
 /// a table (which makes it a row) stays open.
 fn no_insert_menu(ed: &LiveEditor, r: &mut Report) {
-    fresh(ed, "| a | b |\n|---|---|\n| c | d |\n", Pos::new(3, 0));
+    fresh_styled(ed, "| a | b |\n|---|---|\n| c | d |\n", Pos::new(3, 0));
     typ(ed, "/");
     pump(30);
     ed.flush_insert_menu();
@@ -430,7 +421,7 @@ fn no_insert_menu(ed: &LiveEditor, r: &mut Report) {
         ),
     ];
     for (what, note, p) in cases {
-        fresh(ed, note, p);
+        fresh_styled(ed, note, p);
         typ(ed, "/");
         pump(30);
         ed.flush_insert_menu();

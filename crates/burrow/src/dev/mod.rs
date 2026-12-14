@@ -10,6 +10,7 @@ pub mod bindings;
 pub mod callout;
 pub mod code;
 pub mod fidelity;
+pub mod harness;
 pub mod insert_menu;
 pub mod layout;
 pub mod leak_probe;

@@ -97,6 +97,10 @@ pub struct SuggestList {
 }
 
 impl SuggestList {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "arrowless popover, so no arrow to clear and its own x offset; pointed with point_plain (spec 6.1)"
+    )]
     pub fn new() -> Self {
         view! {
             popover = gtk::Popover {

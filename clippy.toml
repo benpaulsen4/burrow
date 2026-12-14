@@ -1,0 +1,20 @@
+# Burrow's popover rule (spec §6.1, docs/editor-notes.md "Popover arrows"):
+# an arrowed popover is pointed only through `popover_anchor` (point_at,
+# point_span, point_rect, point_plain), which owns the arrow's inset and the
+# start alignment. These calls are banned everywhere else; a site that has a
+# reason to make one carries `#[expect(clippy::disallowed_methods, reason =
+# "...")]`. `popover_anchor.rs` is the sanctioned caller of the first two.
+disallowed-methods = [
+    { path = "gtk4::prelude::PopoverExt::set_pointing_to", reason = "point popovers with popover_anchor::{point_at, point_span, point_rect, point_plain} (spec 6.1)" },
+    { path = "gtk4::builders::PopoverBuilder::pointing_to", reason = "point popovers with popover_anchor::{point_at, point_span, point_rect, point_plain} (spec 6.1)" },
+    { path = "gtk4::builders::PopoverMenuBuilder::pointing_to", reason = "point popovers with popover_anchor::{point_at, point_span, point_rect, point_plain} (spec 6.1)" },
+    { path = "gtk4::builders::PopoverMenuBuilder::has_arrow", reason = "a popover keeps its arrow unless it is arrowless on purpose and pointed with popover_anchor::point_plain (spec 6.1)" },
+    { path = "gtk4::prelude::PopoverExt::set_has_arrow", reason = "a popover keeps its arrow unless it is arrowless on purpose and pointed with popover_anchor::point_plain (spec 6.1)" },
+    { path = "gtk4::builders::PopoverBuilder::has_arrow", reason = "a popover keeps its arrow unless it is arrowless on purpose and pointed with popover_anchor::point_plain (spec 6.1)" },
+    { path = "gtk4::prelude::PopoverExt::set_offset", reason = "an arrowed popover takes no x offset: popover_anchor owns its horizontal placement (spec 6.1)" },
+    { path = "gtk4::Popover::new", reason = "a new popover is read against the rule in popover_anchor.rs and points through it (spec 6.1)" },
+    { path = "gtk4::Popover::builder", reason = "a new popover is read against the rule in popover_anchor.rs and points through it (spec 6.1)" },
+    { path = "gtk4::PopoverMenu::builder", reason = "a new popover is read against the rule in popover_anchor.rs and points through it (spec 6.1)" },
+    { path = "gtk4::PopoverMenu::from_model", reason = "a new popover is read against the rule in popover_anchor.rs and points through it (spec 6.1)" },
+    { path = "gtk4::PopoverMenu::from_model_full", reason = "a new popover is read against the rule in popover_anchor.rs and points through it (spec 6.1)" },
+]

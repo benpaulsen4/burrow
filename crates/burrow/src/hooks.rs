@@ -15,13 +15,6 @@ pub enum Trace {
     /// `BURROW_TRACE_MOVE`: a move's timings.
     Move,
     /// `BURROW_TRACE_NO_TRASH`: every location looks like one without a trash.
-    #[cfg_attr(
-        test,
-        expect(
-            dead_code,
-            reason = "only the trash code reads the hook, and the tests skip it"
-        )
-    )]
     NoTrash,
 }
 

@@ -168,6 +168,7 @@ fn replace_types(inner: &mut Inner, types: TypesFile) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::write;
     use super::*;
     use std::fs;
 
@@ -212,13 +213,6 @@ mod tests {
         );
     }
 
-    fn put(root: &Path, rel: &str, text: &str) -> std::path::PathBuf {
-        let path = root.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    }
-
     #[test]
     fn a_new_type_creates_the_burrow_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -237,7 +231,7 @@ mod tests {
     fn the_same_type_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let src = "{\"types\":{\"due\":\"date\"}}";
-        let path = put(dir.path(), ".burrow/types.json", src);
+        let path = write(dir.path(), ".burrow/types.json", src);
         assert!(
             store_type(dir.path(), true, "due", PropType::Date)
                 .unwrap()
@@ -250,8 +244,8 @@ mod tests {
     fn only_the_one_entry_changes_in_obsidians_file() {
         let dir = tempfile::tempdir().unwrap();
         let src = "{\n  \"other\": {\n    \"a\": 1\n  },\n  \"types\": {\n    \"odd\": \"rating\",\n    \"due\": \"text\"\n  },\n  \"z\": [\n    true\n  ]\n}\n";
-        let path = put(dir.path(), ".obsidian/types.json", src);
-        put(dir.path(), ".burrow/types.json", "{}");
+        let path = write(dir.path(), ".obsidian/types.json", src);
+        write(dir.path(), ".burrow/types.json", "{}");
         store_type(dir.path(), true, "due", PropType::Date).unwrap();
         assert_eq!(
             fs::read_to_string(path).unwrap(),
@@ -270,7 +264,7 @@ mod tests {
     fn a_type_the_file_already_holds_has_nothing_to_undo() {
         let dir = tempfile::tempdir().unwrap();
         let src = "{\n  \"types\": {\n    \"b\": \"date\"\n  }\n}\n";
-        let path = put(dir.path(), ".obsidian/types.json", src);
+        let path = write(dir.path(), ".obsidian/types.json", src);
         assert!(
             store_type(dir.path(), true, "b", PropType::Date)
                 .unwrap()
@@ -287,7 +281,7 @@ mod tests {
     fn an_undone_type_leaves_the_file_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let src = "{\n  \"other\": 1,\n  \"types\": {\n    \"odd\": \"rating\",\n    \"due\": \"text\"\n  }\n}\n";
-        let path = put(dir.path(), ".obsidian/types.json", src);
+        let path = write(dir.path(), ".obsidian/types.json", src);
         for key in ["odd", "due", "new"] {
             let (_, before) = store_type(dir.path(), true, key, PropType::Date)
                 .unwrap()
@@ -301,7 +295,7 @@ mod tests {
     #[test]
     fn a_malformed_file_is_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
-        let path = put(dir.path(), ".burrow/types.json", "{not json");
+        let path = write(dir.path(), ".burrow/types.json", "{not json");
         let got = store_type(dir.path(), true, "due", PropType::Date);
         assert!(matches!(got, Err(TypesError::Malformed)));
         assert_eq!(fs::read_to_string(path).unwrap(), "{not json");
