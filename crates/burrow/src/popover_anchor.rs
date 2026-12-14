@@ -138,4 +138,110 @@ mod tests {
         assert_eq!((at.y(), at.height()), (7, 20));
         assert_eq!(100 - at.x(), ARROW_INSET);
     }
+
+    /// The files that declare a popover in `view!` (`gtk::Popover { .. }`,
+    /// which clippy can't see: it expands to `Default::default()`), and how
+    /// each is placed. A new file isn't here until someone has read this
+    /// module's rule and `docs/editor-notes.md`, "Popover arrows".
+    const VIEW_POPOVER_FILES: [(&str, &str); 11] = [
+        ("app/switcher.rs", "MenuButton places it"),
+        ("app/folder_popover.rs", "pointed by Sidebar::popup_over"),
+        ("app/window/backlinks.rs", "MenuButton places it"),
+        ("editor/complete.rs", "arrowless, point_plain"),
+        ("editor/tables.rs", "hint bar, point_span"),
+        ("editor/insert_menu.rs", "point_span"),
+        ("editor/callout.rs", "point_span"),
+        ("properties/add.rs", "point_rect, MenuButton"),
+        ("properties/date.rs", "point_rect, MenuButton"),
+        ("properties/rename.rs", "point_at"),
+        ("properties/suggest.rs", "arrowless, point_plain"),
+    ];
+
+    fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                out.push((
+                    path.to_string_lossy().into_owned(),
+                    std::fs::read_to_string(&path).unwrap(),
+                ));
+            }
+        }
+    }
+
+    /// Whether a line of code declares `Popover { .. }` or `PopoverMenu { .. }`
+    /// (with or without a `gtk::` path), as `view!` does. A `//` comment is
+    /// cut off at the first `//`.
+    fn declares_popover(line: &str) -> bool {
+        let code = line.split("//").next().unwrap_or("");
+        if code.contains("->") || code.contains("struct ") || code.contains("impl ") {
+            return false;
+        }
+        ["PopoverMenu {", "Popover {"].iter().any(|name| {
+            code.match_indices(name).any(|(i, _)| {
+                !code[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+        })
+    }
+
+    /// A new popover has an arrow by default, and clippy can't see `view!`
+    /// build one, so a file that declares one must be listed above (A1,
+    /// 2026-12-01).
+    #[test]
+    fn no_new_file_declares_a_popover_unread() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&src, &mut files);
+        assert!(
+            files.len() > 20,
+            "the scan found only {} files",
+            files.len()
+        );
+        let mut bad = Vec::new();
+        for (path, text) in &files {
+            let rel = path
+                .strip_prefix(&format!("{}/", src.display()))
+                .unwrap_or(path);
+            if rel == "popover_anchor.rs" || VIEW_POPOVER_FILES.iter().any(|(f, _)| *f == rel) {
+                continue;
+            }
+            for (n, line) in text.lines().enumerate() {
+                if declares_popover(line) {
+                    bad.push(format!("{rel}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "read popover_anchor.rs's rule, point the popover with popover_anchor, and list the \
+             file in VIEW_POPOVER_FILES:\n{}",
+            bad.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_scan_sees_a_popover_in_view_and_not_a_type_or_comment() {
+        for c in [
+            "popover = gtk::Popover {",
+            "set_popover = &gtk::Popover {",
+            "popover = PopoverMenu {",
+            "m = gtk::PopoverMenu {",
+        ] {
+            assert!(declares_popover(c), "{c}");
+        }
+        for c in [
+            "fn build() -> gtk::Popover {",
+            "impl LinkPopover {",
+            "pub struct LinkPopover {",
+            "// popover = gtk::Popover {",
+            "let x = 1; // gtk::Popover {",
+        ] {
+            assert!(!declares_popover(c), "{c}");
+        }
+    }
 }

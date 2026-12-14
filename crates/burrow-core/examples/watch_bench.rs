@@ -1,4 +1,4 @@
-//! Times the watcher: first-batch delivery latency for a few operations, and
+//! Times the watcher: first-batch delivery latency for 4 of the 15 operations `tests/watch.rs` covers, and
 //! the cost of starting a watch on a big vault (VLT-08). Prints numbers and
 //! asserts nothing; the event shapes are checked by `tests/watch.rs`.
 //!
