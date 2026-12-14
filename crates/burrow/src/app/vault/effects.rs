@@ -1,12 +1,16 @@
 //! What the vault service does outside its own state: the trash, a
 //! permanent delete and the question before it, timers and the clock,
-//! futures on the main loop, the move's worker thread, and holding the
-//! application. `Vault::open` takes them: the app passes
+//! futures on the main loop, the move's worker thread, holding the
+//! application, and two seams for the tests (the messages sent, and a pane
+//! a test stands in for). `Vault::open` takes them: the app passes
 //! `GioEffects`, and the unit tests pass `test_support::FakeEffects`, so
 //! the tests run the same code paths as the app (the asynchronous commits
 //! included) without the real trash, a display or real time.
 
+use super::super::window::WinMsg;
+use super::WinId;
 use super::trashing::TrashEnd;
+use burrow_core::fs::ContentHash;
 use relm4::adw;
 use relm4::gtk::{gio, glib, prelude::*};
 use std::any::Any;
@@ -43,6 +47,12 @@ pub(crate) trait Effects: Any {
     fn spawn_move_worker(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()>;
     /// Keep the application alive while the guard lives.
     fn hold_app(&self) -> Option<gio::ApplicationHoldGuard>;
+    /// A message is on its way to window `win` (`WinId(0)`: a toast for
+    /// whichever window is first, if there is one).
+    fn sending(&self, win: WinId, msg: &WinMsg);
+    /// What the pane open on `note` last read or wrote, when no window
+    /// holds that pane (`None`: ask the window).
+    fn pane_base(&self, note: &Path) -> Option<ContentHash>;
     /// Run `f` once on the main loop after `delay`.
     fn after(&self, delay: Duration, f: Box<dyn FnOnce()>);
     /// The time now, for the trash's six seconds.
@@ -130,6 +140,14 @@ impl Effects for GioEffects {
 
     fn hold_app(&self) -> Option<gio::ApplicationHoldGuard> {
         Some(app_hold())
+    }
+
+    /// The window gets it; nothing else looks.
+    fn sending(&self, _: WinId, _: &WinMsg) {}
+
+    /// Every pane is in a window.
+    fn pane_base(&self, _: &Path) -> Option<ContentHash> {
+        None
     }
 
     fn after(&self, delay: Duration, f: Box<dyn FnOnce()>) {

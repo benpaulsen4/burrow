@@ -492,14 +492,11 @@ impl Vault {
 
     /// Say something in a window (any): a failure with nobody to ask.
     fn say(&self, text: String) {
-        #[cfg(test)]
-        self.0
-            .borrow_mut()
-            .sent
-            .push((WinId(0), format!("{:?}", WinMsg::Toast(text.clone()))));
+        let msg = WinMsg::Toast(text);
+        self.fx().sending(WinId(0), &msg);
         let first = self.0.borrow().windows.keys().next().copied();
         if let Some(id) = first {
-            self.send(id, WinMsg::Toast(text));
+            self.send(id, msg);
         }
     }
 }

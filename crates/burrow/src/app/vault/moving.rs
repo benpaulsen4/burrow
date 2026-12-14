@@ -788,12 +788,13 @@ impl Vault {
             })
             .map(|c| c.path.clone())
             .collect();
+        // The process must not exit mid-batch, whatever the windows say.
+        let app = self.fx().hold_app();
         self.0.borrow_mut().moving = Some(MoveHold {
             from: prep.from.clone(),
             to: prep.to.clone(),
             open,
-            // The process must not exit mid-batch, whatever the windows say.
-            _app: self.fx().hold_app(),
+            _app: app,
         });
         prep.planned = prep.began.elapsed();
         Ok(prep)
@@ -997,9 +998,8 @@ impl Vault {
 
     /// What the pane open on `note` last read or wrote.
     fn base_hash(&self, note: &Path) -> Option<ContentHash> {
-        #[cfg(test)]
-        if let Some(h) = self.0.borrow().test_bases.get(note) {
-            return Some(*h);
+        if let Some(h) = self.fx().pane_base(note) {
+            return Some(h);
         }
         let slot = {
             let b = self.0.borrow();
@@ -1555,9 +1555,8 @@ mod tests {
         v.claim(WinId(1), Path::new("A.md")).unwrap();
         v.claim(WinId(2), Path::new("Old.md")).unwrap();
         // What the moved note's pane last read.
-        v.0.borrow_mut()
-            .test_bases
-            .insert("New.md".into(), content_hash(b"# Old\n"));
+        v.fake_effects()
+            .set_pane_base("New.md", content_hash(b"# Old\n"));
         v.move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
         let _ = sent(&v);
@@ -1600,8 +1599,8 @@ mod tests {
         ]);
         v.claim(WinId(1), Path::new("F/Inner.md")).unwrap();
         v.claim(WinId(2), Path::new("Out.md")).unwrap();
-        v.0.borrow_mut().test_bases.insert(
-            "Other/F/Inner.md".into(),
+        v.fake_effects().set_pane_base(
+            "Other/F/Inner.md",
             content_hash(b"[[Out]] and [r](../Out.md)\n"),
         );
         v.move_item_now(Path::new("F"), Path::new("Other/F"))

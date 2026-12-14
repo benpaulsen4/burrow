@@ -40,6 +40,11 @@ pub(crate) struct FakeEffects {
     answer: Cell<bool>,
     asked: RefCell<Vec<String>>,
     trashed: RefCell<Vec<PathBuf>>,
+    /// Every message the vault sent, as `Debug` text, and every `Found`.
+    sent: RefCell<Vec<(WinId, String)>>,
+    found: RefCell<Vec<(WinId, Found)>>,
+    /// What an open note's pane would say it last read or wrote.
+    pane_bases: RefCell<HashMap<PathBuf, ContentHash>>,
 }
 
 /// A timer: when it is due, and what it runs.
@@ -58,7 +63,15 @@ impl FakeEffects {
             answer: Cell::new(false),
             asked: RefCell::new(Vec::new()),
             trashed: RefCell::new(Vec::new()),
+            sent: RefCell::new(Vec::new()),
+            found: RefCell::new(Vec::new()),
+            pane_bases: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Stand in for the pane open on `note`: it last read or wrote `hash`.
+    pub(crate) fn set_pane_base(&self, note: &str, hash: ContentHash) {
+        self.pane_bases.borrow_mut().insert(note.into(), hash);
     }
 
     /// A location with a trash (the default) or without one: the query
@@ -192,6 +205,17 @@ impl Effects for FakeEffects {
         None
     }
 
+    fn sending(&self, win: WinId, msg: &WinMsg) {
+        self.sent.borrow_mut().push((win, format!("{msg:?}")));
+        if let WinMsg::Found(f) = msg {
+            self.found.borrow_mut().push((win, f.clone()));
+        }
+    }
+
+    fn pane_base(&self, note: &Path) -> Option<ContentHash> {
+        self.pane_bases.borrow().get(note).copied()
+    }
+
     fn after(&self, delay: Duration, f: Box<dyn FnOnce()>) {
         self.timers.borrow_mut().push((self.now() + delay, f));
     }
@@ -244,6 +268,12 @@ impl Vault {
         self.undo_move(undo, move |r| *g.borrow_mut() = Some(r))?;
         run_until(self, || got.borrow().is_some());
         got.take().expect("the undo ended")
+    }
+
+    /// Whether the index is built (VLT-07). The app asks `index_status`,
+    /// which also tells a failed build apart.
+    pub(crate) fn index_ready(&self) -> bool {
+        self.index_status() == Status::Ready
     }
 
     /// Pretend a move is (or isn't) running.
@@ -315,8 +345,9 @@ pub(crate) fn links_of(v: &Vault, rel: &str) -> Vec<String> {
     .unwrap()
 }
 
+/// The messages sent since the last call, as `Debug` text.
 pub(crate) fn sent(v: &Vault) -> Vec<(WinId, String)> {
-    std::mem::take(&mut v.0.borrow_mut().sent)
+    std::mem::take(&mut *v.fake_effects().sent.borrow_mut())
 }
 
 pub(crate) fn present(path: &str, is_dir: bool) -> Change {
@@ -385,7 +416,7 @@ pub(crate) fn start_search(v: &Vault) -> Searcher {
 /// where what is `"indexing <gen>"`, `"search <gen>: <paths>"` or
 /// `"tagged <gen>: <path:title:lines>"`.
 pub(crate) fn found(v: &Vault) -> Vec<(u32, String)> {
-    let found = std::mem::take(&mut v.0.borrow_mut().found);
+    let found = std::mem::take(&mut *v.fake_effects().found.borrow_mut());
     found
         .into_iter()
         .map(|(w, f)| {

@@ -316,15 +316,6 @@ struct Inner {
     undo_requested: Vec<trashing::DeferredUndo>,
     /// What the vault does outside itself (`effects` module).
     fx: Rc<dyn Effects>,
-    /// Tests: what an open note's pane would say it last read or wrote.
-    #[cfg(test)]
-    test_bases: HashMap<PathBuf, ContentHash>,
-    /// Tests: every message `send` was asked to deliver, as `Debug` text.
-    #[cfg(test)]
-    sent: Vec<(WinId, String)>,
-    /// Tests: every `WinMsg::Found` `send` was asked to deliver.
-    #[cfg(test)]
-    found: Vec<(WinId, Found)>,
 }
 
 impl Inner {
@@ -420,12 +411,6 @@ impl Vault {
             commit_ids: HashMap::new(),
             undo_requested: Vec::new(),
             fx,
-            #[cfg(test)]
-            test_bases: HashMap::new(),
-            #[cfg(test)]
-            sent: Vec::new(),
-            #[cfg(test)]
-            found: Vec::new(),
         }))))
     }
 
@@ -686,14 +671,7 @@ impl Vault {
 
     /// Message a window.
     pub fn send(&self, win: WinId, msg: WinMsg) {
-        #[cfg(test)]
-        {
-            let mut b = self.0.borrow_mut();
-            b.sent.push((win, format!("{msg:?}")));
-            if let WinMsg::Found(f) = &msg {
-                b.found.push((win, f.clone()));
-            }
-        }
+        self.fx().sending(win, &msg);
         if let Some(e) = self.0.borrow().windows.get(&win) {
             e.ctl.sender().send(msg).ok();
         }
@@ -1089,13 +1067,6 @@ impl Vault {
             })
             .ok();
         }
-    }
-
-    /// Tests: whether the index is built (VLT-07). The app asks
-    /// `index_status`, which also tells a failed build apart.
-    #[cfg(test)]
-    pub fn index_ready(&self) -> bool {
-        self.index_status() == Status::Ready
     }
 
     /// `Building`, `Ready`, or `Failed` (the worker panicked: nothing will be
