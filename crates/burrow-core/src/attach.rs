@@ -255,24 +255,11 @@ pub fn link_text(note: &Path, target: &Path) -> String {
     format!("[{text}](<{url}>)")
 }
 
-/// Whether `line` is a list item (`- `, `* `, `+ `, `1. `, `1) `, any
-/// indent), whose continuation lines may be indented.
+/// Whether `line` is a list item (`edit::prefix`'s rule, outside a quote,
+/// any indent), whose continuation lines may be indented.
 fn is_list_item(line: &str) -> bool {
-    let t = line.trim_start();
-    let rest = match t.strip_prefix(['-', '*', '+']) {
-        Some(r) => r,
-        None => {
-            let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 || digits > 9 {
-                return false;
-            }
-            match t[digits..].strip_prefix(['.', ')']) {
-                Some(r) => r,
-                None => return false,
-            }
-        }
-    };
-    rest.is_empty() || rest.starts_with([' ', '\t'])
+    let p = crate::edit::prefix(line.trim_start());
+    p.depth == 0 && p.item.is_some()
 }
 
 /// Where on `line` (its text, without the line break) the links go for a
@@ -937,6 +924,16 @@ mod tests {
             let (_, e) = store_all(&jobs).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{src:?}");
             assert!(!att.exists());
+        }
+    }
+
+    #[test]
+    fn list_items_follow_the_one_marker_rule() {
+        for yes in ["- x", "  * x", "1. x", "123456789) x", "-\tx", "+", "10."] {
+            assert!(is_list_item(yes), "{yes:?}");
+        }
+        for no in ["", "-x", "1234567890. x", "> - x", "text", "2020 was"] {
+            assert!(!is_list_item(no), "{no:?}");
         }
     }
 }

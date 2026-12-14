@@ -2,14 +2,13 @@
 
 use super::model::*;
 use super::pos::{Pos, Range, Src};
+use crate::edit::prefix;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options, parse_document};
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-static TASK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\][ \t]?").unwrap());
 static CALLOUT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([ \t]*>[ \t]?)\[!([A-Za-z-]+)\][+-]?[ \t]*").unwrap());
 static QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ \t]*>[ \t]?").unwrap());
@@ -660,13 +659,15 @@ fn visit<'a>(
             let l = r.start.line;
             let line = src.line(l);
             let from = r.start.col as usize;
-            if let Some(c) = TASK_RE.captures(&line[from.min(line.len())..]) {
-                let marker = Range::new(
-                    Pos::new(l, from as i32),
-                    Pos::new(l, from as i32 + c.get(0).unwrap().end() as i32),
-                );
-                let sym = c.get(1).unwrap();
-                let checked = sym.as_str() != " ";
+            let rest = &line[from.min(line.len())..];
+            if let Some(item) = prefix(rest).item
+                && let Some(task) = item.task
+                && let Some(end) = item.task_marker_end(rest)
+            {
+                let marker = Range::new(Pos::new(l, from as i32), Pos::new(l, (from + end) as i32));
+                // The symbol sits inside the box: `[`, then ` `, `x` or `X`.
+                let sym = Pos::new(l, (from + task + 1) as i32);
+                let checked = rest.as_bytes()[task + 1] != b' ';
                 let Some(el) = element(src, m, parent, ElementKind::Task, marker, vec![marker])
                 else {
                     return;
@@ -681,7 +682,7 @@ fn visit<'a>(
                     element: el,
                     line: l,
                     text_start: marker.end,
-                    symbol: Pos::new(l, from as i32 + sym.start() as i32),
+                    symbol: sym,
                     checked,
                 });
             }
@@ -782,17 +783,13 @@ fn lone_marker(src: &Src, l: i32, min_col: i32) -> Option<(i32, bool)> {
         .bytes()
         .take_while(|b| matches!(b, b' ' | b'\t' | b'>'))
         .count();
-    let rest = line[lead..].trim_end_matches([' ', '\t']);
-    if columns(&line[..lead]) < min_col || rest.is_empty() {
+    let rest = &line[lead..];
+    if columns(&line[..lead]) < min_col {
         return None;
     }
-    let bullet = matches!(rest, "-" | "*" | "+");
-    // The delimiter first: after it, `len - 1` is a char boundary.
-    let digits = rest.len() - 1;
-    let ordered = rest.ends_with(['.', ')'])
-        && (1..=9).contains(&digits)
-        && rest[..digits].bytes().all(|b| b.is_ascii_digit());
-    (bullet || ordered).then_some((lead as i32, bullet))
+    // A marker and nothing after it but blanks.
+    let item = prefix(rest).item.filter(|i| i.after_marker == rest.len())?;
+    Some((lead as i32, item.is_bullet()))
 }
 
 /// Ben's ruling of 2026-11-29 (spec §20): lines `first..=last` that are a
@@ -831,18 +828,10 @@ fn empty_items<'a>(
     }
 }
 
-/// Width of a list marker plus the spaces after it, starting at `col`.
+/// Width of a list marker plus the blanks after it, starting at `col`.
 fn marker_width(src: &Src, line: i32, col: i32) -> i32 {
     let rest = &src.line(line)[(col as usize).min(src.len(line) as usize)..];
-    let marker = rest
-        .bytes()
-        .take_while(|b| !b.is_ascii_whitespace())
-        .count();
-    let spaces = rest[marker..]
-        .bytes()
-        .take_while(|&b| b == b' ' || b == b'\t')
-        .count();
-    (marker + spaces) as i32
+    prefix(rest).item.map_or(0, |i| i.after_marker as i32)
 }
 
 /// Split a table row on unescaped pipes, trimming cells.
