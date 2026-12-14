@@ -175,17 +175,24 @@ def audit_screen(app, screen, tree):
 BUFFER = []
 
 
+# Markers the editor hides on screen; none may reach a screen reader. (Raw
+# mode hides nothing, so its screen only prints them.)
+HIDDEN_MARKERS = ("**", "[[", "]]", "`", "- [", "> [!", "|", "---\n")
+
+
 def editor_text(app):
     """ED-23: what AT-SPI's Text interface gives for the note's text: is
-    hidden Markdown in it, and do its offsets agree with the caret? False
-    when there is no note text to read."""
+    hidden Markdown in it, and do its offsets agree with the caret? Returns
+    the markers found in get_text(0, -1) off the caret's line, with their
+    counts, or None when there is no note text to read. The caret-offset
+    mismatch is only printed (§20)."""
     app.clear_cache()
     nodes = []
     walk(app, [], nodes)
     views = [a for a, _ in nodes if a.get_role() == R.TEXT and label(a) == "Note Text"]
     if not views:
         print("A11Y-TEXT no note text found")
-        return False
+        return None
     t = views[0]
     n = Atspi.Text.get_character_count(t)
     text = Atspi.Text.get_text(t, 0, n)
@@ -198,7 +205,7 @@ def editor_text(app):
           f"get_text(0, -1) gives {len(whole)}")
     buf = BUFFER[1] if BUFFER else ""
     print(f"A11Y-TEXT   hidden Markdown in get_text(0, -1): "
-          + ", ".join(f"{m!r} {whole.count(m)}" for m in ("**", "[[", "- [", "> [!", "|", "---\n")))
+          + ", ".join(f"{m!r} {whole.count(m)}" for m in HIDDEN_MARKERS))
     for gran in (Atspi.TextGranularity.LINE, Atspi.TextGranularity.WORD,
                  Atspi.TextGranularity.CHAR):
         r = Atspi.Text.get_string_at_offset(t, caret, gran)
@@ -217,7 +224,12 @@ def editor_text(app):
           f"(buffer {len(buf)} characters, count {n})")
     for a, b, c in lines:
         print(f"A11Y-TEXT     [{a}, {b}) {c!r}")
-    return True
+    # The caret's line shows the markers of the element it is in (ED-03), so
+    # they are visible, not hidden. The offsets disagree with the buffer's
+    # (the LIMIT above), so that line is found by its text, not its offsets.
+    line = Atspi.Text.get_string_at_offset(t, caret, Atspi.TextGranularity.LINE).content
+    rest = whole.replace(line, "", 1) if line else whole
+    return {m: rest.count(m) for m in HIDDEN_MARKERS if rest.count(m)}
 
 
 LIMIT_COUNTS = {}
@@ -285,9 +297,14 @@ def main():
             else:
                 if screen.startswith("editor text"):
                     print(f"A11Y-TEXT == {screen}")
-                    if not editor_text(app):
+                    leaked = editor_text(app)
+                    if leaked is None:
                         fails.append(f"[{screen}] no note text found")
                         print(f"A11Y: FAIL [{screen}] no note text found")
+                    elif leaked and not screen.endswith("raw"):
+                        why = ", ".join(f"{m!r} x{n}" for m, n in leaked.items())
+                        fails.append(f"[{screen}] hidden Markdown in get_text(0, -1): {why}")
+                        print(f"A11Y: FAIL [{screen}] hidden Markdown in get_text(0, -1): {why}")
                 checked, findings = audit_screen(app, screen, tree)
                 print(f"A11Y: {screen}: names: checked {checked} controls")
                 for f in findings:

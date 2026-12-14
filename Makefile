@@ -36,7 +36,7 @@ icondir := $(datadir)/icons/hicolor
 # The translations to install: po/LINGUAS, without comments and blank lines.
 LINGUAS := $(shell sed -e '/^[[:space:]]*\#/d' -e '/^[[:space:]]*$$/d' po/LINGUAS)
 
-.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check ci-fidelity container-fidelity
+.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check ci-fidelity container-fidelity ci-layout container-layout ci-a11y container-a11y
 
 # i18n.rs bakes the locale directory in from BURROW_LOCALEDIR (build.rs
 # reruns when it changes), so a new PREFIX rebuilds.
@@ -129,8 +129,8 @@ FIDELITY_FILES := $(FIDELITY_DIR)/r1.md $(FIDELITY_DIR)/spacing.md docs/spike/ho
 # Everything the app writes goes under build/fidelity-home, never $(HOME).
 FIDELITY_HOME := $(CURDIR)/build/fidelity-home
 # A hang guard per file, in seconds, not a check: three times the slowest
-# fixture (long-5000, about 166 s locally), rounded up to a minute.
-FIDELITY_TIMEOUT ?= 540
+# fixture (long-5000, 273 s on the GitHub runner), rounded up to a minute.
+FIDELITY_TIMEOUT ?= 840
 
 ci-fidelity:
 	mkdir -p build $(FIDELITY_HOME)/config/gtk-4.0 $(FIDELITY_HOME)/data $(FIDELITY_HOME)/state $(FIDELITY_HOME)/cache
@@ -156,6 +156,59 @@ ci-fidelity:
 container-fidelity: CONTAINER_USER =
 container-fidelity: image
 	$(CONTAINER_RUN) make ci-fidelity
+
+# The layout probe (WIN-04) and the accessibility audit (ED-23) run the app on
+# a copy of the sample vault under build/, in a throwaway HOME there, and fail
+# on its exit status. Run them where Xvfb and dbus exist: `make container-layout`
+# and `make container-a11y`.
+SAMPLE_VAULT := tools/xvfb/vaults/Notes
+# A hang guard, in seconds, not a check.
+PROBE_TIMEOUT ?= 600
+
+# Sets up $(1) as a throwaway HOME holding a copy of the sample vault as the
+# last vault, with the window's close button as its only decoration.
+define probe_home
+rm -rf $(1); mkdir -p $(1)/config/glib-2.0/settings $(1)/config/gtk-4.0 $(1)/data $(1)/state $(1)/cache
+cp -r $(SAMPLE_VAULT) $(1)/Notes
+printf '[Settings]\ngtk-decoration-layout=:close\n' > $(1)/config/gtk-4.0/settings.ini
+printf "[tech/benpaulsen/Burrow]\nlast-vault='%s'\nrecent-vaults=['%s']\n" $(1)/Notes $(1)/Notes > $(1)/config/glib-2.0/settings/keyfile
+endef
+
+LAYOUT_HOME := $(CURDIR)/build/layout-home
+A11Y_HOME := $(CURDIR)/build/a11y-home
+
+ci-layout:
+	mkdir -p build
+	$(CARGO) build --release --locked -p burrow
+	$(call probe_home,$(LAYOUT_HOME))
+	xvfb-run -a -s '-screen 0 1100x1100x24' env GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSK_RENDERER=cairo \
+		HOME=$(LAYOUT_HOME) XDG_CONFIG_HOME=$(LAYOUT_HOME)/config XDG_DATA_HOME=$(LAYOUT_HOME)/data \
+		XDG_STATE_HOME=$(LAYOUT_HOME)/state XDG_CACHE_HOME=$(LAYOUT_HOME)/cache GSETTINGS_BACKEND=keyfile \
+		TZ=$${TZ:-UTC} BURROW_LAYOUT_PROBE=1 timeout $(PROBE_TIMEOUT) dbus-run-session -- \
+		$(TARGET_DIR)/release/burrow > build/layout.log 2>&1; rc=$$?; \
+		grep -E '^LAYOUT(: FAIL| PROBE)' build/layout.log; \
+		[ $$rc -eq 0 ] || { echo "layout probe FAILED (exit $$rc)"; tail -n 40 build/layout.log; exit 1; }
+
+# The audit needs the accessibility bridge, so there is no NO_AT_BRIDGE here.
+ci-a11y:
+	mkdir -p build
+	$(CARGO) build --release --locked -p burrow
+	$(call probe_home,$(A11Y_HOME))
+	xvfb-run -a -s '-screen 0 1100x1100x24' env GDK_BACKEND=x11 GSK_RENDERER=cairo \
+		HOME=$(A11Y_HOME) XDG_CONFIG_HOME=$(A11Y_HOME)/config XDG_DATA_HOME=$(A11Y_HOME)/data \
+		XDG_STATE_HOME=$(A11Y_HOME)/state XDG_CACHE_HOME=$(A11Y_HOME)/cache GSETTINGS_BACKEND=keyfile \
+		TZ=$${TZ:-UTC} BURROW_A11Y_AUDIT=1 BURROW_A11Y_RUN=vault timeout $(PROBE_TIMEOUT) dbus-run-session -- \
+		python3 -I tools/xvfb/a11y-audit.py -- $(TARGET_DIR)/release/burrow > build/a11y.log 2>&1; rc=$$?; \
+		grep -E '^A11Y: (FAIL|LIMIT)|^A11Y AUDIT' build/a11y.log; \
+		[ $$rc -eq 0 ] || { echo "accessibility audit FAILED (exit $$rc)"; tail -n 40 build/a11y.log; exit 1; }
+
+container-layout: CONTAINER_USER =
+container-layout: image
+	$(CONTAINER_RUN) make ci-layout
+
+container-a11y: CONTAINER_USER =
+container-a11y: image
+	$(CONTAINER_RUN) make ci-a11y
 
 clean:
 	rm -rf build dist vendor
