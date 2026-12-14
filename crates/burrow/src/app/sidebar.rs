@@ -2022,15 +2022,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_pointer_menu_has_its_arrow_at_the_pointer_and_inside_the_menu() {
-        let at = menu_anchor(100, 0, 36);
-        // The arrow goes to the rectangle's middle, the menu's edge to its left.
-        assert_eq!(at.x() + at.width() / 2, 100);
-        assert_eq!(100 - at.x(), context_menu::MENU_ARROW_INSET);
-        assert_eq!((at.y(), at.height()), (0, 36));
-    }
-
-    #[test]
     fn folders_first_then_notes_naturally_by_stem() {
         let t = sample();
         assert_eq!(

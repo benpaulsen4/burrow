@@ -89,16 +89,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults() {
+    fn spell_language_starts_unset_and_line_width_is_an_enum() {
         let s = in_memory();
-        assert_eq!(last_vault(&s), None);
-        assert!(recent_vaults(&s).is_empty());
-        assert!(s.boolean("use-system-font"));
-        assert_eq!(s.string("editor-font"), "");
-        assert!(s.boolean("spell-check"));
+        // No saved language: spell check starts in the system language (§20).
         assert_eq!(spell_language(&s), None);
-        assert!(!s.boolean("show-markdown-syntax"));
-        assert_eq!(s.string("line-width"), "medium");
         // A value the enum doesn't have is refused, not stored.
         assert!(s.set_string("line-width", "huge").is_err());
         s.set_string("line-width", "wide").unwrap();

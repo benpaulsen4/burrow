@@ -144,5 +144,4 @@ fn remap_of_the_item_itself_leaves_no_trailing_slash() {
     q.remap(Path::new("a.md"), Path::new("Z/b.md"));
     let left = q.drain();
     assert_eq!(left[0].path.as_os_str(), "Z/b.md");
-    assert_eq!(left[0].path.to_str().unwrap(), "Z/b.md");
 }

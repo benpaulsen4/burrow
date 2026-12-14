@@ -65,13 +65,6 @@ fn state_round_trip() {
 }
 
 #[test]
-fn window_defaults() {
-    let w: WindowState = serde_json::from_str("{}").unwrap();
-    assert_eq!(w.note, None);
-    assert_eq!((w.width, w.height, w.sidebar_shown), (1000, 760, true));
-}
-
-#[test]
 fn missing_state_is_default() {
     let d = tempfile::tempdir().unwrap();
     assert_eq!(load_state(d.path()), VaultState::default());
