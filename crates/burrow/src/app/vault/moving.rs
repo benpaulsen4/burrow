@@ -1546,7 +1546,7 @@ mod tests {
     #[test]
     fn the_watchers_report_of_a_note_move_changes_nothing() {
         use burrow_core::vault::watch::Change;
-        let (_d, v) = built_vault_of(&[
+        let (d, v) = built_vault_of(&[
             ("A.md", "[[Old]] a\n"),
             ("B.md", "[[Old]] b\n"),
             ("Old.md", "# Old\n"),
@@ -1579,7 +1579,7 @@ mod tests {
         assert!(
             !msgs
                 .iter()
-                .any(|(_, m)| m.contains("ChangedOnDisk") || m.contains("DeletedOnDisk")),
+                .any(|(_, m)| matches!(m, Sent::ChangedOnDisk(_) | Sent::DeletedOnDisk(_))),
             "{msgs:?}"
         );
         // The index still holds the rewritten links, and the claim followed.
@@ -1587,12 +1587,13 @@ mod tests {
         assert_eq!(links_of(&v, "B.md"), ["New"]);
         assert!(backlinked(&v, "New.md"));
         assert_eq!(v.owner_of(Path::new("New.md")), Some(WinId(2)));
+        a_real_edit_is_reported(&d, &v, "A.md", WinId(1));
     }
 
     #[test]
     fn the_watchers_report_of_a_folder_move_changes_nothing() {
         use burrow_core::vault::watch::Change;
-        let (_d, v) = built_vault_of(&[
+        let (d, v) = built_vault_of(&[
             ("F/Inner.md", "[[Out]] and [r](../Out.md)\n"),
             ("Out.md", "[[Inner]]\n"),
             ("Other/x.md", ""),
@@ -1620,12 +1621,27 @@ mod tests {
         assert!(
             !msgs
                 .iter()
-                .any(|(_, m)| m.contains("ChangedOnDisk") || m.contains("DeletedOnDisk")),
+                .any(|(_, m)| matches!(m, Sent::ChangedOnDisk(_) | Sent::DeletedOnDisk(_))),
             "{msgs:?}"
         );
         assert_eq!(links_of(&v, "Other/F/Inner.md"), ["Out", "../../Out.md"]);
         assert_eq!(v.owner_of(Path::new("Other/F/Inner.md")), Some(WinId(1)));
         assert!(v.is_own_write(Path::new("Other/F/Inner.md")));
+        a_real_edit_is_reported(&d, &v, "Out.md", WinId(2));
+    }
+
+    /// The control for "nothing was reported": the same recorder does see
+    /// an edit from outside, so an empty result above isn't an empty
+    /// recording.
+    fn a_real_edit_is_reported(d: &tempfile::TempDir, v: &Vault, rel: &str, win: WinId) {
+        let _ = sent(v);
+        write(d.path(), rel, "edited elsewhere\n");
+        v.apply(vec![present(rel, false)]);
+        let msgs = sent(v);
+        assert!(
+            msgs.contains(&(win, Sent::ChangedOnDisk(rel.into()))),
+            "{msgs:?}"
+        );
     }
 
     #[test]

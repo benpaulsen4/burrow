@@ -595,7 +595,7 @@ mod tests {
         settle(&v);
         assert!(dir.path().join("A.md").exists());
         assert!(v.knows(Path::new("A.md")), "visible again");
-        assert!(sent(&v).iter().any(|(_, m)| m.contains("Toast")));
+        assert!(sent(&v).iter().any(|(_, m)| matches!(m, Sent::Toast(_))));
     }
 
     #[test]
@@ -883,7 +883,7 @@ mod tests {
         v.commit_done(key, Path::new("A.md"), TrashEnd::Failed("denied".into()));
         assert!(v.knows(Path::new("A.md")), "visible again");
         assert!(dir.path().join("A.md").exists());
-        assert!(sent(&v).iter().any(|(_, m)| m.contains("Toast")));
+        assert!(sent(&v).iter().any(|(_, m)| matches!(m, Sent::Toast(_))));
     }
 
     #[test]

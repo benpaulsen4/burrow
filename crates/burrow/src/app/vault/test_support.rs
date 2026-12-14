@@ -40,8 +40,8 @@ pub(crate) struct FakeEffects {
     answer: Cell<bool>,
     asked: RefCell<Vec<String>>,
     trashed: RefCell<Vec<PathBuf>>,
-    /// Every message the vault sent, as `Debug` text, and every `Found`.
-    sent: RefCell<Vec<(WinId, String)>>,
+    /// Every message the vault sent, as `Sent`, and every `Found`.
+    sent: RefCell<Vec<(WinId, Sent)>>,
     found: RefCell<Vec<(WinId, Found)>>,
     /// What an open note's pane would say it last read or wrote.
     pane_bases: RefCell<HashMap<PathBuf, ContentHash>>,
@@ -156,6 +156,94 @@ impl FakeEffects {
     }
 }
 
+/// The `WinMsg`s the tests inspect, with the rest as `Other` (`WinMsg`
+/// isn't `Clone`). `Sent::of` names every `WinMsg` variant, so a new or
+/// renamed one fails to compile here instead of going unnoticed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Sent {
+    ChangedOnDisk(PathBuf),
+    DeletedOnDisk(PathBuf),
+    Toast(String),
+    Other,
+}
+
+impl Sent {
+    fn of(msg: &WinMsg) -> Sent {
+        match msg {
+            WinMsg::ChangedOnDisk(p) => Sent::ChangedOnDisk(p.clone()),
+            WinMsg::DeletedOnDisk(p) => Sent::DeletedOnDisk(p.clone()),
+            WinMsg::Toast(t) => Sent::Toast(t.clone()),
+            WinMsg::Open { .. }
+            | WinMsg::OpenAt { .. }
+            | WinMsg::Follow { .. }
+            | WinMsg::GoToHeading { .. }
+            | WinMsg::OpenBacklink { .. }
+            | WinMsg::GoTo { .. }
+            | WinMsg::ShowBacklinks
+            | WinMsg::OpenInNewWindow { .. }
+            | WinMsg::NewNote
+            | WinMsg::QuickSwitcher
+            | WinMsg::QuickChoice { .. }
+            | WinMsg::QuickClosed
+            | WinMsg::PathRenamed { .. }
+            | WinMsg::PathsRenamed { .. }
+            | WinMsg::PathRemoved { .. }
+            | WinMsg::Title { .. }
+            | WinMsg::DiskRetry { .. }
+            | WinMsg::Notice { .. }
+            | WinMsg::Sidebar { .. }
+            | WinMsg::Back
+            | WinMsg::Forward
+            | WinMsg::ToggleSidebar
+            | WinMsg::SetRaw { .. }
+            | WinMsg::PropertyTypesChanged
+            | WinMsg::RenameNote
+            | WinMsg::RenameFolder { .. }
+            | WinMsg::MoveTo { .. }
+            | WinMsg::NewFolder { .. }
+            | WinMsg::MoveInto { .. }
+            | WinMsg::MoveDone { .. }
+            | WinMsg::TitleMoved { .. }
+            | WinMsg::MoveHeld
+            | WinMsg::MoveSlow
+            | WinMsg::Trash { .. }
+            | WinMsg::TrashConfirmed { .. }
+            | WinMsg::FolderCounted { .. }
+            | WinMsg::DeleteConfirmed { .. }
+            | WinMsg::Trashed { .. }
+            | WinMsg::TrashUndone { .. }
+            | WinMsg::NewNoteIn { .. }
+            | WinMsg::RenameItem { .. }
+            | WinMsg::ShowInFiles { .. }
+            | WinMsg::CopyLink { .. }
+            | WinMsg::Autosave
+            | WinMsg::Edited
+            | WinMsg::RetrySave
+            | WinMsg::Close
+            | WinMsg::TreeChanged
+            | WinMsg::IndexReady
+            | WinMsg::CatalogChanged
+            | WinMsg::IndexChanged { .. }
+            | WinMsg::Found { .. }
+            | WinMsg::Search
+            | WinMsg::SearchToggled { .. }
+            | WinMsg::SearchEvent { .. }
+            | WinMsg::SearchFor { .. }
+            | WinMsg::OpenResult { .. }
+            | WinMsg::Reveal { .. }
+            | WinMsg::ForgetReveal { .. }
+            | WinMsg::ShowTag { .. }
+            | WinMsg::TagEvent { .. }
+            | WinMsg::Find
+            | WinMsg::FindFor { .. }
+            | WinMsg::FindStep { .. }
+            | WinMsg::Insert
+            | WinMsg::Layout
+            | WinMsg::FocusFallback => Sent::Other,
+        }
+    }
+}
+
 impl Effects for FakeEffects {
     fn can_trash(&self, _: &Path) -> bool {
         self.trash_query.get()
@@ -206,7 +294,7 @@ impl Effects for FakeEffects {
     }
 
     fn sending(&self, win: WinId, msg: &WinMsg) {
-        self.sent.borrow_mut().push((win, format!("{msg:?}")));
+        self.sent.borrow_mut().push((win, Sent::of(msg)));
         if let WinMsg::Found(f) = msg {
             self.found.borrow_mut().push((win, f.clone()));
         }
@@ -345,8 +433,8 @@ pub(crate) fn links_of(v: &Vault, rel: &str) -> Vec<String> {
     .unwrap()
 }
 
-/// The messages sent since the last call, as `Debug` text.
-pub(crate) fn sent(v: &Vault) -> Vec<(WinId, String)> {
+/// The messages sent since the last call.
+pub(crate) fn sent(v: &Vault) -> Vec<(WinId, Sent)> {
     std::mem::take(&mut *v.fake_effects().sent.borrow_mut())
 }
 

@@ -3021,11 +3021,11 @@ mod tests {
         }]);
         let sent = sent(&v);
         assert!(
-            sent.contains(&(WinId(1), "ChangedOnDisk(\"open.md\")".into())),
+            sent.contains(&(WinId(1), Sent::ChangedOnDisk("open.md".into()))),
             "{sent:?}"
         );
         assert!(
-            sent.contains(&(WinId(2), "DeletedOnDisk(\"other.md\")".into())),
+            sent.contains(&(WinId(2), Sent::DeletedOnDisk("other.md".into()))),
             "{sent:?}"
         );
     }
@@ -3038,17 +3038,18 @@ mod tests {
         std::fs::remove_file(dir.path().join("a.md")).unwrap();
         write(dir.path(), "b.md", "y");
         v.apply(vec![Change::Removed("a.md".into()), present("b.md", false)]);
-        let sent = sent(&v);
-        assert!(sent.contains(&(WinId(1), "DeletedOnDisk(\"a.md\")".into())));
-        assert!(sent.contains(&(WinId(2), "ChangedOnDisk(\"b.md\")".into())));
+        let first = sent(&v);
+        assert!(first.contains(&(WinId(1), Sent::DeletedOnDisk("a.md".into()))));
+        assert!(first.contains(&(WinId(2), Sent::ChangedOnDisk("b.md".into()))));
         // Burrow's own write of b.md is not reported.
         v.note_written(Path::new("b.md"), content_hash(b"y"));
         v.apply(vec![present("b.md", false)]);
-        assert!(!sent_has(&v, "ChangedOnDisk"));
-    }
-
-    fn sent_has(v: &Vault, what: &str) -> bool {
-        sent(v).iter().any(|(_, m)| m.contains(what))
+        // The same recorder reported b.md's outside change just above.
+        assert!(
+            !sent(&v)
+                .iter()
+                .any(|(_, m)| matches!(m, Sent::ChangedOnDisk(_)))
+        );
     }
 
     #[test]
