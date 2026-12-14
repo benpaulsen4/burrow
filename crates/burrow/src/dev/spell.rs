@@ -315,7 +315,7 @@ fn menu(ed: &LiveEditor, adapter: &libspelling::TextBufferAdapter, r: &mut Repor
         || format!("actions {acts:?}"),
     );
     r.check(
-        "the right-click menu leaves out Check Spelling (its switch is M8)",
+        "the right-click menu leaves out Check Spelling (its switch is in Preferences)",
         !has("spelling.enabled"),
         || format!("actions {acts:?}"),
     );

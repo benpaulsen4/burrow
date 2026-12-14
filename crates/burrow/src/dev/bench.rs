@@ -217,7 +217,7 @@ fn typing_at_an_unclosed_end(ed: &LiveEditor, original: &str, r: &mut Report) {
     }
     let (median, p95) = stats(settles);
     println!(
-        "info B1 typing at an unclosed fence at the note's end, until all idle work is done (ED-20's 150 ms pause before the block's highlight included): median {median:.2} ms, p95 {p95:.2} ms"
+        "info typing at an unclosed fence at the note's end, until all idle work is done (ED-20's 150 ms pause before the block's highlight included): median {median:.2} ms, p95 {p95:.2} ms"
     );
     verdict(
         r,
@@ -354,7 +354,7 @@ fn run_checks(ed: &LiveEditor, original: &str, r: &mut Report) {
         let samples: Vec<u128> = picks.iter().map(|l| keystroke(ed, *l).0).collect();
         let (median, p95) = stats(warm(samples));
         println!(
-            "info keystroke in the 1 MB note: median {median:.2} ms, p95 {p95:.2} ms (not judged: Ben, Task 18)"
+            "info keystroke in the 1 MB note: median {median:.2} ms, p95 {p95:.2} ms (not judged against a target)"
         );
         println!("info the other targets are measured on the 5,000-line note");
         return;

@@ -373,7 +373,7 @@ fn keystroke_in_a_long_block(ed: &LiveEditor, r: &mut Report) {
     times.sort_by(f64::total_cmp);
     let p95 = times[(times.len() * 95 / 100).min(times.len() - 1)];
     println!(
-        "info B5 keystroke at a 149-line block's end: median {:.2} ms, p95 {p95:.2} ms",
+        "info keystroke at a 149-line block's end: median {:.2} ms, p95 {p95:.2} ms",
         times[times.len() / 2]
     );
     if !cfg!(debug_assertions) {

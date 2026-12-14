@@ -199,7 +199,7 @@ eof-callout PASS the note has lists, tasks or callouts to edit for gap checks
 eof-callout PASS the note has plain lines to type a heading marker on
 eof-callout PASS the reveal sweep revealed elements, and hid them again
 eof-callout PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
-eof-callout PASS the right-click menu leaves out Check Spelling (its switch is M8)
+eof-callout PASS the right-click menu leaves out Check Spelling (its switch is in Preferences)
 eof-callout PASS the right-click path survives every visible line (cursor at the start, G2)
 eof-callout PASS the right-click path survives every visible line (cursor in a callout, G2)
 eof-callout PASS the right-click path survives every visible line (raw mode, G2)
@@ -431,7 +431,7 @@ eof-quote PASS the note has lists, tasks or callouts to edit for gap checks
 eof-quote PASS the note has plain lines to type a heading marker on
 eof-quote PASS the reveal sweep revealed elements, and hid them again
 eof-quote PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
-eof-quote PASS the right-click menu leaves out Check Spelling (its switch is M8)
+eof-quote PASS the right-click menu leaves out Check Spelling (its switch is in Preferences)
 eof-quote PASS the right-click path survives every visible line (cursor at the start, G2)
 eof-quote PASS the right-click path survives every visible line (raw mode, G2)
 eof-quote PASS the vault settings round-trip through .burrow/settings.json
@@ -718,7 +718,7 @@ home-server PASS the note has lists, tasks or callouts to edit for gap checks
 home-server PASS the note has plain lines to type a heading marker on
 home-server PASS the reveal sweep revealed elements, and hid them again
 home-server PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
-home-server PASS the right-click menu leaves out Check Spelling (its switch is M8)
+home-server PASS the right-click menu leaves out Check Spelling (its switch is in Preferences)
 home-server PASS the right-click path survives every visible line (cursor at the start, G2)
 home-server PASS the right-click path survives every visible line (cursor in a callout, G2)
 home-server PASS the right-click path survives every visible line (cursor in a table, G2)
@@ -1004,7 +1004,7 @@ long-5000 PASS the note has lists, tasks or callouts to edit for gap checks
 long-5000 PASS the note has plain lines to type a heading marker on
 long-5000 PASS the reveal sweep revealed elements, and hid them again
 long-5000 PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
-long-5000 PASS the right-click menu leaves out Check Spelling (its switch is M8)
+long-5000 PASS the right-click menu leaves out Check Spelling (its switch is in Preferences)
 long-5000 PASS the right-click path survives every visible line (cursor at the start, G2)
 long-5000 PASS the right-click path survives every visible line (cursor in a callout, G2)
 long-5000 PASS the right-click path survives every visible line (cursor in a table, G2)
@@ -1421,7 +1421,7 @@ r1 PASS the note has plain lines to type a heading marker on
 r1 PASS the picker's Down, Down, Enter make the new callout a Warning titled "Warning" (selected); one undo takes the choice back, another the insertion (ED-15)
 r1 PASS the reveal sweep revealed elements, and hid them again
 r1 PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
-r1 PASS the right-click menu leaves out Check Spelling (its switch is M8)
+r1 PASS the right-click menu leaves out Check Spelling (its switch is in Preferences)
 r1 PASS the right-click path survives every visible line (cursor at the start, G2)
 r1 PASS the right-click path survives every visible line (cursor in a callout, G2)
 r1 PASS the right-click path survives every visible line (cursor in a table, G2)
@@ -1680,7 +1680,7 @@ spacing PASS the note has lists, tasks or callouts to edit for gap checks
 spacing PASS the note has plain lines to type a heading marker on
 spacing PASS the reveal sweep revealed elements, and hid them again
 spacing PASS the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)
-spacing PASS the right-click menu leaves out Check Spelling (its switch is M8)
+spacing PASS the right-click menu leaves out Check Spelling (its switch is in Preferences)
 spacing PASS the right-click path survives every visible line (cursor at the start, G2)
 spacing PASS the right-click path survives every visible line (cursor on a heading, G2)
 spacing PASS the right-click path survives every visible line (raw mode, G2)

@@ -800,7 +800,7 @@ fn steps() -> Vec<Step> {
     step(Box::new(|c, r| {
         let w = c.find_entry().map_or(0, |e| e.width());
         r.check(
-            "1000 px: the find bar's entry is M6's width",
+            "1000 px: the find bar's entry is its natural width",
             (280..=340).contains(&w),
             || format!("{w} px"),
         );

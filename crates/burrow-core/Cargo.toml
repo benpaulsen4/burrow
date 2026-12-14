@@ -10,6 +10,34 @@ rust-version.workspace = true
 default = ["fixture"]
 fixture = []
 
+[[test]]
+name = "batch"
+required-features = ["fixture"]
+
+[[test]]
+name = "fixture"
+required-features = ["fixture"]
+
+[[test]]
+name = "fs"
+required-features = ["fixture"]
+
+[[test]]
+name = "vault_scan"
+required-features = ["fixture"]
+
+[[example]]
+name = "fixtures"
+required-features = ["fixture"]
+
+[[example]]
+name = "index_bench"
+required-features = ["fixture"]
+
+[[example]]
+name = "test_vault"
+required-features = ["fixture"]
+
 [dependencies]
 libc = "0.2"
 comrak = { version = "0.59.0", default-features = false }
