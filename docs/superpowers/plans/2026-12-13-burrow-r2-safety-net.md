@@ -115,12 +115,12 @@ uses.
   one sorted line per check, `<fixture> <PASS|FAIL|SKIP> <check name>`. The
   check name is the text after the status word, up to the first `:`.
 
-- [ ] **Step 1:** Write the script (POSIX sh, `grep`/`sed`/`sort`, no bash-isms).
-- [ ] **Step 2:** Run `make container-fidelity`, then
+- [x] **Step 1:** Write the script (POSIX sh, `grep`/`sed`/`sort`, no bash-isms).
+- [x] **Step 2:** Run `make container-fidelity`, then
   `tools/xvfb/fidelity-names.sh build > docs/superpowers/plans/r2-fidelity-baseline.txt`.
   Expected: every line is PASS, or SKIP on the non-reference fixtures, and
   there is no FAIL.
-- [ ] **Step 3: Commit.**
+- [x] **Step 3: Commit.**
   `test(dev): record the fidelity check baseline for R2 (§17)`
 
 **The comparison every later harness task runs** (Tasks 2–7):
@@ -173,15 +173,15 @@ already moved into `dev/leak_probe.rs` in R1.)
 - Each moved helper keeps its exact behaviour. Where two copies differed,
   keep the stricter one and say which in the commit message.
 
-- [ ] **Step 1: List the copies.** For each helper above, list every copy
+- [x] **Step 1: List the copies.** For each helper above, list every copy
   (`grep -n 'fn fresh\|fn selection\|fn undo\|fn typ\b\|fn type_text\|struct Changes\|fn all\b\|fn find<' crates/burrow/src/dev/`),
   and diff each copy against the others. Record the differences in your
   report.
-- [ ] **Step 2: Create `harness.rs`**, and switch one module (`callout.rs`)
+- [x] **Step 2: Create `harness.rs`**, and switch one module (`callout.rs`)
   to it. Run the Task 1 comparison: the diff must be empty.
-- [ ] **Step 3: Switch the rest of the modules** and delete their copies.
+- [x] **Step 3: Switch the rest of the modules** and delete their copies.
   Run the comparison again: the diff must be empty.
-- [ ] **Step 4: Commit.**
+- [x] **Step 4: Commit.**
   `refactor(dev): one harness kit for the fidelity modules (SA-F01, SA-F72, §17)`
 
 ### Task 3: One reporter
@@ -213,7 +213,7 @@ already moved into `dev/leak_probe.rs` in R1.)
 - The layout probe ends the process with exit status 1 when any check
   failed, or when no window appeared. That case now prints a `FAIL` line.
 
-- [ ] **Step 1: Write the failing test.** Add a unit test in `harness.rs`
+- [x] **Step 1: Write the failing test.** Add a unit test in `harness.rs`
   (`#[cfg(test)]`; it needs no GTK):
 
 ```rust
@@ -231,19 +231,19 @@ fn a_report_counts_failures_and_strict_skips() {
 }
 ```
 
-- [ ] **Step 2: Run it.** Run
+- [x] **Step 2: Run it.** Run
   `make container-check` (or the crate's tests in the container). Expected:
   FAIL, because `harness::Report` and `failed` don't exist.
-- [ ] **Step 3: Implement.** Move `Report` into the kit and add the prefix
+- [x] **Step 3: Implement.** Move `Report` into the kit and add the prefix
   and stream. Switch layout, bench and nav to it, and make the layout
   probe's exit status follow the report.
-- [ ] **Step 4: Verify.**
+- [x] **Step 4: Verify.**
   - The Task 1 comparison diff is empty.
   - The release bench output keeps the same lines as before, apart from the
     PASS/FAIL formatting.
   - Run the layout probe once, with a deliberately failing check (a
     temporary local edit you don't commit), to show it exits 1.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
   `refactor(dev): one reporter; the layout probe fails its run (SA-F27, SA-F47, §17)`
 
 ### Task 4: Condition waits instead of fixed sleeps
@@ -268,19 +268,19 @@ fn a_report_counts_failures_and_strict_skips() {
   cycles, by waiting for `ed.view().frame_clock()` `after-paint` twice.
   Where no frame clock exists, it pumps for 30 ms instead.
 
-- [ ] **Step 1: Time the baseline.** Record each fixture's run time from
+- [x] **Step 1: Time the baseline.** Record each fixture's run time from
   `make container-fidelity` (the summary line prints seconds).
-- [ ] **Step 2: Add `harness::settle`** and replace `fidelity.rs`'s fixed
+- [x] **Step 2: Add `harness::settle`** and replace `fidelity.rs`'s fixed
   `settle()` at every call site. Delete `bench.rs`'s copy.
-- [ ] **Step 3: Verify.**
+- [x] **Step 3: Verify.**
   - The Task 1 comparison diff is empty.
   - Run `make container-fidelity` three times. All three runs pass, so no
     check has become flaky.
   - Each fixture's time drops. Record before and after in the report.
-- [ ] **Step 4: Lower the hang guard.** Set `FIDELITY_TIMEOUT` to three
+- [x] **Step 4: Lower the hang guard.** Set `FIDELITY_TIMEOUT` to three
   times the slowest fixture's new time in CI, rounded up to a minute. Read
   the times from the CI log of this branch's push.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
   `test(dev): fidelity waits on the editor, not the clock (SA-F38, §17)`
 
 ### Task 5: Split `fidelity.rs` by feature
@@ -317,19 +317,19 @@ fn a_report_counts_failures_and_strict_skips() {
 - No check's body changes in this task, so the moves are byte-identical.
   Only the call shape changes.
 
-- [ ] **Step 1: Group the functions.** List every `fn` in `fidelity.rs`
+- [x] **Step 1: Group the functions.** List every `fn` in `fidelity.rs`
   with the group it moves to, and put the table in your report. A function
   that two groups use moves into the kit, or stays in `mod.rs`.
-- [ ] **Step 2: Move the files.** Do the `git mv`, then move one group per
+- [x] **Step 2: Move the files.** Do the `git mv`, then move one group per
   step, building after each.
-- [ ] **Step 3: Turn `run()` into the table.** At this step, every entry is
+- [x] **Step 3: Turn `run()` into the table.** At this step, every entry is
   `Kind::Fixture`, so the behaviour is unchanged.
-- [ ] **Step 4: Verify.**
+- [x] **Step 4: Verify.**
   - The Task 1 comparison diff is empty.
   - Check the moves are byte-identical: for each moved function,
     `git diff -M --stat` shows pure moves.
   - No file under `dev/fidelity/` is over 900 lines.
-- [ ] **Step 5: Commit.**
+- [x] **Step 5: Commit.**
   `refactor(dev): fidelity split by feature, run() as a table (SA-F11, §17)`
 
 ### Task 6: Fixture-independent checks run once
@@ -349,15 +349,15 @@ fn a_report_counts_failures_and_strict_skips() {
 - A one-line `NOTE features run on the reference note only` is printed on
   the other fixtures, so the log says why the checks are missing there.
 
-- [ ] **Step 1: Confirm which modules ignore the fixture.** Read each
+- [x] **Step 1: Confirm which modules ignore the fixture.** Read each
   candidate module's `run`. It belongs in `Feature` only if it never reads
   `original` or the fixture's text. List the evidence in your report.
-- [ ] **Step 2: Implement it**, then rewrite the baseline. Every removed line
+- [x] **Step 2: Implement it**, then rewrite the baseline. Every removed line
   must be a `Feature` check on a non-`r1` fixture, and the `r1` lines are
   unchanged. Show that diff in your report.
-- [ ] **Step 3: Verify.** Run `make container-fidelity`, and record the
+- [x] **Step 3: Verify.** Run `make container-fidelity`, and record the
   total time before and after.
-- [ ] **Step 4: Commit.**
+- [x] **Step 4: Commit.**
   `test(dev): fixture-independent checks run on the reference note only (SA-F46, §17)`
 
 ### Task 7: Checks that can fail run in CI
@@ -386,14 +386,14 @@ fn a_report_counts_failures_and_strict_skips() {
 - **`ci-a11y`** does the same for `a11y-audit.py` (`BURROW_A11Y_AUDIT=1`).
 - Both new CI steps run the dev build, which uses default features.
 
-- [ ] **Step 1: Make the audit fail.** Make a temporary local change to
+- [x] **Step 1: Make the audit fail.** Make a temporary local change to
   `editor/` that leaks a marker into `get_text`. Show that `ci-a11y`
   exits non-zero, then revert the change.
-- [ ] **Step 2: Add the targets**, and run `make container-layout` and
+- [x] **Step 2: Add the targets**, and run `make container-layout` and
   `make container-a11y` locally. Both pass.
-- [ ] **Step 3: Add the CI steps.** Push, and confirm the three steps pass
+- [x] **Step 3: Add the CI steps.** Push, and confirm the three steps pass
   on the PR. Record their times.
-- [ ] **Step 4: Commit.**
+- [x] **Step 4: Commit.**
   `ci: the layout probe and the accessibility audit run and can fail (SA-F37, SA-F47, ED-23, WIN-04)`
 
 ### Task 8: Shared vault test fixtures
@@ -422,15 +422,15 @@ fn a_report_counts_failures_and_strict_skips() {
 - `moving.rs` and `trashing.rs` differ only in a `reset()` of the fake
   trash. That becomes an explicit call in the trashing tests that need it.
 
-- [ ] **Step 1: List the patterns.** List every `tempdir()` +
+- [x] **Step 1: List the patterns.** List every `tempdir()` +
   `write` + `vault_in` sequence and every local `write`/`put`/`touch`
   helper (grep), and decide which helper each becomes.
-- [ ] **Step 2: Add `test_support`**, then convert the files one at a time,
+- [x] **Step 2: Add `test_support`**, then convert the files one at a time,
   building after each.
-- [ ] **Step 3: Verify.** `make container-check` passes. Every test name
+- [x] **Step 3: Verify.** `make container-check` passes. Every test name
   that existed before still exists: compare
   `cargo test -p burrow -- --list` before and after, in the container.
-- [ ] **Step 4: Commit.**
+- [x] **Step 4: Commit.**
   `test(app): one set of vault fixtures (SA-F28)`
 
 ### Task 9: Inject the vault's effects instead of forking it for tests
@@ -471,7 +471,7 @@ model.
 - After this task, `grep -n 'cfg(test)\]\|cfg(not(test))\]' crates/burrow/src/app/vault*`
   finds only test modules and `test_support`. The ~48 forks are gone.
 
-- [ ] **Step 1: Write the failing test.** It pins the path no unit test
+- [x] **Step 1: Write the failing test.** It pins the path no unit test
   reaches today:
 
 ```rust
@@ -492,19 +492,19 @@ fn a_trash_the_platform_refuses_asks_then_deletes() {
   Adjust the names (`trash_note`, the window id it needs) to the vault's
   real entry point. Keep what the test proves: the async ask-then-delete
   path runs.
-- [ ] **Step 2: Run it.** Expected: FAIL to compile (no `fake_effects`), or
+- [x] **Step 2: Run it.** Expected: FAIL to compile (no `fake_effects`), or
   FAIL because today's test build never calls `ask_delete_permanently`.
-- [ ] **Step 3: Implement** `effects.rs`, and remove the forks one family at
+- [x] **Step 3: Implement** `effects.rs`, and remove the forks one family at
   a time (trash, delete, timers, move worker, index debounce). Build and run
   `make container-check` after each family.
-- [ ] **Step 4: Verify.**
+- [x] **Step 4: Verify.**
   - `make container-check` passes, and the grep in Interfaces finds no
     forks.
   - `make container-fidelity` passes.
   - Smoke-test the release configuration in the Xvfb container: trash a
     note and a folder in `tools/xvfb/vaults/Notes`, and undo once. Look at
     the screenshots. The commit message lists what was exercised.
-- [ ] **Step 5: Commit.** Make one commit per family, or one commit. The
+- [x] **Step 5: Commit.** Make one commit per family, or one commit. The
   final message is:
   `refactor(app): the vault takes its effects instead of forking for tests (SA-F33, NOTE-07, VLT-08)`
 
@@ -526,14 +526,14 @@ fn a_trash_the_platform_refuses_asks_then_deletes() {
   other message *was* sent in the same window of time, so it can't pass
   because nothing was recorded at all.
 
-- [ ] **Step 1: Make an old assertion fail.** Temporarily rename a variant
+- [x] **Step 1: Make an old assertion fail.** Temporarily rename a variant
   in a local edit (not committed). Show that one old `contains` assertion
   still passes even though it can't be true any more. Then switch to typed
   assertions, and show the same rename now breaks compilation. Put both
   outputs in your report.
-- [ ] **Step 2: Convert every string assertion.**
-- [ ] **Step 3: Verify.** `make container-check` passes.
-- [ ] **Step 4: Commit.**
+- [x] **Step 2: Convert every string assertion.**
+- [x] **Step 3: Verify.** `make container-check` passes.
+- [x] **Step 4: Commit.**
   `test(app): window-message assertions match variants, not Debug text (SA-F48)`
 
 ### Task 11: The popover rule as a clippy lint; the watcher tests split
@@ -564,14 +564,14 @@ fn a_trash_the_platform_refuses_asks_then_deletes() {
   `start_cost_large_vault` move to `examples/watch_bench.rs`, which prints
   the numbers. `raw_events`, which is already `#[ignore]`d, stays as it is.
 
-- [ ] **Step 1: Prove the lint works.** Add a forbidden call outside
+- [x] **Step 1: Prove the lint works.** Add a forbidden call outside
   `popover_anchor.rs` in a local edit, and show that clippy rejects it.
   Then revert.
-- [ ] **Step 2: Split the watcher tests.** Run
+- [x] **Step 2: Split the watcher tests.** Run
   `cargo test -p burrow-core --test watch` three times on the host
   (burrow-core is safe on the host). All three pass, and the test count
   goes from 3 to about 17.
-- [ ] **Step 3: Commit.** Make two commits:
+- [x] **Step 3: Commit.** Make two commits:
   - `test: the popover rule is a clippy lint (SA-F85, §6.1)`
   - `test(core): one watcher test per scenario; timings move to a bench (SA-F90, VLT-08)`
 
@@ -611,21 +611,21 @@ fn a_trash_the_platform_refuses_asks_then_deletes() {
 - **Harness output strings** say what they measure, with no names, tasks or
   milestones.
 
-- [ ] **Step 1: Delete the trivial tests and assertions.** For each one,
+- [x] **Step 1: Delete the trivial tests and assertions.** For each one,
   name the test that still pins the behaviour.
-- [ ] **Step 2: Add `required-features`.** Run
+- [x] **Step 2: Add `required-features`.** Run
   `cargo test -p burrow-core --no-default-features` (host): it compiles.
-- [ ] **Step 3: Write the two collision tests.** Each must fail first when
+- [x] **Step 3: Write the two collision tests.** Each must fail first when
   its retry is temporarily disabled (a local edit), and pass with it.
-- [ ] **Step 4: Fix the output strings.** Then do the Task 1 comparison:
+- [x] **Step 4: Fix the output strings.** Then do the Task 1 comparison:
   only the names you changed differ, listed in the commit message.
-- [ ] **Step 5: Commit.** Make two commits:
+- [x] **Step 5: Commit.** Make two commits:
   - `test: prune restated tests (SA-F91)`
   - `test(core): collision tests for new notes and backups; fixture targets need their feature (FILE-02)`
 
 ### Task 13: Close-out
 
-- [ ] **Step 1: Run every check.**
+- [x] **Step 1: Run every check.**
   - `make container-check`
   - `make container-fidelity`
   - `make container-layout`
@@ -634,19 +634,105 @@ fn a_trash_the_platform_refuses_asks_then_deletes() {
   - both clippy configurations
 
   Push and confirm CI is green, including the two new steps.
-- [ ] **Step 2: Delete the baseline.** Delete
+- [x] **Step 2: Delete the baseline.** Delete
   `docs/superpowers/plans/r2-fidelity-baseline.txt`. Keep
   `tools/xvfb/fidelity-names.sh`: R5 and R6 use it too.
-- [ ] **Step 3: Tick the ledger.** Tick the R2 findings in the rectification
+- [x] **Step 3: Tick the ledger.** Tick the R2 findings in the rectification
   ledger, and this plan's steps.
-- [ ] **Step 4: Write As built** below. Cover:
+- [x] **Step 4: Write As built** below. Cover:
   - the fidelity time before and after
   - the new CI steps and their times
   - the `Effects` interface as it ended up
   - any check renamed, and why
-- [ ] **Step 5: Tell Ben.** R2 has no user-visible change. Tell him
+- [x] **Step 5: Tell Ben.** R2 has no user-visible change. Tell him
   whether any test is left that an agent couldn't run.
 
 ## As built
 
-(Filled in at close-out.)
+R2 landed on `r2-safety-net` (draft PR #4), 2026-12-14. All 14 R2 findings
+are fixed. Every task passed a task review, some after a fix round. The
+branch passed a whole-branch review, and its fix wave passed a re-review.
+R2 changes nothing a user sees.
+
+**Fidelity, before and after**
+- **Local container run, per fixture, in seconds:**
+  - r1: 119 → 76
+  - spacing: 99 → 62
+  - home-server: 115 → 72
+  - eof-quote: 83 → 52
+  - eof-callout: 84 → 52
+  - long-5000: 244 → 166
+
+  This comes from Task 4's condition waits. Task 6 then runs the
+  fixture-independent checks on `r1.md` only, which removes 620 duplicate
+  check runs (124 on each other fixture). A full local run went from about
+  12 minutes to about 6.
+- **CI's slowest fixture** (long-5000) takes 273 s. `FIDELITY_TIMEOUT` is
+  840 s, three times that rounded up to a minute. It was 1200 s.
+- **Coverage gate:** every harness task matched the Task 1 baseline of check
+  names (`tools/xvfb/fidelity-names.sh`, which stays for R5 and R6). The only
+  intended changes were the Task 6 de-duplication and one rename in Task 12,
+  "(its switch is M8)" → "(its switch is in Preferences)". The baseline file
+  itself is deleted at close-out.
+
+**New CI steps.** Layout (about 53 s) and Accessibility (about 1 m 39 s)
+run after Fidelity and can fail the build. The build image gained
+`python`, `python-gobject` and `at-spi2-core` for the audit.
+
+**The vault's `Effects`** (`crates/burrow/src/app/vault/effects.rs`) ended
+up with:
+- clock and timers
+- `can_trash`, `trash_blocking`, `trash`, `delete`, `ask_delete_permanently`
+- `spawn`, `spawn_move_worker`, `hold_app`
+- two test seams, `sending` and `pane_base`, which are no-ops in
+  `GioEffects`
+
+`GioEffects` holds the old production bodies byte for byte. `FakeEffects`
+runs its futures on a `MainContext` of its own per vault, not the default
+context, because tests run on parallel threads. `test_support::vault_in`
+is the one place a test vault is opened. No `cfg(test)` forks remain in the
+vault service.
+
+**Deviations and decisions**
+- **Task 4:** the bench's settle before a timed region drains idle work
+  without the fidelity settle's paint waits (`harness::idle_quietly`), so
+  PERF timings measure what they did before. One untimed warm-up keeps the
+  painted settle. The header's 250 ms linger needed one explicit
+  `wait_for`.
+- **Task 6:** `prefs` stays per-fixture, because it reads `r1.md`'s sample
+  lines.
+- **Task 7:** the AT-SPI editor-text check leaves out the caret's line,
+  because ED-03 reveals the active element's markers. A leak confined to
+  that line would pass. Slicing by AT-SPI offsets, or moving the caret
+  first, would be stricter.
+- **Task 11:** the popover rule has three guards:
+  - clippy `disallowed-methods` in `clippy.toml`
+  - the allowlist test `no_new_file_declares_a_popover_unread`, which
+    catches the `view!` popovers clippy can't see
+  - the run-time `audit`
+
+  The old per-file construction counts are gone. The app's own popovers
+  (switcher, folder, backlinks, context menu) still have no run-time audit;
+  that gap predates R2.
+- **Task 11:** watcher tests are one per scenario (16 run, plus `raw_events`
+  ignored). The wall-clock latency and start-cost bounds are no longer
+  asserted. `examples/watch_bench.rs` prints them (4 of the 15 scenarios,
+  plus the start cost).
+- **Task 12:** `doc.rs`'s `mark_clean` test stays whole, because it is the
+  only test of `mark_clean`. `window_defaults` was deleted, and a narrow
+  test that a window entry missing a field still loads replaced it (the
+  only guard on `#[serde(default)]`). The collision tests live in
+  `src/fs.rs` and plant relative to the temp counter.
+- **Process:** a pushed commit was once amended locally. Force-push is
+  blocked, so the same tree was recommitted on top instead (`04a56d8`).
+
+**Known and accepted**
+- The release bench's `PERF-01 structural edit, idle chunk: no chunks ran`
+  fails on `home-server.md`, both before R2 and after. The 36-line note fits
+  the visible region, so no idle chunk is queued. That bench check misfires
+  on short notes. long-5000 is all PASS (open 26.6 ms, keystroke 7.2 ms).
+- `cargo test -p burrow --no-default-features` still doesn't compile,
+  because the tests use dev-gated probes.
+  `cargo test -p burrow-core --no-default-features` is now part of
+  `make check`.
+

@@ -70,20 +70,20 @@ message names the ID (`SA-F09`); IDs never go into code.
 
 ### R2 · Safety net
 
-- [ ] **F01** (high) Per-feature fidelity modules each re-implement the same setup helpers
-- [ ] **F11** (high) fidelity.rs is a 4,100-line god file with 350–540-line check functions
-- [ ] **F27** (medium) Four separate PASS/FAIL reporters across the harness
-- [ ] **F28** (medium) Vault fixture setup copy-pasted in 60 tests, while two identical vault_of helpers exist
-- [ ] **F33** (medium) ~48 #[cfg(test)] forks swap production paths inside the vault service, so 120+ vault tests run a differently compiled Vault
-- [ ] **F37** (medium) AT-SPI 'editor text' screen prints the hidden-marker counts but never judges them
-- [ ] **F38** (medium) Fixed 500 ms sleep-loop `settle()` is called 70 times in fidelity.rs, while condition waits already exist
-- [ ] **F46** (medium) Self-contained feature checks rerun unchanged once per fidelity fixture
-- [ ] **F47** (medium) Layout probe can't fail a run: exit status ignores FAILs and it isn't in CI
-- [ ] **F48** (medium) Window-message assertions match Debug strings, and the negative ones can pass vacuously
-- [ ] **F72** (low) a11y.rs and layout.rs each carry their own widget walker and timed step queue; the leak probe lives in app/
-- [ ] **F85** (low) Source-grepping lint test with a hand-rolled Rust lexer and hard-coded per-file popover counts
-- [ ] **F90** (low) Watcher scenarios bundled into one timing-sensitive mega-test
-- [ ] **F91** (low) Trivial paths tested twice or as restated config
+- [x] **F01** (high) Per-feature fidelity modules each re-implement the same setup helpers
+- [x] **F11** (high) fidelity.rs is a 4,100-line god file with 350–540-line check functions
+- [x] **F27** (medium) Four separate PASS/FAIL reporters across the harness
+- [x] **F28** (medium) Vault fixture setup copy-pasted in 60 tests, while two identical vault_of helpers exist
+- [x] **F33** (medium) ~48 #[cfg(test)] forks swap production paths inside the vault service, so 120+ vault tests run a differently compiled Vault
+- [x] **F37** (medium) AT-SPI 'editor text' screen prints the hidden-marker counts but never judges them
+- [x] **F38** (medium) Fixed 500 ms sleep-loop `settle()` is called 70 times in fidelity.rs, while condition waits already exist
+- [x] **F46** (medium) Self-contained feature checks rerun unchanged once per fidelity fixture
+- [x] **F47** (medium) Layout probe can't fail a run: exit status ignores FAILs and it isn't in CI
+- [x] **F48** (medium) Window-message assertions match Debug strings, and the negative ones can pass vacuously
+- [x] **F72** (low) a11y.rs and layout.rs each carry their own widget walker and timed step queue; the leak probe lives in app/
+- [x] **F85** (low) Source-grepping lint test with a hand-rolled Rust lexer and hard-coded per-file popover counts
+- [x] **F90** (low) Watcher scenarios bundled into one timing-sensitive mega-test
+- [x] **F91** (low) Trivial paths tested twice or as restated config
 
 ### R3 · One rule per concept in core
 
