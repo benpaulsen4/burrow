@@ -292,9 +292,10 @@ impl Vault {
         if !can_trash(&self.root().join(rel)) {
             return Err(TrashError::NoTrash);
         }
+        let now = self.fx().now();
         let (id, committed) = {
             let mut b = self.0.borrow_mut();
-            let (id, committed) = b.trash.push(rel.to_path_buf(), Instant::now());
+            let (id, committed) = b.trash.push(rel.to_path_buf(), now);
             let meta = Meta::of(id, win, &b.state, rel);
             b.trash_meta.push(meta);
             // The trash is a path change for the Undo tokens of moves.
@@ -575,43 +576,32 @@ impl Vault {
 
     /// The six seconds are up (or a move that held it back is over): commit
     /// what is due.
-    #[cfg(not(test))]
     fn commit_due(&self) {
         if self.move_running() {
             // The move's renames could pass under a trash.
             self.arm_timer_after(Duration::from_millis(500));
             return;
         }
-        let due = self.0.borrow_mut().trash.due(Instant::now());
+        let now = self.fx().now();
+        let due = self.0.borrow_mut().trash.due(now);
         let items = self.begin_commit(due);
         self.start_commits(items);
     }
 
-    #[cfg(not(test))]
     fn arm_timer(&self) {
         self.arm_timer_after(TrashQueue::DELAY + Duration::from_millis(50));
     }
 
-    #[cfg(not(test))]
     fn arm_timer_after(&self, after: Duration) {
         let weak = self.downgrade();
-        glib::timeout_add_local_once(after, move || {
-            if let Some(v) = weak.upgrade() {
-                v.commit_due();
-            }
-        });
-    }
-
-    /// The unit tests have no main loop: they call `commit_due_at`.
-    #[cfg(test)]
-    fn arm_timer(&self) {}
-
-    /// Tests: commit what is due at `now`.
-    #[cfg(test)]
-    pub(super) fn commit_due_at(&self, now: Instant) {
-        let due = self.0.borrow_mut().trash.due(now);
-        let items = self.begin_commit(due);
-        self.start_commits(items);
+        self.fx().after(
+            after,
+            Box::new(move || {
+                if let Some(v) = weak.upgrade() {
+                    v.commit_due();
+                }
+            }),
+        );
     }
 
     /// Hide `rel`: nobody has it open, the other windows are told, and the
@@ -781,7 +771,7 @@ mod tests {
         assert!(backlinked(&v, "Gift ideas.md"), "the link resolves again");
         assert!(dir.path().join("Gift ideas.md").exists());
         // Nothing is left to commit.
-        v.commit_due_at(Instant::now() + Duration::from_secs(60));
+        v.fake_effects().advance(Duration::from_secs(60));
         assert!(trashed().is_empty());
         assert_eq!(v.undo_trash(id), Err(UndoError::Committed));
     }
@@ -791,9 +781,10 @@ mod tests {
         reset();
         let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
-        v.commit_due_at(Instant::now() + Duration::from_secs(1));
+        let fx = v.fake_effects();
+        fx.advance(Duration::from_secs(1));
         assert!(trashed().is_empty(), "not before the delay");
-        v.commit_due_at(Instant::now() + TrashQueue::DELAY + Duration::from_secs(1));
+        fx.advance(TrashQueue::DELAY);
         assert_eq!(trashed(), [dir.path().join("A.md")]);
         assert!(!dir.path().join("A.md").exists());
         assert!(dir.path().join("B.md").exists());
@@ -1127,7 +1118,7 @@ mod tests {
         assert_eq!(got.borrow().as_ref(), Some(&Ok(PathBuf::from("A.md"))));
         assert!(v.knows(Path::new("A.md")));
         // And nothing commits it afterwards.
-        v.commit_due_at(Instant::now() + Duration::from_secs(60));
+        v.fake_effects().advance(Duration::from_secs(60));
         assert!(trashed().is_empty());
     }
 

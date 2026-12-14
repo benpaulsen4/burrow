@@ -1,10 +1,83 @@
 //! Fixtures shared by the vault service's tests.
 
 use super::*;
+use std::any::Any;
+use std::cell::Cell;
 
-/// The one place a test vault is opened.
+/// The one place a test vault is opened. It gets a `FakeEffects`
+/// (`Vault::fake_effects`), so no test touches the real trash or waits for
+/// real time.
 pub(crate) fn vault_in(dir: &Path) -> Vault {
-    Vault::open(dir.to_path_buf(), crate::settings::in_memory()).unwrap()
+    Vault::open(
+        dir.to_path_buf(),
+        crate::settings::in_memory(),
+        Rc::new(FakeEffects::new()),
+    )
+    .unwrap()
+}
+
+/// The tests' stand-in for `GioEffects`. Time stands still until
+/// `advance` moves it.
+pub(crate) struct FakeEffects {
+    start: Instant,
+    elapsed: Cell<Duration>,
+    /// Timers not yet run: when they are due, in the order they were set.
+    timers: RefCell<Vec<Timer>>,
+}
+
+/// A timer: when it is due, and what it runs.
+type Timer = (Instant, Box<dyn FnOnce()>);
+
+impl FakeEffects {
+    pub(crate) fn new() -> FakeEffects {
+        FakeEffects {
+            start: Instant::now(),
+            elapsed: Cell::new(Duration::ZERO),
+            timers: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Move the clock on by `by`, and run the timers that are then due, in
+    /// order (a timer that sets another runs it too if it is due by then).
+    pub(crate) fn advance(&self, by: Duration) {
+        self.elapsed.set(self.elapsed.get() + by);
+        let now = self.now();
+        loop {
+            let next = {
+                let mut timers = self.timers.borrow_mut();
+                let first = timers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (at, _))| *at <= now)
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(i, _)| i);
+                first.map(|i| timers.remove(i).1)
+            };
+            match next {
+                Some(f) => f(),
+                None => return,
+            }
+        }
+    }
+}
+
+impl Effects for FakeEffects {
+    fn after(&self, delay: Duration, f: Box<dyn FnOnce()>) {
+        self.timers.borrow_mut().push((self.now() + delay, f));
+    }
+
+    fn now(&self) -> Instant {
+        self.start + self.elapsed.get()
+    }
+}
+
+impl Vault {
+    /// The `FakeEffects` the vault was opened with (`vault_in`).
+    pub(crate) fn fake_effects(&self) -> Rc<FakeEffects> {
+        let fx: Rc<dyn Any> = self.fx();
+        fx.downcast()
+            .unwrap_or_else(|_| panic!("a test vault is opened with FakeEffects"))
+    }
 }
 
 /// Write `text` to `rel` under `root`, making the folders it needs.

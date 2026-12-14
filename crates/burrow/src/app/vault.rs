@@ -35,11 +35,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod effects;
 mod moving;
 mod properties;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod trashing;
+pub(crate) use effects::{Effects, GioEffects};
 pub use moving::{
     MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
     updated_text,
@@ -319,6 +321,8 @@ struct Inner {
     commit_ids: HashMap<u64, u64>,
     /// Undos asked for during a move, run when it is over.
     undo_requested: Vec<trashing::DeferredUndo>,
+    /// What the vault does outside itself (`effects` module).
+    fx: Rc<dyn Effects>,
     /// Tests: what an open note's pane would say it last read or wrote.
     #[cfg(test)]
     test_bases: HashMap<PathBuf, ContentHash>,
@@ -365,8 +369,9 @@ fn live_size(w: &adw::ApplicationWindow) -> (i32, i32) {
 
 impl Vault {
     /// Scan the vault and load `.burrow/`. Starts nothing: no window, no
-    /// watcher (`start_watching`).
-    pub fn open(root: PathBuf, settings: gio::Settings) -> io::Result<Vault> {
+    /// watcher (`start_watching`). `fx` is what it does outside itself: the
+    /// app passes `GioEffects`.
+    pub fn open(root: PathBuf, settings: gio::Settings, fx: Rc<dyn Effects>) -> io::Result<Vault> {
         let entries = vault::scan(&root)?;
         let tree = TreeStore::new(&entries);
         let vault_settings = state::load_settings(&root);
@@ -421,6 +426,7 @@ impl Vault {
             commit_win: HashMap::new(),
             commit_ids: HashMap::new(),
             undo_requested: Vec::new(),
+            fx,
             #[cfg(test)]
             test_bases: HashMap::new(),
             #[cfg(test)]
@@ -428,6 +434,12 @@ impl Vault {
             #[cfg(test)]
             found: Vec::new(),
         }))))
+    }
+
+    /// What the vault does outside itself. A clone, so no borrow is held
+    /// while it runs.
+    fn fx(&self) -> Rc<dyn Effects> {
+        self.0.borrow().fx.clone()
     }
 
     pub fn downgrade(&self) -> WeakVault {
@@ -2571,7 +2583,8 @@ mod tests {
         let mut notes = v.notes();
         notes.sort();
         assert_eq!(notes, [PathBuf::from("Sub/b.md"), PathBuf::from("a.md")]);
-        assert!(Vault::open(dir.path().join("missing"), crate::settings::in_memory()).is_err());
+        let fx = Rc::new(test_support::FakeEffects::new());
+        assert!(Vault::open(dir.path().join("missing"), crate::settings::in_memory(), fx).is_err());
     }
 
     #[test]
