@@ -93,6 +93,11 @@ impl FakeEffects {
         self.trashed.borrow().clone()
     }
 
+    /// How many timers are set and haven't run.
+    pub(crate) fn timers_pending(&self) -> usize {
+        self.timers.borrow().len()
+    }
+
     /// Move the clock on by `by`, and run the timers that are then due, in
     /// order (a timer that sets another runs it too if it is due by then).
     pub(crate) fn advance(&self, by: Duration) {

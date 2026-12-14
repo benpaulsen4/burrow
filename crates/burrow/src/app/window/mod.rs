@@ -326,23 +326,9 @@ pub enum WinMsg {
     IndexReady,
     /// LINK-05: what links resolve against changed. Sent once per burst of
     /// changes; the open note's links are restyled.
-    #[cfg_attr(
-        test,
-        expect(
-            dead_code,
-            reason = "the unit tests have no main loop, so only the app sends it"
-        )
-    )]
     CatalogChanged,
     /// LINK-03: the index took changes to these paths (debounced 150 ms):
     /// the backlinks may differ.
-    #[cfg_attr(
-        test,
-        expect(
-            dead_code,
-            reason = "the unit tests have no main loop, so only the app sends it"
-        )
-    )]
     IndexChanged(std::sync::Arc<[PathBuf]>),
     /// NAV-05, NAV-06: the answer to this window's `Vault::search` or
     /// `Vault::tagged` (only the newest it asked of each kind arrives).

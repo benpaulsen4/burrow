@@ -54,13 +54,6 @@ pub const MIN_WINDOW: i32 = 360;
 
 /// How long a burst of catalog changes is gathered before the windows are
 /// told to restyle their links (LINK-05).
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "the tests have no main loop, so nothing is debounced"
-    )
-)]
 const RESTYLE_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// What the index's worker threads send back to the main loop.
@@ -1320,27 +1313,21 @@ impl Vault {
         self.schedule_index_changed();
     }
 
-    /// The unit tests run on many threads and have no main loop.
-    #[cfg(test)]
-    fn schedule_index_changed(&self) {
-        let mut b = self.0.borrow_mut();
-        b.index_pending = false;
-        b.index_touched.clear();
-    }
-
-    #[cfg(not(test))]
     fn schedule_index_changed(&self) {
         let weak = Rc::downgrade(&self.0);
-        glib::timeout_add_local_once(RESTYLE_DEBOUNCE, move || {
-            let Some(inner) = weak.upgrade() else { return };
-            let v = Vault(inner);
-            let paths: std::sync::Arc<[PathBuf]> = {
-                let mut b = v.0.borrow_mut();
-                b.index_pending = false;
-                std::mem::take(&mut b.index_touched).into_iter().collect()
-            };
-            v.send_all(|| WinMsg::IndexChanged(paths.clone()));
-        });
+        self.fx().after(
+            RESTYLE_DEBOUNCE,
+            Box::new(move || {
+                let Some(inner) = weak.upgrade() else { return };
+                let v = Vault(inner);
+                let paths: std::sync::Arc<[PathBuf]> = {
+                    let mut b = v.0.borrow_mut();
+                    b.index_pending = false;
+                    std::mem::take(&mut b.index_touched).into_iter().collect()
+                };
+                v.send_all(|| WinMsg::IndexChanged(paths.clone()));
+            }),
+        );
     }
 
     /// `push_index_ops`, then NOTE-03 for what the ops touched.
@@ -1416,28 +1403,24 @@ impl Vault {
         self.schedule_restyle();
     }
 
-    /// The unit tests run on many threads and have no main loop.
-    #[cfg(test)]
-    fn schedule_restyle(&self) {
-        self.0.borrow_mut().restyle_pending = false;
-    }
-
-    #[cfg(not(test))]
     fn schedule_restyle(&self) {
         let weak = Rc::downgrade(&self.0);
-        glib::timeout_add_local_once(RESTYLE_DEBOUNCE, move || {
-            let Some(inner) = weak.upgrade() else { return };
-            let v = Vault(inner);
-            let generation = {
-                let mut b = v.0.borrow_mut();
-                b.restyle_pending = false;
-                b.catalog_gen
-            };
-            if trace_index() {
-                eprintln!("burrow: index: catalog generation {generation}, windows restyle");
-            }
-            v.send_all(|| WinMsg::CatalogChanged);
-        });
+        self.fx().after(
+            RESTYLE_DEBOUNCE,
+            Box::new(move || {
+                let Some(inner) = weak.upgrade() else { return };
+                let v = Vault(inner);
+                let generation = {
+                    let mut b = v.0.borrow_mut();
+                    b.restyle_pending = false;
+                    b.catalog_gen
+                };
+                if trace_index() {
+                    eprintln!("burrow: index: catalog generation {generation}, windows restyle");
+                }
+                v.send_all(|| WinMsg::CatalogChanged);
+            }),
+        );
     }
 
     /// The scan found these entries new and those gone (VLT-08): the index
@@ -3185,6 +3168,35 @@ mod tests {
         assert_eq!(mid, before);
         assert_eq!(v.with_index(|ix| ix.unresolved().len()), Some(0));
         assert!(backlinked(&v, "Later.md"));
+    }
+
+    #[test]
+    fn a_burst_of_changes_is_reported_once_after_the_debounce() {
+        let (dir, v) = built_vault_of(&[("a.md", "x")]);
+        let fx = v.fake_effects();
+        write(dir.path(), "b.md", "x");
+        write(dir.path(), "c.md", "x");
+        v.apply(vec![present("b.md", false)]);
+        v.apply(vec![present("c.md", false)]);
+        let gen_ = v.catalog_generation();
+        {
+            let b = v.0.borrow();
+            assert!(b.restyle_pending && b.index_pending);
+            let touched: Vec<&Path> = b.index_touched.iter().map(PathBuf::as_path).collect();
+            assert_eq!(touched, [Path::new("b.md"), Path::new("c.md")]);
+        }
+        assert_eq!(fx.timers_pending(), 2, "one restyle, one IndexChanged");
+        fx.advance(RESTYLE_DEBOUNCE - Duration::from_millis(1));
+        assert!(v.0.borrow().restyle_pending, "not before the debounce");
+        fx.advance(Duration::from_millis(1));
+        let b = v.0.borrow();
+        assert!(!b.restyle_pending && !b.index_pending);
+        assert!(b.index_touched.is_empty());
+        assert_eq!(fx.timers_pending(), 0);
+        assert_eq!(
+            b.catalog_gen, gen_,
+            "the burst bumped it, the report didn't"
+        );
     }
 
     #[test]
