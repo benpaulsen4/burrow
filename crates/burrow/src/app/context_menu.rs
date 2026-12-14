@@ -18,6 +18,10 @@ pub use crate::popover_anchor::{MENU_ARROW_INSET, menu_anchor};
 /// Pop `menu` up over `parent`, pointing at `at` (a rectangle in `parent`'s
 /// coordinates) or, with none, at the whole widget. `closed` runs once the
 /// menu has closed and its item has acted, just before it is unparented.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one menu popover built from a model; pointed with point_rect just below (spec 6.1)"
+)]
 pub fn popup_menu(
     parent: &gtk::Widget,
     at: Option<gtk::gdk::Rectangle>,

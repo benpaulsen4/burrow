@@ -393,7 +393,7 @@ again, with its own offset, so the rule is now structural:
   width.
 - **No x offset on an arrowed popover** (`set_offset: (0, dy)`): the helper
   owns the horizontal placement.
-- **Guards** (three layers):
+- **Guards** (two layers):
   - `popover_anchor::audit(root)` walks a widget tree at run time and
     reports any arrowed popover that isn't start-aligned, has an x offset,
     or is shown pointing at nothing (a popover from a `GtkMenuButton` is
@@ -404,15 +404,17 @@ again, with its own offset, so the rule is now structural:
     rectangle's middle, a proxy for GTK's own) and fail under 20 px from
     either edge. `point_plain` on a popover that has an arrow points it
     properly instead of trusting the caller.
-  - `popover_anchor::tests::no_popover_is_placed_outside_the_helper` scans
-    `crates/burrow/src` (comments and strings aware) and fails on
-    `pointing_to(` with an argument, any way of turning an arrow on
-    (`has_arrow(true)`, `has-arrow`, `has_arrow: true`) and a non-zero x
-    `set_offset` outside the helper and the arrowless files.
-  - The same test lists every file that builds a popover (`POPOVER_FILES`,
-    with a count and how it is placed): a new popover has an arrow by
-    default, so it fails until it is added there, which means until its
-    placement has been read against this rule.
+  - `clippy.toml` bans `set_pointing_to`, `set_has_arrow`, `set_offset`,
+    the builder's `pointing_to` and `has_arrow`, and the explicit popover
+    constructors (`Popover::new`/`builder`, `PopoverMenu::from_model`/
+    `builder`) outside `popover_anchor.rs`, in a `view!` spelling too. A
+    site with a reason (an arrowless popover, a y-only offset, a popover a
+    `MenuButton` places) carries `#[expect(clippy::disallowed_methods,
+    reason = "...")]`, which is where a new popover is read against this
+    rule. Not covered: `gtk::Popover { .. }` in `view!` expands to
+    `Default::default()`, which can't be banned for one type, and
+    `set_property("has-arrow", ..)`; `audit` catches an unpointed arrowed
+    popover at run time.
 - A popover opened from a `GtkMenuButton` is placed by the button and needs
   none of this. A menu popped up with no anchor (`popup_menu`, `None`) points
   at the middle of its parent.

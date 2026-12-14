@@ -107,6 +107,10 @@ impl Tables {
 }
 
 /// B6's hint bar: each key in a keycap, then what it does.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the popover's offset has x 0 and only drops it clear of the line (spec 6.1); popover_anchor owns the x"
+)]
 fn hint_bar() -> gtk::Popover {
     view! {
         popover = gtk::Popover {
