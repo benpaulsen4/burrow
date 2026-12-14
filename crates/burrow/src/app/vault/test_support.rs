@@ -1,5 +1,7 @@
 //! Fixtures shared by the vault service's tests.
 
+use super::effects::{self, LocalBoxFuture};
+use super::trashing::TrashEnd;
 use super::*;
 use std::any::Any;
 use std::cell::Cell;
@@ -17,12 +19,26 @@ pub(crate) fn vault_in(dir: &Path) -> Vault {
 }
 
 /// The tests' stand-in for `GioEffects`. Time stands still until
-/// `advance` moves it.
+/// `advance` moves it. Futures run on a main context of the vault's own,
+/// when `run_until` or `settle` iterates it (each test runs on its own
+/// thread, so they can't share the default one). The trash takes the file
+/// out of the folder and records it; it never touches the real trash.
 pub(crate) struct FakeEffects {
     start: Instant,
     elapsed: Cell<Duration>,
     /// Timers not yet run: when they are due, in the order they were set.
     timers: RefCell<Vec<Timer>>,
+    ctx: glib::MainContext,
+    /// What `access::can-trash` says.
+    trash_query: Cell<bool>,
+    /// Whether the trash call works (else it says "not supported").
+    trash_supported: Cell<bool>,
+    /// A permanent delete fails with this message.
+    delete_fails: RefCell<Option<String>>,
+    /// The user's answer to "Delete “Name” Permanently?".
+    answer: Cell<bool>,
+    asked: RefCell<Vec<String>>,
+    trashed: RefCell<Vec<PathBuf>>,
 }
 
 /// A timer: when it is due, and what it runs.
@@ -34,7 +50,46 @@ impl FakeEffects {
             start: Instant::now(),
             elapsed: Cell::new(Duration::ZERO),
             timers: RefCell::new(Vec::new()),
+            ctx: glib::MainContext::new(),
+            trash_query: Cell::new(true),
+            trash_supported: Cell::new(true),
+            delete_fails: RefCell::new(None),
+            answer: Cell::new(false),
+            asked: RefCell::new(Vec::new()),
+            trashed: RefCell::new(Vec::new()),
         }
+    }
+
+    /// A location with a trash (the default) or without one: the query
+    /// says so, and the trash call says "not supported".
+    pub(crate) fn set_trash_supported(&self, yes: bool) {
+        self.trash_query.set(yes);
+        self.trash_supported.set(yes);
+    }
+
+    /// What `access::can-trash` says, whatever the trash call does.
+    pub(crate) fn set_trash_query(&self, yes: bool) {
+        self.trash_query.set(yes);
+    }
+
+    /// Permanent deletes fail with `msg` from now on.
+    pub(crate) fn fail_deletes(&self, msg: &str) {
+        *self.delete_fails.borrow_mut() = Some(msg.to_string());
+    }
+
+    /// The user's answer to "Delete “Name” Permanently?" (no, by default).
+    pub(crate) fn answer_delete_permanently(&self, yes: bool) {
+        self.answer.set(yes);
+    }
+
+    /// The names "Delete “Name” Permanently?" was asked about, in order.
+    pub(crate) fn asked_delete_permanently(&self) -> Vec<String> {
+        self.asked.borrow().clone()
+    }
+
+    /// What went to the trash, in order.
+    pub(crate) fn trashed(&self) -> Vec<PathBuf> {
+        self.trashed.borrow().clone()
     }
 
     /// Move the clock on by `by`, and run the timers that are then due, in
@@ -61,7 +116,64 @@ impl FakeEffects {
     }
 }
 
+impl FakeEffects {
+    /// The file leaves the folder, and what was trashed is recorded.
+    fn fake_trash(&self, abs: &Path) -> TrashEnd {
+        if !self.trash_supported.get() {
+            return TrashEnd::NoTrash;
+        }
+        let gone = if abs.is_dir() {
+            std::fs::remove_dir_all(abs)
+        } else {
+            std::fs::remove_file(abs)
+        };
+        match gone {
+            Ok(()) => {
+                self.trashed.borrow_mut().push(abs.to_path_buf());
+                TrashEnd::Done
+            }
+            Err(e) => TrashEnd::Failed(e.to_string()),
+        }
+    }
+}
+
 impl Effects for FakeEffects {
+    fn can_trash(&self, _: &Path) -> bool {
+        self.trash_query.get()
+    }
+
+    fn trash_blocking(&self, abs: &Path) -> TrashEnd {
+        self.fake_trash(abs)
+    }
+
+    fn trash(&self, abs: PathBuf) -> LocalBoxFuture<TrashEnd> {
+        Box::pin(std::future::ready(self.fake_trash(&abs)))
+    }
+
+    fn delete(&self, abs: PathBuf) -> LocalBoxFuture<TrashEnd> {
+        let end = match self.delete_fails.borrow().clone() {
+            Some(msg) => TrashEnd::Failed(msg),
+            None => match effects::remove_all(&abs) {
+                Ok(()) => TrashEnd::Done,
+                Err(e) => TrashEnd::Failed(e.to_string()),
+            },
+        };
+        Box::pin(std::future::ready(end))
+    }
+
+    fn ask_delete_permanently(
+        &self,
+        _: Option<adw::ApplicationWindow>,
+        name: String,
+    ) -> LocalBoxFuture<bool> {
+        self.asked.borrow_mut().push(name);
+        Box::pin(std::future::ready(self.answer.get()))
+    }
+
+    fn spawn(&self, f: LocalBoxFuture<()>) {
+        self.ctx.spawn_local(f);
+    }
+
     fn after(&self, delay: Duration, f: Box<dyn FnOnce()>) {
         self.timers.borrow_mut().push((self.now() + delay, f));
     }
@@ -69,6 +181,24 @@ impl Effects for FakeEffects {
     fn now(&self) -> Instant {
         self.start + self.elapsed.get()
     }
+}
+
+/// Run the vault's futures until `done` holds. Panics if nothing is left to
+/// run first: the fakes' futures never wait, so it would never hold.
+pub(crate) fn run_until(v: &Vault, mut done: impl FnMut() -> bool) {
+    let ctx = v.fake_effects().ctx.clone();
+    while !done() {
+        assert!(
+            ctx.iteration(false),
+            "nothing is left to run, and the condition doesn't hold"
+        );
+    }
+}
+
+/// Run the vault's futures until none is left to run.
+pub(crate) fn settle(v: &Vault) {
+    let ctx = v.fake_effects().ctx.clone();
+    while ctx.iteration(false) {}
 }
 
 impl Vault {
