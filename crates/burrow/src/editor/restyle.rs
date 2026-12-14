@@ -14,8 +14,8 @@
 
 use super::{Inner, Timing};
 use burrow_core::markdown::{
-    Edit, ElementKind, LineSpan, Model, active_elements, dirty_spans, line_signatures, merge_spans,
-    parse, shift_spans,
+    self, Edit, ElementKind, LineSpan, Model, active_elements, dirty_spans, line_signatures,
+    merge_spans, parse, shift_spans,
 };
 use relm4::gtk::{glib, prelude::*};
 use std::time::{Duration, Instant};
@@ -37,19 +37,9 @@ const MIN_LINE_PX: i32 = 8;
 /// default height, rounded up).
 const UNALLOCATED_HEIGHT: i32 = 1200;
 
-/// GTK line breaks in `s`: `\n`, `\r\n`, a lone `\r`, U+2029 (FILE-01).
+/// GTK line breaks in `s` (FILE-01).
 pub(super) fn line_breaks(s: &str) -> i32 {
-    let mut n = 0;
-    let mut prev_cr = false;
-    for c in s.chars() {
-        match c {
-            '\n' if prev_cr => {}
-            '\n' | '\r' | '\u{2029}' => n += 1,
-            _ => {}
-        }
-        prev_cr = c == '\r';
-    }
-    n
+    markdown::line_breaks(s).count() as i32 - 1
 }
 
 /// A hash of each GTK line's text (debug builds: checks that lines outside
@@ -57,30 +47,13 @@ pub(super) fn line_breaks(s: &str) -> i32 {
 #[cfg(debug_assertions)]
 fn line_hashes(s: &str) -> Vec<u64> {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut out = Vec::new();
-    let mut start = 0;
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let push = |a: usize, b: usize, out: &mut Vec<u64>| {
-        let mut h = DefaultHasher::new();
-        s[a..b].hash(&mut h);
-        out.push(h.finish());
-    };
-    while i < bytes.len() {
-        let (brk, len) = match bytes[i] {
-            b'\r' if bytes.get(i + 1) == Some(&b'\n') => (true, 2),
-            b'\n' | b'\r' => (true, 1),
-            0xE2 if bytes[i..].starts_with("\u{2029}".as_bytes()) => (true, 3),
-            _ => (false, 1),
-        };
-        if brk {
-            push(start, i, &mut out);
-            start = i + len;
-        }
-        i += len;
-    }
-    push(start, s.len(), &mut out);
-    out
+    markdown::line_breaks(s)
+        .map(|r| {
+            let mut h = DefaultHasher::new();
+            s[r].hash(&mut h);
+            h.finish()
+        })
+        .collect()
 }
 
 /// `spans` minus the lines `top..=bottom`.

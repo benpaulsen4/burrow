@@ -9,7 +9,7 @@ mod reveal;
 pub use diff::{Edit, LineSpan, dirty_spans, line_signatures, merge_spans, shift_spans};
 pub use model::*;
 pub use parse::{front_matter_in_lines, parse};
-pub use pos::{Caret, Pos, Range};
+pub use pos::{Caret, Pos, Range, line_breaks};
 pub use reveal::{Cursor, active_elements};
 
 pub(crate) use parse::front_matter_close;

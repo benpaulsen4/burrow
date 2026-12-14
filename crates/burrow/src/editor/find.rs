@@ -18,7 +18,7 @@
 //! (PERF-01).
 
 use super::{LiveEditor, WeakEditor, to_pos};
-use burrow_core::markdown::{Pos, Range};
+use burrow_core::markdown::{self, Pos, Range};
 use burrow_core::search::{MatchGroup, Query};
 use relm4::gtk::{glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -57,31 +57,18 @@ pub(crate) enum Edit {
 
 impl Edit {
     pub(crate) fn insert(at: Pos, text: &str) -> Edit {
-        // GTK's line breaks: \n, \r\n, \r and U+2029 (ED-01 keeps them all).
-        let mut lines = 0;
-        let mut tail = 0;
-        let mut chars = text.char_indices().peekable();
-        while let Some((i, c)) = chars.next() {
-            let brk = match c {
-                '\r' => {
-                    if chars.peek().is_some_and(|(_, n)| *n == '\n') {
-                        chars.next();
-                        i + 2
-                    } else {
-                        i + 1
-                    }
-                }
-                '\n' => i + 1,
-                '\u{2029}' => i + c.len_utf8(),
-                _ => continue,
-            };
-            lines += 1;
-            tail = brk;
+        // The last line's length is the tail; every earlier one ends in a break.
+        let mut lines = markdown::line_breaks(text).map(|r| r.len());
+        let mut tail = lines.next().unwrap_or(0);
+        let mut count = 0;
+        for len in lines {
+            count += 1;
+            tail = len;
         }
         Edit::Insert {
             at,
-            lines,
-            tail: (text.len() - tail) as i32,
+            lines: count,
+            tail: tail as i32,
         }
     }
 
