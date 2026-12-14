@@ -19,8 +19,7 @@
 //!   line with text the block goes on a new line after it; Ctrl+A isn't
 //!   the editor's; in a code block or a table it opens nothing.
 
-use super::fidelity::Report;
-use super::harness::{Changes, fresh, pump, undo, wait_for};
+use super::harness::{Changes, Report, fresh, pump, undo, wait_for};
 use crate::editor::LiveEditor;
 use crate::editor::attach::AttachTarget;
 use burrow_core::attach;

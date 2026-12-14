@@ -22,8 +22,7 @@
 //!   the text's.
 //! - A read-only view inserts nothing and opens no picker.
 
-use super::fidelity::Report;
-use super::harness::{Changes, fresh, pump, selection_cols, undo};
+use super::harness::{Changes, Report, fresh, pump, selection_cols, undo};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::{CalloutKind, Pos};
 use relm4::gtk::gdk::{Key, ModifierType as Mods};

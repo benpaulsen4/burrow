@@ -10,8 +10,7 @@
 //! - The hint bar shows whenever the cursor is in a table, whether it was
 //!   just inserted or not, and goes when the cursor leaves it.
 
-use super::fidelity::Report;
-use super::harness::{fresh, pump};
+use super::harness::{Report, fresh, pump};
 use crate::editor::LiveEditor;
 use crate::popover_anchor::MIN_ARROW_INSET;
 use burrow_core::markdown::Pos;

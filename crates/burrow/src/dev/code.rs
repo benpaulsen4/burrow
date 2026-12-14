@@ -13,8 +13,7 @@
 //! - Highlighting: text typed onto a comment is a comment on that frame.
 //! - Insert menu: `/` on a code line never opens the insert menu.
 
-use super::fidelity::Report;
-use super::harness::{fresh_styled, pump};
+use super::harness::{Report, fresh_styled, pump};
 use crate::editor::LiveEditor;
 use crate::editor::highlight::Cat;
 use burrow_core::markdown::Pos;

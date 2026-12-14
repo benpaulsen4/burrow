@@ -12,6 +12,88 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// Where a `Report` prints its lines.
+#[derive(Clone, Copy)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// The one PASS/FAIL reporter for the dev modes. Lines are `PASS name`,
+/// `FAIL name: why` and `SKIP name: why`, which the Makefile greps.
+pub struct Report {
+    passed: usize,
+    failed: usize,
+    /// The note is the full element reference (`r1.md`): it holds every
+    /// element a check looks for, so a check that finds none has failed
+    /// to run, not been skipped.
+    strict: bool,
+    prefix: &'static str,
+    to: Stream,
+}
+
+impl Report {
+    pub fn new(strict: bool) -> Self {
+        Self {
+            passed: 0,
+            failed: 0,
+            strict,
+            prefix: "",
+            to: Stream::Stdout,
+        }
+    }
+
+    /// Put `prefix` before every line, and print to `to` (the layout probe's
+    /// `LAYOUT: ` lines go to stderr).
+    pub fn with_prefix(mut self, prefix: &'static str, to: Stream) -> Self {
+        self.prefix = prefix;
+        self.to = to;
+        self
+    }
+
+    fn line(&self, line: String) {
+        match self.to {
+            Stream::Stdout => println!("{}{line}", self.prefix),
+            Stream::Stderr => eprintln!("{}{line}", self.prefix),
+        }
+    }
+
+    /// A check that has nothing to look at in this note. Fails on the
+    /// reference note, which has everything (TEST-02).
+    pub fn skip(&mut self, name: &str, why: &str) {
+        if self.strict {
+            self.failed += 1;
+            self.line(format!(
+                "FAIL {name}: nothing to check ({why}), but this note has every element"
+            ));
+        } else {
+            self.line(format!("SKIP {name}: {why}"));
+        }
+    }
+
+    pub fn check(&mut self, name: &str, ok: bool, why: impl FnOnce() -> String) {
+        if ok {
+            self.passed += 1;
+            self.line(format!("PASS {name}"));
+        } else {
+            self.failed += 1;
+            self.line(format!("FAIL {name}: {}", why()));
+        }
+    }
+
+    pub fn passed(&self) -> usize {
+        self.passed
+    }
+
+    pub fn failed(&self) -> usize {
+        self.failed
+    }
+
+    pub fn ok(&self) -> bool {
+        self.failed == 0
+    }
+}
+
 /// Run the main loop for `ms` milliseconds, so idle work and image decoding
 /// finish.
 pub fn pump(ms: u64) {
@@ -193,5 +275,23 @@ impl StepQueue {
             step();
             queue.advance(on_done);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_counts_failures_and_strict_skips() {
+        let mut r = Report::new(true);
+        r.check("a", true, String::new);
+        r.check("b", false, || "why".into());
+        r.skip("c", "nothing here");
+        assert_eq!(r.failed(), 2);
+        assert!(!r.ok());
+        let mut lax = Report::new(false);
+        lax.skip("c", "nothing here");
+        assert!(lax.ok());
     }
 }

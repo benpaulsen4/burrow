@@ -15,7 +15,7 @@
 //! the window's allocated width, the summary row's text, whether the sheet
 //! or the popover is open.
 
-use super::harness::{StepQueue, all, find};
+use super::harness::{Report, StepQueue, Stream, all, find};
 use crate::app::quick_switcher::Choice;
 use crate::app::search_view::{self, SearchOut};
 use crate::app::sidebar::SidebarEvent;
@@ -54,24 +54,6 @@ fn summary_now() -> String {
 }
 /// What the focus checks type, which must never reach the note's file.
 const TYPED: &str = "ZQZ";
-
-#[derive(Default)]
-struct Report {
-    pass: u32,
-    fail: u32,
-}
-
-impl Report {
-    fn check(&mut self, name: &str, ok: bool, detail: impl FnOnce() -> String) {
-        if ok {
-            self.pass += 1;
-            eprintln!("LAYOUT: PASS {name}");
-        } else {
-            self.fail += 1;
-            eprintln!("LAYOUT: FAIL {name}: {}", detail());
-        }
-    }
-}
 
 /// What a step sees.
 struct Ctx {
@@ -1184,12 +1166,18 @@ pub fn run(vault: &Vault) {
     // Let the window open and the index build.
     glib::timeout_add_local_once(Duration::from_millis(2500), move || {
         let Some((win, _)) = vault.window_for_checks(WinId(1)) else {
-            eprintln!("LAYOUT PROBE: no window");
+            Report::new(false)
+                .with_prefix("LAYOUT: ", Stream::Stderr)
+                .check("a window opened for the probe", false, || {
+                    "no window 1".into()
+                });
             vault.close_all();
-            return;
+            std::process::exit(1);
         };
         let ctx = Rc::new(Ctx { vault, win });
-        let report = Rc::new(RefCell::new(Report::default()));
+        let report = Rc::new(RefCell::new(
+            Report::new(false).with_prefix("LAYOUT: ", Stream::Stderr),
+        ));
         let queue = StepQueue::default();
         for (n, f) in steps().into_iter().enumerate() {
             let (ctx, report) = (ctx.clone(), report.clone());
@@ -1202,11 +1190,15 @@ pub fn run(vault: &Vault) {
             let r = report.borrow();
             eprintln!(
                 "LAYOUT PROBE: {} PASS / {} FAIL -> {}",
-                r.pass,
-                r.fail,
-                if r.fail == 0 { "PASS" } else { "FAIL" }
+                r.passed(),
+                r.failed(),
+                if r.ok() { "PASS" } else { "FAIL" }
             );
+            let code = i32::from(!r.ok());
             ctx.vault.close_all();
+            if code != 0 {
+                std::process::exit(code);
+            }
         });
     });
 }

@@ -23,8 +23,7 @@
 //! - Esc at the end of a CRLF note adds `\r\n`; a read-only view inserts no
 //!   table.
 
-use super::fidelity::Report;
-use super::harness::{Changes, fresh, pump, selection_cols, type_text_parsed, undo};
+use super::harness::{Changes, Report, fresh, pump, selection_cols, type_text_parsed, undo};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::Pos;
 use relm4::gtk::gdk::{Key, ModifierType as Mods};

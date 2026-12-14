@@ -23,8 +23,7 @@
 //!   (§20 "Ordered lists are renumbered").
 //! - Every helper is one undo step back to the exact text.
 
-use super::fidelity::Report;
-use super::harness::{fresh_selected, selection, wait_for};
+use super::harness::{Report, fresh_selected, selection, wait_for};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::Pos;
 use relm4::gtk::gdk::{Key, ModifierType as Mods};

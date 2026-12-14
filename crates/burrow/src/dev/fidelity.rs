@@ -2,7 +2,7 @@
 //! Each check prints `PASS name` or `FAIL name: why`; the process exits 1
 //! if any failed. Run it under Xvfb: `tools/xvfb/run.sh --fidelity FILE`.
 
-use super::harness::{pump, type_text, wait_for};
+use super::harness::{Report, pump, type_text, wait_for};
 use crate::app::window::find_bar::FindBar;
 use crate::app::window::pane::{SearchHits, apply_property_edit};
 use crate::editor::LiveEditor;
@@ -17,44 +17,6 @@ use relm4::gtk;
 use sourceview5::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
-
-pub struct Report {
-    failed: usize,
-    /// The note is the full element reference (`r1.md`): it holds every
-    /// element a check looks for, so a check that finds none has failed
-    /// to run, not been skipped.
-    strict: bool,
-}
-
-impl Report {
-    pub fn new(strict: bool) -> Self {
-        Self { failed: 0, strict }
-    }
-
-    /// A check that has nothing to look at in this note. Fails on the
-    /// reference note, which has everything (TEST-02).
-    pub fn skip(&mut self, name: &str, why: &str) {
-        if self.strict {
-            self.failed += 1;
-            println!("FAIL {name}: nothing to check ({why}), but this note has every element");
-        } else {
-            println!("SKIP {name}: {why}");
-        }
-    }
-
-    pub fn check(&mut self, name: &str, ok: bool, why: impl FnOnce() -> String) {
-        if ok {
-            println!("PASS {name}");
-        } else {
-            self.failed += 1;
-            println!("FAIL {name}: {}", why());
-        }
-    }
-
-    pub fn ok(&self) -> bool {
-        self.failed == 0
-    }
-}
 
 /// Run every check against a freshly loaded `original`. Leaves the editor
 /// holding `original` again.

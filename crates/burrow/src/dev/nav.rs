@@ -3,6 +3,7 @@
 //! where it went. Used to check §6.1 G6 handling (reveal on adjacency,
 //! redirected entry into tables and front matter).
 
+use super::harness::Report;
 use crate::editor::LiveEditor;
 use burrow_core::markdown::{ElementKind, Pos, Widget};
 use relm4::gtk::{self, prelude::*};
@@ -27,9 +28,8 @@ pub fn walk(
 
 /// Print a walk, and say whether `ok` held for it (TEST-02: the walks are
 /// checks, not only a printout).
-fn show(label: &str, start: Pos, path: &[Pos], ok: bool, failed: &mut bool) {
-    println!("{} nav {label}", if ok { "PASS" } else { "FAIL" });
-    *failed |= !ok;
+fn show(label: &str, start: Pos, path: &[Pos], ok: bool, rep: &mut Report) {
+    rep.check(&format!("nav {label}"), ok, || "the walk misbehaved".into());
     show_path(label, start, path);
 }
 
@@ -56,9 +56,8 @@ fn show_path(label: &str, start: Pos, path: &[Pos]) {
     );
 }
 
-/// Returns whether every walk behaved.
-pub fn run(ed: &LiveEditor) -> bool {
-    let mut failed = false;
+/// Check every walk, reporting into `r`.
+pub fn run(ed: &LiveEditor, rep: &mut Report) {
     let (first_body, inline, wiki, table, code, table_end) = ed.with_model(|m| {
         let find = |k: ElementKind| m.elements.iter().find(|e| e.kind == k).map(|e| e.range);
         let table = m.widgets.iter().find_map(|w| match w {
@@ -88,38 +87,37 @@ pub fn run(ed: &LiveEditor) -> bool {
         let path = walk(ed, start, lines, -1, 3);
         // The cursor can't enter the hidden front matter, going up.
         let ok = path.iter().all(|q| *q >= p);
-        show("up into front matter", start, &path, ok, &mut failed);
+        show("up into front matter", start, &path, ok, rep);
     }
     if let Some(r) = inline {
         let start = Pos::new(r.start.line, (r.start.col - 1).max(0));
         let path = walk(ed, start, chars, 1, 8);
         let ok = moves(start, &path, 1);
-        show("right through inline", start, &path, ok, &mut failed);
+        show("right through inline", start, &path, ok, rep);
     }
     if let Some(r) = wiki {
         let start = Pos::new(r.end.line, r.end.col + 1);
         let path = walk(ed, start, chars, -1, 10);
         let ok = moves(start, &path, -1);
-        show("left out of wikilink", start, &path, ok, &mut failed);
+        show("left out of wikilink", start, &path, ok, rep);
     }
     if let Some(l) = table {
         let start = Pos::new((l - 2).max(0), 0);
         let path = walk(ed, start, lines, 1, 6);
         // Entering a collapsed table lands on its first row (G6).
         let ok = moves(start, &path, 1) && path.iter().any(|q| q.line == l);
-        show("down into table", start, &path, ok, &mut failed);
+        show("down into table", start, &path, ok, rep);
     }
     if let Some(l) = table_end {
         let start = Pos::new(l + 2, 0);
         let path = walk(ed, start, lines, -1, 6);
         let ok = moves(start, &path, -1) && path.iter().any(|q| q.line == l);
-        show("up into table", start, &path, ok, &mut failed);
+        show("up into table", start, &path, ok, rep);
     }
     if let Some(r) = code {
         let start = Pos::new((r.start.line - 2).max(0), 0);
         let path = walk(ed, start, lines, 1, 5);
         let ok = moves(start, &path, 1);
-        show("down into code block", start, &path, ok, &mut failed);
+        show("down into code block", start, &path, ok, rep);
     }
-    !failed
 }
