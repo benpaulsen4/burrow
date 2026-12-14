@@ -1,6 +1,7 @@
 //! What the vault service does outside its own state: the trash, a
-//! permanent delete and the question before it, timers and the clock, and
-//! futures on the main loop. `Vault::open` takes them: the app passes
+//! permanent delete and the question before it, timers and the clock,
+//! futures on the main loop, the move's worker thread, and holding the
+//! application. `Vault::open` takes them: the app passes
 //! `GioEffects`, and the unit tests pass `test_support::FakeEffects`, so
 //! the tests run the same code paths as the app (the asynchronous commits
 //! included) without the real trash, a display or real time.
@@ -38,6 +39,10 @@ pub(crate) trait Effects: Any {
     ) -> LocalBoxFuture<bool>;
     /// Run `f` on this thread's main loop.
     fn spawn(&self, f: LocalBoxFuture<()>);
+    /// Run a move's batch on a worker thread.
+    fn spawn_move_worker(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()>;
+    /// Keep the application alive while the guard lives.
+    fn hold_app(&self) -> Option<gio::ApplicationHoldGuard>;
     /// Run `f` once on the main loop after `delay`.
     fn after(&self, delay: Duration, f: Box<dyn FnOnce()>);
     /// The time now, for the trash's six seconds.
@@ -114,6 +119,19 @@ impl Effects for GioEffects {
         glib::spawn_future_local(f);
     }
 
+    fn spawn_move_worker(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        // Generous stack: the Markdown parser recurses with the nesting.
+        std::thread::Builder::new()
+            .name("burrow-move".into())
+            .stack_size(8 << 20)
+            .spawn(job)
+            .map(drop)
+    }
+
+    fn hold_app(&self) -> Option<gio::ApplicationHoldGuard> {
+        Some(app_hold())
+    }
+
     fn after(&self, delay: Duration, f: Box<dyn FnOnce()>) {
         glib::timeout_add_local_once(delay, f);
     }
@@ -140,7 +158,8 @@ fn classify(r: Result<(), glib::Error>) -> TrashEnd {
     }
 }
 
-/// Keeps the application alive while a trash or a delete runs on a worker.
+/// Keeps the application alive while a trash, a delete or a move runs on a
+/// worker.
 fn app_hold() -> gio::ApplicationHoldGuard {
     gio::prelude::ApplicationExtManual::hold(&relm4::main_application())
 }

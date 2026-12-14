@@ -104,15 +104,14 @@ pub enum MoveError {
 /// What a running move keeps from being saved: the notes it affects.
 #[derive(Debug)]
 pub struct MoveHold {
-    from: PathBuf,
-    to: PathBuf,
+    pub(super) from: PathBuf,
+    pub(super) to: PathBuf,
     /// The notes the move may write: the open ones it will edit, and every
     /// closed one it plans to write in the batch (a pane opened on one of
     /// those during the move must not autosave into the batch).
-    open: BTreeSet<PathBuf>,
+    pub(super) open: BTreeSet<PathBuf>,
     /// Keeps the application alive until the move is over.
-    #[cfg(not(test))]
-    _app: Option<gio::ApplicationHoldGuard>,
+    pub(super) _app: Option<gio::ApplicationHoldGuard>,
 }
 
 impl MoveHold {
@@ -526,16 +525,6 @@ impl Vault {
         self.0.borrow().moving.is_some()
     }
 
-    /// Tests: pretend a move is (or isn't) running.
-    #[cfg(test)]
-    pub(super) fn hold_for_tests(&self, on: bool) {
-        self.0.borrow_mut().moving = on.then(|| MoveHold {
-            from: PathBuf::new(),
-            to: PathBuf::new(),
-            open: BTreeSet::new(),
-        });
-    }
-
     /// Whether a save of `rel` is held by the move that is running.
     pub fn save_held(&self, rel: &Path) -> bool {
         self.0
@@ -610,21 +599,6 @@ impl Vault {
         Ok(())
     }
 
-    /// The whole thing on this thread, for the tests (no main loop).
-    #[cfg(test)]
-    pub(super) fn move_item_now(&self, from: &Path, to: &Path) -> Result<MoveOutcome, MoveError> {
-        let mut prep = self.prepare_move(from, to)?;
-        let done = prep.task.take().map(Task::run).ok_or(MoveError::Invalid)?;
-        self.finish(prep, done)
-    }
-
-    #[cfg(test)]
-    pub(super) fn undo_move_now(&self, undo: &MoveUndo) -> Result<MoveOutcome, MoveError> {
-        let mut prep = self.prepare_undo(undo)?;
-        let done = prep.task.take().map(Task::run).ok_or(MoveError::Invalid)?;
-        self.finish(prep, done)
-    }
-
     /// Run `prep.task` on a worker; `finish` on the main loop when it is
     /// back.
     fn start(&self, mut prep: Prepared, cb: Box<dyn FnOnce(Result<MoveOutcome, MoveError>)>) {
@@ -634,20 +608,17 @@ impl Vault {
             cb(Err(MoveError::Invalid));
             return;
         };
-        // Generous stack: the Markdown parser recurses with the nesting.
-        let spawned = std::thread::Builder::new()
-            .name("burrow-move".into())
-            .stack_size(8 << 20)
-            .spawn(move || {
-                tx.send(task.run()).ok();
-            });
+        let fx = self.fx();
+        let spawned = fx.spawn_move_worker(Box::new(move || {
+            tx.send(task.run()).ok();
+        }));
         if let Err(e) = spawned {
             self.release_move();
             cb(Err(MoveError::Rename(e)));
             return;
         }
         let weak = Rc::downgrade(&self.0);
-        relm4::spawn_local(async move {
+        fx.spawn(Box::pin(async move {
             let done = rx.recv().await;
             let Some(inner) = weak.upgrade() else { return };
             let v = Vault(inner);
@@ -662,7 +633,7 @@ impl Vault {
                 }
             };
             cb(result);
-        });
+        }));
     }
 
     /// Plan a move on the main thread: refusals, the index, the open notes.
@@ -822,10 +793,7 @@ impl Vault {
             to: prep.to.clone(),
             open,
             // The process must not exit mid-batch, whatever the windows say.
-            #[cfg(not(test))]
-            _app: Some(gio::prelude::ApplicationExtManual::hold(
-                &relm4::main_application(),
-            )),
+            _app: self.fx().hold_app(),
         });
         prep.planned = prep.began.elapsed();
         Ok(prep)
@@ -1414,6 +1382,7 @@ mod tests {
             from: "F".into(),
             to: "Other/F".into(),
             open: ["Links.md".into()].into(),
+            _app: None,
         };
         // The moved item and what is under it, before and after.
         assert!(h.holds(Path::new("F")));
@@ -1442,6 +1411,7 @@ mod tests {
             from: "Old.md".into(),
             to: "New.md".into(),
             open: ["Linking.md".into(), "Dir/Other.md".into()].into(),
+            _app: None,
         };
         assert!(h.holds(Path::new("Linking.md")));
         assert!(h.holds(Path::new("Dir/Other.md")));

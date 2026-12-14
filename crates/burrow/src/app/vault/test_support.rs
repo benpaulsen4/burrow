@@ -1,6 +1,7 @@
 //! Fixtures shared by the vault service's tests.
 
 use super::effects::{self, LocalBoxFuture};
+use super::moving::MoveUndo;
 use super::trashing::TrashEnd;
 use super::*;
 use std::any::Any;
@@ -174,6 +175,18 @@ impl Effects for FakeEffects {
         self.ctx.spawn_local(f);
     }
 
+    /// No thread: the job runs now, and its result waits in its channel
+    /// for the main context.
+    fn spawn_move_worker(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        job();
+        Ok(())
+    }
+
+    /// The tests have no application to hold.
+    fn hold_app(&self) -> Option<gio::ApplicationHoldGuard> {
+        None
+    }
+
     fn after(&self, delay: Duration, f: Box<dyn FnOnce()>) {
         self.timers.borrow_mut().push((self.now() + delay, f));
     }
@@ -207,6 +220,35 @@ impl Vault {
         let fx: Rc<dyn Any> = self.fx();
         fx.downcast()
             .unwrap_or_else(|_| panic!("a test vault is opened with FakeEffects"))
+    }
+
+    /// `move_item`, run to its end: the worker, then `finish` on the main
+    /// context.
+    pub(crate) fn move_item_now(&self, from: &Path, to: &Path) -> Result<MoveOutcome, MoveError> {
+        let got = Rc::new(RefCell::new(None));
+        let g = got.clone();
+        self.move_item(from, to, move |r| *g.borrow_mut() = Some(r))?;
+        run_until(self, || got.borrow().is_some());
+        got.take().expect("the move ended")
+    }
+
+    /// `undo_move`, run to its end like `move_item_now`.
+    pub(crate) fn undo_move_now(&self, undo: &MoveUndo) -> Result<MoveOutcome, MoveError> {
+        let got = Rc::new(RefCell::new(None));
+        let g = got.clone();
+        self.undo_move(undo, move |r| *g.borrow_mut() = Some(r))?;
+        run_until(self, || got.borrow().is_some());
+        got.take().expect("the undo ended")
+    }
+
+    /// Pretend a move is (or isn't) running.
+    pub(crate) fn hold_for_tests(&self, on: bool) {
+        self.0.borrow_mut().moving = on.then(|| moving::MoveHold {
+            from: PathBuf::new(),
+            to: PathBuf::new(),
+            open: BTreeSet::new(),
+            _app: None,
+        });
     }
 }
 
