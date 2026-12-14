@@ -711,7 +711,7 @@ fn item_label(rel: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests_support::*;
+    use super::super::test_support::*;
     use super::*;
 
     fn reset() {
@@ -722,20 +722,10 @@ mod tests {
         FAKE_TRASH.with(|f| f.borrow().trashed.clone())
     }
 
-    fn vault_of(files: &[(&str, &str)]) -> (tempfile::TempDir, Vault) {
-        reset();
-        let dir = tempfile::tempdir().unwrap();
-        for (p, t) in files {
-            write(dir.path(), p, t);
-        }
-        let v = vault_in(dir.path());
-        finish_build(&v);
-        (dir, v)
-    }
-
     #[test]
     fn a_trashed_note_is_gone_from_the_vault_but_not_the_disk() {
-        let (dir, v) = vault_of(&[
+        reset();
+        let (dir, v) = built_vault_of(&[
             ("Gift ideas.md", "x"),
             ("Plan.md", "see [[Gift ideas]]"),
             ("Other.md", "y"),
@@ -757,7 +747,8 @@ mod tests {
 
     #[test]
     fn undo_puts_everything_back() {
-        let (dir, v) = vault_of(&[("Gift ideas.md", "x"), ("Plan.md", "see [[Gift ideas]]")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("Gift ideas.md", "x"), ("Plan.md", "see [[Gift ideas]]")]);
         v.note_viewed(Path::new("Gift ideas.md"));
         v.0.borrow_mut()
             .state
@@ -797,7 +788,8 @@ mod tests {
 
     #[test]
     fn the_time_running_out_trashes_it() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         v.commit_due_at(Instant::now() + Duration::from_secs(1));
         assert!(trashed().is_empty(), "not before the delay");
@@ -810,7 +802,8 @@ mod tests {
 
     #[test]
     fn a_second_deletion_commits_the_first() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         let first = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         let second = v.trash_item(WinId(1), Path::new("B.md")).unwrap();
         assert_eq!(trashed(), [dir.path().join("A.md")]);
@@ -823,7 +816,8 @@ mod tests {
 
     #[test]
     fn quitting_commits_everything_pending() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("F/B.md", "y")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("F/B.md", "y")]);
         v.trash_item(WinId(1), Path::new("F")).unwrap();
         v.commit_all_now();
         assert_eq!(trashed(), [dir.path().join("F")]);
@@ -836,7 +830,8 @@ mod tests {
 
     #[test]
     fn a_folder_goes_with_what_is_in_it_and_comes_back_whole() {
-        let (_dir, v) = vault_of(&[
+        reset();
+        let (_dir, v) = built_vault_of(&[
             ("Recipes/Pie.md", "x"),
             ("Recipes/Soups/Gazpacho.md", "y"),
             ("Plan.md", "[[Pie]]"),
@@ -860,7 +855,8 @@ mod tests {
 
     #[test]
     fn the_watcher_neither_flickers_a_pending_item_back_nor_minds_its_removal() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         // Events for the item and a rescan, with the file still on disk.
         v.apply(vec![present("A.md", false), Change::Removed("B.md".into())]);
@@ -878,7 +874,8 @@ mod tests {
 
     #[test]
     fn an_outside_rename_of_a_pending_item_remaps_it() {
-        let (dir, v) = vault_of(&[("A.md", "x")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         std::fs::rename(dir.path().join("A.md"), dir.path().join("Z.md")).unwrap();
         v.apply(vec![Change::Renamed {
@@ -896,7 +893,8 @@ mod tests {
 
     #[test]
     fn renaming_the_folder_around_a_pending_note_remaps_it() {
-        let (dir, v) = vault_of(&[("F/A.md", "x"), ("F/B.md", "y")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("F/A.md", "x"), ("F/B.md", "y")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         std::fs::rename(dir.path().join("F"), dir.path().join("G")).unwrap();
         v.path_renamed(Path::new("F"), Path::new("G"));
@@ -906,7 +904,8 @@ mod tests {
 
     #[test]
     fn a_pending_name_is_free_and_taking_it_commits_the_trash() {
-        let (dir, v) = vault_of(&[("Gift ideas.md", "old"), ("Other.md", "o")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("Gift ideas.md", "old"), ("Other.md", "o")]);
         v.trash_item(WinId(1), Path::new("Gift ideas.md")).unwrap();
         // The name checks call it free.
         assert!(
@@ -931,7 +930,8 @@ mod tests {
 
     #[test]
     fn new_notes_and_folders_take_a_pending_name() {
-        let (dir, v) = vault_of(&[("Untitled.md", ""), ("Plans/x.md", "x")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("Untitled.md", ""), ("Plans/x.md", "x")]);
         v.trash_item(WinId(1), Path::new("Untitled.md")).unwrap();
         let rel = v.new_note(Path::new("")).unwrap();
         assert_eq!(
@@ -950,7 +950,8 @@ mod tests {
 
     #[test]
     fn a_move_onto_a_pending_name_commits_it() {
-        let (dir, v) = vault_of(&[("A.md", "a"), ("F/A.md", "old")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "a"), ("F/A.md", "old")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         v.move_item_now(Path::new("A.md"), Path::new("F/A.md"))
             .unwrap();
@@ -963,7 +964,8 @@ mod tests {
 
     #[test]
     fn a_trash_that_cannot_be_made_refuses_and_restores_the_item() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         FAKE_TRASH.with(|f| f.borrow_mut().no_trash = true);
         let e = v.rename_note(Path::new("B.md"), "A").unwrap_err();
@@ -975,7 +977,8 @@ mod tests {
 
     #[test]
     fn no_trash_asks_before_anything_and_deletes_only_when_told() {
-        let (dir, v) = vault_of(&[("A.md", "x")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x")]);
         FAKE_TRASH.with(|f| f.borrow_mut().no_trash = true);
         assert!(matches!(
             v.trash_item(WinId(1), Path::new("A.md")),
@@ -991,7 +994,8 @@ mod tests {
 
     #[test]
     fn a_folder_is_deleted_recursively_for_good() {
-        let (dir, v) = vault_of(&[("F/A.md", "x"), ("F/G/B.md", "y"), ("K.md", "k")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("F/A.md", "x"), ("F/G/B.md", "y"), ("K.md", "k")]);
         v.delete_permanently(WinId(1), Path::new("F")).unwrap();
         assert!(!dir.path().join("F").exists());
         assert_eq!(note_paths(&v), ["K.md"]);
@@ -999,7 +1003,8 @@ mod tests {
 
     #[test]
     fn a_failed_trash_brings_the_item_back() {
-        let (dir, v) = vault_of(&[("A.md", "x")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         // The timer's commit failed (as `commit_done` is told by the worker).
         let key = {
@@ -1016,7 +1021,8 @@ mod tests {
 
     #[test]
     fn trash_and_undo_refuse_while_a_move_runs() {
-        let (_dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        reset();
+        let (_dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         v.hold_for_tests(true);
         assert!(matches!(
@@ -1031,7 +1037,8 @@ mod tests {
 
     #[test]
     fn a_trash_voids_the_undo_of_an_earlier_move_that_touched_it() {
-        let (dir, v) = vault_of(&[("A.md", "x"), ("L.md", "[[A]]")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "x"), ("L.md", "[[A]]")]);
         let moved = v
             .move_item_now(Path::new("A.md"), Path::new("B.md"))
             .unwrap();
@@ -1050,7 +1057,8 @@ mod tests {
 
     #[test]
     fn a_trash_undone_leaves_the_move_undo_able_to_revert_the_note() {
-        let (dir, v) = vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "x\n")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "[[Old]]\n"), ("Old.md", "x\n")]);
         let moved = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
             .unwrap();
@@ -1066,7 +1074,8 @@ mod tests {
 
     #[test]
     fn what_is_missing_or_already_pending_is_refused_quietly() {
-        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        reset();
+        let (_dir, v) = built_vault_of(&[("A.md", "x")]);
         assert!(matches!(
             v.trash_item(WinId(1), Path::new("nope.md")),
             Err(TrashError::Missing)
@@ -1084,7 +1093,8 @@ mod tests {
 
     #[test]
     fn other_windows_are_told_and_the_open_note_is_released() {
-        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        reset();
+        let (_dir, v) = built_vault_of(&[("A.md", "x")]);
         v.claim(WinId(2), Path::new("A.md")).unwrap();
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         assert_eq!(v.owner_of(Path::new("A.md")), None);
@@ -1093,7 +1103,8 @@ mod tests {
 
     #[test]
     fn recent_and_new_windows_skip_a_pending_note() {
-        let (_dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        reset();
+        let (_dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         v.note_viewed(Path::new("B.md"));
         v.note_viewed(Path::new("A.md"));
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
@@ -1102,7 +1113,8 @@ mod tests {
 
     #[test]
     fn an_undo_asked_during_a_move_runs_when_the_move_is_over() {
-        let (_dir, v) = vault_of(&[("A.md", "x"), ("B.md", "y")]);
+        reset();
+        let (_dir, v) = built_vault_of(&[("A.md", "x"), ("B.md", "y")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         v.hold_for_tests(true);
         let got = std::rc::Rc::new(RefCell::new(None));
@@ -1121,7 +1133,8 @@ mod tests {
 
     #[test]
     fn an_undo_with_no_move_running_answers_at_once() {
-        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        reset();
+        let (_dir, v) = built_vault_of(&[("A.md", "x")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         let got = std::rc::Rc::new(RefCell::new(None));
         let g = got.clone();
@@ -1131,7 +1144,8 @@ mod tests {
 
     #[test]
     fn a_hidden_note_is_not_written_or_saved_back_into_the_index() {
-        let (_dir, v) = vault_of(&[("A.md", "x"), ("L.md", "see [[A]]")]);
+        reset();
+        let (_dir, v) = built_vault_of(&[("A.md", "x"), ("L.md", "see [[A]]")]);
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         // A pane that was still saving (another window's autosave).
         v.note_written(Path::new("A.md"), content_hash(b"later"));
@@ -1152,7 +1166,8 @@ mod tests {
 
     #[test]
     fn a_refused_move_leaves_a_pending_trash_pending() {
-        let (dir, v) = vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("G/B.md", "b")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("G/B.md", "b")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         // The index isn't ready: the move is refused after the name checks.
         v.0.borrow_mut().index.retire();
@@ -1161,7 +1176,8 @@ mod tests {
         assert!(trashed().is_empty(), "a refusal commits nothing");
         assert!(dir.path().join("F/A.md").exists());
         // A refusal for the name itself (taken by a visible item) doesn't either.
-        let (dir, v) = vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("F/B.md", "b")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("F/B.md", "b")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         let e = v.move_item_now(Path::new("A.md"), Path::new("F/b.md"));
         assert!(matches!(e, Err(MoveError::Taken)));
@@ -1172,7 +1188,8 @@ mod tests {
     #[test]
     fn an_item_waiting_for_the_trash_can_not_be_moved_or_renamed() {
         // A Move To… dialog left open while another window trashed the item.
-        let (dir, v) = vault_of(&[("Draft.md", "d"), ("G/b.md", "")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("Draft.md", "d"), ("G/b.md", "")]);
         v.trash_item(WinId(1), Path::new("Draft.md")).unwrap();
         for to in ["G/Draft.md", "Draft 2.md"] {
             let e = v.move_item_now(Path::new("Draft.md"), Path::new(to));
@@ -1181,7 +1198,8 @@ mod tests {
         assert!(dir.path().join("Draft.md").exists());
         assert!(trashed().is_empty(), "a refusal commits nothing");
         // A folder, and a note inside it.
-        let (dir, v) = vault_of(&[("F/a.md", "a"), ("G/b.md", "")]);
+        reset();
+        let (dir, v) = built_vault_of(&[("F/a.md", "a"), ("G/b.md", "")]);
         v.trash_item(WinId(1), Path::new("F")).unwrap();
         for (from, to) in [("F", "G/F"), ("F/a.md", "G/a.md")] {
             let e = v.move_item_now(Path::new(from), Path::new(to));
@@ -1193,7 +1211,8 @@ mod tests {
 
     #[test]
     fn undo_while_the_trash_is_in_flight_is_not_already_in_the_trash() {
-        let (_dir, v) = vault_of(&[("A.md", "x")]);
+        reset();
+        let (_dir, v) = built_vault_of(&[("A.md", "x")]);
         let id = v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         // The timer took it out of the queue; the worker hasn't finished.
         let due =

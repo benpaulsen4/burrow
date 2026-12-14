@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 
 mod moving;
 mod properties;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod trashing;
 pub use moving::{
     MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
@@ -2441,163 +2443,8 @@ impl Vault {
 }
 
 #[cfg(test)]
-mod tests_support {
-    use super::*;
-
-    pub(super) fn vault_in(dir: &Path) -> Vault {
-        Vault::open(dir.to_path_buf(), crate::settings::in_memory()).unwrap()
-    }
-
-    pub(super) fn write(dir: &Path, rel: &str, text: &str) {
-        let p = dir.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-
-    /// Stand in for the worker: the index of what is on disk now, delivered
-    /// as the build in flight.
-    pub(super) fn finish_build(v: &Vault) {
-        let files: Vec<PathBuf> = vault::scan(&v.root())
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.kind != EntryKind::Folder)
-            .map(|e| e.path)
-            .collect();
-        finish_build_of(v, &files);
-    }
-
-    /// `finish_build` for a file list taken earlier than the disk is now.
-    pub(super) fn finish_build_of(v: &Vault, files: &[PathBuf]) {
-        let build = v.0.borrow().index.current();
-        let ix = Index::build(&v.root(), files);
-        let auto = v.0.borrow().state.auto_titled.clone();
-        let fixes = vix::fixed_by_links(&ix, &auto);
-        v.index_msg(IndexMsg::Built {
-            build,
-            result: Some(Box::new((ix, fixes, Duration::ZERO))),
-        });
-    }
-
-    pub(super) fn links_of(v: &Vault, rel: &str) -> Vec<String> {
-        v.with_index(|ix| {
-            ix.note(Path::new(rel))
-                .map(|n| n.links.iter().map(|l| l.target.clone()).collect())
-                .unwrap_or_default()
-        })
-        .unwrap()
-    }
-
-    pub(super) fn sent(v: &Vault) -> Vec<(WinId, String)> {
-        std::mem::take(&mut v.0.borrow_mut().sent)
-    }
-
-    pub(super) fn present(path: &str, is_dir: bool) -> Change {
-        Change::Present {
-            path: path.into(),
-            is_dir,
-        }
-    }
-
-    pub(super) fn note_paths(v: &Vault) -> Vec<String> {
-        v.notes()
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    pub(super) fn backlinked(v: &Vault, rel: &str) -> bool {
-        v.with_index(|ix| ix.has_backlinks(Path::new(rel))).unwrap()
-    }
-
-    /// Stands in for the search worker's thread: the jobs wait in `jobs`
-    /// until `pump` runs them through a real `Worker`.
-    pub(super) struct Searcher {
-        jobs: std::sync::mpsc::Receiver<Job>,
-        worker: crate::app::search_service::Worker,
-    }
-
-    impl Searcher {
-        /// Run everything queued as one batch; the replies are not given
-        /// to the vault yet.
-        pub(super) fn run(&mut self) -> Vec<Reply> {
-            let batch: Vec<Job> = self.jobs.try_iter().collect();
-            if batch.is_empty() {
-                return Vec::new();
-            }
-            self.worker.run(batch)
-        }
-
-        /// Run everything queued and hand the replies to the vault, until
-        /// nothing more is queued (a fill's replies can queue reads).
-        pub(super) fn pump(&mut self, v: &Vault) {
-            loop {
-                let replies = self.run();
-                if replies.is_empty() && self.jobs.try_iter().next().is_none() {
-                    return;
-                }
-                for r in replies {
-                    v.search_reply(r);
-                }
-            }
-        }
-    }
-
-    /// `start_indexing`'s search half, with no thread: the fill is queued.
-    pub(super) fn start_search(v: &Vault) -> Searcher {
-        let (s, jobs) = SearchService::detached();
-        v.0.borrow_mut().search = Some(s);
-        v.begin_fill();
-        Searcher {
-            jobs,
-            worker: Default::default(),
-        }
-    }
-
-    /// The `Found` messages sent since the last call: `(window, what)`,
-    /// where what is `"indexing <gen>"`, `"search <gen>: <paths>"` or
-    /// `"tagged <gen>: <path:title:lines>"`.
-    pub(super) fn found(v: &Vault) -> Vec<(u32, String)> {
-        let found = std::mem::take(&mut v.0.borrow_mut().found);
-        found
-            .into_iter()
-            .map(|(w, f)| {
-                let what = match f {
-                    Found::Indexing { generation } => format!("indexing {generation}"),
-                    Found::Search {
-                        generation,
-                        results,
-                        ..
-                    } => {
-                        let paths: Vec<String> = results
-                            .notes
-                            .iter()
-                            .map(|n| n.path.to_string_lossy().into_owned())
-                            .collect();
-                        format!("search {generation}: {}", paths.join(" "))
-                    }
-                    Found::Tagged {
-                        generation, notes, ..
-                    } => {
-                        let notes: Vec<String> = notes
-                            .iter()
-                            .map(|(p, t, lines)| {
-                                let lines: Vec<String> =
-                                    lines.iter().map(|l| l.line.to_string()).collect();
-                                format!("{}:{t}:{}", p.display(), lines.join(","))
-                            })
-                            .collect();
-                        format!("tagged {generation}: {}", notes.join(" "))
-                    }
-                };
-                (w.0, what)
-            })
-            .collect()
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use super::tests_support::*;
+    use super::test_support::*;
     use super::*;
 
     /// The tree's top-level names (the sidebar's first level).
@@ -2617,16 +2464,14 @@ mod tests {
 
     #[test]
     fn unchanged_vault_settings_write_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[]);
         v.set_settings(v.settings()).unwrap();
         assert!(!dir.path().join(".burrow/settings.json").exists());
     }
 
     #[test]
     fn vault_settings_are_saved_and_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[]);
         let mut s = v.settings();
         s.new_notes_in = state::NewNotesIn::VaultRoot;
         s.attachment_folder = "Media/img".into();
@@ -2639,11 +2484,11 @@ mod tests {
 
     #[test]
     fn a_new_attachment_folder_moves_nothing_and_shows_the_old_one() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "attachments/pic.png", "png");
-        write(dir.path(), "Media/x.png", "png");
-        write(dir.path(), "a.md", "a");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[
+            ("attachments/pic.png", "png"),
+            ("Media/x.png", "png"),
+            ("a.md", "a"),
+        ]);
         assert_eq!(top_names(&v), ["Media", "a"]);
         let mut s = v.settings();
         s.attachment_folder = "Media".into();
@@ -2655,18 +2500,10 @@ mod tests {
 
     #[test]
     fn obsidian_property_types_follow_the_setting() {
-        let dir = tempfile::tempdir().unwrap();
-        write(
-            dir.path(),
-            ".obsidian/types.json",
-            r#"{"types": {"due": "date"}}"#,
-        );
-        write(
-            dir.path(),
-            ".burrow/types.json",
-            r#"{"types": {"due": "text"}}"#,
-        );
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[
+            (".obsidian/types.json", r#"{"types": {"due": "date"}}"#),
+            (".burrow/types.json", r#"{"types": {"due": "text"}}"#),
+        ]);
         assert_eq!(v.property_type("due"), Some(PropType::Date));
         let mut s = v.settings();
         s.use_obsidian_property_types = false;
@@ -2781,8 +2618,7 @@ mod tests {
 
     #[test]
     fn written_hashes_are_remembered_per_note() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[]);
         let h = burrow_core::fs::content_hash(b"x");
         assert_eq!(v.last_written(Path::new("a.md")), None);
         v.note_written(Path::new("a.md"), h);
@@ -2795,8 +2631,7 @@ mod tests {
 
     #[test]
     fn state_json_holds_open_and_departed_windows_in_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[]);
         v.note_viewed(Path::new("a.md"));
         {
             let mut b = v.0.borrow_mut();
@@ -2836,9 +2671,7 @@ mod tests {
 
     #[test]
     fn a_new_note_is_untitled_unique_and_auto_titled() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "Sub/Untitled.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("Sub/Untitled.md", "x")]);
         let a = v.new_note(Path::new("")).unwrap();
         assert_eq!(a, Path::new("Untitled.md"));
         assert_eq!(std::fs::read(dir.path().join(&a)).unwrap(), b"");
@@ -2859,9 +2692,7 @@ mod tests {
 
     #[test]
     fn a_named_note_is_fixed_exact_and_never_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "Sub/Taken.md", "mine");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("Sub/Taken.md", "mine")]);
         let n = v.new_named_note(Path::new("Sub"), "Router manual").unwrap();
         assert_eq!(n, Path::new("Sub/Router manual.md"));
         assert_eq!(std::fs::read(dir.path().join(&n)).unwrap(), b"");
@@ -2886,9 +2717,7 @@ mod tests {
 
     #[test]
     fn a_named_note_makes_the_folders_its_path_names() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "Projects/Old.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("Projects/Old.md", "x")]);
         let n = v
             .new_named_note(Path::new("Projects/2026/Q1"), "Plan")
             .unwrap();
@@ -2915,10 +2744,7 @@ mod tests {
 
     #[test]
     fn rename_moves_the_file_and_everything_that_names_it() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "body");
-        write(dir.path(), "Plan.md", "p");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "body"), ("Plan.md", "p")]);
         v.note_viewed(Path::new("a.md"));
         v.claim(WinId(1), Path::new("a.md")).unwrap();
         v.0.borrow_mut().state.auto_titled.insert("a.md".into());
@@ -2954,8 +2780,7 @@ mod tests {
 
     #[test]
     fn a_committed_title_is_fixed() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[]);
         let n = v.new_note(Path::new("")).unwrap();
         v.fix_title(&n);
         assert!(!v.is_auto_titled(&n));
@@ -2964,10 +2789,7 @@ mod tests {
 
     #[test]
     fn only_an_empty_file_is_deleted_and_it_is_forgotten() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "full.md", "text");
-        write(dir.path(), "front.md", "---\na: 1\n---\n");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("full.md", "text"), ("front.md", "---\na: 1\n---\n")]);
         let n = v.new_note(Path::new("")).unwrap();
         v.note_viewed(&n);
         v.claim(WinId(1), &n).unwrap();
@@ -2988,11 +2810,7 @@ mod tests {
 
     #[test]
     fn a_folder_rename_moves_every_set_that_names_it() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "A/B/n.md", "n");
-        write(dir.path(), "A/m.md", "m");
-        write(dir.path(), "AB/k.md", "k");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("A/B/n.md", "n"), ("A/m.md", "m"), ("AB/k.md", "k")]);
         {
             let mut b = v.0.borrow_mut();
             b.state.expanded = ["A".into(), "A/B".into(), "AB".into()].into();
@@ -3018,8 +2836,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_folder_refuses_instead_of_guessing() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[]);
         assert!(v.siblings(Path::new("Gone/x.md")).is_err());
         assert!(matches!(
             v.rename_note(Path::new("Gone/x.md"), "y"),
@@ -3031,8 +2848,7 @@ mod tests {
 
     #[test]
     fn outside_additions_reach_the_tree_and_has_notes() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[]);
         assert!(!v.has_notes());
         write(dir.path(), "new.md", "x");
         write(dir.path(), "pic.png", "x");
@@ -3050,8 +2866,7 @@ mod tests {
 
     #[test]
     fn mkdir_p_with_a_file_is_found_through_the_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[]);
         // The watcher reports only `a` (a Present folder), never the file.
         write(dir.path(), "a/b/c/d.md", "x");
         v.apply(vec![present("a", true)]);
@@ -3065,10 +2880,7 @@ mod tests {
 
     #[test]
     fn outside_removals_leave_everything() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        write(dir.path(), "F/b.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "x"), ("F/b.md", "x")]);
         v.note_viewed(Path::new("a.md"));
         v.note_viewed(Path::new("F/b.md"));
         v.note_written(Path::new("a.md"), content_hash(b"x"));
@@ -3091,10 +2903,7 @@ mod tests {
 
     #[test]
     fn an_outside_delete_keeps_a_claimed_note_auto_titled() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        write(dir.path(), "b.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "x"), ("b.md", "x")]);
         v.claim(WinId(1), Path::new("a.md")).unwrap();
         for n in ["a.md", "b.md"] {
             v.0.borrow_mut().state.auto_titled.insert(n.into());
@@ -3128,10 +2937,7 @@ mod tests {
 
     #[test]
     fn outside_renames_follow_and_never_repeat_burrows_own() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        write(dir.path(), "F/n.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "x"), ("F/n.md", "x")]);
         v.claim(WinId(1), Path::new("a.md")).unwrap();
         std::fs::rename(dir.path().join("a.md"), dir.path().join("b.md")).unwrap();
         v.apply(vec![Change::Renamed {
@@ -3163,10 +2969,7 @@ mod tests {
 
     #[test]
     fn a_swap_in_one_batch_is_simultaneous() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "A");
-        write(dir.path(), "b.md", "B");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "A"), ("b.md", "B")]);
         v.claim(WinId(1), Path::new("a.md")).unwrap();
         v.claim(WinId(2), Path::new("b.md")).unwrap();
         v.note_viewed(Path::new("a.md"));
@@ -3199,10 +3002,7 @@ mod tests {
 
     #[test]
     fn a_rename_over_a_note_is_a_removal_and_a_change() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "A");
-        write(dir.path(), "b.md", "B");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "A"), ("b.md", "B")]);
         std::fs::rename(dir.path().join("a.md"), dir.path().join("b.md")).unwrap();
         v.apply(vec![Change::Renamed {
             from: "a.md".into(),
@@ -3214,9 +3014,7 @@ mod tests {
 
     #[test]
     fn a_rename_that_left_its_target_rescans() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "A");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "A")]);
         // Moved on again before the batch ended: only c.md is there.
         std::fs::rename(dir.path().join("a.md"), dir.path().join("c.md")).unwrap();
         v.apply(vec![Change::Renamed {
@@ -3228,9 +3026,7 @@ mod tests {
 
     #[test]
     fn own_writes_are_told_from_outside_ones_by_hash() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "mine");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "mine")]);
         let a = Path::new("a.md");
         assert!(v.is_outside_write(a), "never written by Burrow");
         v.note_written(a, content_hash(b"mine"));
@@ -3248,10 +3044,7 @@ mod tests {
 
     #[test]
     fn a_rename_onto_an_open_note_tells_its_window() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "open.md", "mine");
-        write(dir.path(), "other.md", "theirs");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("open.md", "mine"), ("other.md", "theirs")]);
         v.claim(WinId(1), Path::new("open.md")).unwrap();
         v.claim(WinId(2), Path::new("other.md")).unwrap();
         std::fs::rename(dir.path().join("other.md"), dir.path().join("open.md")).unwrap();
@@ -3272,10 +3065,7 @@ mod tests {
 
     #[test]
     fn a_deleted_open_note_tells_its_window_and_a_change_does_too() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        write(dir.path(), "b.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "x"), ("b.md", "x")]);
         v.claim(WinId(1), Path::new("a.md")).unwrap();
         v.claim(WinId(2), Path::new("b.md")).unwrap();
         std::fs::remove_file(dir.path().join("a.md")).unwrap();
@@ -3296,9 +3086,7 @@ mod tests {
 
     #[test]
     fn a_deleted_note_on_show_doesnt_rescan_every_batch() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "x")]);
         v.claim(WinId(1), Path::new("a.md")).unwrap();
         std::fs::remove_file(dir.path().join("a.md")).unwrap();
         v.apply(vec![Change::Removed("a.md".into())]);
@@ -3319,9 +3107,7 @@ mod tests {
 
     #[test]
     fn changes_during_the_build_are_replayed_on_top_of_it() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "old text");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "old text")]);
         let n = v.new_note(Path::new("")).unwrap();
         assert!(!v.index_ready());
         assert!(v.with_index(|_| ()).is_none());
@@ -3336,9 +3122,7 @@ mod tests {
 
     #[test]
     fn a_note_already_linked_when_the_build_ends_is_fixed() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "see [[Untitled]]");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "see [[Untitled]]")]);
         let n = v.new_note(Path::new("")).unwrap();
         assert!(v.is_auto_titled(&n));
         finish_build(&v);
@@ -3349,8 +3133,7 @@ mod tests {
 
     #[test]
     fn a_note_linking_to_itself_stays_auto_titled() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[]);
         let n = v.new_note(Path::new("")).unwrap();
         finish_build(&v);
         v.note_saved(&n, "me: [[Untitled]]");
@@ -3362,9 +3145,7 @@ mod tests {
 
     #[test]
     fn a_new_note_that_is_already_linked_is_fixed_at_once() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "[[Untitled]]");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "[[Untitled]]")]);
         finish_build(&v);
         let n = v.new_note(Path::new("")).unwrap();
         assert!(!v.is_auto_titled(&n));
@@ -3372,9 +3153,7 @@ mod tests {
 
     #[test]
     fn an_outside_link_fixes_an_auto_titled_note_and_new_files_bump_the_catalog() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "x")]);
         let n = v.new_note(Path::new("")).unwrap();
         finish_build(&v);
         let before = v.catalog_generation();
@@ -3397,10 +3176,7 @@ mod tests {
 
     #[test]
     fn the_index_follows_removals_and_renames() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "[[B]]");
-        write(dir.path(), "B.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "[[B]]"), ("B.md", "x")]);
         finish_build(&v);
         let to = v.rename_note(Path::new("B.md"), "C").unwrap();
         assert_eq!(to, Path::new("C.md"));
@@ -3420,8 +3196,7 @@ mod tests {
 
     #[test]
     fn a_panicked_worker_leaves_the_app_without_an_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[]);
         let build = v.0.borrow_mut().index.start();
         v.index_msg(IndexMsg::Built {
             build,
@@ -3436,8 +3211,7 @@ mod tests {
 
     #[test]
     fn a_stale_build_result_is_ignored() {
-        let dir = tempfile::tempdir().unwrap();
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[]);
         let first = v.0.borrow_mut().index.start();
         let second = v.0.borrow_mut().index.start();
         v.index_msg(IndexMsg::Built {
@@ -3454,9 +3228,7 @@ mod tests {
 
     #[test]
     fn a_bulk_reread_never_overwrites_newer_text() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "x")]);
         finish_build(&v);
         let (build, stamp) = {
             let b = v.0.borrow();
@@ -3482,9 +3254,7 @@ mod tests {
 
     #[test]
     fn a_bulk_reread_arriving_during_the_build_doesnt_overwrite_either() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "x")]);
         let (build, stamp) = {
             let b = v.0.borrow();
             (b.index.current(), b.clock.stamp())
@@ -3501,10 +3271,7 @@ mod tests {
 
     #[test]
     fn a_rename_during_the_build_keeps_the_moved_notes_links() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "[[B]]");
-        write(dir.path(), "B.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "[[B]]"), ("B.md", "x")]);
         // The worker's file list had a.md; the rename came before it read it.
         std::fs::rename(dir.path().join("a.md"), dir.path().join("c.md")).unwrap();
         v.apply(vec![Change::Renamed {
@@ -3518,10 +3285,7 @@ mod tests {
 
     #[test]
     fn a_folder_move_during_the_build_keeps_the_moved_notes_links() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "Old/a.md", "[[B]]");
-        write(dir.path(), "B.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("Old/a.md", "[[B]]"), ("B.md", "x")]);
         std::fs::rename(dir.path().join("Old"), dir.path().join("New")).unwrap();
         v.apply(vec![Change::Renamed {
             from: "Old".into(),
@@ -3533,10 +3297,7 @@ mod tests {
 
     #[test]
     fn a_reread_for_a_note_that_moved_is_read_again_at_its_new_name() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        write(dir.path(), "B.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "x"), ("B.md", "x")]);
         finish_build(&v);
         let (build, stamp) = {
             let b = v.0.borrow();
@@ -3560,9 +3321,7 @@ mod tests {
 
     #[test]
     fn a_rescan_during_the_build_doesnt_replay_the_old_queue() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "x")]);
         v.note_saved(Path::new("gone.md"), "[[a]]");
         // The rescan's build starts: what was queued for the old snapshot goes.
         v.0.borrow_mut().index.start();
@@ -3575,9 +3334,7 @@ mod tests {
 
     #[test]
     fn a_retired_vault_stops_indexing() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "x");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "x")]);
         v.close_all();
         assert_eq!(v.index_status(), Status::Failed);
         finish_build(&v);
@@ -3588,9 +3345,7 @@ mod tests {
 
     #[test]
     fn many_fixes_write_state_once_and_all_stick() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "[[Untitled]] [[Untitled 2]]");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "[[Untitled]] [[Untitled 2]]")]);
         let one = v.new_note(Path::new("")).unwrap();
         let two = v.new_note(Path::new("")).unwrap();
         finish_build(&v);
@@ -3601,10 +3356,7 @@ mod tests {
 
     #[test]
     fn create_folder_makes_it_everywhere_and_refuses_what_clashes() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "Notes/a.md", "x");
-        write(dir.path(), "b.md", "x");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("Notes/a.md", "x"), ("b.md", "x")]);
         let rel = v.create_folder(Path::new(""), " Ideas ").unwrap();
         assert_eq!(rel, Path::new("Ideas"));
         assert!(dir.path().join("Ideas").is_dir());
@@ -3655,11 +3407,11 @@ mod tests {
 
     #[test]
     fn a_search_after_the_fill_is_answered_from_the_vaults_text() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "an apple a day");
-        write(dir.path(), "F/b.md", "pear");
-        write(dir.path(), "pic.png", "apple");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[
+            ("a.md", "an apple a day"),
+            ("F/b.md", "pear"),
+            ("pic.png", "apple"),
+        ]);
         let mut s = start_search(&v);
         s.pump(&v);
         v.search(WinId(1), 1, "apple");
@@ -3675,9 +3427,7 @@ mod tests {
 
     #[test]
     fn a_search_before_the_fill_says_indexing_then_answers() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "apple")]);
         let mut s = start_search(&v);
         v.search(WinId(1), 1, "apple");
         v.search(WinId(2), 1, "apple");
@@ -3708,9 +3458,7 @@ mod tests {
 
     #[test]
     fn a_stale_answer_is_never_sent() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "apple")]);
         let mut s = start_search(&v);
         s.pump(&v);
         v.search(WinId(1), 1, "apple");
@@ -3727,10 +3475,7 @@ mod tests {
 
     #[test]
     fn saves_and_outside_changes_reach_the_search_before_the_next_question() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple");
-        write(dir.path(), "b.md", "pear");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "apple"), ("b.md", "pear")]);
         finish_build(&v);
         let mut s = start_search(&v);
         s.pump(&v);
@@ -3749,10 +3494,7 @@ mod tests {
 
     #[test]
     fn the_search_follows_a_rename_and_a_folder_move() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple");
-        write(dir.path(), "F/n.md", "apple");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "apple"), ("F/n.md", "apple")]);
         finish_build(&v);
         let mut s = start_search(&v);
         s.pump(&v);
@@ -3772,10 +3514,7 @@ mod tests {
 
     #[test]
     fn a_rename_during_the_fill_is_read_again_at_its_new_name() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple");
-        write(dir.path(), "F/n.md", "apple");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "apple"), ("F/n.md", "apple")]);
         finish_build(&v);
         // The fill's list is taken; both move before the worker reads them.
         let mut s = start_search(&v);
@@ -3793,9 +3532,7 @@ mod tests {
 
     #[test]
     fn a_rescan_rereads_a_renamed_note_burrow_saved_itself() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "apple")]);
         finish_build(&v);
         let mut s = start_search(&v);
         s.pump(&v);
@@ -3815,9 +3552,7 @@ mod tests {
 
     #[test]
     fn without_a_worker_a_question_is_answered_with_nothing_at_once() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple #proj");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "apple #proj")]);
         finish_build(&v);
         // No `start_search`: the service never started.
         v.search(WinId(1), 1, "apple");
@@ -3830,10 +3565,7 @@ mod tests {
 
     #[test]
     fn a_note_waiting_for_the_trash_is_never_found_and_comes_back_on_undo() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple");
-        write(dir.path(), "F/b.md", "apple");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "apple"), ("F/b.md", "apple")]);
         finish_build(&v);
         let mut s = start_search(&v);
         s.pump(&v);
@@ -3864,11 +3596,11 @@ mod tests {
 
     #[test]
     fn tagged_lists_the_index_notes_with_their_lines_and_waits_for_the_index() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "---\ntags: [proj]\n---\nbody #proj/x\n");
-        write(dir.path(), "b.md", "no tags\n#projects is another tag");
-        write(dir.path(), "c.md", "#proj");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[
+            ("a.md", "---\ntags: [proj]\n---\nbody #proj/x\n"),
+            ("b.md", "no tags\n#projects is another tag"),
+            ("c.md", "#proj"),
+        ]);
         let mut s = start_search(&v);
         s.pump(&v);
         // The index is still building: the question waits for it.
@@ -3896,10 +3628,7 @@ mod tests {
 
     #[test]
     fn the_tag_list_is_made_again_only_when_a_change_touched_tags() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "#proj");
-        write(dir.path(), "b.md", "plain");
-        let v = vault_in(dir.path());
+        let (_dir, v) = vault_of(&[("a.md", "#proj"), ("b.md", "plain")]);
         // No index yet: no list.
         assert!(v.tags(None).is_none());
         finish_build(&v);
@@ -3920,9 +3649,7 @@ mod tests {
 
     #[test]
     fn a_rescan_reads_the_text_again_and_a_closed_vault_answers_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "a.md", "apple");
-        let v = vault_in(dir.path());
+        let (dir, v) = vault_of(&[("a.md", "apple")]);
         finish_build(&v);
         let mut s = start_search(&v);
         s.pump(&v);
