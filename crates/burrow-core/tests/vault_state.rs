@@ -65,6 +65,14 @@ fn state_round_trip() {
 }
 
 #[test]
+fn a_window_entry_missing_fields_keeps_the_rest_of_the_state() {
+    let s: VaultState =
+        serde_json::from_str(r#"{"recent":["r.md"],"windows":[{"note":"a.md"}]}"#).unwrap();
+    assert_eq!(s.windows[0].note, Some(p("a.md")));
+    assert_eq!(s.recent, vec![p("r.md")]);
+}
+
+#[test]
 fn missing_state_is_default() {
     let d = tempfile::tempdir().unwrap();
     assert_eq!(load_state(d.path()), VaultState::default());
