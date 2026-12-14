@@ -143,11 +143,11 @@ fn paint_twice(ed: &LiveEditor) {
     clock.disconnect(id);
 }
 
-/// `settle` without a report: wait for two paints, then until the editor
-/// has no work pending and the main context has nothing ready. Returns
-/// whether it settled within 10 s.
-pub fn settle_quietly(ed: &LiveEditor) -> bool {
-    paint_twice(ed);
+/// Pump until the editor has no work pending and the main context has
+/// nothing ready, no paint wait. The bench times what follows this, so it
+/// must not add layout work of its own. Returns whether it drained within
+/// 10 s.
+pub fn idle_quietly(ed: &LiveEditor) -> bool {
     let ctx = glib::MainContext::default();
     let end = std::time::Instant::now() + SETTLE_CAP;
     loop {
@@ -159,6 +159,12 @@ pub fn settle_quietly(ed: &LiveEditor) -> bool {
             return false;
         }
     }
+}
+
+/// `settle` without a report: two paints, then `idle_quietly`.
+pub fn settle_quietly(ed: &LiveEditor) -> bool {
+    paint_twice(ed);
+    idle_quietly(ed)
 }
 
 /// Let GTK lay out and run the editor's idle work. Fails the run, never
