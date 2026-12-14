@@ -128,8 +128,9 @@ FIDELITY_FILES := $(FIDELITY_DIR)/r1.md $(FIDELITY_DIR)/spacing.md docs/spike/ho
 
 # Everything the app writes goes under build/fidelity-home, never $(HOME).
 FIDELITY_HOME := $(CURDIR)/build/fidelity-home
-# A hang guard per file, in seconds, not a check; the CI runner is slow.
-FIDELITY_TIMEOUT ?= 1200
+# A hang guard per file, in seconds, not a check: three times the slowest
+# fixture (long-5000, about 166 s locally), rounded up to a minute.
+FIDELITY_TIMEOUT ?= 540
 
 ci-fidelity:
 	mkdir -p build $(FIDELITY_HOME)/config/gtk-4.0 $(FIDELITY_HOME)/data $(FIDELITY_HOME)/state $(FIDELITY_HOME)/cache

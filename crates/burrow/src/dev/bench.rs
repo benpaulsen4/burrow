@@ -4,7 +4,7 @@
 //!
 //! Each target passes when the median meets it and p95 stays within 1.5×.
 
-use super::harness::{Report, pump};
+use super::harness::{Report, pump, settle_quietly};
 use crate::editor::LiveEditor;
 use crate::editor::find::Finder;
 use burrow_core::markdown::{Caret, Cursor, Pos, Widget, active_elements, parse};
@@ -65,19 +65,6 @@ fn warm(mut v: Vec<u128>) -> Vec<u128> {
         v.remove(0);
     }
     v
-}
-
-/// Run the main loop until nothing is queued: no pending idle work of the
-/// editor's and nothing ready in the context, so the next sample starts clean.
-fn settle(ed: &LiveEditor) {
-    let ctx = glib::MainContext::default();
-    let end = Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        pump(10);
-        if (!ed.work_pending() && !ctx.pending()) || Instant::now() > end {
-            break;
-        }
-    }
 }
 
 /// A line's text ends in `=` or `-` underline characters only.
@@ -141,7 +128,7 @@ fn keystroke(ed: &LiveEditor, line: i32) -> (u128, bool) {
     ed.place_cursor(Pos::new(line, i32::MAX));
     let mut it = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
     ed.view().scroll_to_iter(&mut it, 0.0, true, 0.0, 0.5);
-    settle(ed);
+    settle_quietly(ed);
     let b = ed.buffer();
     let done = Rc::new(Cell::new(false));
     watch_image_icons(ed);
@@ -192,7 +179,7 @@ fn typing_at_an_unclosed_end(ed: &LiveEditor, original: &str, r: &mut Report) {
     ed.place_cursor(Pos::new(b.line_count() - 1, i32::MAX));
     let mut it = b.iter_at_mark(&b.get_insert());
     ed.view().scroll_to_iter(&mut it, 0.0, true, 0.0, 0.5);
-    settle(ed);
+    settle_quietly(ed);
     let (mut keys, mut settles) = (Vec::new(), Vec::new());
     for i in 0..24 {
         let t = Instant::now();
@@ -210,7 +197,7 @@ fn typing_at_an_unclosed_end(ed: &LiveEditor, original: &str, r: &mut Report) {
             ctx.iteration(true);
         }
         keys.push(t.elapsed().as_micros());
-        settle(ed);
+        settle_quietly(ed);
         settles.push(t.elapsed().as_micros());
     }
     let (median, p95) = stats(settles);
@@ -306,7 +293,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
             ed.load(original);
             let us = t.elapsed().as_micros();
             unstyled += ed.visible_style_mismatches();
-            settle(ed);
+            settle_quietly(ed);
             us
         })
         .collect();
@@ -330,7 +317,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         "info first overlay placed after a load: {:.2} ms",
         t.elapsed().as_micros() as f64 / 1000.0
     );
-    settle(ed);
+    settle_quietly(ed);
     if large {
         // Typing in a 1 MB note may stay around 50 ms in v1
         // (the whole note is re-parsed per keystroke). Measured, not judged.
@@ -376,7 +363,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         ed.place_cursor(Pos::new(*l, 0));
         let mut it = ed.buffer().iter_at_mark(&ed.buffer().get_insert());
         ed.view().scroll_to_iter(&mut it, 0.0, true, 0.0, 0.5);
-        settle(ed);
+        settle_quietly(ed);
     }
     watch_image_icons(ed);
     ICON_SETS.with(|n| n.set(0));
@@ -473,7 +460,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
     typing_at_an_unclosed_end(ed, original, r);
     ed.load(original);
-    settle(ed);
+    settle_quietly(ed);
 
     // PERF-01, structural: open a four-backtick fence near the top. Nothing
     // closes it, so every line after it changes. The visible region is
@@ -487,7 +474,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
     let mut lingering = false;
     for _ in 0..6 {
         ed.load(original);
-        settle(ed);
+        settle_quietly(ed);
         let mut it = ed.view().iter_at(Pos::new(line, 0));
         let t = Instant::now();
         b.insert(&mut it, "````\n");
@@ -526,7 +513,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         || "a restyle was still pending".into(),
     );
     ed.load(original);
-    settle(ed);
+    settle_quietly(ed);
 
     // PERF-02: positioning overlays only when the layout changed. First
     // pass straight after a scroll, with no pump, so the scheduled pass
@@ -542,7 +529,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
             let (us, moved) = ed.position_pass();
             moved_scroll += moved;
             second_moved += ed.position_pass().1;
-            settle(ed);
+            settle_quietly(ed);
             settled_moved += ed.position_pass().1;
             us
         })
@@ -557,7 +544,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
     let samples: Vec<u128> = (0..21)
         .map(|i| {
             adj.set_value(adj.upper() * (i as f64) / 21.0);
-            settle(ed);
+            settle_quietly(ed);
             ed.invalidate_positions();
             let (us, moved) = ed.position_pass();
             moved_all += moved;
@@ -588,7 +575,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         || "an unchanged layout moved overlays".into(),
     );
     adj.set_value(0.0);
-    settle(ed);
+    settle_quietly(ed);
 
     // PERF-04: the reveal computation alone, on the whole model.
     let src_lines: Vec<&str> = original.lines().collect();
@@ -657,7 +644,7 @@ fn find_in_note(ed: &LiveEditor, original: &str, r: &mut Report) {
         );
     }
     finder.set_text("the");
-    settle(ed);
+    settle_quietly(ed);
     let lines = plain_lines(ed, original);
     let step = (lines.len() / 40).max(1);
     let picks: Vec<i32> = lines.iter().step_by(step).take(40).copied().collect();
@@ -676,5 +663,5 @@ fn find_in_note(ed: &LiveEditor, original: &str, r: &mut Report) {
         finder.count().total
     );
     finder.stop();
-    settle(ed);
+    settle_quietly(ed);
 }

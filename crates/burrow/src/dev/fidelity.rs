@@ -2,7 +2,7 @@
 //! Each check prints `PASS name` or `FAIL name: why`; the process exits 1
 //! if any failed. Run it under Xvfb: `tools/xvfb/run.sh --fidelity FILE`.
 
-use super::harness::{Report, pump, type_text, wait_for};
+use super::harness::{Report, pump, settle, type_text, wait_for};
 use crate::app::window::find_bar::FindBar;
 use crate::app::window::pane::{SearchHits, apply_property_edit};
 use crate::editor::LiveEditor;
@@ -280,7 +280,7 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
     // Open and type: the first match after the cursor is selected, which
     // reveals its element.
     bar.open();
-    settle();
+    settle(ed, r);
     r.check(
         "Ctrl+F opens the bar with its entry focused",
         bar.is_open() && focused(bar.entry()),
@@ -445,7 +445,7 @@ fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut Re
     bar.step(true);
     let cur = bar.finder().current().map(|s| s.range);
     bar.entry().emit_by_name::<()>("stop-search", &[]);
-    settle();
+    settle(ed, r);
     let sel = ed.buffer().selection_bounds().map(|(a, b)| {
         Range::new(
             Pos::new(a.line(), a.line_index()),
@@ -606,7 +606,7 @@ fn search_matches(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut 
     ))));
     SearchHits::clear_on_change(&hits, ed.buffer(), &block, &Rc::new(Cell::new(true)));
     hits.borrow_mut().apply(ed, &block);
-    settle();
+    settle(ed, r);
     let lines: Vec<i32> = ed.matches().iter().map(|m| m.start.line).collect();
     r.check(
         "search matches are drawn in the text, front matter's as its row",
@@ -636,7 +636,7 @@ fn search_matches(ed: &LiveEditor, header: &NoteHeader, original: &str, r: &mut 
     b.begin_user_action();
     b.insert(&mut ed.view().iter_at(Pos::new(line, 0)), "x");
     b.end_user_action();
-    settle();
+    settle(ed, r);
     r.check(
         "an edit clears the search matches",
         ed.matches().is_empty() && block.matched_rows().is_empty(),
@@ -712,7 +712,7 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     block.show(&Parsed::None, &|_| None);
     told.set(0);
     let added = block.add_property("due", PropType::Text);
-    settle();
+    settle(ed, r);
     r.check(
         "Add property on an empty note writes the block",
         added.is_ok() && ed.text() == "---\ndue:\n---\n",
@@ -738,7 +738,7 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     );
     ed.view().grab_focus();
     type_text(ed, "x");
-    settle();
+    settle(ed, r);
     r.check(
         "typing after Add property on an empty note goes below the block",
         ed.text() == "---\ndue:\n---\nx" && ed.with_model(|m| m.front_matter).is_some(),
@@ -747,20 +747,20 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
 
     // A block typed from nothing stays open while the cursor is in it (§20)
     // and the block isn't told about it yet.
-    let type_block = || {
+    let type_block = |r: &mut Report| {
         ed.load("---\ntitle: a\n\nBody\n");
         ed.view().grab_focus();
         ed.place_cursor(Pos::new(2, 0));
         type_text(ed, "---");
-        settle();
+        settle(ed, r);
         ed.with_model(|m| m.front_matter).is_none()
     };
 
     // Add property then shows its row, and hides the block.
-    let open = type_block();
+    let open = type_block(r);
     told.set(0);
     let added = block.add_property("due", PropType::Text);
-    settle();
+    settle(ed, r);
     r.check(
         "Add property while typed front matter is open shows the row and hides it",
         open && added.is_ok()
@@ -784,7 +784,7 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     // block is given rows for the typed text here, as it would hold if it
     // had been told; under the old rule its field fell back to the old
     // value once focus left.
-    let open = type_block();
+    let open = type_block(r);
     block.show(&burrow_core::frontmatter::parse(&ed.text()), &|_| None);
     let entry = block
         .rows_for_checks()
@@ -803,7 +803,7 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     entry.grab_focus();
     entry.set_text("c");
     entry.emit_activate();
-    settle();
+    settle(ed, r);
     r.check(
         "a block edit while typed front matter is open goes in and hides it",
         ed.text() == "---\ntitle: c\n---\nBody\n"
@@ -812,7 +812,7 @@ fn properties_block(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         || format!("text {:?}, cursor {:?}", ed.text(), ed.cursor_pos()),
     );
     ed.view().grab_focus();
-    settle();
+    settle(ed, r);
     r.check(
         "the block is told at once, and the field keeps the value once focus leaves",
         told.get() >= 1 && entry.text() == "c" && ed.text() == "---\ntitle: c\n---\nBody\n",
@@ -885,7 +885,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
             entry.set_position(pos);
         }
         entry.emit_activate();
-        settle();
+        settle(ed, r);
         r.check(
             &format!("a link typed into {key} is one item"),
             ed.text() == want && entry.text().is_empty(),
@@ -948,7 +948,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     // the chip's (which selects it). Its name shows without links.
     ed.load(start);
     block.show(&burrow_core::frontmatter::parse(start), &|_| None);
-    settle();
+    settle(ed, r);
     let texts: Vec<crate::properties::links::LinkText> = (block.rows_for_checks().into_iter())
         .filter(|(k, _)| k == "tags")
         .flat_map(|(_, row)| {
@@ -995,7 +995,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
             entry.insert_text(&c.to_string(), &mut pos);
             entry.set_position(pos);
         }
-        settle();
+        settle(ed, r);
         let (links, values) = (
             open("wikilink-complete") - open("chip-suggest"),
             open("chip-suggest"),
@@ -1006,7 +1006,7 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
             || format!("link lists open {links}, value lists open {values}"),
         );
         ed.view().grab_focus();
-        settle();
+        settle(ed, r);
     }
     block.widget().set_visible(false);
 }
@@ -1191,11 +1191,11 @@ fn opens_fence(ed: &LiveEditor, line: i32) -> bool {
 }
 
 /// Lay out with the cursor at `at`, then read every code block's box.
-fn boxes_with_cursor(ed: &LiveEditor, at: Pos) -> Vec<(i32, i32, i32, i32)> {
+fn boxes_with_cursor(ed: &LiveEditor, at: Pos, r: &mut Report) -> Vec<(i32, i32, i32, i32)> {
     ed.place_cursor(at);
     ed.drain_restyle();
     ed.view().scroll_to_pos(Pos::new(at.line, 0), 0.5);
-    settle();
+    settle(ed, r);
     ed.position_now();
     ed.block_boxes()
 }
@@ -1217,7 +1217,7 @@ fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
     // empty block has no code to reveal, so its fences are what shows.
     let mut uneven = Vec::new();
     for &(first, last) in &blocks {
-        let boxes = boxes_with_cursor(ed, Pos::new(first, 0));
+        let boxes = boxes_with_cursor(ed, Pos::new(first, 0), r);
         let Some(&(_, _, top, bottom)) = boxes.iter().find(|b| b.0 == first) else {
             continue;
         };
@@ -1247,7 +1247,7 @@ fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
             if last + 2 != lines {
                 continue;
             }
-            let boxes = boxes_with_cursor(ed, Pos::new(lines - 1, 0));
+            let boxes = boxes_with_cursor(ed, Pos::new(lines - 1, 0), r);
             let Some(&(_, _, _, bottom)) = boxes.iter().find(|b| b.0 == first) else {
                 continue;
             };
@@ -1264,7 +1264,7 @@ fn code_block_boxes(ed: &LiveEditor, r: &mut Report) {
     );
     // (c) A block with no code lines, cursor elsewhere, is at least as tall
     // as a one-line code block's box.
-    let boxes = boxes_with_cursor(ed, off);
+    let boxes = boxes_with_cursor(ed, off, r);
     let height = |first: i32| boxes.iter().find(|b| b.0 == first).map(|b| b.3 - b.2);
     let empties: Vec<i32> = blocks
         .iter()
@@ -1524,10 +1524,10 @@ fn scrolled_into_queue(ed: &LiveEditor, r: &mut Report) {
     // Raw mode first, so the stale lines would show markers that should
     // hide: the mismatch check sees those.
     ed.set_raw(true);
-    settle();
+    settle(ed, r);
     let n = ed.buffer().line_count();
     ed.view().scroll_to_pos(Pos::new(n / 2, 0), 0.0);
-    settle();
+    settle(ed, r);
     ed.set_raw(false);
     let queued = ed.restyle_pending();
     ed.view().vadjustment().unwrap().set_value(0.0);
@@ -1638,10 +1638,10 @@ fn overlays_after_load(ed: &LiveEditor, original: &str, r: &mut Report) {
         other.push_str(&format!("- [ ] task {i}\n\n![x|300](missing-{i}.png)\n\n"));
     }
     ed.load(&other);
-    settle();
+    settle(ed, r);
     ed.load(original);
     let immediate = ed.overlay_spots();
-    settle();
+    settle(ed, r);
     let settled = ed.overlay_spots();
     let wrong: Vec<_> = immediate
         .iter()
@@ -1804,7 +1804,7 @@ fn checkbox_toggle(ed: &LiveEditor, r: &mut Report) {
     }
     // A pointer can only click what's on screen.
     ed.scroll_to_nth_task(0);
-    settle();
+    settle(ed, r);
     let before = ed.text();
     let hit = ed.click_nth_task(0);
     ed.reparse_now();
@@ -1868,7 +1868,7 @@ fn stale_task_toggles(ed: &LiveEditor, r: &mut Report) {
     // no re-parse between: the line is no longer a task.
     let note = "- [ ] a\n- [ ] b\n";
     ed.load(note);
-    settle();
+    settle(ed, r);
     let centre = ed.task_centre(1);
     let mut it = ed.view().iter_at(Pos::new(1, 0));
     b.begin_user_action();
@@ -1901,15 +1901,6 @@ fn stale_task_toggles(ed: &LiveEditor, r: &mut Report) {
     );
 }
 
-/// Let GTK lay out and run idle work, so scrolling and positioning settle.
-fn settle() {
-    let ctx = gtk::glib::MainContext::default();
-    for _ in 0..50 {
-        while ctx.iteration(false) {}
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
-
 /// G5: overlays far from the viewport aren't shown or hit-testable, and
 /// show up (and work) once scrolled to. Also: a toggle keeps the caret.
 fn far_task_overlays(ed: &LiveEditor, r: &mut Report) {
@@ -1919,9 +1910,9 @@ fn far_task_overlays(ed: &LiveEditor, r: &mut Report) {
     }
     text.push_str("- [ ] far task one\n- [ ] far task two\n");
     ed.load(&text);
-    settle();
+    settle(ed, r);
     ed.view().vadjustment().unwrap().set_value(0.0);
-    settle();
+    settle(ed, r);
     r.check(
         "no task overlay shows for tasks far below the viewport",
         ed.visible_overlays() == 0,
@@ -1933,9 +1924,9 @@ fn far_task_overlays(ed: &LiveEditor, r: &mut Report) {
         || "an overlay answered at the top-left".into(),
     );
     ed.scroll_to_nth_task(0);
-    settle();
+    settle(ed, r);
     ed.place_cursor(Pos::new(0, 0));
-    settle();
+    settle(ed, r);
     r.check(
         "scrolling to a far task shows its checkbox",
         ed.visible_overlays() >= 1,
@@ -2063,20 +2054,20 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
     );
     // No block, a warning after the opening `---`, in
     // both modes, and nothing added to the text.
-    settle();
+    settle(ed, r);
     let shown = ed.front_warning_shown();
     ed.set_raw(true);
-    settle();
+    settle(ed, r);
     let raw = ed.front_warning_shown();
     ed.set_raw(false);
-    settle();
+    settle(ed, r);
     r.check(
         "invalid front matter has a warning after its opening line",
         shown && raw && ed.text() == "---\nkey: [open\n---\nBody\n",
         || format!("shown {shown}, in raw mode {raw}, text {:?}", ed.text()),
     );
     ed.load("---\n- a\n- b\n---\nBody\n");
-    settle();
+    settle(ed, r);
     r.check(
         "front matter that isn't a map has the warning too",
         ed.front_warning_shown() && ed.with_model(|m| m.front_matter).is_none(),
@@ -2095,9 +2086,9 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
     ed.load("---\nkey: [open\nb: 1\n---\nBody\n");
     ed.place_cursor(Pos::new(1, 10));
     type_text(ed, "]");
-    settle();
+    settle(ed, r);
     type_text(ed, "x");
-    settle();
+    settle(ed, r);
     r.check(
         "typing on after the block turns valid stays in the block",
         ed.text() == "---\nkey: [open]x\nb: 1\n---\nBody\n" && ed.cursor_pos() == Pos::new(1, 12),
@@ -2115,7 +2106,7 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
     b.delete_selection(true, true);
     b.insert_at_cursor("x");
     b.end_user_action();
-    settle();
+    settle(ed, r);
     r.check(
         "replacing a selection in invalid front matter stays in the block",
         ed.text() == "---\nkey: xa\n---\nBody\n" && ed.cursor_pos() == Pos::new(1, 6),
@@ -2127,7 +2118,7 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
     ed.place_cursor(inside);
     ed.view().emit_backspace();
     ed.view().emit_backspace();
-    settle();
+    settle(ed, r);
     r.check(
         "Backspace keeps working as the block turns valid",
         ed.text() == "---\nkey:ab\n---\nBody\n" && ed.cursor_pos() == Pos::new(1, 4),
@@ -2138,14 +2129,14 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
     ed.load("---\nkey: [a\n---\nBody\n");
     ed.place_cursor(inside);
     ed.view().emit_backspace();
-    settle();
+    settle(ed, r);
     r.check(
         "valid front matter stays open while the cursor is inside it",
         ed.with_model(|m| m.front_matter).is_none() && ed.cursor_pos() == Pos::new(1, 5),
         || format!("cursor {:?}", ed.cursor_pos()),
     );
     ed.place_cursor(Pos::new(3, 2));
-    settle();
+    settle(ed, r);
     r.check(
         "front matter that became valid is hidden once the cursor leaves",
         ed.with_model(|m| m.front_matter).is_some()
@@ -2159,14 +2150,14 @@ fn invalid_front_matter(ed: &LiveEditor, r: &mut Report) {
     ed.load("---\nkey: v\n\nBody\n");
     ed.place_cursor(Pos::new(2, 0));
     type_text(ed, "---");
-    settle();
+    settle(ed, r);
     r.check(
         "a block being typed stays open while the cursor is inside it",
         ed.with_model(|m| m.front_matter).is_none() && ed.cursor_pos() == Pos::new(2, 3),
         || format!("cursor {:?}", ed.cursor_pos()),
     );
     ed.place_cursor(Pos::new(3, 1));
-    settle();
+    settle(ed, r);
     r.check(
         "a typed block is hidden once the cursor leaves",
         ed.with_model(|m| m.front_matter).is_some(),
@@ -2202,7 +2193,7 @@ fn active_row_takes_room(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     header.connect_active(move |on| shown.set_visible(on));
     ed.load("# Title\n\nBody\n");
     header.sync_top_margin();
-    settle();
+    settle(ed, r);
     let Some(widget) = header.title().parent() else {
         r.check("the faint row takes room: the header", false, || {
             "no header".into()
@@ -2213,7 +2204,10 @@ fn active_row_takes_room(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
     widget.set_state_flags(gtk::StateFlags::PRELIGHT, false);
     let active = ed.view().top_margin();
     widget.unset_state_flags(gtk::StateFlags::PRELIGHT);
-    settle();
+    // The header lets go after a linger (a timeout), which `settle` doesn't
+    // wait on.
+    wait_for(2000, || ed.view().top_margin() == rest);
+    settle(ed, r);
     let left = ed.view().top_margin();
     r.check(
         "the faint row takes room at once, and gives it back",
@@ -2228,11 +2222,11 @@ fn raw_switch_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: &mut Report
     let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
     block.set_size_request(-1, 300);
     header.append_row(&block);
-    let switch = |raw: bool| {
+    let switch = |raw: bool, r: &mut Report| {
         block.set_visible(!raw);
         ed.set_raw(raw);
         header.sync_top_margin_after_raw_switch();
-        settle();
+        settle(ed, r);
     };
     let long_front: String = (0..40).map(|i| format!("key{i}: {i}\n")).collect();
     let long_body: String = (0..120).map(|i| format!("Line {i}\n\n")).collect();
@@ -2249,18 +2243,18 @@ fn raw_switch_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: &mut Report
     for (what, text) in notes {
         ed.load(&text);
         header.sync_top_margin();
-        settle();
+        settle(ed, r);
         if what.contains("fixed") {
             ed.place_cursor(Pos::new(1, 8));
             type_text(ed, "]");
-            settle();
+            settle(ed, r);
             ed.place_cursor(Pos::new(5, 2));
-            settle();
+            settle(ed, r);
         }
         let before = view_top(ed);
-        switch(true);
+        switch(true, r);
         let raw = view_top(ed);
-        switch(false);
+        switch(false, r);
         let back = view_top(ed);
         r.check(
             &format!("Show Markdown Syntax at the top keeps the top in view: {what}"),
@@ -2281,11 +2275,11 @@ fn raw_switch_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: &mut Report
     }
     // Scrolled into the text, the first line in view stays.
     ed.view().scroll_to_pos(Pos::new(120, 0), 0.0);
-    settle();
+    settle(ed, r);
     let before = view_top(ed);
-    switch(true);
+    switch(true, r);
     let raw = view_top(ed);
-    switch(false);
+    switch(false, r);
     let back = view_top(ed);
     r.check(
         "Show Markdown Syntax in the text keeps its first line in view",
@@ -2332,21 +2326,21 @@ fn kind_change_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: &mut Repor
     ];
     for (what, text) in notes {
         ed.load(&text);
-        settle();
+        settle(ed, r);
         ed.place_cursor(Pos::new(1, 8));
         type_text(ed, "]");
-        settle();
+        settle(ed, r);
         // Leave the block, then go back to the top of the note.
         ed.place_cursor(Pos::new(ed.buffer().line_count() - 2, 0));
-        settle();
+        settle(ed, r);
         if let Some(adj) = ed.view().vadjustment() {
             adj.set_value(0.0);
         }
-        settle();
+        settle(ed, r);
         let valid = ed.with_model(|m| m.front_matter).is_some();
         let before = view_top(ed);
         ed.buffer().undo();
-        settle();
+        settle(ed, r);
         let after = view_top(ed);
         r.check(
             &format!("front matter turning invalid at the top keeps the top in view: {what}"),
@@ -2400,7 +2394,7 @@ fn undo_front_matter_edit(ed: &LiveEditor, original: &str, r: &mut Report) {
     // The undo put the cursor in the (hidden) front matter: once the main
     // loop has run the re-parse, it must be back in the body, so typing
     // can't edit hidden text.
-    settle();
+    settle(ed, r);
     let body = ed.first_body_pos();
     let cursor = ed.cursor_pos();
     b.begin_user_action();
@@ -2505,7 +2499,7 @@ fn pointer_sweep(ed: &LiveEditor, r: &mut Report) {
         ed.set_raw(raw);
         ed.place_cursor(at);
         ed.view().scroll_to_pos(Pos::new(at.line, 0), 0.0);
-        settle();
+        settle(ed, r);
         ed.position_now();
         let (first, last) = ed.view().visible_lines();
         let width = ed.view().width();
@@ -2848,7 +2842,7 @@ fn placeholders(ed: &LiveEditor, r: &mut Report) {
     );
     ed.load(&note);
     pump(600);
-    settle();
+    settle(ed, r);
     let alloc = ed.image_allocations();
     r.check(
         "missing, embed and remote images allocate exactly 240 x 60",
@@ -2870,7 +2864,7 @@ fn identical_tables(ed: &LiveEditor, r: &mut Report) {
     let t = "| A | B |\n|---|---|\n| 1 | 2 |\n";
     ed.load(&format!("# T\n\n{t}\ntext\n\n{t}\ntext\n\n{t}\nend\n"));
     pump(800);
-    settle();
+    settle(ed, r);
     let differs = differs_from_full(ed);
     r.check(
         "identical tables all reserve their measured height",
@@ -2910,7 +2904,7 @@ fn wide_image(ed: &LiveEditor, r: &mut Report) {
     }));
     ed.load("# T\n\n![w](wide.png)\n\ntext\n\n![h|3000](wide.png)\n\n![[gone.png]]\n\n![r](https://e.com/x.png)\n");
     pump(800);
-    settle();
+    settle(ed, r);
     let column = ed.view().width() - 2 * ed.view().column_margin();
     let states = ed.image_states();
     let allocated = ed.image_allocations();
@@ -2932,7 +2926,7 @@ fn wide_image(ed: &LiveEditor, r: &mut Report) {
     ed.view()
         .set_line_width(crate::editor::view::LineWidth::Narrow);
     pump(400);
-    settle();
+    settle(ed, r);
     let column = ed.view().width() - 2 * ed.view().column_margin();
     let states = ed.image_states();
     r.check(
@@ -2946,7 +2940,7 @@ fn wide_image(ed: &LiveEditor, r: &mut Report) {
     let _ = std::fs::remove_file(&path);
     // Let the column go back before the next check loads its note.
     pump(600);
-    settle();
+    settle(ed, r);
 }
 
 /// ED-11: an image that failed to decode is decoded again once the vault's
@@ -2981,7 +2975,7 @@ fn image_follows_file(ed: &LiveEditor, r: &mut Report) {
     // editor as this call; the harness has no vault to watch.
     ed.links_changed();
     let decoded = wait_for(3000, || ed.image_states().first().is_some_and(|s| s.1));
-    settle();
+    settle(ed, r);
     let fits = ed.image_fits();
     r.check(
         "an image that failed to decode shows once its file is fixed and the vault changes",
@@ -3599,7 +3593,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
 
     ed.set_link_resolver(Box::new(state(true)));
     ed.load(original);
-    settle();
+    settle(ed, r);
     ed.drain_restyle();
     let bad = ed.style_mismatches_all();
     r.check(
@@ -3642,7 +3636,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
     ed.load(original);
     ed.set_link_resolver(Box::new(state(true)));
-    settle();
+    settle(ed, r);
 
     // Clicks. The first wikilink, scrolled into view with the cursor away.
     let follows: Rc<RefCell<Vec<Follow>>> = Rc::default();
@@ -3650,7 +3644,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
     ed.connect_follow(move |f| sink.borrow_mut().push(f));
     let w = wikis[0].clone();
     ed.view().scroll_to_pos(w.range.start, 0.3);
-    settle();
+    settle(ed, r);
     let away = Pos::new(
         if w.range.start.line > 4 {
             0
@@ -3660,7 +3654,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
         0,
     );
     ed.place_cursor(away);
-    settle();
+    settle(ed, r);
     let centres = ed.link_centres();
     let all_hit = centres
         .iter()
@@ -3725,7 +3719,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
     // ED-10: a click on an active link just places the cursor.
     ed.place_cursor(Pos::new(w.range.start.line, w.range.start.col + 3));
-    settle();
+    settle(ed, r);
     let at = ed
         .link_centres()
         .into_iter()
@@ -3757,7 +3751,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
     // ED-06: in Show Markdown Syntax mode a plain click places the cursor.
     ed.place_cursor(away);
     ed.set_raw(true);
-    settle();
+    settle(ed, r);
     let at = ed
         .link_centres()
         .into_iter()
@@ -3773,7 +3767,7 @@ fn links(ed: &LiveEditor, original: &str, r: &mut Report) {
     ed.release(1);
     let ctrl = follows.borrow().len();
     ed.set_raw(false);
-    settle();
+    settle(ed, r);
     r.check(
         "in Show Markdown Syntax mode a plain click places the cursor and Ctrl+click follows",
         plain == 0 && ctrl == 1,
@@ -3848,7 +3842,7 @@ fn tag_clicks(ed: &LiveEditor, original: &str, r: &mut Report) {
     let f = followed.clone();
     ed.connect_follow(move |_| f.set(f.get() + 1));
     ed.view().scroll_to_pos(t.range.start, 0.3);
-    settle();
+    settle(ed, r);
     let away = Pos::new(
         if t.range.start.line > 4 {
             0
@@ -3858,7 +3852,7 @@ fn tag_clicks(ed: &LiveEditor, original: &str, r: &mut Report) {
         0,
     );
     ed.place_cursor(away);
-    settle();
+    settle(ed, r);
     let pieces = ed.tag_pieces();
     let all_hit = pieces
         .iter()
@@ -3927,7 +3921,7 @@ fn tag_clicks(ed: &LiveEditor, original: &str, r: &mut Report) {
     );
     // ED-10: a click on an active tag just places the cursor.
     ed.place_cursor(Pos::new(t.range.start.line, t.range.start.col + 2));
-    settle();
+    settle(ed, r);
     let at = ed
         .tag_pieces()
         .into_iter()
@@ -3943,7 +3937,7 @@ fn tag_clicks(ed: &LiveEditor, original: &str, r: &mut Report) {
     // ED-06: in Show Markdown Syntax mode a plain click places the cursor.
     ed.place_cursor(away);
     ed.set_raw(true);
-    settle();
+    settle(ed, r);
     let at = ed
         .tag_pieces()
         .into_iter()
@@ -3951,7 +3945,7 @@ fn tag_clicks(ed: &LiveEditor, original: &str, r: &mut Report) {
         .map_or((x, y), |(_, (a, b, y))| ((a + b) / 2.0, y));
     let (_, plain) = click(1, none, at.0, at.1);
     ed.set_raw(false);
-    settle();
+    settle(ed, r);
     r.check(
         "in Show Markdown Syntax mode a plain click on a tag places the cursor",
         plain.is_empty(),
@@ -3984,7 +3978,7 @@ fn tag_clicks(ed: &LiveEditor, original: &str, r: &mut Report) {
     // LINK-04: a tag in a table cell has no pill, so no click and no
     // Alt+Enter; the same tag outside the table has both.
     ed.load("| a | b |\n|---|---|\n| #cell | x |\n\nAfter #free here\n");
-    settle();
+    settle(ed, r);
     shown.borrow_mut().clear();
     let names: Vec<String> = ed.tag_pieces().into_iter().map(|(t, _)| t.name).collect();
     ed.place_cursor(Pos::new(2, 4));

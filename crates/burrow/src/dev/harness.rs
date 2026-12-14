@@ -118,6 +118,57 @@ pub fn wait_for(ms: u64, done: impl Fn() -> bool) -> bool {
     done()
 }
 
+/// Longest `settle` waits for the editor's work to drain.
+const SETTLE_CAP: Duration = Duration::from_secs(10);
+/// Longest `settle` waits for one frame-clock paint before going on.
+const PAINT_WAIT_MS: u64 = 250;
+
+/// Pump until the view has painted twice, so GTK has measured what a
+/// layout-dependent check reads (§6.1 G9). With no frame clock, pump 30 ms.
+fn paint_twice(ed: &LiveEditor) {
+    let view = ed.view();
+    let Some(clock) = view.frame_clock() else {
+        pump(30);
+        return;
+    };
+    let painted = Rc::new(Cell::new(0u32));
+    let id = clock.connect_after_paint({
+        let painted = painted.clone();
+        move |_| painted.set(painted.get() + 1)
+    });
+    for want in 1..=2 {
+        view.queue_draw();
+        wait_for(PAINT_WAIT_MS, || painted.get() >= want);
+    }
+    clock.disconnect(id);
+}
+
+/// `settle` without a report: wait for two paints, then until the editor
+/// has no work pending and the main context has nothing ready. Returns
+/// whether it settled within 10 s.
+pub fn settle_quietly(ed: &LiveEditor) -> bool {
+    paint_twice(ed);
+    let ctx = glib::MainContext::default();
+    let end = std::time::Instant::now() + SETTLE_CAP;
+    loop {
+        pump(10);
+        if !ed.work_pending() && !ctx.pending() {
+            return true;
+        }
+        if std::time::Instant::now() > end {
+            return false;
+        }
+    }
+}
+
+/// Let GTK lay out and run the editor's idle work. Fails the run, never
+/// passes silently, if the editor is still busy after 10 s.
+pub fn settle(ed: &LiveEditor, r: &mut Report) {
+    if !settle_quietly(ed) {
+        r.check("settle", false, || "still busy after 10 s".into());
+    }
+}
+
 /// Load `note` with the cursor at `at`, laid out.
 pub(crate) fn fresh(ed: &LiveEditor, note: &str, at: Pos) {
     ed.load(note);
