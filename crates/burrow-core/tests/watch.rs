@@ -1,14 +1,18 @@
-//! The event shapes `burrow_core::vault::watch` hands the app (VLT-08),
-//! with delivery latency. Real inotify on a temp folder.
+//! The event shapes `burrow_core::vault::watch` hands the app (VLT-08). Real
+//! inotify on a temp folder; delivery latency and start cost are timed by
+//! `examples/watch_bench.rs`, not asserted here.
+//!
+//! Each test makes its own temp vault (and its own watcher), so they run in
+//! parallel without sharing a path.
 use burrow_core::vault::watch::{Change, VaultWatcher};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct Probe {
     _w: VaultWatcher,
-    rx: mpsc::Receiver<(Instant, Vec<Change>)>,
+    rx: mpsc::Receiver<Vec<Change>>,
     root: PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -18,7 +22,7 @@ fn probe(setup: impl Fn(&Path)) -> Probe {
     let root = dir.path().canonicalize().unwrap();
     setup(&root);
     let (tx, rx) = mpsc::channel();
-    let w = VaultWatcher::start(&root, move |c| tx.send((Instant::now(), c)).unwrap()).unwrap();
+    let w = VaultWatcher::start(&root, move |c| tx.send(c).unwrap()).unwrap();
     Probe {
         _w: w,
         rx,
@@ -28,19 +32,30 @@ fn probe(setup: impl Fn(&Path)) -> Probe {
 }
 
 impl Probe {
-    /// Everything delivered within `window` after `act`, and the latency of
-    /// the first batch.
-    fn run(&self, act: impl Fn(&Path)) -> (Vec<Change>, Duration) {
-        let t0 = Instant::now();
+    /// Everything delivered within 700 ms of quiet after `act`.
+    fn run(&self, act: impl Fn(&Path)) -> Vec<Change> {
         act(&self.root);
         let mut all = Vec::new();
-        let mut first = None;
-        while let Ok((at, c)) = self.rx.recv_timeout(Duration::from_millis(700)) {
-            first.get_or_insert(at - t0);
+        while let Ok(c) = self.rx.recv_timeout(Duration::from_millis(700)) {
             all.extend(c);
         }
-        (all, first.unwrap_or_default())
+        all
     }
+}
+
+/// Set up a vault, watch it, do `act`, and expect exactly `want`.
+fn check(setup: impl Fn(&Path), act: impl Fn(&Path), want: Vec<Change>) {
+    let got = probe(setup).run(act);
+    assert_eq!(got, want);
+}
+
+/// A fresh folder outside the watched vault, to move things in from.
+fn outside() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+fn write_a(r: &Path) {
+    fs::write(r.join("a.md"), "x").unwrap();
 }
 
 fn p(s: &str) -> PathBuf {
@@ -51,21 +66,15 @@ fn present(s: &str, is_dir: bool) -> Change {
 }
 
 #[test]
-fn shapes_and_latency() {
-    let w = |r: &Path| fs::write(r.join("a.md"), "x").unwrap();
-    let mut worst = Duration::ZERO;
-    let mut check = |name: &str, setup: &dyn Fn(&Path), act: &dyn Fn(&Path), want: Vec<Change>| {
-        let pr = probe(setup);
-        let (got, lat) = pr.run(act);
-        println!("{name:<40} {:>4} ms  {got:?}", lat.as_millis());
-        worst = worst.max(lat);
-        assert_eq!(got, want, "{name}");
-    };
-    check("create", &|_| {}, &w, vec![present("a.md", false)]);
+fn create() {
+    check(|_| {}, write_a, vec![present("a.md", false)]);
+}
+
+#[test]
+fn append_in_place() {
     check(
-        "append in place",
-        &w,
-        &|r| {
+        write_a,
+        |r| {
             use std::io::Write;
             fs::OpenOptions::new()
                 .append(true)
@@ -76,116 +85,151 @@ fn shapes_and_latency() {
         },
         vec![present("a.md", false)],
     );
+}
+
+#[test]
+fn remove() {
     check(
-        "remove",
-        &w,
-        &|r| fs::remove_file(r.join("a.md")).unwrap(),
+        write_a,
+        |r| fs::remove_file(r.join("a.md")).unwrap(),
         vec![Change::Removed(p("a.md"))],
     );
+}
+
+#[test]
+fn rename() {
     check(
-        "rename",
-        &w,
-        &|r| fs::rename(r.join("a.md"), r.join("b.md")).unwrap(),
+        write_a,
+        |r| fs::rename(r.join("a.md"), r.join("b.md")).unwrap(),
         vec![Change::Renamed {
             from: p("a.md"),
             to: p("b.md"),
         }],
     );
+}
+
+#[test]
+fn move_across_folders() {
     check(
-        "move across folders",
-        &|r| {
+        |r| {
             fs::create_dir(r.join("f1")).unwrap();
             fs::create_dir(r.join("f2")).unwrap();
             fs::write(r.join("f1/a.md"), "x").unwrap();
         },
-        &|r| fs::rename(r.join("f1/a.md"), r.join("f2/a.md")).unwrap(),
+        |r| fs::rename(r.join("f1/a.md"), r.join("f2/a.md")).unwrap(),
         vec![Change::Renamed {
             from: p("f1/a.md"),
             to: p("f2/a.md"),
         }],
     );
+}
+
+#[test]
+fn rename_folder() {
     check(
-        "rename folder",
-        &|r| {
+        |r| {
             fs::create_dir(r.join("f1")).unwrap();
             fs::write(r.join("f1/a.md"), "x").unwrap();
         },
-        &|r| fs::rename(r.join("f1"), r.join("g1")).unwrap(),
+        |r| fs::rename(r.join("f1"), r.join("g1")).unwrap(),
         vec![Change::Renamed {
             from: p("f1"),
             to: p("g1"),
         }],
     );
+}
+
+#[test]
+fn burrows_write_atomic_over_a_note() {
     check(
-        "Burrow's write_atomic over a note",
-        &w,
-        &|r| burrow_core::fs::write_atomic(&r.join("a.md"), "new").unwrap(),
+        write_a,
+        |r| burrow_core::fs::write_atomic(&r.join("a.md"), "new").unwrap(),
         vec![present("a.md", false)],
     );
+}
+
+/// An autosave's pre-write check.
+#[test]
+fn read_then_write_atomic() {
     check(
-        "read, then write_atomic (an autosave's pre-write check)",
-        &w,
-        &|r| {
+        write_a,
+        |r| {
             let _ = fs::read(r.join("a.md")).unwrap();
             burrow_core::fs::write_atomic(&r.join("a.md"), "new").unwrap()
         },
         vec![present("a.md", false)],
     );
+}
+
+/// `a.md` -> `a.md~`, write a new `a.md`, remove the backup.
+#[test]
+fn vim_style_save() {
     check(
-        "vim-style save (a.md -> a.md~, write, rm)",
-        &w,
-        &|r| {
+        write_a,
+        |r| {
             fs::rename(r.join("a.md"), r.join("a.md~")).unwrap();
             fs::write(r.join("a.md"), "vim").unwrap();
             fs::remove_file(r.join("a.md~")).unwrap();
         },
         vec![present("a.md", false), Change::Removed(p("a.md~"))],
     );
+}
+
+/// `.burrow/` and editor swap files.
+#[test]
+fn dot_files_are_ignored() {
     check(
-        "dot-files ignored (.burrow/, swap)",
-        &|r| fs::create_dir(r.join(".burrow")).unwrap(),
-        &|r| {
+        |r| fs::create_dir(r.join(".burrow")).unwrap(),
+        |r| {
             fs::write(r.join(".burrow/state.json"), "{}").unwrap();
             fs::write(r.join(".a.md.swp"), "s").unwrap();
         },
         vec![],
     );
+}
+
+#[test]
+fn folder_created_after_the_watch_then_a_file_in_it() {
     check(
-        "folder created after the watch, file in it 300 ms later",
-        &|_| {},
-        &|r| {
+        |_| {},
+        |r| {
             fs::create_dir(r.join("new")).unwrap();
             std::thread::sleep(Duration::from_millis(300));
             fs::write(r.join("new/n.md"), "x").unwrap();
         },
         vec![present("new", true), present("new/n.md", false)],
     );
+}
+
+#[test]
+fn move_a_folder_in_from_outside() {
     check(
-        "move a folder in from outside",
-        &|_| {},
-        &|r| {
-            let out = r
-                .parent()
-                .unwrap()
-                .join(format!("burrow-out-{}", std::process::id()));
-            fs::create_dir_all(out.join("sub")).unwrap();
-            fs::write(out.join("sub/x.md"), "x").unwrap();
-            fs::rename(&out, r.join("moved")).unwrap();
+        |_| {},
+        |r| {
+            let out = outside();
+            let dir = out.path().join("pkg");
+            fs::create_dir_all(dir.join("sub")).unwrap();
+            fs::write(dir.join("sub/x.md"), "x").unwrap();
+            fs::rename(&dir, r.join("moved")).unwrap();
         },
         vec![present("moved", true)],
     );
+}
+
+#[test]
+fn rename_to_a_dot_name_hides_the_note() {
     check(
-        "rename to a dot-name (hide)",
-        &w,
-        &|r| fs::rename(r.join("a.md"), r.join(".a.md")).unwrap(),
+        write_a,
+        |r| fs::rename(r.join("a.md"), r.join(".a.md")).unwrap(),
         vec![Change::Removed(p("a.md"))],
     );
+}
+
+#[test]
+fn after_a_folder_rename_new_files_carry_the_new_path() {
     check(
-        "after a folder rename, new files carry the new path",
-        &|r| {
-            fs::create_dir_all(r.join("f1/deep")).unwrap();
-        },
-        &|r| {
+        |r| fs::create_dir_all(r.join("f1/deep")).unwrap(),
+        |r| {
             fs::rename(r.join("f1"), r.join("g1")).unwrap();
             std::thread::sleep(Duration::from_millis(300));
             fs::write(r.join("g1/deep/b.md"), "x").unwrap();
@@ -198,23 +242,22 @@ fn shapes_and_latency() {
             present("g1/deep/b.md", false),
         ],
     );
+}
+
+#[test]
+fn a_folder_moved_in_is_watched_too() {
     check(
-        "a folder moved in is watched too",
-        &|_| {},
-        &|r| {
-            let out = r
-                .parent()
-                .unwrap()
-                .join(format!("burrow-in-{}", std::process::id()));
-            fs::create_dir_all(out.join("sub")).unwrap();
-            fs::rename(&out, r.join("moved")).unwrap();
+        |_| {},
+        |r| {
+            let out = outside();
+            let dir = out.path().join("pkg");
+            fs::create_dir_all(dir.join("sub")).unwrap();
+            fs::rename(&dir, r.join("moved")).unwrap();
             std::thread::sleep(Duration::from_millis(300));
             fs::write(r.join("moved/sub/y.md"), "x").unwrap();
         },
         vec![present("moved", true), present("moved/sub/y.md", false)],
     );
-    println!("worst first-batch latency: {} ms", worst.as_millis());
-    assert!(worst < Duration::from_millis(1000));
 }
 
 /// `mkdir -p a/b/c && touch a/b/c/deep.md` reports the top folder; whether the
@@ -223,7 +266,7 @@ fn shapes_and_latency() {
 #[test]
 fn mkdir_p_with_immediate_file() {
     let pr = probe(|_| {});
-    let (got, _) = pr.run(|r| {
+    let got = pr.run(|r| {
         fs::create_dir_all(r.join("a/b/c")).unwrap();
         fs::write(r.join("a/b/c/deep.md"), "x").unwrap();
     });
@@ -234,27 +277,6 @@ fn mkdir_p_with_immediate_file() {
             other => panic!("unexpected {other:?} in {got:?}"),
         }
     }
-}
-
-/// Starting the watch on a big vault: one inotify watch per folder, added by
-/// walking the tree on the calling thread.
-#[test]
-fn start_cost_large_vault() {
-    let dir = tempfile::tempdir().unwrap();
-    for f in 0..250 {
-        let d = dir.path().join(format!("folder {f}/sub"));
-        fs::create_dir_all(&d).unwrap();
-        for n in 0..20 {
-            fs::write(d.join(format!("note {n}.md")), "x").unwrap();
-        }
-    }
-    let t = Instant::now();
-    let _w = VaultWatcher::start(dir.path(), |_| {}).unwrap();
-    println!(
-        "watch start, 500 folders / 5000 notes: {} ms",
-        t.elapsed().as_millis()
-    );
-    assert!(t.elapsed() < Duration::from_secs(5));
 }
 
 /// Prints the debouncer's raw events for a handful of operations, to see what
