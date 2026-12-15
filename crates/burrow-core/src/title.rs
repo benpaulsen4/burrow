@@ -1,6 +1,7 @@
 //! Note titles: deriving one from a note's first line (spec NOTE-03), making
 //! it unique, and validating titles typed by the user (spec NOTE-04).
 
+use crate::edit::prefix;
 use crate::markdown::{BOM, Src, front_matter_close};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -17,9 +18,11 @@ const FORBIDDEN: [char; 13] = [
     '/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '^', '[', ']',
 ];
 
-static BLOCK_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:[ \t]*>[ \t]?)*[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+(?:\[[ xX]\][ \t]+)?)?(?:\[![A-Za-z-]+\][+-]?[ \t]*)?").unwrap()
-});
+/// Quote markers and indentation, then a heading's `#`s (group 1).
+static QUOTE_HEADING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:[ \t]*>[ \t]?)*[ \t]*(#{1,6}[ \t]+)?").unwrap());
+static CALLOUT_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[![A-Za-z-]+\][+-]?[ \t]*").unwrap());
 /// A thematic break (`---`, `* * *`, `___`): no text, so it never titles a note.
 static THEMATIC_BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$").unwrap()
@@ -60,7 +63,7 @@ fn line_title(line: &str) -> String {
     if THEMATIC_BREAK.is_match(line) || SETEXT_UNDERLINE.is_match(line) {
         return String::new();
     }
-    let s = BLOCK_PREFIX.replace(line, "");
+    let s = strip_block_prefix(line);
     let s = IMAGE.replace_all(&s, "$1");
     let s = WIKI.replace_all(&s, |c: &regex::Captures| {
         c.get(2)
@@ -81,6 +84,19 @@ fn line_title(line: &str) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let s = truncate_words(trim_title(&s), MAX_TITLE_CHARS, MAX_DERIVED_TITLE_BYTES);
     trim_title(s).to_string()
+}
+
+/// The line without its quote markers, then its heading's `#`s or its list
+/// and task marker (`edit::prefix`: the editor's rule), then a callout tag.
+fn strip_block_prefix(line: &str) -> String {
+    let caps = QUOTE_HEADING.captures(line).unwrap();
+    let rest = &line[caps.get(0).unwrap().end()..];
+    let rest = if caps.get(1).is_some() {
+        rest
+    } else {
+        prefix(rest).item.map_or(rest, |i| &rest[i.content..])
+    };
+    CALLOUT_TAG.replace(rest, "").into_owned()
 }
 
 /// Drop `_` unless it sits between two alphanumerics (`snake_case` stays).

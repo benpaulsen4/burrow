@@ -344,3 +344,17 @@ fn empty_notes_are_whitespace_only_without_front_matter() {
     assert!(!is_empty_note("---\na: b\n---\n"));
     assert!(!is_empty_note("---\na: b\n---"));
 }
+
+/// Titles read a list or task marker as the editor does (`edit::prefix`).
+#[test]
+fn a_title_reads_list_markers_as_the_editor_does() {
+    // Over ten digits is text, not a marker.
+    assert_eq!(derive_title("1234567890. x"), "1234567890. x");
+    // A lone marker has no text: the next line titles the note.
+    assert_eq!(derive_title("-\nReal"), "Real");
+    assert_eq!(derive_title("1.\nReal"), "Real");
+    assert_eq!(derive_title("- [ ]\nReal"), "Real");
+    // A tab after the marker, and a bare box that is text.
+    assert_eq!(derive_title("-\tx"), "x");
+    assert_eq!(derive_title("[ ] x"), "x");
+}

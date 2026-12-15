@@ -2851,6 +2851,12 @@ with rabbit ears, in `design/icon/`).
   extension, so `[[2026.Q1]]` and `[[Mr.Smith]]` get "Couldn't find" and
   create nothing. Kept on purpose (Ben, 2026-12-13).
 
+**Decided for the rectification sweep (R3, 2026-12-15):**
+- **One list marker rule.** Note titles and tag and search snippets treat a
+  line as a list or task item exactly when the editor renders it as one
+  (CommonMark: 1–9 digits, a space or tab after the marker), so an over-long
+  number or a bare `[ ]` is plain text everywhere (Ben, 2026-12-15).
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.

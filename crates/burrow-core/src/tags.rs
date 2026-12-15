@@ -2,6 +2,7 @@
 //! filter. Which notes carry a tag is `Index::notes_with_tag`; this finds
 //! the uses inside one note's text.
 
+use crate::edit::{Prefix, prefix};
 use crate::index::{SNIPPET_CONTEXT, SNIPPET_MAX, fold, front};
 use crate::markdown::{self, Src};
 use std::ops::Range;
@@ -136,7 +137,14 @@ fn snippet(line: &str, remove: &[Range<usize>]) -> String {
     let mut start = line.len() - line.trim_start().len();
     loop {
         let rest = &line[start..];
-        let skip = marker_len(rest);
+        let skip = match prefix(rest) {
+            Prefix {
+                quote: 0,
+                item: Some(item),
+                ..
+            } => item.content,
+            _ => heading_len(rest),
+        };
         if skip == 0 {
             break;
         }
@@ -190,26 +198,17 @@ fn snippet(line: &str, remove: &[Range<usize>]) -> String {
     format!("{lead}{}{trail}", &text[from..to])
 }
 
-/// The length of a list, task or heading marker at the start of `s` (0 when
-/// there is none), not counting the space after it.
-fn marker_len(s: &str) -> usize {
+/// The length of a heading's `#`s at the start of `s` (0 when there is
+/// none), not counting the space after them. List and task markers are
+/// `edit::prefix`'s.
+fn heading_len(s: &str) -> usize {
     let b = s.as_bytes();
-    let spaced = |n: usize| b.get(n) == Some(&b' ');
-    if matches!(b.first(), Some(b'-' | b'*' | b'+')) && spaced(1) {
-        return 1;
-    }
-    let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
-    if digits > 0 && matches!(b.get(digits), Some(b'.' | b')')) && spaced(digits + 1) {
-        return digits + 1;
-    }
-    if matches!(s.get(..3), Some("[ ]" | "[x]" | "[X]")) && spaced(3) {
-        return 3;
-    }
     let hashes = b.iter().take_while(|&&c| c == b'#').count();
-    if (1..=6).contains(&hashes) && spaced(hashes) {
-        return hashes;
+    if (1..=6).contains(&hashes) && b.get(hashes) == Some(&b' ') {
+        hashes
+    } else {
+        0
     }
-    0
 }
 
 #[cfg(test)]
@@ -315,6 +314,13 @@ mod tests {
             ("## Heading #a", "Heading"),
             ("#a starts the line", "starts the line"),
             ("   padded   #a   text   ", "padded text"),
+            // The editor's list rule: a tab after the marker, an empty
+            // item's box; but an over-long number or a bare box is text.
+            ("-\titem #a", "item"),
+            ("1.\titem #a", "item"),
+            ("-  item #a", "item"),
+            ("1234567890. item #a", "1234567890. item"),
+            ("[ ] item #a", "[ ] item"),
         ] {
             assert_eq!(lines(line, "a"), [(0, want.to_string(), false)], "{line}");
         }

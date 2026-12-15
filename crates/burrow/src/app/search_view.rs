@@ -23,6 +23,7 @@ use crate::app::window::backlinks::{chipped_all, snippet_attrs};
 use crate::app::window::pane::Goto;
 use crate::editor::palette;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
+use burrow_core::edit::{Prefix, prefix};
 use burrow_core::markdown::Pos;
 use burrow_core::search::{Query, Results};
 use relm4::adw::prelude::*;
@@ -154,19 +155,18 @@ fn block_marker(s: &str) -> usize {
     if (1..=6).contains(&hashes) {
         return spaced(hashes).unwrap_or(0);
     }
-    match b.first() {
-        Some(b'>') => return spaced(1).unwrap_or(1),
-        Some(b'-' | b'*' | b'+') => return spaced(1).unwrap_or(0),
-        Some(b'[') if matches!(b.get(1), Some(b' ' | b'x' | b'X')) && b.get(2) == Some(&b']') => {
-            return spaced(3).unwrap_or(0);
-        }
-        _ => {}
+    if b.first() == Some(&b'>') {
+        return spaced(1).unwrap_or(1);
     }
-    let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
-    if (1..=9).contains(&digits) && matches!(b.get(digits), Some(b'.' | b')')) {
-        return spaced(digits + 1).unwrap_or(0);
+    // A list or task marker is the editor's (`edit::prefix`).
+    match prefix(s) {
+        Prefix {
+            quote: 0,
+            item: Some(item),
+            ..
+        } => item.content,
+        _ => 0,
     }
-    0
 }
 
 /// A snippet as C2 shows it: plain text, without Markdown's markers (a
@@ -1217,6 +1217,14 @@ mod tests {
             )
         );
         assert_eq!(p("## Backups", vec![3..10]).0, "Backups");
+        // The editor's list rule: a tab after the marker, any blanks, an
+        // empty item; but an over-long number or a bare box is text.
+        assert_eq!(p("-\tx", vec![]).0, "x");
+        assert_eq!(p("-  x", vec![]).0, "x");
+        assert_eq!(p("1.\tx", vec![]).0, "x");
+        assert_eq!(p("-", vec![]).0, "");
+        assert_eq!(p("1234567890. x", vec![]).0, "1234567890. x");
+        assert_eq!(p("[ ] x", vec![]).0, "[ ] x");
         assert_eq!(p("12. restic init", vec![4..10]).1, ["restic"]);
         assert_eq!(p("> quoted `code` here", vec![]).0, "quoted code here");
         // Links show their text.
