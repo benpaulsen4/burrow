@@ -18,6 +18,7 @@
 
 use super::{Inner, LiveEditor, palette, to_pos};
 use crate::i18n::{gettext, gettext_f};
+use burrow_core::edit::Splice;
 use burrow_core::fuzzy::{fuzzy_match, highlight_ranges};
 use burrow_core::markdown::{Pos, Style};
 use relm4::adw;
@@ -154,27 +155,25 @@ pub fn context(line: &str, cursor: usize) -> Option<Context> {
     })
 }
 
-/// A change to one line, in byte columns: replace `from..to` with `text`,
-/// then put the cursor at `cursor` (after the edit).
+/// A change to one line, in byte columns, and where the cursor goes after
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Splice {
-    pub from: usize,
-    pub to: usize,
-    pub text: String,
+pub struct Fill {
+    pub splice: Splice,
     pub cursor: usize,
 }
 
-impl Splice {
+impl Fill {
     /// The columns it replaces already hold its text.
     fn changes_nothing(&self, line: &str) -> bool {
-        line.get(self.from..self.to) == Some(self.text.as_str())
+        line.get(self.splice.range.clone()) == Some(self.splice.text.as_str())
     }
 }
 
 /// What a choice writes: `insert` for the part being completed (plus
 /// `|alias` for an alias result, `filled`), and the cursor after the
 /// closing `]]`, which is added if the link has none.
-pub fn splice_choice(ctx: &Context, insert: &str, alias: Option<&str>) -> Splice {
+pub fn splice_choice(ctx: &Context, insert: &str, alias: Option<&str>) -> Fill {
     let (from, to) = ctx.replace;
     let mut text = filled(ctx, insert, alias);
     let cursor = match ctx.close {
@@ -184,10 +183,8 @@ pub fn splice_choice(ctx: &Context, insert: &str, alias: Option<&str>) -> Splice
             from + text.len()
         }
     };
-    Splice {
-        from,
-        to,
-        text,
+    Fill {
+        splice: Splice::new(from..to, text),
         cursor,
     }
 }
@@ -214,17 +211,15 @@ fn filled(ctx: &Context, insert: &str, alias: Option<&str>) -> String {
 /// link, so `#`, `|` or Enter can follow. An alias result fills
 /// `Target|alias` with the cursor after the alias. A link with no `]]` yet
 /// gets one, after the cursor.
-pub fn splice_tab(ctx: &Context, insert: &str, alias: Option<&str>) -> Splice {
+pub fn splice_tab(ctx: &Context, insert: &str, alias: Option<&str>) -> Fill {
     let (from, to) = ctx.replace;
     let mut text = filled(ctx, insert, alias);
     let cursor = from + text.len();
     if ctx.close.is_none() {
         text.push_str("]]");
     }
-    Splice {
-        from,
-        to,
-        text,
+    Fill {
+        splice: Splice::new(from..to, text),
         cursor,
     }
 }
@@ -232,7 +227,7 @@ pub fn splice_tab(ctx: &Context, insert: &str, alias: Option<&str>) -> Splice {
 /// Typing `|` over a target: write the chosen target, then the pipe, and
 /// leave the cursor after it for the alias. `None` when the link isn't
 /// plain `[[target…` (a `#heading` or an alias is already there).
-pub fn splice_pipe(ctx: &Context, insert: &str, cursor: usize) -> Option<Splice> {
+pub fn splice_pipe(ctx: &Context, insert: &str, cursor: usize) -> Option<Fill> {
     if ctx.stage != Stage::Target || ctx.has_alias || ctx.has_heading {
         return None;
     }
@@ -243,27 +238,23 @@ pub fn splice_pipe(ctx: &Context, insert: &str, cursor: usize) -> Option<Splice>
     if ctx.close.is_none() && to == cursor {
         text.push_str("]]");
     }
-    Some(Splice {
-        from,
-        to,
+    Some(Fill {
+        splice: Splice::new(from..to, text),
         cursor: from + end,
-        text,
     })
 }
 
 /// Typing `#` over a target: write the chosen target and the `#`, with the
 /// cursor after it, for the heading.
-pub fn splice_hash(ctx: &Context, insert: &str) -> Option<Splice> {
+pub fn splice_hash(ctx: &Context, insert: &str) -> Option<Fill> {
     if ctx.stage != Stage::Target || ctx.has_heading {
         return None;
     }
     let (from, to) = ctx.replace;
     let text = format!("{}#", clean(insert, Stage::Target));
-    Some(Splice {
-        from,
-        to,
+    Some(Fill {
         cursor: from + text.len(),
-        text,
+        splice: Splice::new(from..to, text),
     })
 }
 
@@ -1136,7 +1127,7 @@ impl Inner {
     /// undo step, and put the cursor where it says (§6.1 G3: columns are
     /// clamped by `iter_at`). A splice that would write what is there only
     /// moves the cursor, so it adds no empty undo step.
-    fn apply_splice(&self, s: &Splice) {
+    fn apply_splice(&self, s: &Fill) {
         let b = &self.buffer;
         let line = b.iter_at_mark(&b.get_insert()).line();
         if s.changes_nothing(&self.cursor_line().0) {
@@ -1144,13 +1135,17 @@ impl Inner {
             return;
         }
         b.begin_user_action();
-        let mut from = self.view.iter_at(Pos::new(line, s.from as i32));
-        let mut to = self.view.iter_at(Pos::new(line, s.to as i32));
+        let mut from = self
+            .view
+            .iter_at(Pos::new(line, s.splice.range.start as i32));
+        let mut to = self.view.iter_at(Pos::new(line, s.splice.range.end as i32));
         if from != to {
             b.delete(&mut from, &mut to);
         }
-        let mut at = self.view.iter_at(Pos::new(line, s.from as i32));
-        b.insert(&mut at, &s.text);
+        let mut at = self
+            .view
+            .iter_at(Pos::new(line, s.splice.range.start as i32));
+        b.insert(&mut at, &s.splice.text);
         b.end_user_action();
         b.place_cursor(&self.view.iter_at(Pos::new(line, s.cursor as i32)));
     }
@@ -1596,8 +1591,8 @@ mod tests {
     fn choosing_a_target_puts_the_cursor_after_the_brackets() {
         let c = ctx("a [[Net^]] b");
         let s = splice_choice(&c, "Homelab/Network notes", None);
-        assert_eq!(s.text, "Homelab/Network notes");
-        assert_eq!((s.from, s.to), (4, 7));
+        assert_eq!(s.splice.text, "Homelab/Network notes");
+        assert_eq!(s.splice.range, 4..7);
         // `a [[Homelab/Network notes]]`: the cursor is after `]]`.
         assert_eq!(s.cursor, 4 + "Homelab/Network notes".len() + 2);
     }
@@ -1606,18 +1601,21 @@ mod tests {
     fn an_alias_result_writes_the_alias() {
         let c = ctx("[[Nic^]]");
         let s = splice_choice(&c, "Aliased", Some("Nick"));
-        assert_eq!(s.text, "Aliased|Nick");
+        assert_eq!(s.splice.text, "Aliased|Nick");
         assert_eq!(s.cursor, 2 + "Aliased|Nick".len() + 2);
         // Not over an alias that is there.
         let c = ctx("[[Nic^|mine]]");
-        assert_eq!(splice_choice(&c, "Aliased", Some("Nick")).text, "Aliased");
+        assert_eq!(
+            splice_choice(&c, "Aliased", Some("Nick")).splice.text,
+            "Aliased"
+        );
     }
 
     #[test]
     fn a_missing_closer_is_added() {
         let c = ctx("[[Net^ and more");
         let s = splice_choice(&c, "Network", None);
-        assert_eq!(s.text, "Network]]");
+        assert_eq!(s.splice.text, "Network]]");
         assert_eq!(s.cursor, 2 + "Network]]".len());
     }
 
@@ -1625,33 +1623,36 @@ mod tests {
     fn a_heading_choice_replaces_the_heading_part() {
         let c = ctx("[[Note#Se^]]");
         let s = splice_choice(&c, "Setup  and\tusage", None);
-        assert_eq!(s.text, "Setup and usage");
-        assert_eq!((s.from, s.to), (7, 9));
+        assert_eq!(s.splice.text, "Setup and usage");
+        assert_eq!(s.splice.range, 7..9);
         assert_eq!(s.cursor, 7 + "Setup and usage".len() + 2);
         // Characters that would break the link are dropped.
         let s = splice_choice(&c, "A [b] | c#d^e", None);
-        assert_eq!(s.text, "A b cde");
+        assert_eq!(s.splice.text, "A b cde");
     }
 
     #[test]
     fn a_pipe_completes_the_target_and_moves_on() {
         let c = ctx("[[Net^]]");
         let s = splice_pipe(&c, "Network notes", 5).unwrap();
-        assert_eq!(s.text, "Network notes|");
+        assert_eq!(s.splice.text, "Network notes|");
         assert_eq!(s.cursor, 2 + "Network notes|".len());
         // Not once there is a heading or an alias.
         assert!(splice_pipe(&ctx("[[Net^#H]]"), "Network", 5).is_none());
         assert!(splice_pipe(&ctx("[[Net^|a]]"), "Network", 5).is_none());
         // An unclosed link gets its `]]`, after the cursor.
         let c = ctx("[[Net^");
-        assert_eq!(splice_pipe(&c, "Network", 5).unwrap().text, "Network|]]");
+        assert_eq!(
+            splice_pipe(&c, "Network", 5).unwrap().splice.text,
+            "Network|]]"
+        );
     }
 
     #[test]
     fn a_hash_completes_the_target_for_its_headings() {
         let c = ctx("[[Net^]]");
         let s = splice_hash(&c, "Network notes").unwrap();
-        assert_eq!(s.text, "Network notes#");
+        assert_eq!(s.splice.text, "Network notes#");
         assert_eq!(s.cursor, 2 + "Network notes#".len());
         assert!(splice_hash(&ctx("[[Net^#H]]"), "Network").is_none());
     }
@@ -1660,20 +1661,20 @@ mod tests {
     fn tab_fills_the_target_and_stays_in_the_link() {
         let c = ctx("a [[Net^]] b");
         let s = splice_tab(&c, "Homelab/Network notes", None);
-        assert_eq!(s.text, "Homelab/Network notes");
-        assert_eq!((s.from, s.to), (4, 7));
+        assert_eq!(s.splice.text, "Homelab/Network notes");
+        assert_eq!(s.splice.range, 4..7);
         // `a [[Homelab/Network notes|]]`: the cursor is before `]]`.
         assert_eq!(s.cursor, 4 + "Homelab/Network notes".len());
         // An unclosed link gets its `]]` after the cursor.
         let s = splice_tab(&ctx("[[Net^ and more"), "Network", None);
-        assert_eq!(s.text, "Network]]");
+        assert_eq!(s.splice.text, "Network]]");
         assert_eq!(s.cursor, 2 + "Network".len());
     }
 
     #[test]
     fn tab_on_an_alias_leaves_the_cursor_after_the_alias() {
         let s = splice_tab(&ctx("[[Nic^]]"), "Aliased", Some("Nick"));
-        assert_eq!(s.text, "Aliased|Nick");
+        assert_eq!(s.splice.text, "Aliased|Nick");
         assert_eq!(s.cursor, 2 + "Aliased|Nick".len());
     }
 
@@ -1681,8 +1682,8 @@ mod tests {
     fn tab_on_a_heading_fills_the_heading() {
         let c = ctx("[[Note#Se^|alias]]");
         let s = splice_tab(&c, "Setup", None);
-        assert_eq!((s.from, s.to), (7, 9));
-        assert_eq!(s.text, "Setup");
+        assert_eq!(s.splice.range, 7..9);
+        assert_eq!(s.splice.text, "Setup");
         assert_eq!(s.cursor, 7 + "Setup".len());
     }
 
@@ -1706,9 +1707,14 @@ mod tests {
         assert_eq!(c.stage, Stage::Target);
         assert_eq!(c.query, "Netw");
         let s = splice_choice(&c, "Network notes", None);
-        assert_eq!((s.from, s.to), (6, 21));
+        assert_eq!(s.splice.range, 6..21);
         let line = "See [[Network printer#Setup|the printer]] now";
-        let out = format!("{}{}{}", &line[..s.from], s.text, &line[s.to..]);
+        let out = format!(
+            "{}{}{}",
+            &line[..s.splice.range.start],
+            s.splice.text,
+            &line[s.splice.range.end..]
+        );
         assert_eq!(out, "See [[Network notes#Setup|the printer]] now");
         // Enter: the cursor after the link's `]]`.
         assert_eq!(&out[s.cursor - 2..s.cursor], "]]");
@@ -1722,8 +1728,14 @@ mod tests {
         // `[[Aliased|Nick#Setup]]` would be a broken link: the alias is
         // left out when a heading follows.
         let c = ctx("[[Nic^#Setup]]");
-        assert_eq!(splice_choice(&c, "Aliased", Some("Nick")).text, "Aliased");
-        assert_eq!(splice_tab(&c, "Aliased", Some("Nick")).text, "Aliased");
+        assert_eq!(
+            splice_choice(&c, "Aliased", Some("Nick")).splice.text,
+            "Aliased"
+        );
+        assert_eq!(
+            splice_tab(&c, "Aliased", Some("Nick")).splice.text,
+            "Aliased"
+        );
     }
 
     #[test]

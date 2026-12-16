@@ -9,17 +9,11 @@ use super::parse::Meanings;
 use super::{
     BOM, Block, ListStyle, NUMBER_RE, Parsed, Prop, ReadOnly, Value, newline, parse, plain_scalar,
 };
+use crate::edit::Splice;
 use std::ops::Range;
 
 /// YAML's limit on the length of an implicit key, in characters.
 const MAX_KEY_CHARS: usize = 1024;
-
-/// Replace `range` of the note's text with `text`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Splice {
-    pub range: Range<usize>,
-    pub text: String,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum NewValue {
@@ -169,9 +163,8 @@ pub fn add(text: &str, parsed: &Parsed, key: &str, value: &NewValue) -> Result<S
 
 pub fn apply(text: &str, splice: &Splice) -> String {
     let mut out = String::with_capacity(text.len() + splice.text.len());
-    out.push_str(&text[..splice.range.start]);
-    out.push_str(&splice.text);
-    out.push_str(&text[splice.range.end..]);
+    out.push_str(text);
+    splice.apply(&mut out);
     out
 }
 

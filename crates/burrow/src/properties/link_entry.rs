@@ -11,7 +11,7 @@
 
 use super::Host;
 use crate::editor::complete::{
-    Context, Entry, LinkPopover, Splice, Stage, chosen_text, context, splice_choice, splice_hash,
+    Context, Entry, Fill, LinkPopover, Stage, chosen_text, context, splice_choice, splice_hash,
     splice_pipe, splice_tab, vault_entries,
 };
 use relm4::gtk::{self, gdk, prelude::*};
@@ -91,12 +91,14 @@ pub fn backspace_pair(text: &str, cursor: usize) -> Option<TextEdit> {
 }
 
 /// A splice on the entry's text (byte columns) as a character edit.
-pub fn splice_edit(text: &str, s: &Splice) -> TextEdit {
-    let new = format!("{}{}{}", &text[..s.from], s.text, &text[s.to..]);
+pub fn splice_edit(text: &str, s: &Fill) -> TextEdit {
+    let range = &s.splice.range;
+    let mut new = text.to_string();
+    s.splice.apply(&mut new);
     TextEdit {
-        from: chars_in(&text[..s.from]),
-        to: chars_in(&text[..s.to]),
-        text: s.text.clone(),
+        from: chars_in(&text[..range.start]),
+        to: chars_in(&text[..range.end]),
+        text: s.splice.text.clone(),
         cursor: chars_in(&new[..s.cursor.min(new.len())]),
     }
 }
@@ -246,7 +248,7 @@ impl State {
         self.update();
     }
 
-    fn apply_splice(&self, s: &Splice) {
+    fn apply_splice(&self, s: &Fill) {
         let text = self.entry.text().to_string();
         self.apply(&splice_edit(&text, s));
     }
