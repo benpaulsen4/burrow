@@ -253,7 +253,7 @@ fn focused(w: &impl IsA<gtk::Widget>) -> bool {
 
 /// Whether the text at `p` is hidden (an invisible tag on it).
 fn hidden_at(ed: &LiveEditor, p: Pos) -> bool {
-    ed.view().iter_at(p).tags().iter().any(|t| t.is_invisible())
+    crate::editor::view::is_hidden(&ed.view().iter_at(p))
 }
 
 /// §6.1 G11: no line holds hidden text and space below lines at once.

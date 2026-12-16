@@ -16,7 +16,7 @@
 //! session tied to that one link; it ends on a choice, Esc, the cursor
 //! leaving that link (into another one too), or focus leaving the view.
 
-use super::{Inner, LiveEditor, palette, to_pos};
+use super::{Inner, LiveEditor, palette, to_pos, view};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::edit::Splice;
 use burrow_core::fuzzy::{fuzzy_match, highlight_ranges};
@@ -893,13 +893,7 @@ impl Inner {
             return None;
         }
         let at = to_pos(&cur);
-        let mut start = cur;
-        start.set_line_offset(0);
-        let mut end = cur;
-        if !end.ends_line() {
-            end.forward_to_line_end();
-        }
-        let line = b.text(&start, &end, true);
+        let line = view::line_str(&cur);
         Some((context(line.as_str(), at.col as usize)?, at))
     }
 
@@ -1170,16 +1164,7 @@ impl Inner {
     fn cursor_line(&self) -> (String, usize) {
         let b = &self.buffer;
         let cur = b.iter_at_mark(&b.get_insert());
-        let mut start = cur;
-        start.set_line_offset(0);
-        let mut end = cur;
-        if !end.ends_line() {
-            end.forward_to_line_end();
-        }
-        (
-            b.text(&start, &end, true).to_string(),
-            cur.line_index() as usize,
-        )
+        (view::line_str(&cur).to_string(), cur.line_index() as usize)
     }
 
     fn collapsed(&self) -> bool {

@@ -25,7 +25,7 @@
 //!   about (FILE-03).
 
 use super::attach::Spot;
-use super::{Inner, to_pos};
+use super::{Inner, to_pos, view};
 use burrow_core::edit::{self, LineSplice, Marker, Splice};
 use burrow_core::markdown::{ElementKind, Pos, Style};
 use relm4::gtk::{self, gdk, glib, prelude::*};
@@ -371,11 +371,7 @@ impl Inner {
         if start.line() != line {
             return String::new();
         }
-        let mut end = start;
-        if !end.ends_line() {
-            end.forward_to_line_end();
-        }
-        self.buffer.text(&start, &end, true).to_string()
+        view::line_str(&start).to_string()
     }
 
     /// What the model says about `line`. Re-parses first if an edit is

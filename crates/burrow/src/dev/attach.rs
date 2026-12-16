@@ -7,7 +7,7 @@
 use super::harness::{Report, pump, wait_for};
 use crate::editor::LiveEditor;
 use crate::editor::attach::{AttachTarget, takes_drop};
-use crate::editor::view::LiveView;
+use crate::editor::view::{self, LiveView};
 use burrow_core::attach;
 use burrow_core::markdown::Pos;
 use relm4::adw;
@@ -95,10 +95,7 @@ fn plain_and_empty_lines(ed: &LiveEditor, original: &str) -> (Option<i32>, Optio
 
 /// Whether the character at `p` is hidden.
 fn hidden_at(view: &LiveView, p: Pos) -> bool {
-    view.iter_at(p)
-        .tags()
-        .iter()
-        .any(|t| t.is_invisible_set() && t.is_invisible())
+    view::is_hidden(&view.iter_at(p))
 }
 
 /// The widget point just left of the character at `p`, mid-line.
