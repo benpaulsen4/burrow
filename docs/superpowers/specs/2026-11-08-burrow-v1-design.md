@@ -2874,6 +2874,10 @@ with rabbit ears, in `design/icon/`).
 - **One front-matter reader.** For the tag and alias index, a duplicated
   `tags` or `aliases` key reads as its last occurrence, as before. The
   properties block still shows every occurrence read-only (Ben, 2026-12-14).
+- **Unreadable front matter adds nothing to the index.** Front matter Burrow
+  can't read as properties (a flow-map document, a `...` end, a tab before a
+  value) adds no tags or aliases to the index either, so the two always agree
+  (Ben, 2026-12-17).
 
 ## 21. Revision history
 
