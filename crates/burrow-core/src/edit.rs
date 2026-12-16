@@ -10,7 +10,8 @@
 use crate::markdown::columns;
 use std::ops::Range;
 
-/// Replace bytes `range` of a line with `text`.
+/// Replace bytes `range` of some text (a line, an entry's text, a note)
+/// with `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Splice {
     pub range: Range<usize>,
@@ -18,11 +19,16 @@ pub struct Splice {
 }
 
 impl Splice {
-    pub(crate) fn new(range: Range<usize>, text: impl Into<String>) -> Self {
+    pub fn new(range: Range<usize>, text: impl Into<String>) -> Self {
         Self {
             range,
             text: text.into(),
         }
+    }
+
+    /// Make the change in `text`, which is the text the range was made for.
+    pub fn apply(&self, text: &mut String) {
+        text.replace_range(self.range.clone(), &self.text);
     }
 }
 
