@@ -210,7 +210,10 @@ pub fn parse(text: &str) -> Parsed {
     }
 }
 
-/// The line ending at the start of `after_fence`.
+/// The line ending at the start of `after_fence`. Unlike
+/// `fs::detect_line_ending`, which ignores a lone `\r`, this reads one, so a
+/// CR-only note's properties block is written back with `\r`; the two differ
+/// on purpose and merging them would change saved files.
 fn newline(after_fence: &str) -> &'static str {
     if after_fence.starts_with("\r\n") {
         "\r\n"

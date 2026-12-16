@@ -276,7 +276,7 @@ mod tests {
             lines.get(line + 1).copied(),
         );
         let mut out: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
-        out[line].replace_range(p.splice.range.clone(), &p.splice.text);
+        p.splice.apply(&mut out[line]);
         (out.join("\n"), (line + p.cursor.0, p.cursor.1))
     }
 

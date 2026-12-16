@@ -21,6 +21,11 @@ pub enum LineEnding {
 ///
 /// Only `\n` and `\r\n` are recognised. A lone `\r` and U+2029 are ignored,
 /// so a file whose first break is one of those is treated as LF.
+///
+/// `frontmatter::newline` is the other line-ending detector and does read a
+/// lone `\r`: it names the break a CR-only note's properties block is
+/// written with. They differ on purpose (this one decides how a note is
+/// saved, where a lone `\r` is left alone), and tests pin both.
 pub fn detect_line_ending(text: &str) -> LineEnding {
     match text.find('\n') {
         Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => LineEnding::CrLf,
