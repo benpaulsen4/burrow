@@ -21,6 +21,10 @@
 //! - **On and off:** the `spell-check` setting, followed live. Its
 //!   Preferences switch turns it off, so libspelling's own "Check Spelling"
 //!   item is left out of the menu.
+//! - **Re-checking the whole note** (a language change, turning checking
+//!   on or off, Add to Dictionary, Ignore) goes through `Recheck`, which
+//!   first drops the results of a check still running (libspelling 0.4.11
+//!   would apply them after the re-check started).
 
 use crate::settings;
 use burrow_core::markdown::Style;
@@ -34,6 +38,10 @@ pub const NO_SPELL_CHECK: &str = "gtksourceview:context-classes:no-spell-check";
 
 /// The action group name libspelling's menu items use.
 const GROUP: &str = "spelling";
+
+/// Burrow's action group for the menu items that re-check the note, in
+/// place of libspelling's (`own_action`).
+const OWN_GROUP: &str = "spell";
 
 /// The action behind libspelling's "Check Spelling" item, which Burrow
 /// leaves out: checking follows the `spell-check` setting (Preferences has the
@@ -81,6 +89,17 @@ pub fn start_language(
 /// Whether a libspelling menu item with this action stays in Burrow's menu.
 pub fn keeps_item(action: Option<&str>) -> bool {
     action != Some(ENABLED_ACTION)
+}
+
+/// The action in Burrow's `spell` group that a libspelling menu item with
+/// this action uses instead, if any: Add to Dictionary and Ignore re-check
+/// the note, so they go through `Recheck`. The rest stay libspelling's.
+pub fn own_action(action: &str) -> Option<&'static str> {
+    match action {
+        "spelling.add" => Some("spell.add"),
+        "spelling.ignore" => Some("spell.ignore"),
+        _ => None,
+    }
 }
 
 /// Whether text in `style` is skipped (ED-22): code, front matter and tags.
@@ -142,9 +161,11 @@ fn checker(settings: &gio::Settings) -> libspelling::Checker {
     })
 }
 
-/// libspelling's menu without its "Check Spelling" item. Its model is one
-/// section holding the menu; the items are copied with their links, so the
-/// suggestions section and the language list stay libspelling's live ones.
+/// libspelling's menu without its "Check Spelling" item, with Add to
+/// Dictionary and Ignore on Burrow's actions (`own_action`). Its model is
+/// one section holding the menu; the items are copied with their links, so
+/// the suggestions section and the language list stay libspelling's live
+/// ones.
 fn burrow_menu(spelling: &gio::MenuModel) -> gio::Menu {
     let items = gio::Menu::new();
     if let Some(inner) = spelling.item_link(0, gio::MENU_LINK_SECTION) {
@@ -153,7 +174,11 @@ fn burrow_menu(spelling: &gio::MenuModel) -> gio::Menu {
                 .item_attribute_value(i, gio::MENU_ATTRIBUTE_ACTION, Some(glib::VariantTy::STRING))
                 .and_then(|v| v.str().map(String::from));
             if keeps_item(action.as_deref()) {
-                items.append_item(&gio::MenuItem::from_model(&inner, i));
+                let item = gio::MenuItem::from_model(&inner, i);
+                if let Some(own) = action.as_deref().and_then(own_action) {
+                    item.set_action_and_target_value(Some(own), None);
+                }
+                items.append_item(&item);
             }
         }
     }
@@ -198,11 +223,152 @@ fn discard_running(buffer: &sourceview5::Buffer) -> Rc<dyn Fn()> {
     })
 }
 
-/// Check all of `adapter`'s note again, with `discard` from
-/// `discard_running` dropping a running check's results first.
-fn recheck(adapter: &libspelling::TextBufferAdapter, discard: &dyn Fn()) {
-    discard();
-    adapter.invalidate_all();
+/// Checks the word libspelling leaves out at the end of a run (ED-22).
+///
+/// libspelling 0.4.11's check never checks a run's last word (its word
+/// scan stops one character before the run's end), yet clears its tag from
+/// the whole run and counts it as checked. A run it re-checks (around the
+/// word a cursor move leaves or enters, or an edit) is extended to the end
+/// of the next word, so that word loses its underline until it is next
+/// edited. So each time libspelling clears its tag from text ending exactly
+/// at the end of a word, that word is checked here once the main loop is
+/// idle, and underlined if it's wrong, as libspelling would: not in text it
+/// skips, at the cursor, or with checking off. The note's last word, which
+/// libspelling never checks, is left as it is. Marks keep the words in
+/// place across an edit in between.
+fn check_run_ends(
+    buffer: &sourceview5::Buffer,
+    adapter: &libspelling::TextBufferAdapter,
+    checker: &libspelling::Checker,
+) {
+    let Some(tag) = adapter.tag() else {
+        return;
+    };
+    let pending: Rc<RefCell<Vec<(gtk::TextMark, gtk::TextMark)>>> = Rc::default();
+    let queued = Rc::new(Cell::new(false));
+    let check = {
+        let (pending, queued, tag) = (pending.clone(), queued.clone(), tag.clone());
+        let (a, c) = (adapter.downgrade(), checker.downgrade());
+        move |b: &sourceview5::Buffer| {
+            queued.set(false);
+            let words = pending.take();
+            let (Some(a), Some(c)) = (a.upgrade(), c.upgrade()) else {
+                return;
+            };
+            let skip = b.tag_table().lookup(NO_SPELL_CHECK);
+            let cursor = b.iter_at_mark(&b.get_insert()).offset();
+            for (ms, me) in words {
+                let (s, e) = (b.iter_at_mark(&ms), b.iter_at_mark(&me));
+                b.delete_mark(&ms);
+                b.delete_mark(&me);
+                let mut end = s;
+                let one_word = s.starts_word() && end.forward_word_end() && end == e;
+                let skipped = skip.as_ref().is_some_and(|t| {
+                    let mut i = s;
+                    s.has_tag(t) || (i.forward_to_tag_toggle(Some(t)) && i < e)
+                });
+                let at_cursor = s.offset() <= cursor && e.offset() >= cursor;
+                if !a.is_enabled() || !one_word || e.is_end() || skipped || at_cursor {
+                    continue;
+                }
+                if !c.check_word(&b.slice(&s, &e, true)) {
+                    b.apply_tag(&tag, &s, &e);
+                }
+            }
+        }
+    };
+    let a = adapter.downgrade();
+    buffer.connect_closure(
+        "remove-tag",
+        true,
+        glib::closure_local!(move |b: sourceview5::Buffer,
+                                   t: gtk::TextTag,
+                                   s: gtk::TextIter,
+                                   e: gtk::TextIter| {
+            let e = if s <= e { e } else { s };
+            if t != tag
+                || e.is_end()
+                || !e.ends_word()
+                || !a.upgrade().is_some_and(|a| a.is_enabled())
+            {
+                return;
+            }
+            let mut s = e;
+            s.backward_word_start();
+            pending.borrow_mut().push((
+                b.create_mark(None, &s, false),
+                b.create_mark(None, &e, true),
+            ));
+            if !queued.replace(true) {
+                let (b, check) = (b.downgrade(), check.clone());
+                glib::idle_add_local_once(move || {
+                    if let Some(b) = b.upgrade() {
+                        check(&b);
+                    }
+                });
+            }
+        }),
+    );
+}
+
+/// What makes libspelling check a whole note again (ED-22). Each of its
+/// re-checks (`invalidate_all`, inside a language change, turning
+/// checking on or off, Add to Dictionary and Ignore) forgets the running
+/// check, whose results then land after the re-check starts. So Burrow
+/// starts every one of them through `run`, which drops those results first
+/// (`discard_running`).
+#[derive(Clone)]
+struct Recheck {
+    adapter: glib::WeakRef<libspelling::TextBufferAdapter>,
+    discard: Rc<dyn Fn()>,
+}
+
+impl Recheck {
+    /// Do `f`, which makes libspelling re-check the whole note, after
+    /// dropping the results of the check it is running.
+    fn run(&self, f: impl FnOnce(&libspelling::TextBufferAdapter)) {
+        if let Some(a) = self.adapter.upgrade() {
+            (self.discard)();
+            f(&a);
+        }
+    }
+
+    /// Check the whole note again.
+    fn all(&self) {
+        self.run(|a| a.invalidate_all());
+    }
+
+    /// Turn checking on or off.
+    fn set_enabled(&self, on: bool) {
+        if let Some(a) = self.adapter.upgrade()
+            && a.is_enabled() != on
+        {
+            self.run(|a| a.set_enabled(on));
+        }
+    }
+}
+
+/// Burrow's Add to Dictionary and Ignore (`own_action`): libspelling's
+/// actions through `recheck`, enabled while libspelling's are.
+fn own_actions(
+    adapter: &libspelling::TextBufferAdapter,
+    recheck: &Recheck,
+) -> gio::SimpleActionGroup {
+    let group = gio::SimpleActionGroup::new();
+    for name in ["add", "ignore"] {
+        let action = gio::SimpleAction::new(name, None);
+        let r = recheck.clone();
+        action.connect_activate(move |_, _| r.run(|a| a.activate_action(name, None)));
+        let w = action.downgrade();
+        adapter.connect_action_enabled_changed(Some(name), move |_, _, on| {
+            if let Some(a) = w.upgrade() {
+                a.set_enabled(on);
+            }
+        });
+        action.set_enabled(adapter.is_action_enabled(name));
+        group.add_action(&action);
+    }
+    group
 }
 
 /// One note's spell check.
@@ -210,9 +376,10 @@ pub struct Spell {
     adapter: libspelling::TextBufferAdapter,
     checker: libspelling::Checker,
     language: Option<glib::SignalHandlerId>,
-    /// Drops a running check's results (`discard_running`), for `recheck`.
+    settings: gio::Settings,
+    enabled: Option<glib::SignalHandlerId>,
     #[cfg(feature = "dev")]
-    discard: Rc<dyn Fn()>,
+    recheck: Recheck,
 }
 
 impl Spell {
@@ -226,22 +393,26 @@ impl Spell {
     ) -> Self {
         let checker = checker(settings);
         let adapter = libspelling::TextBufferAdapter::new(buffer, &checker);
+        check_run_ends(buffer, &adapter, &checker);
+        let recheck = Recheck {
+            adapter: adapter.downgrade(),
+            discard: discard_running(buffer),
+        };
         view.insert_action_group(GROUP, Some(&adapter));
-        settings
-            .bind("spell-check", &adapter, "enabled")
-            .flags(gio::SettingsBindFlags::GET)
-            .build();
-        let discard = discard_running(buffer);
+        view.insert_action_group(OWN_GROUP, Some(&own_actions(&adapter, &recheck)));
+        // Connected before the first read: GSettings signals a change only
+        // to a key read since.
+        let r = recheck.clone();
+        let enabled = settings.connect_changed(Some("spell-check"), move |s, key| {
+            r.set_enabled(s.boolean(key));
+        });
+        adapter.set_enabled(settings.boolean("spell-check"));
         // libspelling re-checks only the note whose menu chose a language;
         // the checker is shared, so every other note re-checks too. This
         // runs before libspelling's own re-check, so a check still running
-        // in the old language is discarded first (`discard_running`).
-        let (a, d) = (adapter.downgrade(), discard.clone());
-        let language = checker.connect_language_notify(move |_| {
-            if let Some(a) = a.upgrade() {
-                recheck(&a, &*d);
-            }
-        });
+        // in the old language is discarded first.
+        let r = recheck.clone();
+        let language = checker.connect_language_notify(move |_| r.all());
         let menu = burrow_menu(&adapter.menu_model());
         let sync = {
             let (a, v) = (adapter.downgrade(), view.downgrade());
@@ -260,8 +431,10 @@ impl Spell {
             adapter,
             checker,
             language: Some(language),
+            settings: settings.clone(),
+            enabled: Some(enabled),
             #[cfg(feature = "dev")]
-            discard,
+            recheck,
         }
     }
 
@@ -269,7 +442,14 @@ impl Spell {
     /// running (what a language change does; for the fidelity checks).
     #[cfg(feature = "dev")]
     pub fn recheck(&self) {
-        recheck(&self.adapter, &*self.discard);
+        self.recheck.all();
+    }
+
+    /// Turn checking on or off, as the `spell-check` setting does (for the
+    /// fidelity checks).
+    #[cfg(feature = "dev")]
+    pub fn set_enabled(&self, on: bool) {
+        self.recheck.set_enabled(on);
     }
 
     /// Whether checking is on (the `spell-check` setting).
@@ -301,6 +481,9 @@ impl Drop for Spell {
     fn drop(&mut self) {
         if let Some(h) = self.language.take() {
             self.checker.disconnect(h);
+        }
+        if let Some(h) = self.enabled.take() {
+            self.settings.disconnect(h);
         }
     }
 }
@@ -388,6 +571,15 @@ mod tests {
         assert_eq!(embeds("[[Note]] is a link, not an embed"), []);
         assert_eq!(embeds("an unclosed ![[Note"), []);
         assert_eq!(embeds("café ![[Ünï]]"), [(6, 16)]);
+    }
+
+    #[test]
+    fn add_and_ignore_use_burrows_actions() {
+        assert_eq!(own_action("spelling.add"), Some("spell.add"));
+        assert_eq!(own_action("spelling.ignore"), Some("spell.ignore"));
+        for a in ["spelling.correct", "spelling.language", "spelling.enabled"] {
+            assert_eq!(own_action(a), None, "{a}");
+        }
     }
 
     #[test]
