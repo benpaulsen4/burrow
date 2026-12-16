@@ -4,6 +4,7 @@ use super::model::*;
 use super::pos::{Pos, Range, Src, columns};
 use crate::callout::CALLOUT_HEADER;
 use crate::edit::prefix;
+use crate::table;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options, parse_document};
 use regex::Regex;
@@ -712,7 +713,7 @@ fn visit<'a>(
                 .filter(|&l| l != first + 1) // the delimiter row
                 // Skip a container's prefix, such as a callout's `> `.
                 .map(|l| tail(src, l, r.start.col).1)
-                .map(split_row)
+                .map(grid_row)
                 .collect();
             let whole = Range::new(Pos::new(first, 0), Pos::new(last, src.len(last)));
             // Every line vanishes except the last newline, which carries the
@@ -824,35 +825,14 @@ fn marker_width(src: &Src, line: i32, col: i32) -> i32 {
     prefix(rest).item.map_or(0, |i| i.after_marker as i32)
 }
 
-/// Split a table row on unescaped pipes, trimming cells.
-fn split_row(line: &str) -> Vec<String> {
-    let t = line.trim();
-    let t = t.strip_prefix('|').unwrap_or(t);
-    let t = t
-        .strip_suffix('|')
-        .filter(|s| !s.ends_with('\\'))
-        .unwrap_or(t);
-    let mut cells = Vec::new();
-    let mut cur = String::new();
-    let mut escaped = false;
-    for ch in t.chars() {
-        match ch {
-            '\\' if !escaped => {
-                escaped = true;
-                cur.push(ch);
-            }
-            '|' if !escaped => {
-                cells.push(cur.trim().to_string());
-                cur.clear();
-            }
-            _ => {
-                escaped = false;
-                cur.push(ch);
-            }
-        }
-    }
-    cells.push(cur.trim().to_string());
-    cells
+/// A table row's cells as the grid shows them: the ones editing finds
+/// ([`table::cells_from`]), so the grid and the editing helpers agree.
+fn grid_row(line: &str) -> Vec<String> {
+    let start = line.len() - line.trim_start_matches([' ', '\t']).len();
+    table::cells_from(line, start)
+        .into_iter()
+        .map(|c| line[c.text].to_string())
+        .collect()
 }
 
 fn tags(src: &Src, m: &mut Model, no_tags: &[Range]) {
