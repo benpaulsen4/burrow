@@ -17,10 +17,10 @@ use std::iter::Peekable;
 use std::ops::Range;
 use std::vec::IntoIter;
 
-/// Front matter bigger than this is refused, as in `index::front`.
+/// Front matter bigger than this is refused.
 const MAX_BYTES: usize = 64 * 1024;
-/// Deeper nesting than this is refused, as in `index::front`. It also bounds
-/// the recursion in [`Walk::node`].
+/// Deeper nesting than this is refused. It also bounds the recursion in
+/// [`Walk::node`].
 const MAX_DEPTH: usize = 64;
 
 /// The properties of the YAML in `body`, or `None` when PROP-06 applies.
@@ -40,6 +40,7 @@ pub(super) fn props(text: &str, body: Range<usize>) -> Option<Vec<Prop>> {
         body,
         chars,
         events: events.into_iter().peekable(),
+        anchors: HashMap::new(),
     }
     .document()
 }
@@ -188,6 +189,63 @@ impl Meanings {
 struct Node<'a> {
     span: Range<usize>,
     kind: Kind<'a>,
+    shape: Shape,
+}
+
+/// What the index reads of a node: a string for a scalar that is one (or an
+/// integer), a sequence's scalars, nothing else. Kept for aliases to resolve.
+#[derive(Clone)]
+enum Shape {
+    Scalar(Option<String>),
+    List(Vec<Option<String>>),
+    Other,
+}
+
+impl Shape {
+    /// The [`Prop::index_value`] of a value of this shape.
+    fn index_value(&self) -> Value {
+        let keep = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
+        match self {
+            Shape::Scalar(s) => keep(s).map_or(Value::Empty, Value::Text),
+            Shape::List(items) => {
+                let items: Vec<String> = items.iter().filter_map(keep).collect();
+                if items.is_empty() {
+                    Value::Empty
+                } else {
+                    Value::List {
+                        items,
+                        style: ListStyle::Flow,
+                    }
+                }
+            }
+            Shape::Other => Value::Empty,
+        }
+    }
+}
+
+/// A scalar's string for the index: any quoted or block string, a plain
+/// string, a plain integer as the number it names. Floats, booleans and null
+/// are not strings.
+fn scalar_string(text: &str, style: ScalarStyle) -> Option<String> {
+    if style != ScalarStyle::Plain {
+        return Some(text.to_string());
+    }
+    match plain_scalar(text) {
+        Value::Text(s) => Some(s),
+        Value::Number(n) => integer(&n).map(|i| i.to_string()),
+        _ => None,
+    }
+}
+
+/// An integer in YAML 1.2's core schema: decimal, `0o` octal or `0x` hex.
+fn integer(n: &str) -> Option<i64> {
+    if let Some(o) = n.strip_prefix("0o") {
+        i64::from_str_radix(o, 8).ok()
+    } else if let Some(h) = n.strip_prefix("0x") {
+        i64::from_str_radix(h, 16).ok()
+    } else {
+        n.parse().ok()
+    }
 }
 
 enum Kind<'a> {
@@ -224,6 +282,8 @@ struct Walk<'a> {
     /// The note's byte offset of each character of the body, then its end.
     chars: Vec<usize>,
     events: Peekable<IntoIter<(Event<'a>, Span)>>,
+    /// Each anchored node's shape, by the parser's anchor id.
+    anchors: HashMap<usize, Shape>,
 }
 
 impl<'a> Walk<'a> {
@@ -274,7 +334,10 @@ impl<'a> Walk<'a> {
             Event::Scalar(text, style, anchor, tag) => {
                 let tagged = anchor != 0 || tag.is_some();
                 let end = self.scalar_end(start, end, style, text.is_empty() && !tagged);
+                let shape = Shape::Scalar(scalar_string(&text, style));
+                self.anchor(anchor, &shape);
                 Node {
+                    shape,
                     // An empty block scalar's marker is after its header.
                     span: start.min(end)..end,
                     kind: Kind::Scalar {
@@ -284,9 +347,10 @@ impl<'a> Walk<'a> {
                     },
                 }
             }
-            Event::Alias(_) => Node {
+            Event::Alias(id) => Node {
                 span: start..self.trim_end(end),
                 kind: Kind::Alias,
+                shape: self.anchors.get(&id).cloned().unwrap_or(Shape::Other),
             },
             Event::SequenceStart(anchor, tag) => {
                 let mut items = Vec::new();
@@ -301,7 +365,18 @@ impl<'a> Walk<'a> {
                     last = last.max(item.span.end);
                     items.push(item);
                 };
+                let shape = Shape::List(
+                    items
+                        .iter()
+                        .map(|i| match &i.shape {
+                            Shape::Scalar(s) => s.clone(),
+                            _ => None,
+                        })
+                        .collect(),
+                );
+                self.anchor(anchor, &shape);
                 Node {
+                    shape,
                     span: start..end,
                     kind: Kind::Seq {
                         items,
@@ -326,7 +401,9 @@ impl<'a> Walk<'a> {
                     }
                     is_key = !is_key;
                 };
+                self.anchor(anchor, &Shape::Other);
                 Node {
+                    shape: Shape::Other,
                     span: start..end,
                     kind: Kind::Map {
                         tagged: anchor != 0 || tag.is_some(),
@@ -336,6 +413,13 @@ impl<'a> Walk<'a> {
             }
             _ => return None,
         })
+    }
+
+    /// Remembers an anchored node's shape for the aliases that follow.
+    fn anchor(&mut self, anchor: usize, shape: &Shape) {
+        if anchor != 0 {
+            self.anchors.insert(anchor, shape.clone());
+        }
     }
 
     /// The note's byte offset of a marker's character index.
@@ -555,6 +639,7 @@ impl<'a> Walk<'a> {
                 scalar_spans,
                 read_only,
                 raw: self.text[value_span].to_string(),
+                index_value: value.shape.index_value(),
             },
         })
     }

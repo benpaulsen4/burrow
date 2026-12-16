@@ -905,3 +905,49 @@ fn scalar_spans_are_the_values_leaves() {
     assert_eq!(scalars(&t, &b.props[0]), vec!["tagged"]);
     assert!(b.props[1].scalar_spans.is_empty());
 }
+
+#[test]
+fn a_duplicated_key_keeps_each_occurrences_index_value() {
+    // The properties block shows both read-only and empty; the index reads
+    // the last one (§20, Ben, 2026-12-14).
+    let b = block(&note("tags: [a]\ntags: [b]\n"));
+    assert!(
+        b.props
+            .iter()
+            .all(|p| p.read_only == Some(ReadOnly::DuplicateKey))
+    );
+    assert!(b.props.iter().all(|p| p.value == Value::Empty));
+    let values: Vec<_> = b.props.iter().map(|p| p.index_value.clone()).collect();
+    assert_eq!(
+        values,
+        [list(&["a"], ListStyle::Flow), list(&["b"], ListStyle::Flow)]
+    );
+}
+
+#[test]
+fn the_index_value_reads_scalars_the_way_the_index_always_did() {
+    let iv = |yaml: &str| one(&note(yaml)).index_value;
+    assert_eq!(iv("k: x y\n"), text("x y"));
+    assert_eq!(iv("k: \"1.5\"\n"), text("1.5"));
+    assert_eq!(iv("k: 007\n"), text("7"));
+    assert_eq!(iv("k: 1.5\n"), Value::Empty, "a float isn't a string");
+    assert_eq!(iv("k: true\n"), Value::Empty);
+    assert_eq!(iv("k: '  '\n"), Value::Empty, "blank");
+    assert_eq!(
+        iv("k: [a, 1, true, '', [b], {c: d}]\n"),
+        list(&["a", "1"], ListStyle::Flow)
+    );
+    assert_eq!(iv("k: {a: b}\n"), Value::Empty);
+    // Read-only for editing, still read by the index.
+    assert_eq!(
+        iv("k: [a, # note\n  b]\n"),
+        list(&["a", "b"], ListStyle::Flow)
+    );
+    assert_eq!(iv("k: |\n  x\n  y\n"), text("x\ny\n"));
+}
+
+#[test]
+fn an_alias_reads_as_the_node_it_names() {
+    let b = block(&note("a: &x [p, q]\nk: *x\n"));
+    assert_eq!(b.props[1].index_value, list(&["p", "q"], ListStyle::Flow));
+}

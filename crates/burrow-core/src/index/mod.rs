@@ -29,7 +29,7 @@
 pub mod front;
 pub mod moves;
 
-use crate::frontmatter::PropType;
+use crate::frontmatter::{self, PropType};
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
 use crate::markdown::{self, LinkKind, Range, Src, Style};
@@ -631,8 +631,9 @@ fn read_note(root: &Path, rel: &Path) -> Stored {
 fn analyze(path: &Path, text: &str) -> Stored {
     let model = markdown::parse(text);
     let src = Src::new(text);
-    let front = front::read(text);
-    let props = front::properties(text);
+    let parsed = frontmatter::parse(text);
+    let front = front::read_parsed(&parsed);
+    let props = front::properties_parsed(parsed);
 
     let headings = headings_in(&src, &model);
 

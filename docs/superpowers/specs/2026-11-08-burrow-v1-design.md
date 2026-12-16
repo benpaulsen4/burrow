@@ -2871,6 +2871,9 @@ with rabbit ears, in `design/icon/`).
 - **Tag chips follow the index.** Tag chips show one chip per tag the index
   knows; adding or removing a chip changes only the list item it touches
   (Ben, 2026-12-16).
+- **One front-matter reader.** For the tag and alias index, a duplicated
+  `tags` or `aliases` key reads as its last occurrence, as before. The
+  properties block still shows every occurrence read-only (Ben, 2026-12-14).
 
 ## 21. Revision history
 
