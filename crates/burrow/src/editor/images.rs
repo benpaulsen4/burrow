@@ -1,32 +1,12 @@
 //! Image embeds (spec ED-11): where the file is, how big to show it, and
 //! decoding it off the main thread.
 
+use burrow_core::links::percent_decode;
 use burrow_core::markdown::{ImageSource, SizeHint};
 use std::path::{Path, PathBuf};
 
 /// Space reserved while an image loads, and the size of a placeholder.
 pub const PLACEHOLDER: (i32, i32) = (240, 60);
-
-/// Decode `%XX` escapes (paths in `![](…)` may be URL-encoded). Invalid
-/// escapes are kept as written.
-pub fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && let Some(h) = s.get(i + 1..i + 3)
-            && let Ok(v) = u8::from_str_radix(h, 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
-}
 
 /// The file an image source refers to, relative to the note's folder.
 /// A `Path` is only ever a filesystem path, never a URI (ED-11 privacy):
@@ -112,17 +92,6 @@ pub fn display_size(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decodes_escapes_and_keeps_bad_ones() {
-        assert_eq!(
-            percent_decode("Pasted%20image%201.png"),
-            "Pasted image 1.png"
-        );
-        assert_eq!(percent_decode("caf%C3%A9.png"), "café.png");
-        assert_eq!(percent_decode("100%.png"), "100%.png");
-        assert_eq!(percent_decode("a%zzb"), "a%zzb");
-    }
 
     #[test]
     fn resolves_against_the_note_folder() {

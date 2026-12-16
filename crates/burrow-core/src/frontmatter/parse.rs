@@ -674,7 +674,7 @@ impl<'a> Walk<'a> {
 /// Whether a decoded scalar can be shown and edited on one line. An escape
 /// can put NUL, which ends a string in GTK, or a line break in a quoted value.
 fn fits_one_line(text: &str) -> bool {
-    !text.contains(['\0', '\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+    !text.contains('\0') && super::edit::is_single_line(text)
 }
 
 struct Entry {

@@ -2859,6 +2859,9 @@ with rabbit ears, in `design/icon/`).
 - **Property name length.** Property names over 1,024 characters are refused
   in the popover with a message, matching the editor's rule ("A property name
   can be at most 1,024 characters", PROP-01; controller, 2026-12-15).
+- **One percent-decoder.** A link or image path with an invalid %-sequence is
+  used as written, so a file literally named `%FF.png` still matches and
+  captions show what was typed (Ben, 2026-12-16).
 
 ## 21. Revision history
 
