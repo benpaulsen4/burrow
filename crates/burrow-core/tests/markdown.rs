@@ -1345,3 +1345,30 @@ fn no_tags_inside_html() {
     }
     assert_eq!(parse("text #real\n").tags.len(), 1);
 }
+
+fn embed_cols(src: &str) -> Vec<(i32, i32, i32)> {
+    parse(src)
+        .embeds
+        .iter()
+        .map(|r| {
+            assert_eq!(r.start.line, r.end.line, "{src:?}");
+            (r.start.line, r.start.col, r.end.col)
+        })
+        .collect()
+}
+
+#[test]
+fn embeds_are_in_the_model() {
+    assert_eq!(
+        embed_cols("see ![[Note]] and ![[a.png|200]]."),
+        [(0, 4, 13), (0, 18, 32)]
+    );
+    assert_eq!(embed_cols("[[Note]] is a link, not an embed"), []);
+    assert_eq!(embed_cols("an unclosed ![[Note"), []);
+    // Columns are bytes.
+    assert_eq!(embed_cols("café ![[Ünï]]"), [(0, 6, 16)]);
+    assert_eq!(
+        embed_cols("one\n![[a.png]]\n\n- ![[B]]"),
+        [(1, 0, 10), (3, 2, 8)]
+    );
+}

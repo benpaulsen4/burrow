@@ -112,23 +112,6 @@ pub fn unchecked_style(style: Style) -> bool {
     )
 }
 
-/// The `![[…]]` embeds on one line, as byte ranges (ED-22): their targets
-/// are file and note names. An unclosed `![[` is not an embed.
-pub fn embeds(line: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(i) = line[from..].find("![[") {
-        let start = from + i;
-        let Some(j) = line[start + 3..].find("]]") else {
-            break;
-        };
-        let end = start + 3 + j + 2;
-        out.push((start, end));
-        from = end;
-    }
-    out
-}
-
 /// The shared checker. The first call sets its language from `settings`,
 /// and from then on a language chosen from a menu is saved there.
 fn checker(settings: &gio::Settings) -> libspelling::Checker {
@@ -565,17 +548,6 @@ mod tests {
         ] {
             assert!(!unchecked_style(s), "{s:?}");
         }
-    }
-
-    #[test]
-    fn finds_embeds_on_a_line() {
-        assert_eq!(
-            embeds("see ![[Note]] and ![[a.png|200]]."),
-            [(4, 13), (18, 32)]
-        );
-        assert_eq!(embeds("[[Note]] is a link, not an embed"), []);
-        assert_eq!(embeds("an unclosed ![[Note"), []);
-        assert_eq!(embeds("café ![[Ünï]]"), [(6, 16)]);
     }
 
     #[test]

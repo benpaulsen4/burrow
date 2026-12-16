@@ -143,6 +143,9 @@ pub fn line_signatures(m: &Model, line_count: i32) -> Vec<u64> {
             Deco::CodeLang { line, lang, .. } => each(*line, *line, &|h, _| (9u8, lang).hash(h)),
         }
     }
+    for r in &m.embeds {
+        each(r.start.line, r.end.line, &|h, l| (10u8, rel(*r, l)).hash(h));
+    }
     hs.into_iter().map(|h| h.finish()).collect()
 }
 

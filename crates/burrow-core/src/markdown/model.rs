@@ -258,6 +258,11 @@ pub struct Model {
     pub decos: Vec<Deco>,
     pub links: Vec<LinkRef>,
     pub tags: Vec<TagRef>,
+    /// Every `![[…]]` embed on one line (images, notes and files alike), in
+    /// document order. Embeds in table cells are included; a block reference
+    /// (`![[Note#^id]]`) is too. Spell check skips them (ED-22): their
+    /// targets are file and note names.
+    pub embeds: Vec<Range>,
     /// The front matter block, if any: from (0, 0) through its closing `---`
     /// line. The range ends at (n + 1, 0) after that line, or at (n, len) when
     /// the closing line is the last one and has no line break.

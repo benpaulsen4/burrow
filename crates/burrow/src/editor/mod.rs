@@ -1686,14 +1686,10 @@ impl Inner {
                 }
             }
         }
-        // ED-22: `![[…]]` embeds name files and notes; the model keeps a
-        // note embed as plain text, so find them in the lines' text.
-        for l in first..=last.min(self.buffer.line_count() - 1) {
-            let (a, b) = (self.iter(Pos::new(l, 0)), self.iter(Pos::new(l + 1, 0)));
-            let text = self.buffer.text(&a, &b, true);
-            for (from, to) in spell::embeds(&text) {
-                let r = Range::new(Pos::new(l, from as i32), Pos::new(l, to as i32));
-                skips.extend(self.spell_skip(r, span));
+        // ED-22: `![[…]]` embeds name files and notes, so they aren't prose.
+        for r in &st.model.embeds {
+            if r.end.line >= first && r.start.line <= last {
+                skips.extend(self.spell_skip(*r, span));
             }
         }
         self.sync_spell_skips(&s, &e, skips);

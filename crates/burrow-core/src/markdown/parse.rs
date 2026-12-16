@@ -398,6 +398,9 @@ fn visit<'a>(
                 return;
             }
             no_tags.push(r);
+            if raw.starts_with("![[") {
+                m.embeds.push(r);
+            }
             let (target_part, alias) = match w.url.split_once('|') {
                 Some((t, a)) => (t.to_string(), Some(a.to_string())),
                 None => {
