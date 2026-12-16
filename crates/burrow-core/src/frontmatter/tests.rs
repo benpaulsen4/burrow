@@ -917,37 +917,55 @@ fn a_duplicated_key_keeps_each_occurrences_index_value() {
             .all(|p| p.read_only == Some(ReadOnly::DuplicateKey))
     );
     assert!(b.props.iter().all(|p| p.value == Value::Empty));
-    let values: Vec<_> = b.props.iter().map(|p| p.index_value.clone()).collect();
+    let values: Vec<_> = b.props.iter().map(|p| p.index.clone()).collect();
     assert_eq!(
         values,
-        [list(&["a"], ListStyle::Flow), list(&["b"], ListStyle::Flow)]
+        [
+            Some((PropType::Tags, list(&["a"], ListStyle::Flow))),
+            Some((PropType::Tags, list(&["b"], ListStyle::Flow)))
+        ]
     );
 }
 
 #[test]
 fn the_index_value_reads_scalars_the_way_the_index_always_did() {
-    let iv = |yaml: &str| one(&note(yaml)).index_value;
-    assert_eq!(iv("k: x y\n"), text("x y"));
-    assert_eq!(iv("k: \"1.5\"\n"), text("1.5"));
-    assert_eq!(iv("k: 007\n"), text("7"));
-    assert_eq!(iv("k: 1.5\n"), Value::Empty, "a float isn't a string");
-    assert_eq!(iv("k: true\n"), Value::Empty);
-    assert_eq!(iv("k: '  '\n"), Value::Empty, "blank");
+    let iv = |yaml: &str| {
+        let (key, value) = one(&note(&format!("aliases: {yaml}"))).index.unwrap();
+        assert_eq!(key, PropType::Aliases);
+        value
+    };
+    assert_eq!(iv("x y\n"), text("x y"));
+    assert_eq!(iv("\"1.5\"\n"), text("1.5"));
+    assert_eq!(iv("007\n"), text("7"));
+    assert_eq!(iv("1.5\n"), Value::Empty, "a float isn't a string");
+    assert_eq!(iv("true\n"), Value::Empty);
+    assert_eq!(iv("'  '\n"), Value::Empty, "blank");
     assert_eq!(
-        iv("k: [a, 1, true, '', [b], {c: d}]\n"),
+        iv("[a, 1, true, '', [b], {c: d}]\n"),
         list(&["a", "1"], ListStyle::Flow)
     );
-    assert_eq!(iv("k: {a: b}\n"), Value::Empty);
+    assert_eq!(iv("{a: b}\n"), Value::Empty);
     // Read-only for editing, still read by the index.
-    assert_eq!(
-        iv("k: [a, # note\n  b]\n"),
-        list(&["a", "b"], ListStyle::Flow)
-    );
-    assert_eq!(iv("k: |\n  x\n  y\n"), text("x\ny\n"));
+    assert_eq!(iv("[a, # note\n  b]\n"), list(&["a", "b"], ListStyle::Flow));
+    assert_eq!(iv("|\n  x\n  y\n"), text("x\ny\n"));
+}
+
+#[test]
+fn only_tags_and_aliases_get_an_index_value() {
+    let b = block(&note("k: [a]\n'tags': [b]\nAliases: c\n"));
+    let keys: Vec<_> = b
+        .props
+        .iter()
+        .map(|p| p.index.as_ref().map(|i| i.0))
+        .collect();
+    assert_eq!(keys, [None, Some(PropType::Tags), None]);
 }
 
 #[test]
 fn an_alias_reads_as_the_node_it_names() {
-    let b = block(&note("a: &x [p, q]\nk: *x\n"));
-    assert_eq!(b.props[1].index_value, list(&["p", "q"], ListStyle::Flow));
+    let b = block(&note("a: &x [p, q]\ntags: *x\n"));
+    assert_eq!(
+        b.props[1].index,
+        Some((PropType::Tags, list(&["p", "q"], ListStyle::Flow)))
+    );
 }

@@ -99,23 +99,21 @@ pub fn read_parsed(parsed: &Parsed) -> Front {
         return Front::default();
     };
     Front {
-        aliases: match last_value(block, "aliases") {
+        aliases: match last_value(block, PropType::Aliases) {
             Some(Value::Text(s)) => vec![s.clone()],
             Some(Value::List { items, .. }) => items.clone(),
             _ => Vec::new(),
         },
-        tags: last_value(block, "tags").map_or_else(Vec::new, front_matter_tags),
+        tags: last_value(block, PropType::Tags).map_or_else(Vec::new, front_matter_tags),
     }
 }
 
 /// What the index reads of `key`'s last occurrence.
-fn last_value<'a>(block: &'a Block, key: &str) -> Option<&'a Value> {
-    block
-        .props
-        .iter()
-        .rev()
-        .find(|p| p.key == key)
-        .map(|p| &p.index_value)
+fn last_value(block: &Block, key: PropType) -> Option<&Value> {
+    block.props.iter().rev().find_map(|p| match &p.index {
+        Some((k, value)) if *k == key => Some(value),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -203,8 +201,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_refused_without_overflowing_the_stack() {
-        // saphyr's loader recurses: on a 2 MiB stack this aborts the process
-        // unless `read` refuses the nesting first.
+        // `frontmatter::parse` walks the YAML recursively: on a 2 MiB stack
+        // this aborts the process unless the nesting is refused first.
         let text = format!("---\n{}x\n---\n", "- ".repeat(20_000));
         let f = std::thread::Builder::new()
             .stack_size(2 << 20)
@@ -279,6 +277,107 @@ mod tests {
             "aliases: [a, 1.5, true, null, 0x1F, 0o17, +5, 007, '1.5']",
         ));
         assert_eq!(f.aliases, ["a", "31", "15", "5", "7", "1.5"]);
+    }
+
+    #[test]
+    fn a_str_tag_keeps_a_scalar_a_string() {
+        assert_eq!(read(&fm("tags: !!str true")).tags, ["true"]);
+        let f = read(&fm("aliases: [!!str true, !!str 1.5, !!str null]"));
+        assert_eq!(f.aliases, ["true", "1.5", "null"]);
+    }
+
+    #[test]
+    fn core_schema_tags_read_as_their_type() {
+        // `!!int` reads a decimal only; `!!float`, `!!bool` and `!!null`
+        // aren't strings; a value its tag can't read is nothing.
+        let f = read(&fm(
+            "aliases: [!!float 5, !!int 0x1F, !!bool foo, !!int +5, !!null x]",
+        ));
+        assert_eq!(f.aliases, ["5"]);
+    }
+
+    #[test]
+    fn a_custom_tag_gives_nothing() {
+        assert_eq!(read(&fm("tags: !custom [a, b]")).tags, Vec::<String>::new());
+        assert_eq!(
+            read(&fm("aliases: !custom A")).aliases,
+            Vec::<String>::new()
+        );
+        let f = read(&fm("aliases: [A, !custom B, !custom [C]]
+!custom tags: [t]"));
+        assert_eq!(f.aliases, ["A"]);
+        assert!(f.tags.is_empty(), "a key with a custom tag isn't `tags`");
+    }
+
+    #[test]
+    fn an_integer_too_big_stays_a_string() {
+        // A decimal too big reads as a float, which isn't a string.
+        let f = read(&fm("aliases: [0xFFFFFFFFFFFFFFFFFF, 99999999999999999999]"));
+        assert_eq!(f.aliases, ["0xFFFFFFFFFFFFFFFFFF"]);
+    }
+
+    #[test]
+    fn plain_scalars_read_as_saphyr_read_them() {
+        let f = read(&fm(
+            "aliases: [-0x1F, 0x-1, +0x1, 1_000, 0b101, inf, .inf, 1e3, '', ~, Null, TRUE, -7]",
+        ));
+        assert_eq!(
+            f.aliases,
+            ["-0x1F", "0x-1", "+0x1", "1_000", "0b101", "inf", "-7"]
+        );
+        assert_eq!(read(&fm("!!str tags: [a]")).tags, ["a"]);
+    }
+
+    #[test]
+    fn an_alias_key_names_the_key_it_resolves_to() {
+        let f = read(&fm("k: &t tags
+*t : [a]"));
+        assert_eq!(f.tags, ["a"]);
+    }
+
+    #[test]
+    fn alias_expansion_past_the_budget_gives_nothing() {
+        // As saphyr's loader did: past 100,000 alias-made nodes it gave up.
+        let items = vec!["x"; 10_000].join(",");
+        let aliases = vec!["*a"; 10_000].join(",");
+        let text = fm(&format!(
+            "a: &a [{items}]
+tags: [A]
+b: [{aliases}]"
+        ));
+        assert!(text.len() < 64 * 1024);
+        assert_eq!(read(&text), Front::default());
+        // Under the budget, aliases expand.
+        let text = fm(&format!(
+            "a: &a [{items}]
+b: [{}]
+tags: [A]",
+            ["*a"; 9].join(",")
+        ));
+        assert_eq!(read(&text).tags, ["A"]);
+        let text = fm("a: &a [x, y]
+tags: [*a, *a]
+aliases: *a");
+        assert_eq!(read(&text).aliases, ["x", "y"]);
+        assert!(read(&text).tags.is_empty(), "a list in a list is not a tag");
+    }
+
+    #[test]
+    fn index_values_past_a_mebibyte_give_nothing() {
+        let aliases = vec!["*a"; 1000].join(",");
+        let text = fm(&format!(
+            "a: &a {}
+aliases: [{aliases}]",
+            "x".repeat(2000)
+        ));
+        assert_eq!(read(&text), Front::default());
+        let aliases = vec!["*a"; 100].join(",");
+        let text = fm(&format!(
+            "a: &a {}
+aliases: [{aliases}]",
+            "x".repeat(2000)
+        ));
+        assert_eq!(read(&text).aliases.len(), 100);
     }
 
     #[test]

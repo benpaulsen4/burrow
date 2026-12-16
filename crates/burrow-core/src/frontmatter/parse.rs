@@ -9,12 +9,13 @@
 //! - an un-indented block sequence starts at its first item, after the `-`
 //! - a block scalar's end runs on over trailing blank lines
 
-use super::{ListStyle, Prop, ReadOnly, Value, plain_scalar};
-use saphyr_parser::{Event, Parser, ScalarStyle, Span};
+use super::{ListStyle, Prop, PropType, ReadOnly, Value, plain_scalar};
+use saphyr_parser::{Event, Parser, ScalarStyle, Span, Tag};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::iter::Peekable;
 use std::ops::Range;
+use std::rc::Rc;
 use std::vec::IntoIter;
 
 /// Front matter bigger than this is refused.
@@ -22,6 +23,12 @@ const MAX_BYTES: usize = 64 * 1024;
 /// Deeper nesting than this is refused. It also bounds the recursion in
 /// [`Walk::node`].
 const MAX_DEPTH: usize = 64;
+/// Aliases that would expand into more nodes than this give the index
+/// nothing, as saphyr's loader, the index's reader before, did.
+const MAX_ALIAS_NODES: usize = 100_000;
+/// Index values longer than this in all, once aliases expand, give the index
+/// nothing.
+const MAX_INDEX_BYTES: usize = 1024 * 1024;
 
 /// The properties of the YAML in `body`, or `None` when PROP-06 applies.
 pub(super) fn props(text: &str, body: Range<usize>) -> Option<Vec<Prop>> {
@@ -41,6 +48,8 @@ pub(super) fn props(text: &str, body: Range<usize>) -> Option<Vec<Prop>> {
         chars,
         events: events.into_iter().peekable(),
         anchors: HashMap::new(),
+        alias_nodes: 0,
+        index_bytes: 0,
     }
     .document()
 }
@@ -189,62 +198,132 @@ impl Meanings {
 struct Node<'a> {
     span: Range<usize>,
     kind: Kind<'a>,
-    shape: Shape,
+    /// It carries a tag outside YAML's core schema (`!custom`).
+    custom_tag: bool,
 }
 
-/// What the index reads of a node: a string for a scalar that is one (or an
-/// integer), a sequence's scalars, nothing else. Kept for aliases to resolve.
+/// What the index reads of a node: YAML's core schema, as saphyr's loader
+/// read it. Shared, so an alias costs no more than its id however big the
+/// node it names.
 #[derive(Clone)]
-enum Shape {
-    Scalar(Option<String>),
-    List(Vec<Option<String>>),
+struct Shape {
+    reading: Reading,
+    /// The nodes it expands to, aliases and all, as the loader counted them.
+    nodes: usize,
+}
+
+#[derive(Clone)]
+enum Reading {
+    Str(Rc<str>),
+    Int(i64),
+    List(Rc<[Reading]>),
+    /// Anything else: a float, a boolean, null, a map, or a node with a
+    /// custom tag or one its tag can't read.
     Other,
 }
 
-impl Shape {
-    /// The [`Prop::index_value`] of a value of this shape.
-    fn index_value(&self) -> Value {
-        let keep = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
-        match self {
-            Shape::Scalar(s) => keep(s).map_or(Value::Empty, Value::Text),
-            Shape::List(items) => {
-                let items: Vec<String> = items.iter().filter_map(keep).collect();
-                if items.is_empty() {
-                    Value::Empty
-                } else {
-                    Value::List {
-                        items,
-                        style: ListStyle::Flow,
-                    }
-                }
-            }
-            Shape::Other => Value::Empty,
-        }
-    }
+/// What YAML's core schema reads a scalar as, for the index.
+#[derive(Clone, Copy)]
+enum Core {
+    Str,
+    Int(i64),
+    Other,
 }
 
-/// A scalar's string for the index: any quoted or block string, a plain
-/// string, a plain integer as the number it names. Floats, booleans and null
-/// are not strings.
-fn scalar_string(text: &str, style: ScalarStyle) -> Option<String> {
+/// Reads a scalar as saphyr's loader did (`parse_from_cow_and_metadata`):
+/// any quoted scalar is a string, `!!str` and `!!int` force their type,
+/// other tags give nothing, and an untagged plain scalar is guessed.
+fn core_scalar(text: &str, style: ScalarStyle, tag: Option<&Tag>) -> Core {
+    if is_custom(tag) {
+        return Core::Other;
+    }
     if style != ScalarStyle::Plain {
-        return Some(text.to_string());
+        return Core::Str;
     }
-    match plain_scalar(text) {
-        Value::Text(s) => Some(s),
-        Value::Number(n) => integer(&n).map(|i| i.to_string()),
+    if let Some(tag) = tag {
+        return match tag.suffix.as_str() {
+            "str" => Core::Str,
+            "int" => text.parse().map_or(Core::Other, Core::Int),
+            _ => Core::Other,
+        };
+    }
+    plain_core(text)
+}
+
+/// An untagged plain scalar: an integer (decimal, `0x`, `0o`, `+`), null, a
+/// boolean or a float, else a string. A hex or octal integer too big for an
+/// `i64` stays a string; a decimal one reads as a float.
+fn plain_core(text: &str) -> Core {
+    let int = match text.as_bytes() {
+        [b'0', b'x', ..] if !text[2..].starts_with(['+', '-']) => {
+            i64::from_str_radix(&text[2..], 16).ok()
+        }
+        [b'0', b'o', ..] if !text[2..].starts_with(['+', '-']) => {
+            i64::from_str_radix(&text[2..], 8).ok()
+        }
+        [b'+', b'0'..=b'9', ..] => text[1..].parse().ok(),
         _ => None,
+    };
+    if let Some(i) = int.or_else(|| text.parse().ok()) {
+        return Core::Int(i);
+    }
+    let float = match text {
+        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" | "-.inf" | "-.Inf" | "-.INF"
+        | ".nan" | ".NaN" | ".NAN" => true,
+        _ => text.bytes().any(|b| b.is_ascii_digit()) && text.parse::<f64>().is_ok(),
+    };
+    match text {
+        "" | "~" | "null" | "Null" | "NULL" | "true" | "True" | "TRUE" | "false" | "False"
+        | "FALSE" => Core::Other,
+        _ if float => Core::Other,
+        _ => Core::Str,
     }
 }
 
-/// An integer in YAML 1.2's core schema: decimal, `0o` octal or `0x` hex.
-fn integer(n: &str) -> Option<i64> {
-    if let Some(o) = n.strip_prefix("0o") {
-        i64::from_str_radix(o, 8).ok()
-    } else if let Some(h) = n.strip_prefix("0x") {
-        i64::from_str_radix(h, 16).ok()
-    } else {
-        n.parse().ok()
+/// The node's shape, with every scalar's text copied: for anchors and the
+/// index's keys only.
+fn shape(node: &Node<'_>) -> Shape {
+    let other = Shape {
+        reading: Reading::Other,
+        nodes: 1,
+    };
+    if node.custom_tag {
+        return other;
+    }
+    match &node.kind {
+        Kind::Scalar { text, core, .. } => Shape {
+            reading: match core {
+                Core::Str => Reading::Str(Rc::from(&**text)),
+                Core::Int(i) => Reading::Int(*i),
+                Core::Other => Reading::Other,
+            },
+            nodes: 1,
+        },
+        Kind::Alias(named) => named.clone().unwrap_or(other),
+        Kind::Seq { items, .. } => {
+            let items: Vec<Shape> = items.iter().map(shape).collect();
+            Shape {
+                nodes: items.iter().fold(1, |n, i| n.saturating_add(i.nodes)),
+                reading: Reading::List(items.into_iter().map(|i| i.reading).collect()),
+            }
+        }
+        // The loader counted each key as one node.
+        Kind::Map { values, .. } => Shape {
+            reading: Reading::Other,
+            nodes: values
+                .iter()
+                .fold(1, |n, v| n.saturating_add(1).saturating_add(shape(v).nodes)),
+        },
+    }
+}
+
+/// A scalar's string for the index, if it reads as one: a string, or an
+/// integer as its decimal. Blank strings are left out.
+fn index_string(reading: &Reading) -> Option<String> {
+    match reading {
+        Reading::Str(s) if !s.trim().is_empty() => Some(s.to_string()),
+        Reading::Int(i) => Some(i.to_string()),
+        _ => None,
     }
 }
 
@@ -253,8 +332,10 @@ enum Kind<'a> {
         text: Cow<'a, str>,
         style: ScalarStyle,
         tagged: bool,
+        core: Core,
     },
-    Alias,
+    /// The node it names, if it's known.
+    Alias(Option<Shape>),
     Seq {
         items: Vec<Node<'a>>,
         tagged: bool,
@@ -271,7 +352,7 @@ impl Node<'_> {
     fn is_empty_scalar(&self) -> bool {
         matches!(
             &self.kind,
-            Kind::Scalar { text, style: ScalarStyle::Plain, tagged: false } if text.is_empty()
+            Kind::Scalar { text, style: ScalarStyle::Plain, tagged: false, .. } if text.is_empty()
         )
     }
 }
@@ -284,6 +365,10 @@ struct Walk<'a> {
     events: Peekable<IntoIter<(Event<'a>, Span)>>,
     /// Each anchored node's shape, by the parser's anchor id.
     anchors: HashMap<usize, Shape>,
+    /// The nodes the aliases so far expand to.
+    alias_nodes: usize,
+    /// The bytes of the index values so far.
+    index_bytes: usize,
 }
 
 impl<'a> Walk<'a> {
@@ -317,6 +402,11 @@ impl<'a> Walk<'a> {
             let value = self.node()?;
             entries.push(self.prop(key, value)?);
         }
+        if self.alias_nodes > MAX_ALIAS_NODES || self.index_bytes > MAX_INDEX_BYTES {
+            for e in &mut entries {
+                e.prop.index = None;
+            }
+        }
         let (end, span) = self.events.next()?;
         if !matches!(end, Event::DocumentEnd) || span.start.index() != span.end.index() {
             return None;
@@ -334,24 +424,33 @@ impl<'a> Walk<'a> {
             Event::Scalar(text, style, anchor, tag) => {
                 let tagged = anchor != 0 || tag.is_some();
                 let end = self.scalar_end(start, end, style, text.is_empty() && !tagged);
-                let shape = Shape::Scalar(scalar_string(&text, style));
-                self.anchor(anchor, &shape);
-                Node {
-                    shape,
-                    // An empty block scalar's marker is after its header.
-                    span: start.min(end)..end,
-                    kind: Kind::Scalar {
-                        text,
-                        style,
-                        tagged,
+                let core = core_scalar(&text, style, tag.as_deref());
+                self.anchored(
+                    anchor,
+                    Node {
+                        // An empty block scalar's marker is after its header.
+                        span: start.min(end)..end,
+                        kind: Kind::Scalar {
+                            text,
+                            style,
+                            tagged,
+                            core,
+                        },
+                        custom_tag: is_custom(tag.as_deref()),
                     },
+                )
+            }
+            Event::Alias(id) => {
+                let named = self.anchors.get(&id).cloned();
+                if let Some(named) = &named {
+                    self.alias_nodes = self.alias_nodes.saturating_add(named.nodes);
+                }
+                Node {
+                    span: start..self.trim_end(end),
+                    kind: Kind::Alias(named),
+                    custom_tag: false,
                 }
             }
-            Event::Alias(id) => Node {
-                span: start..self.trim_end(end),
-                kind: Kind::Alias,
-                shape: self.anchors.get(&id).cloned().unwrap_or(Shape::Other),
-            },
             Event::SequenceStart(anchor, tag) => {
                 let mut items = Vec::new();
                 let mut last = start;
@@ -365,24 +464,17 @@ impl<'a> Walk<'a> {
                     last = last.max(item.span.end);
                     items.push(item);
                 };
-                let shape = Shape::List(
-                    items
-                        .iter()
-                        .map(|i| match &i.shape {
-                            Shape::Scalar(s) => s.clone(),
-                            _ => None,
-                        })
-                        .collect(),
-                );
-                self.anchor(anchor, &shape);
-                Node {
-                    shape,
-                    span: start..end,
-                    kind: Kind::Seq {
-                        items,
-                        tagged: anchor != 0 || tag.is_some(),
+                self.anchored(
+                    anchor,
+                    Node {
+                        span: start..end,
+                        custom_tag: is_custom(tag.as_deref()),
+                        kind: Kind::Seq {
+                            items,
+                            tagged: anchor != 0 || tag.is_some(),
+                        },
                     },
-                }
+                )
             }
             Event::MappingStart(anchor, tag) => {
                 let mut last = start;
@@ -401,25 +493,78 @@ impl<'a> Walk<'a> {
                     }
                     is_key = !is_key;
                 };
-                self.anchor(anchor, &Shape::Other);
-                Node {
-                    shape: Shape::Other,
-                    span: start..end,
-                    kind: Kind::Map {
-                        tagged: anchor != 0 || tag.is_some(),
-                        values,
+                self.anchored(
+                    anchor,
+                    Node {
+                        span: start..end,
+                        custom_tag: is_custom(tag.as_deref()),
+                        kind: Kind::Map {
+                            tagged: anchor != 0 || tag.is_some(),
+                            values,
+                        },
                     },
-                }
+                )
             }
             _ => return None,
         })
     }
 
-    /// Remembers an anchored node's shape for the aliases that follow.
-    fn anchor(&mut self, anchor: usize, shape: &Shape) {
+    /// `node`, its shape remembered for the aliases that follow if it has an
+    /// anchor.
+    fn anchored(&mut self, anchor: usize, node: Node<'a>) -> Node<'a> {
         if anchor != 0 {
-            self.anchors.insert(anchor, shape.clone());
+            self.anchors.insert(anchor, shape(&node));
         }
+        node
+    }
+
+    /// What the index reads of an entry: `Some` when its key reads as the
+    /// string `tags` or `aliases`, with the value read by
+    /// [`Prop::index`]'s rules.
+    fn index(&mut self, key: &Node<'a>, value: &Node<'a>) -> Option<(PropType, Value)> {
+        let key = match (&key.kind, key.custom_tag) {
+            (
+                Kind::Scalar {
+                    core: Core::Str,
+                    text,
+                    ..
+                },
+                false,
+            ) => PropType::special(text)?,
+            (
+                Kind::Alias(Some(Shape {
+                    reading: Reading::Str(s),
+                    ..
+                })),
+                _,
+            ) => PropType::special(s)?,
+            _ => return None,
+        };
+        if self.alias_nodes > MAX_ALIAS_NODES {
+            return Some((key, Value::Empty));
+        }
+        let reading = shape(value).reading;
+        let items = match &reading {
+            Reading::List(items) => &items[..],
+            one => std::slice::from_ref(one),
+        };
+        let mut out = Vec::new();
+        for s in items.iter().filter_map(index_string) {
+            self.index_bytes = self.index_bytes.saturating_add(s.len());
+            if self.index_bytes > MAX_INDEX_BYTES {
+                return Some((key, Value::Empty));
+            }
+            out.push(s);
+        }
+        let value = match reading {
+            _ if out.is_empty() => Value::Empty,
+            Reading::List(_) => Value::List {
+                items: out,
+                style: ListStyle::Flow,
+            },
+            _ => Value::Text(out.remove(0)),
+        };
+        Some((key, value))
     }
 
     /// The note's byte offset of a marker's character index.
@@ -565,7 +710,7 @@ impl<'a> Walk<'a> {
 
     /// Builds a property, and says whether its key is a scalar (so a key
     /// given twice can be found). `None` when the block must be refused.
-    fn prop(&self, key: Node<'a>, value: Node<'a>) -> Option<Entry> {
+    fn prop(&mut self, key: Node<'a>, value: Node<'a>) -> Option<Entry> {
         // An empty key is marked at its `:`, which isn't part of the key.
         let key_span = if key.is_empty_scalar() {
             key.span.start..key.span.start
@@ -601,6 +746,7 @@ impl<'a> Walk<'a> {
                 text,
                 style,
                 tagged,
+                ..
             } => {
                 let unnamed = text.is_empty() && *style == ScalarStyle::Plain;
                 let simple = !tagged && !unnamed && same_line && plain_line && fits_one_line(text);
@@ -639,7 +785,7 @@ impl<'a> Walk<'a> {
                 scalar_spans,
                 read_only,
                 raw: self.text[value_span].to_string(),
-                index_value: value.shape.index_value(),
+                index: self.index(&key, &value),
             },
         })
     }
@@ -662,7 +808,7 @@ impl<'a> Walk<'a> {
                     out.push(start..node.span.end);
                 }
             }
-            Kind::Alias => {}
+            Kind::Alias(_) => {}
             Kind::Seq { items, .. } => {
                 for item in items {
                     self.leaves(item, out);
@@ -686,7 +832,7 @@ impl<'a> Walk<'a> {
                     _ => Value::Text(text.to_string()),
                 })
             }
-            Kind::Alias => Err(ReadOnly::AnchorOrAlias),
+            Kind::Alias(_) => Err(ReadOnly::AnchorOrAlias),
             Kind::Map { tagged: true, .. } | Kind::Seq { tagged: true, .. } => {
                 Err(ReadOnly::AnchorOrAlias)
             }
@@ -699,7 +845,7 @@ impl<'a> Walk<'a> {
                             self.check_scalar(item, &item.span)?;
                             out.push(text.to_string());
                         }
-                        Kind::Alias => return Err(ReadOnly::AnchorOrAlias),
+                        Kind::Alias(_) => return Err(ReadOnly::AnchorOrAlias),
                         Kind::Seq { .. } | Kind::Map { .. } => return Err(ReadOnly::Nested),
                     }
                 }
@@ -754,6 +900,11 @@ impl<'a> Walk<'a> {
         }
         Ok(())
     }
+}
+
+/// Whether a tag is outside YAML's core schema.
+fn is_custom(tag: Option<&Tag>) -> bool {
+    tag.is_some_and(|t| !t.is_yaml_core_schema())
 }
 
 /// Whether a decoded scalar can be shown and edited on one line. An escape
