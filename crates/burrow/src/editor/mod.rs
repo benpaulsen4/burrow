@@ -1245,14 +1245,7 @@ impl Inner {
         let c = b.iter_at_mark(&b.get_insert());
         let s = b.iter_at_mark(&b.selection_bound());
         if c == s {
-            let mut start = c;
-            start.set_line_offset(0);
-            let mut end = c;
-            if !end.ends_line() {
-                end.forward_to_line_end();
-            }
-            let line = b.slice(&start, &end, true);
-            Cursor::Caret(Caret::new(to_pos(&c), &line))
+            Cursor::Caret(Caret::new(to_pos(&c), &view::line_str(&c)))
         } else {
             Cursor::Selection(to_pos(&c), to_pos(&s))
         }
@@ -1281,10 +1274,29 @@ impl Inner {
         el.kind == ElementKind::ListItem || (el.kind == ElementKind::EmptyCodeBlock && k == 0)
     }
 
-    /// Whether the dim marker tag goes on marker `k` of `el`. A transparent
-    /// code fence is a code line, not a smaller marker, while it's hidden.
-    fn dimmed(el: &burrow_core::markdown::Element, k: usize, hide: bool) -> bool {
-        !(hide && el.kind == ElementKind::EmptyCodeBlock && k == 0)
+    /// The tags marker `k` of element `i` takes, each with whether it's
+    /// wanted while the markers are `shown` or not: the dim marker tag, and
+    /// the hiding tag. A revealed table is body-coloured monospace, not dim
+    /// syntax (ED-12); a transparent code fence is a code line, not a
+    /// smaller marker, while it's hidden (ED-08). The full restyle applies
+    /// the wanted ones; a reveal flips the ones that differ (PERF-04).
+    fn marker_tags(
+        &self,
+        st: &State,
+        i: usize,
+        k: usize,
+        shown: bool,
+    ) -> [(&gtk::TextTag, bool); 2] {
+        let el = &st.model.elements[i];
+        let dimmed = if shown {
+            el.kind != ElementKind::Table
+        } else {
+            !(el.kind == ElementKind::EmptyCodeBlock && k == 0)
+        };
+        [
+            (&self.tags.marker, dimmed),
+            (self.hiding_tag(st, i, k), !shown),
+        ]
     }
 
     /// Tags some elements need besides hiding their markers, each with the
@@ -1657,18 +1669,15 @@ impl Inner {
             if el.range.end < span.start || el.range.start > span.end {
                 continue;
             }
-            let hide = !Self::shown(&st, i);
+            let shown = Self::shown(&st, i);
             for (k, m) in el.markers.iter().enumerate() {
                 // ED-22: syntax is never spell-checked, hidden or shown.
                 skips.extend(self.spell_skip(*m, span));
                 let Some(m) = clip(m) else { continue };
-                // A revealed table is body-coloured monospace, not
-                // dim syntax, so it doesn't get the marker tag.
-                if (hide || el.kind != ElementKind::Table) && Self::dimmed(el, k, hide) {
-                    self.apply(&self.tags.marker, m);
-                }
-                if hide {
-                    self.apply(self.hiding_tag(&st, i, k), m);
+                for (tag, wanted) in self.marker_tags(&st, i, k, shown) {
+                    if wanted {
+                        self.apply(tag, m);
+                    }
                 }
             }
             for (tag, r, wanted) in self.rooms(&st, i) {
@@ -1921,14 +1930,7 @@ impl Inner {
         }
         drop(st);
         let b = &self.buffer;
-        let lines = (0..b.line_count()).filter_map(|l| {
-            let s = b.iter_at_line(l)?;
-            let mut e = s;
-            if !e.ends_line() {
-                e.forward_to_line_end();
-            }
-            Some(b.text(&s, &e, true))
-        });
+        let lines = (0..b.line_count()).filter_map(|l| Some(view::line_str(&b.iter_at_line(l)?)));
         burrow_core::markdown::front_matter_in_lines(lines)
     }
 
@@ -2177,30 +2179,16 @@ impl Inner {
             let el = &st.model.elements[i];
             let shown = Self::shown(&st, i);
             for (k, m) in el.markers.iter().enumerate() {
-                let tag = self.hiding_tag(&st, i, k);
-                if shown {
-                    self.unapply(tag, *m);
-                } else {
-                    self.apply(tag, *m);
-                }
-                if el.kind == ElementKind::EmptyCodeBlock && k == 0 {
-                    // The transparent fence takes the dim marker look only
-                    // while its text shows.
-                    if shown {
-                        self.apply(&self.tags.marker, *m);
-                    } else {
-                        self.unapply(&self.tags.marker, *m);
-                    }
-                }
-            }
-            if el.kind == ElementKind::Table {
-                // The revealed table takes the body colour, not the dim
-                // marker one.
-                for m in &el.markers {
-                    if shown {
-                        self.unapply(&self.tags.marker, *m);
-                    } else {
-                        self.apply(&self.tags.marker, *m);
+                // Only the tags that differ between shown and hidden change.
+                let now = self.marker_tags(&st, i, k, shown);
+                let before = self.marker_tags(&st, i, k, !shown);
+                for ((tag, wanted), (_, was)) in now.into_iter().zip(before) {
+                    if wanted != was {
+                        if wanted {
+                            self.apply(tag, *m);
+                        } else {
+                            self.unapply(tag, *m);
+                        }
                     }
                 }
             }

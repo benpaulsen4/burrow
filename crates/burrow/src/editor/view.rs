@@ -516,12 +516,7 @@ impl LiveView {
         if p.col <= 0 {
             return it;
         }
-        let mut end = it;
-        if !end.ends_line() {
-            end.forward_to_line_end();
-        }
-        let line = buf.text(&it, &end, true);
-        it.set_line_index(clamp_col(line.as_str(), p.col));
+        it.set_line_index(clamp_col(line_str(&it).as_str(), p.col));
         it
     }
 
@@ -545,57 +540,10 @@ impl LiveView {
     pub fn pos_at(&self, x: f64, y: f64) -> Pos {
         let (bx, by) =
             self.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-        let (mut it, _) = self.line_at_y(by);
-        it.set_line_offset(0);
-        let line = it.line();
-        let dy = |r: gdk::Rectangle| {
-            if by < r.y() {
-                r.y() - by
-            } else {
-                (by - (r.y() + r.height())).max(0)
-            }
-        };
-        // The display line nearest in y: its start.
-        let mut row = it;
-        let mut best_dy = dy(self.pos_rect(&it));
-        loop {
-            let mut next = it;
-            if !self.forward_display_line(&mut next) || next.line() != line || next <= it {
-                break;
-            }
-            it = next;
-            let d = dy(self.pos_rect(&it));
-            if d < best_dy {
-                (best_dy, row) = (d, it);
-            }
-            if d > best_dy {
-                break; // past the pointer: rows only get further away
-            }
-        }
-        let mut row_end = row;
-        if !row_end.ends_line() {
-            self.forward_display_line_end(&mut row_end);
-        }
-        let hidden = |it: &gtk::TextIter| {
-            it.tags()
-                .iter()
-                .any(|t| t.is_invisible_set() && t.is_invisible())
-        };
-        let mut best: Option<(i32, Pos)> = None;
-        let mut it = row;
-        loop {
-            let at_end = it >= row_end || it.ends_line();
-            if at_end || !hidden(&it) {
-                let d = (bx - self.pos_rect(&it).x()).abs();
-                if best.is_none_or(|(k, _)| d < k) {
-                    best = Some((d, Pos::new(line, it.line_index())));
-                }
-            }
-            if at_end || !it.forward_char() || it.line() != line {
-                break;
-            }
-        }
-        best.map_or(Pos::new(line, 0), |(_, p)| p)
+        let row = self.display_row_at(by, Hit::Nearest);
+        let line = row.line();
+        self.hit_on_row(row, bx, Hit::Nearest)
+            .map_or(Pos::new(line, 0), |it| Pos::new(line, it.line_index()))
     }
 
     /// The display-line pieces of a single-line `range`: the start rect of
@@ -640,36 +588,97 @@ impl LiveView {
     /// `get_iter_at_location`, which aborts over hidden text). A hidden
     /// character is never returned; `None` when the line shows none.
     pub fn iter_at_point(&self, x: i32, y: i32) -> Option<gtk::TextIter> {
-        let (mut it, _) = self.line_at_y(y);
-        let line = it.line();
-        // The display line holding y: the last one that starts above it.
-        loop {
-            let mut next = it;
-            if !self.forward_display_line(&mut next) || next.line() != line {
-                break;
+        let row = self.display_row_at(y, Hit::LeftOf);
+        self.hit_on_row(row, x, Hit::LeftOf)
+    }
+
+    /// The start of the display line at buffer y `y`, on the buffer line
+    /// `line_at_y` finds (it takes no x position, §6.1 G2), stepping by
+    /// display lines. `Hit::Nearest` takes the row whose start's cursor
+    /// rect is nearest in y, stopping once rows get further away, so a long
+    /// wrapped paragraph costs one walk; `Hit::LeftOf` the last row that
+    /// starts at or above y.
+    fn display_row_at(&self, y: i32, hit: Hit) -> gtk::TextIter {
+        let (mut start, _) = self.line_at_y(y);
+        start.set_line_offset(0);
+        let line = start.line();
+        let rows = std::iter::successors(Some(start), |it| {
+            let mut next = *it;
+            (self.forward_display_line(&mut next) && next.line() == line && next > *it)
+                .then_some(next)
+        })
+        .skip(1);
+        let mut row = start;
+        match hit {
+            Hit::Nearest => {
+                let dy = |it: &gtk::TextIter| {
+                    let r = self.pos_rect(it);
+                    if y < r.y() {
+                        r.y() - y
+                    } else {
+                        (y - (r.y() + r.height())).max(0)
+                    }
+                };
+                let mut best = dy(&start);
+                for it in rows {
+                    let d = dy(&it);
+                    if d < best {
+                        (best, row) = (d, it);
+                    }
+                    if d > best {
+                        break; // past the pointer: rows only get further away
+                    }
+                }
             }
-            if self.pos_rect(&next).y() > y || next <= it {
-                break;
+            Hit::LeftOf => {
+                if let Some(it) = rows.take_while(|it| self.pos_rect(it).y() <= y).last() {
+                    row = it;
+                }
             }
-            it = next;
         }
-        let mut end = it;
+        row
+    }
+
+    /// The place on display line `row` that buffer x `x` hits, compared by
+    /// cursor locations (§6.1 G1). Places are each shown character's start
+    /// and, for `Hit::Nearest`, the row's end even when hidden: that policy
+    /// takes the place nearest in x, `Hit::LeftOf` the last shown character
+    /// starting at or left of x, else the row's first. A hidden character
+    /// is never a place, so a hit never lands in hidden syntax.
+    fn hit_on_row(&self, row: gtk::TextIter, x: i32, hit: Hit) -> Option<gtk::TextIter> {
+        let line = row.line();
+        let mut end = row;
         if !end.ends_line() {
             self.forward_display_line_end(&mut end);
         }
-        let (mut best, mut first) = (None, None);
+        // A drop also stops at the line's end and never leaves the line.
+        let nearest = hit == Hit::Nearest;
+        let (mut best, mut first): (Option<(i32, gtk::TextIter)>, _) = (None, None);
+        let mut it = row;
         loop {
-            if !is_hidden(&it) {
-                first = first.or(Some(it));
-                if self.pos_rect(&it).x() <= x {
-                    best = Some(it);
+            let at_end = it >= end || (nearest && it.ends_line());
+            if !is_hidden(&it) || (at_end && nearest) {
+                let px = self.pos_rect(&it).x();
+                match hit {
+                    Hit::Nearest => {
+                        let d = (x - px).abs();
+                        if best.is_none_or(|(k, _)| d < k) {
+                            best = Some((d, it));
+                        }
+                    }
+                    Hit::LeftOf => {
+                        first = first.or(Some(it));
+                        if px <= x {
+                            best = Some((0, it));
+                        }
+                    }
                 }
             }
-            if it >= end || !it.forward_char() {
+            if at_end || !it.forward_char() || (nearest && it.line() != line) {
                 break;
             }
         }
-        best.or(first)
+        best.map(|(_, it)| it).or(first)
     }
 
     /// The first and last buffer lines that are at least partly visible.
@@ -988,8 +997,29 @@ const CALLOUT_ICON: i32 = 16;
 /// the text's.
 const CALLOUT_ICON_SLOP: i32 = 3;
 
+/// How a point picks a place in the text (`LiveView::display_row_at`,
+/// `LiveView::hit_on_row`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    /// A drop (ED-18): the nearest row and place, line ends included.
+    Nearest,
+    /// A right-click (ED-22): the character the pointer is on or right of.
+    LeftOf,
+}
+
+/// The text of `it`'s line, hidden text included, without its line break.
+pub(super) fn line_str(it: &gtk::TextIter) -> glib::GString {
+    let mut start = *it;
+    start.set_line_offset(0);
+    let mut end = start;
+    if !end.ends_line() {
+        end.forward_to_line_end();
+    }
+    it.buffer().text(&start, &end, true)
+}
+
 /// Whether the character at `it` is hidden (an invisible tag is on it).
-fn is_hidden(it: &gtk::TextIter) -> bool {
+pub fn is_hidden(it: &gtk::TextIter) -> bool {
     it.tags().iter().any(|t| t.is_invisible())
 }
 
