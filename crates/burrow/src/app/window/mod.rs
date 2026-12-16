@@ -1708,38 +1708,28 @@ impl NoteWindow {
     /// An answer from the search service: the newest search's goes to the
     /// page; anything else is stale (or the tag lookup's).
     fn found(&mut self, found: Found) {
+        if !answer_is_current(&found, self.side, self.search_gen, self.tag_gen) {
+            return;
+        }
         match found {
-            Found::Search {
-                generation,
-                query,
-                results,
-            } if self.side == Side::Search && generation == self.search_gen => {
+            Found::Search { query, results, .. } => {
                 self.search
                     .sender()
                     .send(SearchMsg::Found { query, results })
                     .ok();
             }
-            Found::Indexing { generation }
-                if self.side == Side::Search && generation == self.search_gen =>
-            {
+            Found::Indexing { .. } if self.side == Side::Search => {
                 self.search
                     .sender()
                     .send(SearchMsg::Indexing(self.search_query.clone()))
                     .ok();
             }
-            Found::Tagged {
-                generation,
-                tag,
-                notes,
-            } if self.side == Side::Tag && generation == self.tag_gen => {
+            Found::Tagged { tag, notes, .. } => {
                 self.tags.sender().send(TagMsg::Found { tag, notes }).ok();
             }
-            Found::Indexing { generation }
-                if self.side == Side::Tag && generation == self.tag_gen =>
-            {
+            Found::Indexing { .. } => {
                 self.tags.sender().send(TagMsg::Indexing).ok();
             }
-            Found::Search { .. } | Found::Indexing { .. } | Found::Tagged { .. } => {}
         }
     }
 
@@ -3626,9 +3616,54 @@ fn new_note_folder(vault: &Vault, sidebar: &Sidebar) -> PathBuf {
     }
 }
 
+/// Whether the sidebar still wants `found`: it is the newest question of
+/// the page now showing (the one place a stale answer is dropped; a search
+/// that closed, or a newer query, moved the generation on).
+fn answer_is_current(found: &Found, side: Side, search_gen: u64, tag_gen: u64) -> bool {
+    match found {
+        Found::Search { generation, .. } => side == Side::Search && *generation == search_gen,
+        Found::Tagged { generation, .. } => side == Side::Tag && *generation == tag_gen,
+        Found::Indexing { generation } => match side {
+            Side::Search => *generation == search_gen,
+            Side::Tag => *generation == tag_gen,
+            Side::Tree => false,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_answer_is_never_shown() {
+        let search = |generation| Found::Search {
+            generation,
+            query: "apple".into(),
+            results: Default::default(),
+        };
+        let tagged = |generation| Found::Tagged {
+            generation,
+            tag: "t".into(),
+            notes: Vec::new().into(),
+        };
+        let indexing = |generation| Found::Indexing { generation };
+        // The window asked again (generation 2) before the first answer
+        // reached it.
+        assert!(!answer_is_current(&search(1), Side::Search, 2, 0));
+        assert!(answer_is_current(&search(2), Side::Search, 2, 0));
+        assert!(!answer_is_current(&indexing(1), Side::Search, 2, 0));
+        assert!(answer_is_current(&indexing(2), Side::Search, 2, 0));
+        // A search that closed (generation moved on, side back to the tree).
+        assert!(!answer_is_current(&search(2), Side::Tree, 3, 0));
+        assert!(!answer_is_current(&indexing(2), Side::Tree, 2, 2));
+        // A tag's answer, and a search's, never cross.
+        assert!(answer_is_current(&tagged(5), Side::Tag, 2, 5));
+        assert!(!answer_is_current(&tagged(4), Side::Tag, 2, 5));
+        assert!(!answer_is_current(&tagged(5), Side::Search, 5, 5));
+        assert!(!answer_is_current(&search(2), Side::Tag, 2, 2));
+        assert!(answer_is_current(&indexing(5), Side::Tag, 2, 5));
+    }
 
     #[test]
     fn breadcrumb_is_the_folder_path_from_the_vault() {

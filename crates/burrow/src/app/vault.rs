@@ -3459,23 +3459,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_answer_is_never_sent() {
-        let (_dir, v) = vault_of(&[("a.md", "apple")]);
-        let mut s = start_search(&v);
-        s.pump(&v);
-        v.search(WinId(1), 1, "apple");
-        let replies = s.run();
-        // The window asked again before the first answer reached it.
-        v.search(WinId(1), 2, "apple pie");
-        for r in replies {
-            v.search_reply(r);
-        }
-        assert!(found(&v).is_empty());
-        s.pump(&v);
-        found_one(&v, 1, "search 2: ");
-    }
-
-    #[test]
     fn saves_and_outside_changes_reach_the_search_before_the_next_question() {
         let (dir, v) = vault_of(&[("a.md", "apple"), ("b.md", "pear")]);
         finish_build(&v);
