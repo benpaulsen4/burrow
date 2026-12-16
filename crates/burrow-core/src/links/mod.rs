@@ -21,6 +21,7 @@
 //! - **Empty target:** `resolve_wiki` returns `None` (a `[[#Heading]]` link
 //!   points into the linking note; the caller handles it).
 
+pub mod complete;
 pub mod rewrite;
 pub mod scan;
 

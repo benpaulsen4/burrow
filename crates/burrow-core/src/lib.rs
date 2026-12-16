@@ -5,6 +5,7 @@ pub mod callout;
 pub mod code_keys;
 pub mod doc;
 pub mod edit;
+pub mod find;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
 pub mod frontmatter;
