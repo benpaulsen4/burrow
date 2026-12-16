@@ -291,9 +291,15 @@ fn shape(node: &Node<'_>) -> Shape {
         return other;
     }
     match &node.kind {
-        Kind::Scalar { text, core, .. } => Shape {
+        Kind::Scalar {
+            text, core, short, ..
+        } => Shape {
             reading: match core {
-                Core::Str => Reading::Str(Rc::from(&**text)),
+                Core::Str => Reading::Str(Rc::from(if *short {
+                    text.strip_suffix('\n').unwrap_or(text)
+                } else {
+                    text
+                })),
                 Core::Int(i) => Reading::Int(*i),
                 Core::Other => Reading::Other,
             },
@@ -333,6 +339,10 @@ enum Kind<'a> {
         style: ScalarStyle,
         tagged: bool,
         core: Core,
+        /// A `+` block scalar that ends the front matter. The index's old
+        /// reader was given the lines without their last line break, so it
+        /// kept one newline fewer than the text holds.
+        short: bool,
     },
     /// The node it names, if it's known.
     Alias(Option<Shape>),
@@ -423,6 +433,7 @@ impl<'a> Walk<'a> {
         Some(match event {
             Event::Scalar(text, style, anchor, tag) => {
                 let tagged = anchor != 0 || tag.is_some();
+                let short = self.keeps_to_the_end(start, end, style);
                 let end = self.scalar_end(start, end, style, text.is_empty() && !tagged);
                 let core = core_scalar(&text, style, tag.as_deref());
                 self.anchored(
@@ -435,6 +446,7 @@ impl<'a> Walk<'a> {
                             style,
                             tagged,
                             core,
+                            short,
                         },
                         custom_tag: is_custom(tag.as_deref()),
                     },
@@ -583,6 +595,32 @@ impl<'a> Walk<'a> {
             end -= 1;
         }
         end
+    }
+
+    /// Whether this is a block scalar that keeps its trailing newlines (`+`)
+    /// and runs to the end of the front matter, where the marker `end` is.
+    /// `start` is at its content, so the header is on the last line with
+    /// anything on it before that.
+    fn keeps_to_the_end(&self, start: usize, end: usize, style: ScalarStyle) -> bool {
+        if !matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) || end < self.body.end {
+            return false;
+        }
+        let before = &self.bytes()[self.body.start..start];
+        let Some(last) = before.iter().rposition(|b| !b.is_ascii_whitespace()) else {
+            return false;
+        };
+        let line = before[..=last]
+            .rsplit(|b| *b == b'\n')
+            .next()
+            .unwrap_or(&[]);
+        // The header is the last `|` or `>` whose indicators follow it.
+        line.iter().enumerate().rev().any(|(i, b)| {
+            matches!(b, b'|' | b'>')
+                && line[i + 1..]
+                    .iter()
+                    .take_while(|c| matches!(c, b'+' | b'-' | b'0'..=b'9'))
+                    .any(|c| *c == b'+')
+        })
     }
 
     /// Where a scalar's text really ends. `bare` is a scalar with no text

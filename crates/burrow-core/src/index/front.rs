@@ -287,6 +287,31 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_newline_block_scalar_ends_as_the_old_reader_ended_it() {
+        // The old reader parsed the lines without the block's final line
+        // break, so a `+` scalar at the very end keeps one newline fewer
+        // than the text as written holds (LINK-04). Anywhere but the end it
+        // keeps all of them.
+        assert_eq!(read(&fm("aliases: >+\n  Long\n\n")).aliases, ["Long\n\n"]);
+        assert_eq!(read(&fm("aliases: |+\n  Long\n\n")).aliases, ["Long\n\n"]);
+        assert_eq!(
+            read(&fm("aliases:\n  - >+\n    Long\n\n")).aliases,
+            ["Long\n\n"]
+        );
+        assert_eq!(
+            read(&fm("aliases: >+\n  Long\n\nx: 1")).aliases,
+            ["Long\n\n"]
+        );
+        assert_eq!(
+            read("---\r\naliases: >+\r\n  Long\r\n\r\n\r\n---\r\n").aliases,
+            ["Long\n\n"]
+        );
+        // Other chomping is the same either way.
+        assert_eq!(read(&fm("aliases: >\n  Long\n\n")).aliases, ["Long\n"]);
+        assert_eq!(read(&fm("aliases: |-\n  Long\n\n")).aliases, ["Long"]);
+    }
+
+    #[test]
     fn core_schema_tags_read_as_their_type() {
         // `!!int` reads a decimal only; `!!float`, `!!bool` and `!!null`
         // aren't strings; a value its tag can't read is nothing.
