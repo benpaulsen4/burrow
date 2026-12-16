@@ -7,12 +7,13 @@
 //! each, and GtkCalendar's days can't be focused or named one by one, which
 //! PROP-02's keyboard and screen reader rules need (§20).
 
-use super::dates::{self, Day};
+use super::dates;
 use super::display::{self, RowModel};
 use super::editors::Commit;
 use super::{Host, PropEdit};
 use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor};
 use crate::i18n::{gettext, gettext_f};
+use burrow_core::frontmatter::dates::{Day, parse_date_time};
 use burrow_core::frontmatter::edit::NewValue;
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -133,7 +134,7 @@ pub(super) fn short_date_time(
 /// What the time entry shows for `value`: its time on the locale's clock,
 /// or nothing.
 fn time_text(value: &str) -> String {
-    dates::parse_date_time(value)
+    parse_date_time(value)
         .and_then(|(_, t)| short_time(t.hour, t.minute))
         .unwrap_or_default()
 }
@@ -499,7 +500,7 @@ impl DateState {
 
     /// Whether the value already has this hour and minute.
     fn same_time(&self, (hour, minute): (u32, u32)) -> bool {
-        dates::parse_date_time(&self.value.borrow())
+        parse_date_time(&self.value.borrow())
             .is_some_and(|(_, t)| (t.hour, t.minute) == (hour, minute))
     }
 

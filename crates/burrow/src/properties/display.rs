@@ -1,6 +1,7 @@
 //! What each property row shows (PROP-01, PROP-02, PROP-05): pure logic, no
 //! GTK, so every rule is unit-tested without a display or a locale.
 
+use burrow_core::frontmatter::dates::{parse_date, parse_date_time};
 use burrow_core::frontmatter::{Block, Prop, PropType, Value, fits, infer};
 use burrow_core::links::scan::{SpanKind, scan};
 use std::ops::Range;
@@ -180,7 +181,7 @@ pub fn summary(rows: &[RowModel]) -> Vec<Part> {
 /// Whether the summary's short date for `iso` names its year: only when it
 /// isn't `this_year`, so "14 Nov" is always this year's (§20).
 pub fn short_date_has_year(iso: &str, this_year: i32) -> bool {
-    date_parts(iso.split('T').next().unwrap_or(iso)).is_some_and(|(y, _, _)| y != this_year)
+    parse_date(iso.split('T').next().unwrap_or(iso)).is_some_and(|d| d.year != this_year)
 }
 
 /// A wikilink in a value (§20): where it shows, and where it points.
@@ -280,8 +281,8 @@ pub fn short_time_format(twelve_hour: bool) -> &'static str {
 /// `YYYY-MM-DD` through `format` (year, month, day). Text that isn't a date,
 /// or that `format` refuses, shows as written.
 pub fn date_text(iso: &str, format: &dyn Fn(i32, u32, u32) -> Option<String>) -> String {
-    date_parts(iso)
-        .and_then(|(y, m, d)| format(y, m, d))
+    parse_date(iso)
+        .and_then(|d| format(d.year, d.month, d.day))
         .unwrap_or_else(|| iso.to_string())
 }
 
@@ -291,31 +292,9 @@ pub fn date_time_text(
     iso: &str,
     format: &dyn Fn(i32, u32, u32, u32, u32) -> Option<String>,
 ) -> String {
-    let parts = iso.split_once('T').and_then(|(date, time)| {
-        let (y, m, d) = date_parts(date)?;
-        let mut t = time.split(':');
-        let hour = number(t.next()?, 2)?;
-        let minute = number(t.next()?, 2)?;
-        Some((y, m, d, hour, minute))
-    });
-    parts
-        .and_then(|(y, m, d, h, min)| format(y, m, d, h, min))
+    parse_date_time(iso)
+        .and_then(|(d, t)| format(d.year, d.month, d.day, t.hour, t.minute))
         .unwrap_or_else(|| iso.to_string())
-}
-
-fn date_parts(iso: &str) -> Option<(i32, u32, u32)> {
-    let mut p = iso.split('-');
-    let year = number(p.next()?, 4)?;
-    let month = number(p.next()?, 2)?;
-    let day = number(p.next()?, 2)?;
-    p.next().is_none().then_some((year as i32, month, day))
-}
-
-/// Exactly `digits` ASCII digits.
-fn number(s: &str, digits: usize) -> Option<u32> {
-    (s.len() == digits && s.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| s.parse().ok())
-        .flatten()
 }
 
 #[cfg(test)]
