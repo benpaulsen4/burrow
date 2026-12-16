@@ -461,10 +461,6 @@ impl Host {
     }
 }
 
-/// Where the rename popover points along the row: the start of the value
-/// column.
-const RENAME_ANCHOR_X: i32 = 148;
-
 /// How far along the row a menu opened from the keyboard points.
 const MENU_KEY_X: i32 = 48;
 
@@ -783,7 +779,7 @@ impl PropertiesBlock {
         if let Some(b) = row.compute_bounds(&inner.root) {
             crate::popover_anchor::point_at(
                 &popover,
-                b.x() as i32 + RENAME_ANCHOR_X,
+                b.x() as i32 + row::KEY_COLUMN,
                 b.y() as i32,
                 b.height() as i32,
             );

@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// Where the value column starts, measured on A1.
-const KEY_COLUMN: i32 = 148;
+pub(super) const KEY_COLUMN: i32 = 148;
 
 /// What a value says, as text.
 fn value_text(shown: &Shown) -> String {

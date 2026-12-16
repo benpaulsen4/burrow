@@ -10,9 +10,11 @@
 use super::dates;
 use super::display::{self, RowModel};
 use super::editors::Commit;
+use super::types_menu::type_name;
 use super::{Host, PropEdit};
 use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor};
 use crate::i18n::{gettext, gettext_f};
+use burrow_core::frontmatter::PropType;
 use burrow_core::frontmatter::dates::{Day, parse_date_time};
 use burrow_core::frontmatter::edit::NewValue;
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
@@ -427,11 +429,11 @@ impl DateState {
         // The type is the description: without one, GTK makes one from the
         // open picker's days ("Selected Today"). The toggle inside the menu
         // button is what takes focus, so it gets both too.
-        let kind = if self.with_time {
-            gettext("Date & Time")
+        let kind = type_name(if self.with_time {
+            PropType::DateTime
         } else {
-            gettext("Date")
-        };
+            PropType::Date
+        });
         let inner = self.button.first_child();
         let widgets = std::iter::once(self.button.upcast_ref::<gtk::Widget>()).chain(&inner);
         for w in widgets {
