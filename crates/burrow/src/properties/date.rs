@@ -9,7 +9,7 @@
 
 use super::dates;
 use super::display::{self, RowModel};
-use super::editors::Commit;
+use super::editors::{Commit, set_entry_invalid};
 use super::types_menu::type_name;
 use super::{Host, PropEdit};
 use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor};
@@ -333,22 +333,8 @@ impl Picker {
     }
 
     fn set_time_invalid(&self, invalid: bool) {
-        let state = if invalid {
-            self.time.add_css_class("error");
-            gtk::AccessibleInvalidState::True
-        } else {
-            self.time.remove_css_class("error");
-            gtk::AccessibleInvalidState::False
-        };
-        self.time
-            .update_state(&[gtk::accessible::State::Invalid(state)]);
-        let why = if invalid {
-            gettext("This isn’t a time")
-        } else {
-            String::new()
-        };
-        self.time
-            .update_property(&[gtk::accessible::Property::Description(&why)]);
+        let why = invalid.then(|| gettext("This isn’t a time"));
+        set_entry_invalid(&self.time, why.as_deref());
     }
 
     /// The typed time: `None` if untouched, `Some(None)` if it isn't a time.

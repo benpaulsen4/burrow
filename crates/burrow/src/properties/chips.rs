@@ -14,7 +14,7 @@
 //! Enter while it has focus. A click beside the name selects the chip.
 
 use super::display::{RowModel, ValueLink};
-use super::editors::{Commit, flatten};
+use super::editors::{Commit, flatten, mark_entry_invalid};
 use super::link_entry::{EntryLinks, KeyOutcome};
 use super::links::LinkText;
 use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
@@ -385,17 +385,11 @@ impl ChipState {
 
     /// The add couldn't go in: the entry keeps the text and says so.
     fn refused(&self) {
-        self.entry.add_css_class("error");
-        self.entry.update_state(&[gtk::accessible::State::Invalid(
-            gtk::AccessibleInvalidState::True,
-        )]);
+        mark_entry_invalid(&self.entry, true);
     }
 
     fn clear_refused(&self) {
-        self.entry.remove_css_class("error");
-        self.entry.update_state(&[gtk::accessible::State::Invalid(
-            gtk::AccessibleInvalidState::False,
-        )]);
+        mark_entry_invalid(&self.entry, false);
     }
 
     /// Add what is typed. True if it went in, and the entry is cleared.

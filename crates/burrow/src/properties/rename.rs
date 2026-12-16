@@ -2,6 +2,7 @@
 //! popover (NAV-02), with a name entry, a button and errors inline. The name
 //! changes in this note only (§20).
 
+use super::editors::mark_entry_invalid;
 use crate::i18n::gettext;
 use burrow_core::frontmatter::edit::{self, KeyProblem};
 use relm4::gtk::{self, glib, prelude::*};
@@ -102,14 +103,7 @@ pub fn build(init: Init) -> gtk::Popover {
         button.set_sensitive(problem.is_none());
         error.set_label(problem.as_deref().unwrap_or(""));
         error.set_visible(problem.is_some());
-        let state = if problem.is_some() {
-            entry.add_css_class("error");
-            gtk::AccessibleInvalidState::True
-        } else {
-            entry.remove_css_class("error");
-            gtk::AccessibleInvalidState::False
-        };
-        entry.update_state(&[gtk::accessible::State::Invalid(state)]);
+        mark_entry_invalid(&entry, problem.is_some());
         problem.is_none()
     });
     refresh();
