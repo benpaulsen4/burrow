@@ -40,6 +40,10 @@ mispelt wrod in a code block
 ```
 ";
 
+/// The misspelling the Ignore check ignores, in place of "wrod" (no other
+/// check uses it).
+const IGNORED: &str = "ignorwrod";
+
 /// The `n`th (0-based) occurrence of `needle` in the buffer, hidden text
 /// included.
 fn find(ed: &LiveEditor, needle: &str, n: usize) -> Option<gtk::TextIter> {
@@ -180,6 +184,8 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("{drawn} drawn, underline-set {plain}"),
     );
     cursor_move(ed, &tag, r);
+    edit_before(ed, &tag, r);
+    last_word(ed, &tag, r);
     right_click_suggests(ed, &adapter, r);
     menu(ed, &adapter, r);
     language(ed, &adapter, &tag, r);
@@ -390,18 +396,42 @@ fn cursor_move(ed: &LiveEditor, tag: &gtk::TextTag, r: &mut Report) {
     ed.place_cursor(ed.first_body_pos());
     pump(400);
     let before = underlined(ed, tag, "mispelt", 1);
-    // libspelling clears its tag from each run it checks: wait for the run
-    // over "mispelt" that the move starts.
-    let at = word.offset();
+    let cleared = after_recheck(ed, tag, &word, || ed.buffer().place_cursor(&a));
+    let after = underlined(ed, tag, "mispelt", 1);
+    r.check(
+        "a cursor move keeps the next misspelling's underline (ED-22)",
+        before == Some(true) && cleared && after == Some(true),
+        || {
+            format!(
+                "\"mispelt\" underlined before {before:?}, re-checked {cleared}, after \
+                 {after:?}; underlined: {}",
+                misspelled(ed, tag)
+            )
+        },
+    );
+    ed.place_cursor(ed.first_body_pos());
+    pump(400);
+}
+
+/// Do `f`, then wait until libspelling has re-checked a run over `word`
+/// (it clears its tag from each run it checks) and settled. Returns
+/// whether that re-check came.
+fn after_recheck(
+    ed: &LiveEditor,
+    tag: &gtk::TextTag,
+    word: &gtk::TextIter,
+    f: impl FnOnce(),
+) -> bool {
+    let mark = ed.buffer().create_mark(None, word, true);
     let cleared = std::rc::Rc::new(std::cell::Cell::new(false));
-    let c = cleared.clone();
-    let t = tag.clone();
-    let handler = ed.buffer().connect_remove_tag(move |_, tg, s, e| {
+    let (c, t, m) = (cleared.clone(), tag.clone(), mark.clone());
+    let handler = ed.buffer().connect_remove_tag(move |b, tg, s, e| {
+        let at = b.iter_at_mark(&m).offset();
         if tg == &t && s.offset() <= at && e.offset() > at {
             c.set(true);
         }
     });
-    ed.buffer().place_cursor(&a);
+    f();
     for _ in 0..50 {
         pump(100);
         if cleared.get() {
@@ -410,21 +440,89 @@ fn cursor_move(ed: &LiveEditor, tag: &gtk::TextTag, r: &mut Report) {
     }
     pump(300);
     ed.buffer().disconnect(handler);
+    ed.buffer().delete_mark(&mark);
+    cleared.get()
+}
+
+/// Typing before a misspelling keeps its underline: libspelling re-checks
+/// the typed text with a run that ends at the end of the next word, which
+/// it never checks (`editor::spell::check_run_ends`). The text goes in away
+/// from the cursor, so only the edit re-checks it (`cursor_move` covers the
+/// cursor).
+fn edit_before(ed: &LiveEditor, tag: &gtk::TextTag, r: &mut Report) {
+    ed.load(NOTE);
+    ed.drain_restyle();
+    ed.place_cursor(ed.first_body_pos());
+    let settled = wait_underlined(ed, tag, "mispelt", 1);
+    let (Some(mut a), Some(word)) = (find(ed, "a mispelt", 0), find(ed, "mispelt", 1)) else {
+        return;
+    };
+    let before = underlined(ed, tag, "mispelt", 1);
+    // "a" becomes "an".
+    a.forward_char();
+    let cleared = after_recheck(ed, tag, &word, || {
+        let b = ed.buffer();
+        b.begin_user_action();
+        b.insert(&mut a, "n");
+        b.end_user_action();
+    });
     let after = underlined(ed, tag, "mispelt", 1);
     r.check(
-        "a cursor move keeps the next misspelling's underline (ED-22)",
-        before == Some(true) && cleared.get() && after == Some(true),
+        "typing before a misspelling keeps its underline (ED-22)",
+        settled && before == Some(true) && cleared && after == Some(true),
         || {
             format!(
-                "\"mispelt\" underlined before {before:?}, re-checked {}, after {after:?}; \
-                 underlined: {}",
-                cleared.get(),
+                "\"mispelt\" underlined before {before:?}, re-checked {cleared}, after \
+                 {after:?}; underlined: {}",
                 misspelled(ed, tag)
             )
         },
     );
+}
+
+/// A misspelling at the very end of a note, with no line break after it,
+/// is underlined (§20): libspelling never checks a note's last word
+/// (`editor::spell::check_run_ends`). Not at the cursor, as anywhere else.
+fn last_word(ed: &LiveEditor, tag: &gtk::TextTag, r: &mut Report) {
+    ed.load("Prose to end with, see you tomorow");
+    ed.drain_restyle();
     ed.place_cursor(ed.first_body_pos());
-    pump(400);
+    let shown = wait_underlined(ed, tag, "tomorow", 0);
+    r.check(
+        "a misspelling at the end of a note with no final line break is underlined (ED-22)",
+        shown,
+        || {
+            format!(
+                "\"tomorow\" not underlined; underlined: {}",
+                misspelled(ed, tag)
+            )
+        },
+    );
+    // Typing at the end leaves the word at the cursor alone until the
+    // cursor leaves it.
+    ed.buffer().place_cursor(&ed.buffer().end_iter());
+    super::harness::type_text(ed, " agian");
+    let mut agian = ed.buffer().end_iter();
+    agian.backward_chars(5);
+    let typing = after_recheck(ed, tag, &agian, || {});
+    let at_cursor = underlined(ed, tag, "agian", 0);
+    ed.place_cursor(ed.first_body_pos());
+    let left = wait_underlined(ed, tag, "agian", 0);
+    r.check(
+        "the last word is underlined only once the cursor leaves it (ED-22)",
+        typing && at_cursor == Some(false) && left,
+        || {
+            format!(
+                "\"agian\" underlined at the cursor {at_cursor:?} (re-checked {typing}), \
+                 after the cursor left {left}; underlined: {}",
+                misspelled(ed, tag)
+            )
+        },
+    );
+    ed.load(NOTE);
+    ed.drain_restyle();
+    ed.place_cursor(ed.first_body_pos());
+    wait_underlined(ed, tag, "mispelt", 1);
 }
 
 /// Whether every misspelled run is one whole word.
@@ -512,14 +610,14 @@ fn rechecks_drop_running_checks(r: &mut Report) {
     let Some(tag) = adapter.tag() else {
         return;
     };
-    let start = |ed: &LiveEditor| {
-        ed.load(NOTE);
+    let start = |ed: &LiveEditor, note: &str, word: &str| {
+        ed.load(note);
         ed.drain_restyle();
-        wait_underlined(ed, &tag, "wrod", 2)
+        wait_underlined(ed, &tag, word, 2)
     };
     // Off, an edit, on: the old check's results would land on text that
     // has moved since.
-    let ready = start(&ed);
+    let ready = start(&ed, NOTE, "wrod");
     let running = check_in_flight(&ed, &tag);
     settings.set_boolean("spell-check", false).ok();
     if let Some(mut at) = find(&ed, "Prose", 0) {
@@ -540,10 +638,13 @@ fn rechecks_drop_running_checks(r: &mut Report) {
             )
         },
     );
-    // Ignore "wrod" with the cursor in its first one: the bold one must
-    // lose its underline too.
-    let ready = start(&ed);
-    if let Some(mut w) = find(&ed, "wrod", 1) {
+    // Ignore the word with the cursor in its first one: the bold one must
+    // lose its underline too. The word is ignored for the rest of the run
+    // (the checker is the app's; libspelling can't un-ignore), so it is
+    // one no other check uses.
+    let note = NOTE.replace("wrod", IGNORED);
+    let ready = start(&ed, &note, IGNORED);
+    if let Some(mut w) = find(&ed, IGNORED, 1) {
         w.forward_chars(2);
         ed.buffer().place_cursor(&w);
     }
@@ -558,13 +659,13 @@ fn rechecks_drop_running_checks(r: &mut Report) {
         ed.view().activate_action(a, None).ok();
     }
     let landed = wait_underlined(&ed, &tag, "mispelt", 1);
-    let bold = underlined(&ed, &tag, "wrod", 2);
+    let bold = underlined(&ed, &tag, IGNORED, 2);
     r.check(
         "Ignore drops a check still running (ED-22)",
         ready && ignore.is_some() && landed && bold == Some(false),
         || {
             format!(
-                "action {ignore:?}, re-checked {landed}, bold \"wrod\" underlined {bold:?}, \
+                "action {ignore:?}, re-checked {landed}, bold {IGNORED:?} underlined {bold:?}, \
                  check running at the action {running}, underlined: {}",
                 misspelled(&ed, &tag)
             )

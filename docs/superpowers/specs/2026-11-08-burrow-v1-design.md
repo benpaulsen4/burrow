@@ -2868,6 +2868,8 @@ with rabbit ears, in `design/icon/`).
   already clash are left alone (Ben, 2026-12-16).
 - **No tags inside HTML.** `#word` inside HTML blocks, inline HTML or HTML
   comments is not a tag, as links there are not links (Ben, 2026-12-13).
+- **The last word is checked.** A misspelling at the very end of a note is
+  underlined even with no final line break (Ben, 2026-12-17).
 
 ## 21. Revision history
 
