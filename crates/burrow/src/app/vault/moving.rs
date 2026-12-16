@@ -33,6 +33,7 @@ use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::fs::{BatchError, BatchRename, BatchWrite, apply_batch};
 use burrow_core::links::Catalog;
 use burrow_core::links::rewrite::{Edit, Moves, apply, revert, rewrite};
+use burrow_core::title;
 use burrow_core::vault::LARGE_NOTE_BYTES;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1035,15 +1036,17 @@ impl Vault {
         let dir_rel = to.parent().unwrap_or(Path::new(""));
         // Any case, as NOTE-04 says; the item's own name differing only in
         // case is a rename, not a clash.
-        let want = to.file_name().map(|n| n.to_string_lossy().to_lowercase());
-        let taken = std::fs::read_dir(&dir)
-            .map_err(MoveError::Rename)?
-            .filter_map(Result::ok)
-            .filter(|e| !self.pending_trash(&dir_rel.join(e.file_name())))
-            .any(|e| {
-                e.path() != root.join(from)
-                    && Some(e.file_name().to_string_lossy().to_lowercase()) == want
-            });
+        let own = (from.parent().unwrap_or(Path::new("")) == dir_rel)
+            .then(|| from.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .flatten();
+        let names = self.entry_names(dir_rel).map_err(MoveError::Rename)?;
+        let want = to.file_name().map(|n| n.to_string_lossy().into_owned());
+        let taken = want.is_some_and(|w| {
+            title::is_taken(
+                &w,
+                names.iter().filter(|n| Some(n.as_str()) != own.as_deref()),
+            )
+        });
         if taken {
             return Err(MoveError::Taken);
         }
@@ -1229,6 +1232,23 @@ mod tests {
         assert!(matches!(e, MoveError::Taken), "{e:?}");
         assert_eq!(read(&v, "A.md"), "[[Old]]\n");
         assert!(v.root().join("Old.md").is_file());
+    }
+
+    #[test]
+    fn a_name_that_differs_only_in_accent_form_is_refused() {
+        let (_d, v) = built_vault_of(&[("Old.md", ""), ("caf\u{e9}.md", "mine\n")]);
+        let e = v
+            .move_item_now(Path::new("Old.md"), Path::new("cafe\u{301}.md"))
+            .unwrap_err();
+        assert!(matches!(e, MoveError::Taken), "{e:?}");
+        assert!(v.root().join("Old.md").is_file());
+    }
+
+    #[test]
+    fn a_vault_already_holding_two_accent_twins_opens_and_lists_both() {
+        let (_d, v) = built_vault_of(&[("caf\u{e9}.md", "one\n"), ("cafe\u{301}.md", "two\n")]);
+        assert_eq!(v.entry_names(Path::new("")).unwrap().len(), 2);
+        assert_eq!(v.notes().len(), 2);
     }
 
     #[test]

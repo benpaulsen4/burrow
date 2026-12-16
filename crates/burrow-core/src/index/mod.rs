@@ -33,11 +33,11 @@ use crate::frontmatter::PropType;
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
 use crate::markdown::{self, LinkKind, Range, Src, Style};
+use crate::title::fold;
 use crate::vault::{LARGE_NOTE_BYTES, is_note_path, natural_cmp, reprefix};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{fs, thread};
-use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heading {
@@ -612,11 +612,6 @@ fn title_of(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-/// NFC, then lowercase (the catalog's folding).
-pub(crate) fn fold(s: &str) -> String {
-    s.nfc().flat_map(char::to_lowercase).collect()
 }
 
 /// A note read from disk; no info when it can't be read.

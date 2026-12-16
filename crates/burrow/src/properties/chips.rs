@@ -52,8 +52,8 @@ pub fn clean_item(text: &str, tags: bool) -> Option<String> {
 /// case, as the tag index does (LINK-04); other items exactly.
 pub fn same_item(tags: bool, a: &str, b: &str) -> bool {
     if tags {
-        let fold = |s: &str| s.trim().trim_start_matches('#').to_lowercase();
-        fold(a) == fold(b)
+        let key = |s: &str| burrow_core::title::fold(s.trim().trim_start_matches('#'));
+        key(a) == key(b)
     } else {
         a.trim() == b.trim()
     }
@@ -1101,6 +1101,9 @@ mod tests {
             }
         );
         assert!(same_item(true, "#A", "a"));
+        // One tag, two spellings of the accent (NFC).
+        assert!(same_item(true, "#caf\u{e9}", "cafe\u{301}"));
+        assert!(!same_item(false, "caf\u{e9}", "cafe\u{301}"));
         assert!(!same_item(false, "A", "a"));
     }
 

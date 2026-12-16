@@ -2862,6 +2862,10 @@ with rabbit ears, in `design/icon/`).
 - **One percent-decoder.** A link or image path with an invalid %-sequence is
   used as written, so a file literally named `%FF.png` still matches and
   captions show what was typed (Ben, 2026-12-16).
+- **One name comparison.** Note and folder names, links and tags compare
+  case-insensitively and accent-normalised (NFC), so two names that look the
+  same clash, and a tag's two spellings are one tag. Existing notes that
+  already clash are left alone (Ben, 2026-12-16).
 
 ## 21. Revision history
 

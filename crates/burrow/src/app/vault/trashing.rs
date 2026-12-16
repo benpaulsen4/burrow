@@ -260,12 +260,6 @@ impl Vault {
         }
     }
 
-    /// The path is, or is under, an item waiting in the queue (not one
-    /// already on its way): a name checked as free.
-    pub(super) fn pending_trash(&self, rel: &Path) -> bool {
-        self.0.borrow().trash.hides(rel)
-    }
-
     /// A move must wait: an item is on its way to the trash, and a rename
     /// could run under it. (Watcher batches don't wait: hidden paths are
     /// ignored by `apply`.)

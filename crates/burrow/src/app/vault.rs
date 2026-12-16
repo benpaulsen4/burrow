@@ -2003,9 +2003,7 @@ impl Vault {
         let root = self.root();
         let mut taken = self.stems_in_folder(folder, None)?;
         let rel = loop {
-            let name = title::unique_name(title::UNTITLED, |n| {
-                taken.iter().any(|t| t.to_lowercase() == n.to_lowercase())
-            });
+            let name = title::unique_name(title::UNTITLED, |n| title::is_taken(n, &taken));
             let rel = folder.join(title::file_name(&name));
             // NOTE-07: creating what waits for the trash commits it first.
             self.commit_conflicting(&rel)?;

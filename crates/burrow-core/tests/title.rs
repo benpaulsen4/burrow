@@ -358,3 +358,65 @@ fn a_title_reads_list_markers_as_the_editor_does() {
     assert_eq!(derive_title("-\tx"), "x");
     assert_eq!(derive_title("[ ] x"), "x");
 }
+
+// The one name comparison: NFC, then lowercase.
+//
+// | pair                         | ASCII | lowercase | NFC + lowercase |
+// |------------------------------|-------|-----------|-----------------|
+// | `ß` / `SS`                   | no    | no        | no              |
+// | `İ` / `i`                    | no    | no        | no              |
+// | `é` composed / decomposed    | no    | no        | YES             |
+// | `Straße` / `STRAßE`          | no    | yes       | yes             |
+// | `ΑΣ` / `ασ` (final sigma)    | no    | no        | YES             |
+
+#[test]
+fn names_clash_ignores_case() {
+    assert!(names_clash("Straße", "STRAßE"));
+    assert!(names_clash("Note", "nOTE"));
+    assert!(!names_clash("Note", "Notes"));
+}
+
+#[test]
+fn names_clash_treats_composed_and_decomposed_accents_as_one() {
+    assert!(names_clash("caf\u{e9}", "cafe\u{301}"));
+}
+
+#[test]
+fn names_clash_final_sigma_is_one_name() {
+    assert!(names_clash("ΑΣ", "ασ"));
+}
+
+#[test]
+fn names_clash_keeps_sharp_s_and_dotted_i_distinct() {
+    assert!(!names_clash("ß", "SS"));
+    assert!(!names_clash("Straße", "STRASSE"));
+    assert!(!names_clash("İ", "i"));
+}
+
+#[test]
+fn fold_is_nfc_then_lowercase() {
+    assert_eq!(fold("Cafe\u{301}"), "caf\u{e9}");
+}
+
+#[test]
+fn is_taken_checks_a_set() {
+    let names = vec!["Alpha".to_string(), "Beta".to_string()];
+    assert!(is_taken("alpha", &names));
+    assert!(is_taken("BETA", names.iter().map(String::as_str)));
+    assert!(!is_taken("Gamma", &names));
+    assert!(!is_taken("x", Vec::<String>::new()));
+}
+
+#[test]
+fn rename_to_a_decomposed_twin_is_taken() {
+    let sibs = vec!["caf\u{e9}".to_string()];
+    assert_eq!(check_rename("cafe\u{301}", &sibs), Err(RenameError::Taken));
+}
+
+#[test]
+fn of_path_is_the_file_stem() {
+    use std::path::Path;
+    assert_eq!(of_path(Path::new("a/b/Note.md")), "Note");
+    assert_eq!(of_path(Path::new("Note.v2.md")), "Note.v2");
+    assert_eq!(of_path(Path::new("")), "");
+}

@@ -3,8 +3,9 @@
 //! the uses inside one note's text.
 
 use crate::edit::{Prefix, prefix};
-use crate::index::{SNIPPET_CONTEXT, SNIPPET_MAX, fold, front};
+use crate::index::{SNIPPET_CONTEXT, SNIPPET_MAX, front};
 use crate::markdown::{self, Src};
+use crate::title::fold;
 use std::ops::Range;
 
 /// Where a note uses a tag (NAV-06, C3).

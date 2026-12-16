@@ -2705,7 +2705,7 @@ impl NoteWindow {
         }
         let file = rel
             .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
+            .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let (vault, tx, from) = (
             self.vault.downgrade(),
@@ -2722,7 +2722,7 @@ impl NoteWindow {
                     vault
                         .upgrade()
                         .and_then(|v| v.entry_names(folder).ok())
-                        .is_some_and(|names| names.iter().any(|n| n.to_lowercase() == file))
+                        .is_some_and(|names| burrow_core::title::is_taken(&file, names))
                 }),
                 on_move: Box::new(move |into| {
                     tx.send(WinMsg::MoveInto {

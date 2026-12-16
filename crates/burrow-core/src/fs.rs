@@ -1,5 +1,6 @@
 //! Reading and writing notes safely (spec FILE-01, FILE-02).
 
+use crate::title;
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File, OpenOptions};
@@ -303,8 +304,8 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let case_only = from.parent() == to.parent()
-        && from.file_name().map(|n| n.to_string_lossy().to_lowercase())
-            == to.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        && from.file_name().map(|n| title::fold(&n.to_string_lossy()))
+            == to.file_name().map(|n| title::fold(&n.to_string_lossy()));
     if case_only {
         use std::os::unix::fs::MetadataExt;
         if let Ok(target) = fs::symlink_metadata(to) {

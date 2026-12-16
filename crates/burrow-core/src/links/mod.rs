@@ -25,9 +25,9 @@ pub mod rewrite;
 pub mod scan;
 
 use crate::markdown::ImageSource;
+use crate::title::fold;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use unicode_normalization::UnicodeNormalization;
 
 /// A wikilink's resolution: the file, and whether an alias found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -408,11 +408,6 @@ pub fn find_heading(headings: &[String], wanted: &str) -> Option<usize> {
 
 fn fold_heading(s: &str) -> String {
     fold(&s.split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
-/// NFC, then lowercase.
-fn fold(s: &str) -> String {
-    s.nfc().flat_map(char::to_lowercase).collect()
 }
 
 fn file_name(p: &Path) -> String {
