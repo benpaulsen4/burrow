@@ -459,7 +459,7 @@ struct Note {
 
 impl Note {
     fn title_only(path: &Path) -> Note {
-        let title = title_of(path);
+        let title = crate::title::of_path(path);
         Note {
             title_folded: fold_str(&title),
             title,
@@ -567,7 +567,7 @@ impl Corpus {
         }
         for (new, mut note) in moving {
             if is_note_path(&new) {
-                note.title = title_of(&new);
+                note.title = crate::title::of_path(&new);
                 note.title_folded = fold_str(&note.title);
                 self.notes.insert(new, note);
             }
@@ -1167,13 +1167,6 @@ fn fold_char(c: char, out: &mut String) {
             out.extend(d.to_lowercase().filter(|l| !is_combining_mark(*l)));
         }
     });
-}
-
-/// The title: the file stem, as in the tree.
-fn title_of(path: &Path) -> String {
-    path.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// A note read from disk; title only when it can't be read.

@@ -29,6 +29,7 @@
 //!   in the batch.
 
 use super::*;
+use crate::app::paths::ident;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::fs::{BatchError, BatchRename, BatchWrite, apply_batch};
 use burrow_core::links::Catalog;
@@ -123,12 +124,6 @@ impl MoveHold {
     pub fn holds(&self, rel: &Path) -> bool {
         rel.starts_with(&self.from) || rel.starts_with(&self.to) || self.open.contains(rel)
     }
-}
-
-fn stem_of(p: &Path) -> String {
-    p.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// An operation refused because a move is running (§20: every mutating
@@ -384,7 +379,7 @@ impl Task {
         let mut skipped = 0;
         for c in std::mem::take(&mut self.cands) {
             let fail = || MoveError::Links {
-                name: stem_of(&c.path),
+                name: title::of_path(&c.path),
                 unrestored: false,
             };
             let (text, hash) = match c.open {
@@ -452,7 +447,7 @@ impl Task {
         let Err(e) = apply_batch(&writes, &renames) else {
             return Ok(());
         };
-        let name_of = |p: &Path| stem_of(p.strip_prefix(root).unwrap_or(p));
+        let name_of = |p: &Path| title::of_path(p.strip_prefix(root).unwrap_or(p));
         Err(match e {
             BatchError::Write {
                 path, unrestored, ..
@@ -466,7 +461,7 @@ impl Task {
             } => {
                 if !unrestored.is_empty() {
                     MoveError::PartlyMoved {
-                        name: stem_of(&from),
+                        name: title::of_path(&from),
                     }
                 } else if error.kind() == io::ErrorKind::AlreadyExists {
                     MoveError::Taken
@@ -509,14 +504,6 @@ struct Prepared {
     from: PathBuf,
     to: PathBuf,
     undoing: bool,
-}
-
-#[cfg(unix)]
-fn ident(p: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(p)
-        .ok()
-        .map(|m| (m.dev(), m.ino()))
 }
 
 impl Vault {
@@ -827,7 +814,7 @@ impl Vault {
             OpenTake::Take => Ok(OpenState::Open(text.unwrap_or_default())),
             OpenTake::Skip => Ok(OpenState::Skip),
             OpenTake::Fail => Err(MoveError::Links {
-                name: stem_of(path),
+                name: title::of_path(path),
                 unrestored: false,
             }),
         }

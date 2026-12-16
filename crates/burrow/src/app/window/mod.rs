@@ -15,6 +15,7 @@ use super::dialogs;
 use super::folder_popover;
 use super::follow::{self, Plan};
 use super::move_dialog;
+use super::paths::{ident, tilde};
 use super::quick_switcher::{self, Choice, QuickSwitcher};
 use super::search_service::Found;
 use super::search_view::{self, SearchMsg, SearchOut, SearchView};
@@ -24,8 +25,7 @@ use super::switcher::{Switcher, SwitcherInit};
 use super::tag_view::{self, TagMsg, TagOut, TagView};
 use super::vault::{
     FolderError, MIN_WINDOW, MoveError, MoveOutcome, RenameFailure, TrashError, UndoError, Vault,
-    WinId, failure_text, file_ident, missed_text, restored_size, skipped_text, undo_failure_text,
-    updated_text,
+    WinId, failure_text, missed_text, restored_size, skipped_text, undo_failure_text, updated_text,
 };
 use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
@@ -36,7 +36,7 @@ use burrow_core::index::Index;
 use burrow_core::markdown::Pos;
 use burrow_core::search::Query;
 use burrow_core::tags::tag_key;
-use burrow_core::title;
+use burrow_core::title::{self, of_path};
 use burrow_core::trash::count_files;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
@@ -611,7 +611,7 @@ fn watch_slow(tx: relm4::Sender<WinMsg>) {
 /// folder's name.
 fn item_name(rel: &Path) -> String {
     if burrow_core::vault::is_note_path(rel) {
-        stem(rel)
+        of_path(rel)
     } else {
         rel.file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -632,13 +632,6 @@ fn folder_error_text(e: &FolderError) -> String {
     }
 }
 
-/// The note's name: its file name without `.md`.
-fn stem(rel: &Path) -> String {
-    rel.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 /// WIN-02: the breadcrumb's segments: the vault's name, then the note's
 /// folders ("Notes", "Projects", "2026"); just the vault's name for a root
 /// note.
@@ -650,20 +643,11 @@ fn breadcrumb_for(rel: Option<&Path>, vault_name: &str) -> Vec<String> {
     crumbs
 }
 
-/// A path for display, with the home folder as `~`.
-pub(crate) fn tilde(path: &Path, home: &Path) -> String {
-    match path.strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.display().to_string(),
-    }
-}
-
 /// E5's description: the vault's path in monospace, so the sentence is
 /// markup. Markup in a translation is a risk, so only the path (escaped)
 /// carries any.
 fn empty_description(root: &Path) -> String {
-    let path = tilde(root, &glib::home_dir());
+    let path = tilde(root);
     gettext_f(
         "Notes are plain Markdown files in {path}.",
         &[(
@@ -2408,7 +2392,7 @@ impl NoteWindow {
             return;
         };
         let want = title::auto_title(&text, &siblings);
-        if want == stem(&rel) {
+        if want == of_path(&rel) {
             return;
         }
         match self.vault.rename_note(&rel, &want) {
@@ -2532,7 +2516,7 @@ impl NoteWindow {
                         p.grab_focus();
                     }
                 };
-                if text == stem(&rel) {
+                if text == of_path(&rel) {
                     // Enter on the title as it is keeps it for good.
                     if explicit {
                         self.vault.fix_title(&rel);
@@ -2856,7 +2840,7 @@ impl NoteWindow {
     /// The toast for a refused or failed title rename, if it needs one (a
     /// taken name only reverts the field).
     fn rename_failure_text(&self, e: &RenameFailure, rel: &Path) -> Option<String> {
-        let name = stem(rel);
+        let name = of_path(rel);
         match e {
             RenameFailure::Invalid | RenameFailure::Taken => None,
             RenameFailure::Io(e) => {
@@ -2977,7 +2961,7 @@ impl NoteWindow {
                 return;
             }
             self.counting = true;
-            let asked = file_ident(&abs);
+            let asked = ident(&abs);
             let sender = sender.input_sender().clone();
             glib::spawn_future_local(async move {
                 let counted = gio::spawn_blocking(move || {
@@ -3006,7 +2990,7 @@ impl NoteWindow {
             // Only the folder that was counted: if it was renamed or
             // replaced meanwhile, what is at the path now is counted afresh
             // (and nothing happens if nothing is).
-            Ok(0) if asked.is_some() && file_ident(&self.vault.root().join(&rel)) == asked => {
+            Ok(0) if asked.is_some() && ident(&self.vault.root().join(&rel)) == asked => {
                 self.trash_now(rel, sender)
             }
             Ok(0) => self.trash_request(rel, sender),
@@ -3054,7 +3038,7 @@ impl NoteWindow {
     /// asked about. If something else is at the path now (replaced, renamed
     /// and another taking the name), nothing is done.
     fn still_the_item(&self, rel: &Path, asked: Option<(u64, u64)>) -> bool {
-        if asked.is_some() && file_ident(&self.vault.root().join(rel)) == asked {
+        if asked.is_some() && ident(&self.vault.root().join(rel)) == asked {
             return true;
         }
         self.toast(gettext_f(
@@ -3068,7 +3052,7 @@ impl NoteWindow {
     /// for good without the answer.
     fn ask_delete_permanently(&self, rel: PathBuf, name: String, sender: &ComponentSender<Self>) {
         let (s, parent) = (sender.input_sender().clone(), self.sidebar.widget().clone());
-        let asked = file_ident(&self.vault.root().join(&rel));
+        let asked = ident(&self.vault.root().join(&rel));
         glib::spawn_future_local(async move {
             if dialogs::delete_permanently(&parent, &name).await {
                 s.send(WinMsg::DeleteConfirmed(rel, asked)).ok();
@@ -3331,7 +3315,7 @@ impl NoteWindow {
                     adw::Toast::builder()
                         .title(gettext_f(
                             "Couldn’t open “{name}”",
-                            &[("name", &stem(&rel))],
+                            &[("name", &of_path(&rel))],
                         ))
                         .use_markup(false)
                         .build(),
@@ -3433,7 +3417,7 @@ impl NoteWindow {
             .sender()
             .send(backlinks::Msg::Note(rel.map(Path::to_path_buf)))
             .ok();
-        self.title = rel.map(stem).unwrap_or_else(|| gettext("Burrow"));
+        self.title = rel.map(of_path).unwrap_or_else(|| gettext("Burrow"));
     }
 
     /// Runs once the widgets have caught up with the model.
@@ -3659,15 +3643,6 @@ mod tests {
     }
 
     #[test]
-    fn stems_drop_the_extension() {
-        assert_eq!(
-            stem(Path::new("Homelab/Home server setup.md")),
-            "Home server setup"
-        );
-        assert_eq!(stem(Path::new("v1.2 plan.MD")), "v1.2 plan");
-    }
-
-    #[test]
     fn revealed_matches_go_with_the_search_that_put_them() {
         let (a, b) = (WinId(1), WinId(2));
         // Put by window 1's search at generation 3; window 1 moved on to 4.
@@ -3680,17 +3655,5 @@ mod tests {
         // Window 1 closed at generation 4: closing takes the next one, so
         // even what its current search put goes.
         assert!(reveal_forgotten(Some((a, 4)), a, 5));
-    }
-
-    #[test]
-    fn home_becomes_a_tilde() {
-        let home = Path::new("/home/ben");
-        assert_eq!(
-            tilde(Path::new("/home/ben/Documents/Notes"), home),
-            "~/Documents/Notes"
-        );
-        assert_eq!(tilde(Path::new("/home/ben"), home), "~");
-        assert_eq!(tilde(Path::new("/home/bennett/x"), home), "/home/bennett/x");
-        assert_eq!(tilde(Path::new("/srv/notes"), home), "/srv/notes");
     }
 }

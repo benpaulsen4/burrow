@@ -272,7 +272,7 @@ impl Worker {
                 .texts()
                 .filter_map(|(path, text)| {
                     let lines = tags::tag_lines(text, tag);
-                    let title = path.file_stem()?.to_string_lossy().into_owned();
+                    let title = burrow_core::title::of_path(path);
                     (!lines.is_empty()).then(|| (path.to_path_buf(), title, lines))
                 })
                 .collect(),

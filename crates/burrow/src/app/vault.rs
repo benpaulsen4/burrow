@@ -46,7 +46,7 @@ pub use moving::{
     MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
     updated_text,
 };
-pub use trashing::{TrashError, UndoError, file_ident};
+pub use trashing::{TrashError, UndoError};
 
 /// The smallest window Burrow restores (WIN-04's minimum size). A stored
 /// size below it (an edited file, a bug) would give an unusable window.

@@ -36,6 +36,7 @@
 //!   `renamed_since` voids those tokens.
 
 use super::*;
+use crate::app::paths::ident;
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::trash::Pending;
 
@@ -64,16 +65,6 @@ pub enum UndoError {
 
 /// An Undo asked for while a move ran (`Vault::request_undo`).
 pub(super) type DeferredUndo = (u64, Box<dyn FnOnce(Result<PathBuf, UndoError>)>);
-
-/// Which file or folder is at `path` (device and inode; the link itself, not
-/// its target): a question that was open for a while checks that the answer
-/// still means the same item.
-pub fn file_ident(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path)
-        .ok()
-        .map(|m| (m.dev(), m.ino()))
-}
 
 /// How a trash (or delete) ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -363,9 +354,9 @@ impl Vault {
                 // The location has no trash (and `can_trash` didn't know):
                 // ask now, then delete or keep. Not held while it is open.
                 // What is deleted is what was asked about.
-                let asked = file_ident(&abs);
+                let asked = ident(&abs);
                 let agreed = mode == Mode::Delete
-                    || (vault.ask_delete_permanently(key, &rel).await && file_ident(&abs) == asked);
+                    || (vault.ask_delete_permanently(key, &rel).await && ident(&abs) == asked);
                 end = if agreed {
                     fx.delete(abs.clone()).await
                 } else {
@@ -1078,15 +1069,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "A.md", "x");
         let a = dir.path().join("A.md");
-        let asked = file_ident(&a);
+        let asked = ident(&a);
         assert!(asked.is_some());
-        assert_eq!(file_ident(&a), asked);
+        assert_eq!(ident(&a), asked);
         // Replaced by another file of the same name. B is written while A
         // still exists, so the two inodes differ (a freed inode can be reused).
         write(dir.path(), "B.md", "z");
         std::fs::rename(dir.path().join("B.md"), &a).unwrap();
-        assert_ne!(file_ident(&a), asked);
+        assert_ne!(ident(&a), asked);
         std::fs::remove_file(&a).unwrap();
-        assert_eq!(file_ident(&a), None);
+        assert_eq!(ident(&a), None);
     }
 }

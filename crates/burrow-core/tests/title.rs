@@ -420,3 +420,14 @@ fn of_path_is_the_file_stem() {
     assert_eq!(of_path(Path::new("Note.v2.md")), "Note.v2");
     assert_eq!(of_path(Path::new("")), "");
 }
+
+#[test]
+fn of_path_drops_only_the_last_extension_in_any_case() {
+    use std::path::Path;
+    assert_eq!(
+        of_path(Path::new("Homelab/Home server setup.md")),
+        "Home server setup"
+    );
+    assert_eq!(of_path(Path::new("v1.2 plan.MD")), "v1.2 plan");
+    assert_eq!(of_path(Path::new("Sub/My note.md")), "My note");
+}

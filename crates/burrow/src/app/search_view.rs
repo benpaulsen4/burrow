@@ -26,6 +26,7 @@ use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::edit::{Prefix, prefix};
 use burrow_core::markdown::Pos;
 use burrow_core::search::{Query, Results};
+use burrow_core::title::of_path;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gdk, gio, glib, pango};
 use relm4::prelude::*;
@@ -136,12 +137,6 @@ pub(crate) fn key_mods(mods: gdk::ModifierType) -> gdk::ModifierType {
 fn folder_of(path: &Path) -> String {
     path.parent()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-pub(crate) fn title_of(path: &Path) -> String {
-    path.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
@@ -307,7 +302,7 @@ pub fn rows(results: &Results) -> Vec<Row> {
     let mut out = Vec::new();
     for note in &results.notes {
         let title = if note.title.is_empty() {
-            title_of(&note.path)
+            of_path(&note.path)
         } else {
             note.title.clone()
         };
@@ -1094,7 +1089,7 @@ mod tests {
     fn note(path: &str, lines: Vec<LineHit>, more: usize) -> NoteResult {
         NoteResult {
             path: PathBuf::from(path),
-            title: title_of(Path::new(path)),
+            title: of_path(Path::new(path)),
             title_ranges: Vec::new(),
             matches: lines.len() + more,
             lines,
