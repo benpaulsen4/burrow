@@ -2878,6 +2878,8 @@ with rabbit ears, in `design/icon/`).
   can't read as properties (a flow-map document, a `...` end, a tab before a
   value) adds no tags or aliases to the index either, so the two always agree
   (Ben, 2026-12-17).
+- **The last word is checked.** A misspelling at the very end of a note is
+  underlined even with no final line break (Ben, 2026-12-17).
 
 ## 21. Revision history
 

@@ -230,12 +230,12 @@ fn discard_running(buffer: &sourceview5::Buffer) -> Rc<dyn Fn()> {
 /// the whole run and counts it as checked. A run it re-checks (around the
 /// word a cursor move leaves or enters, or an edit) is extended to the end
 /// of the next word, so that word loses its underline until it is next
-/// edited. So each time libspelling clears its tag from text ending exactly
-/// at the end of a word, that word is checked here once the main loop is
-/// idle, and underlined if it's wrong, as libspelling would: not in text it
-/// skips, at the cursor, or with checking off. The note's last word, which
-/// libspelling never checks, is left as it is. Marks keep the words in
-/// place across an edit in between.
+/// edited; and the note's last word, with no line break after it, is never
+/// checked at all (§20). So each time libspelling clears its tag from text
+/// ending exactly at the end of a word, that word is checked here once the
+/// main loop is idle, and underlined if it's wrong, as libspelling would:
+/// not in text it skips, at the cursor, or with checking off. Marks keep
+/// the words in place across an edit in between.
 fn check_run_ends(
     buffer: &sourceview5::Buffer,
     adapter: &libspelling::TextBufferAdapter,
@@ -251,24 +251,33 @@ fn check_run_ends(
         let (a, c) = (adapter.downgrade(), checker.downgrade());
         move |b: &sourceview5::Buffer| {
             queued.set(false);
-            let words = pending.take();
+            let words: Vec<_> = pending
+                .take()
+                .into_iter()
+                .map(|(ms, me)| {
+                    let word = (b.iter_at_mark(&ms), b.iter_at_mark(&me));
+                    b.delete_mark(&ms);
+                    b.delete_mark(&me);
+                    word
+                })
+                .collect();
             let (Some(a), Some(c)) = (a.upgrade(), c.upgrade()) else {
                 return;
             };
             let skip = b.tag_table().lookup(NO_SPELL_CHECK);
             let cursor = b.iter_at_mark(&b.get_insert()).offset();
-            for (ms, me) in words {
-                let (s, e) = (b.iter_at_mark(&ms), b.iter_at_mark(&me));
-                b.delete_mark(&ms);
-                b.delete_mark(&me);
+            for (s, e) in words {
+                // `forward_word_end` returns false on reaching the end of
+                // the note, where the last word ends.
                 let mut end = s;
-                let one_word = s.starts_word() && end.forward_word_end() && end == e;
+                end.forward_word_end();
+                let one_word = s.starts_word() && end == e;
                 let skipped = skip.as_ref().is_some_and(|t| {
                     let mut i = s;
                     s.has_tag(t) || (i.forward_to_tag_toggle(Some(t)) && i < e)
                 });
                 let at_cursor = s.offset() <= cursor && e.offset() >= cursor;
-                if !a.is_enabled() || !one_word || e.is_end() || skipped || at_cursor {
+                if !a.is_enabled() || !one_word || skipped || at_cursor {
                     continue;
                 }
                 if !c.check_word(&b.slice(&s, &e, true)) {
@@ -286,11 +295,7 @@ fn check_run_ends(
                                    s: gtk::TextIter,
                                    e: gtk::TextIter| {
             let e = if s <= e { e } else { s };
-            if t != tag
-                || e.is_end()
-                || !e.ends_word()
-                || !a.upgrade().is_some_and(|a| a.is_enabled())
-            {
+            if t != tag || !e.ends_word() || !a.upgrade().is_some_and(|a| a.is_enabled()) {
                 return;
             }
             let mut s = e;

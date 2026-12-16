@@ -272,8 +272,14 @@ positions (`pango_layout_get_cursor_pos`), never a point to an index.
     underlined if wrong, skipping what libspelling skips (the no-spell-check
     tag, the word at the cursor, checking off). Fixed 2026-12-16 (R3 Task
     2c, ED-22).
-  - The note's last word, when no newline follows it, is never checked by
-    libspelling; Burrow leaves that as it is.
+  - The note's last word, when no newline follows it, is the last word of
+    every run that reaches the end of the note, so libspelling never checks
+    it ("see you tomorow" kept "tomorow" plain). `check_run_ends` checks it
+    the same way, with the same skips (§20, Ben, 2026-12-17).
+  - `check_run_ends` finds words with GTK's word boundaries, not
+    libspelling's `extra_word_chars`: a run ending in an extra word
+    character, such as `dogs'`, doesn't end at a GTK word end, so its last
+    word stays dropped.
 - **A forgotten check's results still land** (0.4.11; found 2026-12-15,
   ED-22). `spelling_engine_invalidate_all` drops the engine's pointer to
   the running job but not the job: when its worker finishes, its callback
