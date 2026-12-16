@@ -138,7 +138,7 @@ mod tests {
         let r = retype(line, col, kind, titles)?;
         let mut out = line.to_string();
         for s in r.splices.iter().rev() {
-            out.replace_range(s.range.clone(), &s.text);
+            s.apply(&mut out);
         }
         let title = out[r.title.clone()].to_string();
         Some((out, title))

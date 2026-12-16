@@ -294,6 +294,41 @@ fn relative_and_ambiguous_links() {
 }
 
 #[test]
+fn accent_twins_are_both_indexed_and_a_link_picks_the_same_one() {
+    // Two notes whose names differ only by Unicode form (composed and
+    // decomposed "Café"): a disk can hold both, so the index keeps both and
+    // a link to either spelling resolves to one of them the same way every
+    // time (the alphabetical tie-break: the decomposed path sorts first).
+    let composed = "Caf\u{e9}.md";
+    let decomposed = "Cafe\u{301}.md";
+    let notes = [
+        (composed, "# composed\n"),
+        (decomposed, "# decomposed\n"),
+        ("from.md", "[[Caf\u{e9}]] [[Cafe\u{301}]]\n"),
+    ];
+    let ix = index(&notes);
+    let mut reversed = notes;
+    reversed.reverse();
+    let rix = index(&reversed);
+    for ix in [&ix, &rix] {
+        let cat: Vec<_> = ix.catalog().notes().collect();
+        assert!(cat.contains(&Path::new(composed)) && cat.contains(&Path::new(decomposed)));
+        assert!(ix.note(Path::new(composed)).is_some() && ix.note(Path::new(decomposed)).is_some());
+        for target in ["Caf\u{e9}", "cafe\u{301}", "CAF\u{c9}"] {
+            let got = ix.catalog().resolve_wiki(Path::new("from.md"), target);
+            assert_eq!(
+                got.map(|r| r.path),
+                Some(PathBuf::from(decomposed)),
+                "{target:?}"
+            );
+        }
+        // Both of the links go to the same note; the other has none.
+        assert_eq!(ix.backlinks(Path::new(decomposed)).len(), 2);
+        assert!(ix.backlinks(Path::new(composed)).is_empty());
+    }
+}
+
+#[test]
 fn linking_notes_lists_notes_to_rewrite() {
     let ix = index(&[
         ("T.md", ""),

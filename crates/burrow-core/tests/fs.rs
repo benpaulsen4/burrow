@@ -303,6 +303,24 @@ fn rename_no_replace_refuses_a_case_variant_that_is_another_file() {
 }
 
 #[test]
+fn rename_no_replace_refuses_an_accent_twin_that_is_another_file() {
+    // A disk can hold "Café.md" composed and decomposed as two notes; they
+    // are one name (`title::fold`), so a rename onto the other twin is
+    // refused and both stay intact.
+    let dir = tempfile::tempdir().unwrap();
+    let nfc = dir.path().join("Caf\u{e9}.md");
+    let nfd = dir.path().join("Cafe\u{301}.md");
+    std::fs::write(&nfd, "mine").unwrap();
+    std::fs::write(&nfc, "theirs").unwrap();
+    let err = rename_no_replace(&nfd, &nfc).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&nfd).unwrap(), b"mine");
+    assert_eq!(std::fs::read(&nfc).unwrap(), b"theirs");
+    let err = rename_no_replace(&nfc, &nfd).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+}
+
+#[test]
 fn create_new_writes_a_new_file_and_never_replaces_one() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
