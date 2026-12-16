@@ -17,10 +17,11 @@ use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-/// A callout's first line from its `>`: the same rule as the parser's
-/// (`markdown::parse`).
-static HEADER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[ \t]*>[ \t]?\[!([A-Za-z-]+)\][+-]?[ \t]*").unwrap());
+/// A callout's first line from its `>`: the quote marker (group 1), the
+/// type (group 2), then a fold marker and the blanks before the title. The
+/// one rule: the parser, the type change and titles all use it.
+pub(crate) static CALLOUT_HEADER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([ \t]*>[ \t]?)\[!([A-Za-z-]+)\][+-]?[ \t]*").unwrap());
 
 /// The four types the picker lists, in B7's order.
 pub const KINDS: [CalloutKind; 4] = [
@@ -44,8 +45,8 @@ pub struct Header {
 pub fn header(line: &str, col: usize) -> Option<Header> {
     let col = col.min(line.len());
     let rest = line.get(col..)?;
-    let c = HEADER_RE.captures(rest)?;
-    let ty = c.get(1)?.range();
+    let c = CALLOUT_HEADER.captures(rest)?;
+    let ty = c.get(2)?.range();
     let start = col + c.get(0)?.end();
     let end = line.trim_end().len().max(start);
     Some(Header {
@@ -109,6 +110,18 @@ pub fn retype(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_header_rule_has_quote_and_type_groups() {
+        let c = CALLOUT_HEADER.captures("  >\t[!tip]- Title").unwrap();
+        assert_eq!(&c[1], "  >\t");
+        assert_eq!(&c[2], "tip");
+        assert_eq!(c.get(0).unwrap().as_str(), "  >\t[!tip]- ");
+        assert!(CALLOUT_HEADER.is_match(">[!a-b]"));
+        assert!(!CALLOUT_HEADER.is_match("> [!x1]"));
+        assert!(!CALLOUT_HEADER.is_match("> > [!note]"));
+        assert!(!CALLOUT_HEADER.is_match("[!note]"));
+    }
 
     fn titles(k: CalloutKind) -> String {
         match k {

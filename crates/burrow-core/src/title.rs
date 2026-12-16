@@ -1,6 +1,7 @@
 //! Note titles: deriving one from a note's first line (spec NOTE-03), making
 //! it unique, and validating titles typed by the user (spec NOTE-04).
 
+use crate::callout::CALLOUT_HEADER;
 use crate::edit::prefix;
 use crate::markdown::{BOM, Src, front_matter_close};
 use regex::Regex;
@@ -21,8 +22,6 @@ const FORBIDDEN: [char; 13] = [
 /// Quote markers and indentation, then a heading's `#`s (group 1).
 static QUOTE_HEADING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[ \t]*>[ \t]?)*[ \t]*(#{1,6}[ \t]+)?").unwrap());
-static CALLOUT_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[![A-Za-z-]+\][+-]?[ \t]*").unwrap());
 /// A thematic break (`---`, `* * *`, `___`): no text, so it never titles a note.
 static THEMATIC_BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$").unwrap()
@@ -96,7 +95,12 @@ fn strip_block_prefix(line: &str) -> String {
     } else {
         prefix(rest).item.map_or(rest, |i| &rest[i.content..])
     };
-    CALLOUT_TAG.replace(rest, "").into_owned()
+    // The callout rule wants its `>`; the quote markers are already gone.
+    let quoted = format!("> {rest}");
+    match CALLOUT_HEADER.find(&quoted) {
+        Some(m) => quoted[m.end()..].to_string(),
+        None => rest.to_string(),
+    }
 }
 
 /// Drop `_` unless it sits between two alphanumerics (`snake_case` stays).

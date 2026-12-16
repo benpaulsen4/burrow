@@ -2,6 +2,7 @@
 
 use super::model::*;
 use super::pos::{Pos, Range, Src};
+use crate::callout::CALLOUT_HEADER;
 use crate::edit::prefix;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options, parse_document};
@@ -9,8 +10,6 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-static CALLOUT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([ \t]*>[ \t]?)\[!([A-Za-z-]+)\][+-]?[ \t]*").unwrap());
 static QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ \t]*>[ \t]?").unwrap());
 static TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\s(])(#[\p{L}\p{N}_][\p{L}\p{N}_/-]*)").unwrap());
@@ -504,7 +503,7 @@ fn visit<'a>(
                 let (from, rest) = tail(src, l, r.start.col);
                 let at = |n: usize| Pos::new(l, (from + n) as i32);
                 if l == first
-                    && let Some(c) = CALLOUT_RE.captures(rest)
+                    && let Some(c) = CALLOUT_HEADER.captures(rest)
                 {
                     let kind = CalloutKind::from_type(&c[2]);
                     callout = Some(kind);
