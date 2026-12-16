@@ -330,6 +330,60 @@ fn escaped_pipe_stays_in_cell() {
 }
 
 #[test]
+fn a_row_ending_in_an_escaped_backslash_has_no_phantom_cell() {
+    let m = parse("| a | b |\n| - | - |\n| x \\\\| y \\\\|\n");
+    let rows = match &m.widgets[..] {
+        [Widget::Table { rows, .. }] => rows,
+        w => panic!("{w:?}"),
+    };
+    assert_eq!(
+        rows[1].len(),
+        burrow_core::table::cells("| x \\\\| y \\\\|").len()
+    );
+    assert_eq!(rows[1], ["x \\\\", "y \\\\"]);
+}
+
+/// The grid's rows of `s`'s only table.
+fn grid(s: &str) -> Vec<Vec<String>> {
+    match &parse(s).widgets[..] {
+        [Widget::Table { rows, .. }] => rows.clone(),
+        w => panic!("{w:?}"),
+    }
+}
+
+#[test]
+fn the_grid_has_the_cells_editing_finds_in_every_row() {
+    for row in [
+        "| x | y |",
+        "x | y",
+        "  | x | y |  ",
+        "   | x | y |\t",
+        "| a \\| b | c |",
+        "| a \\| b | c \\|",
+        "| a \\\\| b",
+        "| | |",
+        "||",
+        "| x |\u{a0}",
+    ] {
+        let want: Vec<String> = burrow_core::table::cells(row)
+            .into_iter()
+            .map(|c| row[c.text].to_string())
+            .collect();
+        let rows = grid(&format!("| a | b |\n|---|---|\n{row}"));
+        assert_eq!(rows.get(1), Some(&want), "{row:?}");
+    }
+}
+
+#[test]
+fn grid_cells_trim_spaces_and_tabs_only() {
+    // As GFM (comrak) does: a no-break space is cell text, even before a
+    // row's first pipe.
+    let rows = grid("| a | b |\n|---|---|\n| \u{a0}x\u{a0} |\t y\t|\n\u{a0}| p | q |");
+    assert_eq!(rows[1], ["\u{a0}x\u{a0}", "y"]);
+    assert_eq!(rows[2], ["\u{a0}", "p", "q"]);
+}
+
+#[test]
 fn image_on_its_own_line_with_size_hint() {
     let s = "![Network diagram|380](attachments/network.png)";
     let m = parse(s);
