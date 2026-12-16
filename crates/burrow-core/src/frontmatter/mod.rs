@@ -4,7 +4,7 @@
 //! This is read-only. Every span is a byte range in the note's text, so an
 //! edit can replace just those bytes (PROP-05). It is the one reader of every
 //! note's front matter: the index takes `tags` and `aliases` from each
-//! property's [`Prop::index_value`].
+//! property's [`Prop::index`].
 
 pub mod dates;
 pub mod edit;
@@ -151,12 +151,16 @@ pub struct Prop {
     /// The value's source text, for read-only display.
     pub raw: String,
     /// What the tag and alias index reads, whether or not the value can be
-    /// edited: `Text` for a string (or integer) scalar, `List` of the string
-    /// and integer scalars of a sequence (styles are not meaningful), else
-    /// `Empty`. Blank strings are left out, aliases resolve to the node they
+    /// edited. `Some` when the key reads as the string `tags` or `aliases`
+    /// in YAML's core schema (`PropType::Tags` or `Aliases`), as the index's
+    /// reader always read it. The value: `Text` for a string (or integer)
+    /// scalar, `List` of the string and integer scalars of a sequence
+    /// (styles are not meaningful), else `Empty`. Blank strings and nodes
+    /// with a custom tag are left out, aliases resolve to the node they
     /// name, and a key given twice keeps each occurrence's own value (the
-    /// index reads the last).
-    pub index_value: Value,
+    /// index reads the last). `None` on every property when aliases expand
+    /// past the reader's budget.
+    pub index: Option<(PropType, Value)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
