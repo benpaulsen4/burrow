@@ -256,7 +256,27 @@ positions (`pango_layout_get_cursor_pos`), never a point to an index.
   so a word that ends exactly where a skipped range starts is never
   checked (`**wrod**` with the `**` skipped). Burrow leaves the punctuation
   a skipped range starts with unskipped (`Inner::spell_skip`), so each run
-  ends in a non-letter.
+  ends in a non-letter. The re-check of the word at the cursor, after a
+  cursor move, runs on to the end of the next word, so that word isn't
+  checked and loses its underline (cursor at the start of "Prose with":
+  "with" goes plain; seen 2026-12-15, not worked around).
+- **A forgotten check's results still land** (0.4.11; found 2026-12-15,
+  ED-22). `spelling_engine_invalidate_all` (a language change, Check
+  Spelling, Add to Dictionary, Ignore) drops the engine's pointer to the
+  running job but not the job: when its worker finishes, its callback
+  applies the old results and marks that text checked. After a language
+  change, the text it held kept the old language's underlines until it was
+  edited (the fidelity check "choosing German from the menu …" failed
+  twice in about six runs, when a check was in flight at the switch; it
+  now switches with one in flight on purpose). A job drops results only for
+  text invalidated while it is the engine's active one, so on a language
+  change `editor::spell::discard_running` emits a `remove-tag` of the
+  no-spell-check tag over the whole note, lets libspelling's handler
+  invalidate it, and stops the emission before the tag is removed; then
+  the re-check runs. A check forgotten by an earlier `invalidate_all`
+  (turning checking off and on just before) isn't caught, which only a
+  script can do in time. libspelling's main branch ignores a superseded
+  job since b4e1fe04 (unreleased after 0.4.11).
 - **Every apply or remove of the no-spell-check tag re-checks that text**
   (`invalidate_tag_region_cb`), so the restyle changes the tag only where
   it differs (`Inner::sync_spell_skips`).

@@ -26,7 +26,8 @@ use crate::settings;
 use burrow_core::markdown::Style;
 use libspelling::prelude::*;
 use relm4::gtk::{self, gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// The tag name libspelling skips (`NO_SPELL_CHECK_TAG` in its adapter).
 pub const NO_SPELL_CHECK: &str = "gtksourceview:context-classes:no-spell-check";
@@ -161,11 +162,57 @@ fn burrow_menu(spelling: &gio::MenuModel) -> gio::Menu {
     top
 }
 
+/// What throws away the results of the check libspelling is running on
+/// `buffer` now (ED-22). Make it after the adapter: it relies on
+/// libspelling's `remove-tag` handler running before its own.
+///
+/// libspelling 0.4.11 checks on a worker thread. `invalidate_all` forgets
+/// the running check but doesn't stop it, and its results still land when
+/// it finishes: after a language change, that text keeps the old
+/// language's underlines and counts as checked, so it is never checked in
+/// the new language. libspelling does drop a running check's results for
+/// text invalidated while it runs, which a change to its no-spell-check tag
+/// does. So this tells libspelling the tag is removed from the whole note,
+/// then stops the removal: nothing changes but that the running check's
+/// results are dropped. (libspelling's main branch ignores a superseded
+/// check since b4e1fe04, after 0.4.11; there this is one more re-check.)
+fn discard_running(buffer: &sourceview5::Buffer) -> Rc<dyn Fn()> {
+    let stopping = Rc::new(Cell::new(false));
+    let s = stopping.clone();
+    buffer.connect_remove_tag(move |b, tag, _, _| {
+        if s.get() && tag.name().as_deref() == Some(NO_SPELL_CHECK) {
+            b.stop_signal_emission_by_name("remove-tag");
+        }
+    });
+    let b = buffer.downgrade();
+    Rc::new(move || {
+        let Some(b) = b.upgrade() else {
+            return;
+        };
+        let Some(tag) = b.tag_table().lookup(NO_SPELL_CHECK) else {
+            return;
+        };
+        stopping.set(true);
+        b.remove_tag(&tag, &b.start_iter(), &b.end_iter());
+        stopping.set(false);
+    })
+}
+
+/// Check all of `adapter`'s note again, with `discard` from
+/// `discard_running` dropping a running check's results first.
+fn recheck(adapter: &libspelling::TextBufferAdapter, discard: &dyn Fn()) {
+    discard();
+    adapter.invalidate_all();
+}
+
 /// One note's spell check.
 pub struct Spell {
     adapter: libspelling::TextBufferAdapter,
     checker: libspelling::Checker,
     language: Option<glib::SignalHandlerId>,
+    /// Drops a running check's results (`discard_running`), for `recheck`.
+    #[cfg(feature = "dev")]
+    discard: Rc<dyn Fn()>,
 }
 
 impl Spell {
@@ -184,12 +231,15 @@ impl Spell {
             .bind("spell-check", &adapter, "enabled")
             .flags(gio::SettingsBindFlags::GET)
             .build();
+        let discard = discard_running(buffer);
         // libspelling re-checks only the note whose menu chose a language;
-        // the checker is shared, so every other note re-checks too.
-        let a = adapter.downgrade();
+        // the checker is shared, so every other note re-checks too. This
+        // runs before libspelling's own re-check, so a check still running
+        // in the old language is discarded first (`discard_running`).
+        let (a, d) = (adapter.downgrade(), discard.clone());
         let language = checker.connect_language_notify(move |_| {
             if let Some(a) = a.upgrade() {
-                a.invalidate_all();
+                recheck(&a, &*d);
             }
         });
         let menu = burrow_menu(&adapter.menu_model());
@@ -210,7 +260,16 @@ impl Spell {
             adapter,
             checker,
             language: Some(language),
+            #[cfg(feature = "dev")]
+            discard,
         }
+    }
+
+    /// Check the whole note again, dropping the results of a check still
+    /// running (what a language change does; for the fidelity checks).
+    #[cfg(feature = "dev")]
+    pub fn recheck(&self) {
+        recheck(&self.adapter, &*self.discard);
     }
 
     /// Whether checking is on (the `spell-check` setting).

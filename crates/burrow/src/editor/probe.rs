@@ -266,6 +266,13 @@ impl LiveEditor {
         self.inner.spell.borrow().as_ref().map(|s| s.adapter())
     }
 
+    /// Spell check the whole note again, as a language change does (ED-22).
+    pub fn spell_recheck(&self) {
+        if let Some(s) = self.inner.spell.borrow().as_ref() {
+            s.recheck();
+        }
+    }
+
     /// What a right-click at (x, y) in the view's widget
     /// coordinates does before the menu opens (ED-22).
     pub fn spell_right_click(&self, x: f64, y: f64) {

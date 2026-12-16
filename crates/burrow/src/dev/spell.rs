@@ -180,8 +180,11 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("{drawn} drawn, underline-set {plain}"),
     );
     right_click_suggests(ed, &adapter, r);
-    menu(ed, &adapter, r);
+    // Before `menu`: its turning checking off and on forgets a running
+    // check without discarding it (libspelling 0.4.11), which `language`
+    // must not meet.
     language(ed, &adapter, &tag, r);
+    menu(ed, &adapter, r);
     ed.load(original);
     ed.drain_restyle();
     hidden_is_unchecked(ed, r);
@@ -342,8 +345,26 @@ fn menu(ed: &LiveEditor, adapter: &libspelling::TextBufferAdapter, r: &mut Repor
     );
 }
 
+/// The misspelled runs in the buffer, as `line:column"text"`.
+fn misspelled(ed: &LiveEditor, tag: &gtk::TextTag) -> String {
+    let mut out = Vec::new();
+    let mut it = ed.buffer().start_iter();
+    while it.forward_to_tag_toggle(Some(tag)) {
+        if it.starts_tag(Some(tag)) {
+            let mut end = it;
+            end.forward_to_tag_toggle(Some(tag));
+            let text = ed.buffer().text(&it, &end, true);
+            out.push(format!("{}:{}{text:?}", it.line(), it.line_offset()));
+            it = end;
+        }
+    }
+    out.join(" ")
+}
+
 /// Choosing a language from the menu's action switches this note and is
-/// the language a new editor starts in.
+/// the language a new editor starts in. The switch comes while a check in
+/// the old language is still running, whose results must not land
+/// (`editor::spell::discard_running`).
 fn language(
     ed: &LiveEditor,
     adapter: &libspelling::TextBufferAdapter,
@@ -357,18 +378,36 @@ fn language(
         });
         return;
     }
+    // Start a check in English and let the main loop run until it's on its
+    // worker thread; the sleep lets the worker finish, so its result is
+    // waiting for the main loop when German is chosen.
+    ed.spell_recheck();
+    let ctx = glib::MainContext::default();
+    while ctx.pending() {
+        ctx.iteration(false);
+    }
+    let running = underlined(ed, tag, "mispelt", 1) == Some(false);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    if !running {
+        r.note("the English check had landed before German was chosen");
+    }
     ed.view()
         .activate_action("spelling.language", Some(&"de_DE".to_variant()))
         .ok();
-    // "with" is English: wrong in German ("Prose" is German too).
-    let switched = wait_underlined(ed, tag, "with", 0);
+    // "and" is English: wrong in German. Not "with": it follows the word
+    // at the cursor ("Prose"), and libspelling re-checks that word with a
+    // run ending after "with" when the cursor's move is handled, and never
+    // checks a run's last word, so "with" can lose its underline.
+    let switched = wait_underlined(ed, tag, "and", 0);
     r.check(
         "choosing German from the menu re-checks the note in German",
         adapter.language().as_deref() == Some("de_DE") && switched,
         || {
             format!(
-                "language {:?}, \"with\" underlined {switched}",
-                adapter.language()
+                "language {:?}, \"and\" underlined {switched}, English check \
+                 running at the switch {running}, underlined: {}",
+                adapter.language(),
+                misspelled(ed, tag)
             )
         },
     );
