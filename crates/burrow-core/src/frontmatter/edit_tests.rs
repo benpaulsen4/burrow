@@ -1967,3 +1967,15 @@ fn every_block_takes_a_new_key_and_loses_each_property() {
         }
     }
 }
+
+#[test]
+fn single_line_is_every_break_gtk_or_yaml_makes() {
+    assert!(is_single_line(""));
+    assert!(is_single_line("one line, with a tab\t and \u{a0}"));
+    for br in ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+        assert!(is_line_break(br));
+        assert!(!is_single_line(&format!("a{br}b")), "{br:?}");
+    }
+    assert!(!is_line_break('a'));
+    assert!(!is_line_break('\u{b}'));
+}

@@ -21,6 +21,7 @@ use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::{Host, PropEdit};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
+use burrow_core::frontmatter::edit::is_line_break;
 use relm4::adw;
 use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
@@ -70,8 +71,7 @@ pub fn chip_text(item: &str, tags: bool) -> &str {
 /// What ends an item: a comma or a line break, and in `tags` any space too,
 /// since a tag can't hold one (§20).
 fn is_separator(c: char, tags: bool) -> bool {
-    matches!(c, ',' | '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
-        || (tags && c.is_whitespace())
+    c == ',' || is_line_break(c) || (tags && c.is_whitespace())
 }
 
 /// Typed text cut at separators that aren't inside a `[[…]]`: the finished

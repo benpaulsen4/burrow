@@ -194,10 +194,16 @@ fn editable<'a>(text: &str, block: &'a Block, index: usize) -> Result<&'a Prop, 
         .ok_or(EditError::NotEditable)
 }
 
-/// No line break of any kind: GTK breaks lines at U+2029, and YAML 1.1 readers
+/// A line break of any kind: GTK breaks lines at U+2029, and YAML 1.1 readers
 /// at U+0085 and U+2028.
-fn single_line(s: &str) -> bool {
-    !s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+pub fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+/// `s` has no line break of any kind ([`is_line_break`]): the rule for what a
+/// property's key or value may hold.
+pub fn is_single_line(s: &str) -> bool {
+    !s.contains(is_line_break)
 }
 
 /// Whether `value` can be written.
@@ -205,8 +211,8 @@ fn check_value(value: &NewValue) -> Result<(), EditError> {
     let usable = match value {
         NewValue::Empty | NewValue::Bool(_) => true,
         NewValue::Number(n) => NUMBER_RE.is_match(n),
-        NewValue::Text(s) => single_line(s),
-        NewValue::List(items) => items.iter().all(|s| single_line(s)),
+        NewValue::Text(s) => is_single_line(s),
+        NewValue::List(items) => items.iter().all(|s| is_single_line(s)),
     };
     usable.then_some(()).ok_or(EditError::BadInput)
 }
@@ -326,7 +332,7 @@ fn quoted(s: &str) -> String {
 /// `key` as it will be written, or why it can't be one.
 fn written_key(key: &str) -> Result<String, EditError> {
     // `<<` is a merge for YAML 1.1 readers, not a name.
-    if key.trim().is_empty() || !single_line(key) || key == "<<" {
+    if key.trim().is_empty() || !is_single_line(key) || key == "<<" {
         return Err(EditError::BadInput);
     }
     let written = scalar(key, Context::Key);

@@ -3,6 +3,7 @@
 //! changes in this note only (§20).
 
 use crate::i18n::gettext;
+use burrow_core::frontmatter::edit::is_single_line;
 use relm4::gtk::{self, glib, prelude::*};
 use relm4::view;
 use std::rc::Rc;
@@ -21,7 +22,7 @@ pub fn key_problem(name: &str, others: &[String]) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
         Some(gettext("Enter a name"))
-    } else if name.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+    } else if !is_single_line(name) {
         Some(gettext("A property name can’t have line breaks"))
     } else if name == "<<" {
         Some(gettext("This name can’t be used for a property"))
