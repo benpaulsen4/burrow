@@ -47,10 +47,12 @@ pub fn front_matter_tags(value: &Value) -> Vec<String> {
 }
 
 /// The items a front-matter `tags` value is written as once its shown names
-/// become `names` (a chip added or removed): an item whose names all stay is
-/// kept exactly as written, an item whose names all go is dropped, an item
-/// that loses some names is rewritten without those words, and names that no
-/// item holds are appended as new items. Items that name no tag (such as
+/// become `names` (a chip added or removed). An item that loses no name is
+/// kept exactly as written. An item that loses a name is rewritten without
+/// that word and the separator beside it, keeping its other words (and
+/// separators) as written, and is dropped only if no word is left. Of a
+/// repeated name only as many items lose it as chips were removed. Names that
+/// no item holds are appended as new items. Items that name no tag (such as
 /// `2024`) stay.
 pub fn written_after_edit(value: &Value, names: &[String]) -> Vec<String> {
     let items: Vec<String> = match value {
@@ -59,31 +61,76 @@ pub fn written_after_edit(value: &Value, names: &[String]) -> Vec<String> {
         Value::List { items, .. } => items.clone(),
         _ => Vec::new(),
     };
+    // Which shown names the new list still has (one for one), and so which
+    // went and which are new.
+    let mut gone: Vec<String> = tag_names(items.iter().map(String::as_str));
+    let mut added = Vec::new();
+    for n in names {
+        match gone.iter().position(|g| g == n) {
+            Some(at) => {
+                gone.remove(at);
+            }
+            None => added.push(n.clone()),
+        }
+    }
     let mut out = Vec::new();
-    let mut covered: Vec<String> = Vec::new();
     for item in &items {
-        let own = tag_names([item.as_str()]);
-        if own.is_empty() {
+        if gone.is_empty() || tag_names([item.as_str()]).is_empty() {
             out.push(item.clone());
             continue;
         }
-        let kept = own.iter().filter(|n| names.contains(n)).count();
-        covered.extend(own.iter().filter(|n| names.contains(n)).cloned());
-        if kept == own.len() {
-            out.push(item.clone());
-        } else if kept > 0 {
-            let words: Vec<&str> = item
-                .split(|c: char| c == ',' || c.is_whitespace())
-                .filter(|w| {
-                    let n = w.trim_start_matches('#');
-                    !w.is_empty()
-                        && (n.chars().all(|c| c.is_ascii_digit()) || names.iter().any(|x| x == n))
-                })
-                .collect();
-            out.push(words.join(" "));
+        let edited = without_names(item, &mut gone);
+        if !edited.trim().is_empty() {
+            out.push(edited);
         }
     }
-    out.extend(names.iter().filter(|n| !covered.contains(n)).cloned());
+    out.extend(added);
+    out
+}
+
+/// `item` without the words that name a tag in `gone` (each entry used once,
+/// and taken out of `gone`), with the separator beside each removed word.
+fn without_names(item: &str, gone: &mut Vec<String>) -> String {
+    let is_sep = |c: char| c == ',' || c.is_whitespace();
+    let mut words: Vec<&str> = Vec::new();
+    let mut seps: Vec<&str> = Vec::new();
+    let lead = item.len() - item.trim_start_matches(is_sep).len();
+    let mut rest = &item[lead..];
+    while !rest.is_empty() {
+        let end = rest.find(is_sep).unwrap_or(rest.len());
+        words.push(&rest[..end]);
+        rest = &rest[end..];
+        let sep_end = rest.len() - rest.trim_start_matches(is_sep).len();
+        seps.push(&rest[..sep_end]);
+        rest = &rest[sep_end..];
+    }
+    // `seps[k]` follows `words[k]`; the last is the trailing one.
+    let mut k = 0;
+    while k < words.len() {
+        let name = words[k].trim_start_matches('#');
+        let at = (!name.is_empty())
+            .then(|| gone.iter().position(|g| g == name))
+            .flatten();
+        let Some(at) = at else {
+            k += 1;
+            continue;
+        };
+        gone.remove(at);
+        words.remove(k);
+        if k == words.len() && k > 0 {
+            // The last word went: its predecessor's separator goes with it,
+            // and the trailing one stays.
+            let trailing = seps.remove(k);
+            seps[k - 1] = trailing;
+        } else {
+            seps.remove(k);
+        }
+    }
+    let mut out = item[..lead].to_string();
+    for (w, sep) in words.iter().zip(&seps) {
+        out.push_str(w);
+        out.push_str(sep);
+    }
     out
 }
 
@@ -347,10 +394,31 @@ mod tests {
         );
         // Several names in one item keep their other words as written.
         let v = written("\"x, #y z\"");
-        assert_eq!(written_after_edit(&v, &names(&["x", "z"])), ["x z"]);
+        assert_eq!(written_after_edit(&v, &names(&["x", "z"])), ["x, z"]);
         // Nothing changed: nothing rewritten.
         let v = written("[\"#a\", 7]");
         assert_eq!(written_after_edit(&v, &names(&["a"])), ["#a", "7"]);
+    }
+
+    #[test]
+    fn removing_a_name_keeps_the_items_other_words_and_separators() {
+        // Non-name words stay; an item with nothing left goes.
+        let v = written("[\"2024 b\", c]");
+        assert_eq!(written_after_edit(&v, &names(&["c"])), ["2024", "c"]);
+        let v = written("[\"#b\", c]");
+        assert_eq!(written_after_edit(&v, &names(&["c"])), ["c"]);
+        // The item's own separators stay.
+        let v = written("\"a, b, c\"");
+        assert_eq!(written_after_edit(&v, &names(&["a", "c"])), ["a, c"]);
+        assert_eq!(written_after_edit(&v, &names(&["b", "c"])), ["b, c"]);
+        assert_eq!(written_after_edit(&v, &names(&["a", "b"])), ["a, b"]);
+        let v = written("\"a  b\"");
+        assert_eq!(written_after_edit(&v, &names(&["a"])), ["a"]);
+        // One chip removed of a repeated name takes one item.
+        let v = written("[a, a]");
+        assert_eq!(written_after_edit(&v, &names(&["a"])), ["a"]);
+        let v = written("[a, \"#a\", b]");
+        assert_eq!(written_after_edit(&v, &names(&["a", "b"])), ["#a", "b"]);
     }
 
     fn lines(text: &str, tag: &str) -> Vec<(i32, String, bool)> {

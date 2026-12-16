@@ -1316,6 +1316,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tag_chip_edits_are_byte_exact_in_every_list_style() {
+        let apply = |t: &str, base: &[&str], items: &[&str]| {
+            let s = set_list(t, "tags", base, items).unwrap().unwrap();
+            edit::apply(t, &s)
+        };
+        // A block list with a quoted item and a number; the comment after
+        // it is outside the list.
+        let t = "---\ntags:\n  - a\n  - \"#b\"\n  - 2024\n# after\n---\nBody\n";
+        assert_eq!(
+            apply(t, &["a", "b"], &["a", "b", "new"]),
+            "---\ntags:\n  - a\n  - \"#b\"\n  - 2024\n  - new\n# after\n---\nBody\n"
+        );
+        assert_eq!(
+            apply(t, &["a", "b"], &["a"]),
+            "---\ntags:\n  - a\n  - 2024\n# after\n---\nBody\n"
+        );
+        // A comment inside the list makes it read-only: no chip edit.
+        let t = "---\ntags:\n  - a  # note\n  - b\n---\nBody\n";
+        assert!(set_list(t, "tags", &["a", "b"], &["a"]).is_err());
+        // A flow list.
+        let t = "---\ntags: [a,  \"#b\", 2024, \"c d\"]\n---\nBody\n";
+        assert_eq!(
+            apply(t, &["a", "b", "c", "d"], &["a", "b", "c", "d", "new"]),
+            "---\ntags: [a,  \"#b\", 2024, \"c d\",  new]\n---\nBody\n"
+        );
+        assert_eq!(
+            apply(t, &["a", "b", "c", "d"], &["a", "b", "d"]),
+            "---\ntags: [a,  \"#b\", 2024, d]\n---\nBody\n"
+        );
+        // A scalar.
+        let t = "---\ntags: a b\n---\nBody\n";
+        assert_eq!(
+            apply(t, &["a", "b"], &["a", "b", "new"]),
+            "---\ntags:\n  - a b\n  - new\n---\nBody\n"
+        );
+        assert_eq!(
+            apply(t, &["a", "b"], &["a"]),
+            "---\ntags:\n  - a\n---\nBody\n"
+        );
+    }
+
+    #[test]
     fn rename_and_remove_work_on_read_only_rows() {
         let t = "---\na:\n  b: 1\nc: 2\n---\n";
         let rename = PropEdit::Rename {
