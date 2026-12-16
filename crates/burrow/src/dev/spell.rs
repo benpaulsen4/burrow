@@ -180,11 +180,9 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("{drawn} drawn, underline-set {plain}"),
     );
     right_click_suggests(ed, &adapter, r);
-    // Before `menu`: its turning checking off and on forgets a running
-    // check without discarding it (libspelling 0.4.11), which `language`
-    // must not meet.
-    language(ed, &adapter, &tag, r);
     menu(ed, &adapter, r);
+    language(ed, &adapter, &tag, r);
+    rechecks_drop_running_checks(r);
     ed.load(original);
     ed.drain_restyle();
     hidden_is_unchecked(ed, r);
@@ -314,7 +312,7 @@ fn menu(ed: &LiveEditor, adapter: &libspelling::TextBufferAdapter, r: &mut Repor
     let has = |a: &str| acts.iter().any(|x| x == a);
     r.check(
         "the right-click menu has Add to Dictionary, Ignore and the languages (ED-22)",
-        has("spelling.add") && has("spelling.ignore") && has("spelling.language"),
+        has("spell.add") && has("spell.ignore") && has("spelling.language"),
         || format!("actions {acts:?}"),
     );
     r.check(
@@ -330,9 +328,9 @@ fn menu(ed: &LiveEditor, adapter: &libspelling::TextBufferAdapter, r: &mut Repor
         read_only,
         || "the menu stayed".into(),
     );
-    adapter.set_enabled(false);
-    let off = view.extra_menu().is_none();
-    adapter.set_enabled(true);
+    ed.spell_set_enabled(false);
+    let off = view.extra_menu().is_none() && !adapter.is_enabled();
+    ed.spell_set_enabled(true);
     r.check(
         "with spell check off there is no spelling menu",
         off,
@@ -361,6 +359,39 @@ fn misspelled(ed: &LiveEditor, tag: &gtk::TextTag) -> String {
     out.join(" ")
 }
 
+/// Start a check of the whole note and run the main loop until it's on its
+/// worker thread; the sleep lets the worker finish, so its result is
+/// waiting for the main loop. Whatever re-checks the note next must drop
+/// it (`editor::spell::discard_running`). Returns whether it was still
+/// running, as "mispelt" (#1, prose) not yet underlined again shows.
+fn check_in_flight(ed: &LiveEditor, tag: &gtk::TextTag) -> bool {
+    ed.spell_recheck();
+    let ctx = glib::MainContext::default();
+    while ctx.pending() {
+        ctx.iteration(false);
+    }
+    let running = underlined(ed, tag, "mispelt", 1) == Some(false);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    running
+}
+
+/// Whether every misspelled run is one whole word.
+fn whole_words(ed: &LiveEditor, tag: &gtk::TextTag) -> bool {
+    let mut it = ed.buffer().start_iter();
+    while it.forward_to_tag_toggle(Some(tag)) {
+        if it.starts_tag(Some(tag)) {
+            let mut end = it;
+            end.forward_to_tag_toggle(Some(tag));
+            let mut word = it;
+            if !it.starts_word() || !word.forward_word_end() || word != end {
+                return false;
+            }
+            it = end;
+        }
+    }
+    true
+}
+
 /// Choosing a language from the menu's action switches this note and is
 /// the language a new editor starts in. The switch comes while a check in
 /// the old language is still running, whose results must not land
@@ -378,16 +409,7 @@ fn language(
         });
         return;
     }
-    // Start a check in English and let the main loop run until it's on its
-    // worker thread; the sleep lets the worker finish, so its result is
-    // waiting for the main loop when German is chosen.
-    ed.spell_recheck();
-    let ctx = glib::MainContext::default();
-    while ctx.pending() {
-        ctx.iteration(false);
-    }
-    let running = underlined(ed, tag, "mispelt", 1) == Some(false);
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    let running = check_in_flight(ed, tag);
     if !running {
         r.note("the English check had landed before German was chosen");
     }
@@ -423,6 +445,82 @@ fn language(
         .activate_action("spelling.language", Some(&"en_US".to_variant()))
         .ok();
     pump(300);
+}
+
+/// Turning checking off and on, and Ignore, drop the results of a check
+/// still running (`editor::spell::Recheck`): otherwise they land after the
+/// re-check starts and that text counts as checked. Each runs on its own
+/// editor, with its own settings. Add to Dictionary takes the same path;
+/// it isn't run here because it writes the personal dictionary.
+fn rechecks_drop_running_checks(r: &mut Report) {
+    let settings = crate::settings::in_memory();
+    let ed = LiveEditor::new(std::path::PathBuf::new());
+    ed.enable_spell_check(&settings);
+    let Some(adapter) = ed.spell_adapter() else {
+        return;
+    };
+    adapter.set_language("en_US");
+    let Some(tag) = adapter.tag() else {
+        return;
+    };
+    let start = |ed: &LiveEditor| {
+        ed.load(NOTE);
+        ed.drain_restyle();
+        wait_underlined(ed, &tag, "wrod", 2)
+    };
+    // Off, an edit, on: the old check's results would land on text that
+    // has moved since.
+    let ready = start(&ed);
+    let running = check_in_flight(&ed, &tag);
+    settings.set_boolean("spell-check", false).ok();
+    if let Some(mut at) = find(&ed, "Prose", 0) {
+        ed.buffer().insert(&mut at, "The ");
+    }
+    settings.set_boolean("spell-check", true).ok();
+    let landed = wait_underlined(&ed, &tag, "mispelt", 1);
+    let runs = misspelled(&ed, &tag);
+    let whole = whole_words(&ed, &tag);
+    r.check(
+        "turning spell check off and on drops a check still running (ED-22)",
+        ready && adapter.is_enabled() && landed && whole,
+        || {
+            format!(
+                "on {}, re-checked {landed}, check running at the switch {running}, \
+                 underlined: {runs}",
+                adapter.is_enabled()
+            )
+        },
+    );
+    // Ignore "wrod" with the cursor in its first one: the bold one must
+    // lose its underline too.
+    let ready = start(&ed);
+    if let Some(mut w) = find(&ed, "wrod", 1) {
+        w.forward_chars(2);
+        ed.buffer().place_cursor(&w);
+    }
+    pump(400);
+    let mut acts = Vec::new();
+    if let Some(m) = ed.view().extra_menu() {
+        actions(&m, &mut acts);
+    }
+    let ignore = acts.into_iter().find(|a| a.ends_with(".ignore"));
+    let running = check_in_flight(&ed, &tag);
+    if let Some(a) = &ignore {
+        ed.view().activate_action(a, None).ok();
+    }
+    let landed = wait_underlined(&ed, &tag, "mispelt", 1);
+    let bold = underlined(&ed, &tag, "wrod", 2);
+    r.check(
+        "Ignore drops a check still running (ED-22)",
+        ready && ignore.is_some() && landed && bold == Some(false),
+        || {
+            format!(
+                "action {ignore:?}, re-checked {landed}, bold \"wrod\" underlined {bold:?}, \
+                 check running at the action {running}, underlined: {}",
+                misspelled(&ed, &tag)
+            )
+        },
+    );
 }
 
 /// Every hidden letter and digit is skipped by spell check.

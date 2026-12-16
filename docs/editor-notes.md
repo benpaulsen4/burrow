@@ -261,22 +261,39 @@ positions (`pango_layout_get_cursor_pos`), never a point to an index.
   checked and loses its underline (cursor at the start of "Prose with":
   "with" goes plain; seen 2026-12-15, not worked around).
 - **A forgotten check's results still land** (0.4.11; found 2026-12-15,
-  ED-22). `spelling_engine_invalidate_all` (a language change, Check
-  Spelling, Add to Dictionary, Ignore) drops the engine's pointer to the
-  running job but not the job: when its worker finishes, its callback
-  applies the old results and marks that text checked. After a language
-  change, the text it held kept the old language's underlines until it was
-  edited (the fidelity check "choosing German from the menu …" failed
-  twice in about six runs, when a check was in flight at the switch; it
-  now switches with one in flight on purpose). A job drops results only for
-  text invalidated while it is the engine's active one, so on a language
-  change `editor::spell::discard_running` emits a `remove-tag` of the
-  no-spell-check tag over the whole note, lets libspelling's handler
-  invalidate it, and stops the emission before the tag is removed; then
-  the re-check runs. A check forgotten by an earlier `invalidate_all`
-  (turning checking off and on just before) isn't caught, which only a
-  script can do in time. libspelling's main branch ignores a superseded
-  job since b4e1fe04 (unreleased after 0.4.11).
+  ED-22). `spelling_engine_invalidate_all` drops the engine's pointer to
+  the running job but not the job: when its worker finishes, its callback
+  applies the old results and marks that text checked. A language change
+  left that text in the old language; Ignore or Add to Dictionary could be
+  undone by the word's old underline; turning checking off, editing and
+  turning it on put underlines on the wrong letters (the job's offsets
+  predate the edit). A job drops results only for text invalidated while
+  it is the engine's active one, so `editor::spell::discard_running`
+  emits a `remove-tag` of the no-spell-check tag over the whole note, lets
+  libspelling's handler invalidate it, and stops the emission before the
+  tag is removed. Every whole-note re-check Burrow starts goes through
+  `Recheck::run`, which discards first:
+  - a language change (the shared checker's `notify::language`, which
+    runs before the adapter's own re-check);
+  - turning checking on or off: Burrow follows the `spell-check` setting
+    itself instead of binding it to the adapter's `enabled`, because
+    `g_object_set_property` holds back `notify::enabled` until after the
+    adapter's `invalidate_all`;
+  - Add to Dictionary and Ignore: libspelling's actions emit nothing
+    before their `invalidate_all`, so Burrow's menu points those items at
+    its own `spell.add` and `spell.ignore`, which discard and then
+    activate libspelling's, and are enabled while libspelling's are.
+  libspelling's other `invalidate_all` calls don't apply: the buffer's
+  `loading` (Burrow never sets it), the no-spell-check tag being added to
+  or removed from the tag table (once, before the adapter exists) and a
+  new checker (only when the adapter is made). libspelling's main branch
+  ignores a superseded job since b4e1fe04 (unreleased after 0.4.11); with
+  it, `discard_running` and `Recheck` can go.
+  - Not worked around: a discarded job that lands after the next job has
+    started clears the engine's pointer to *that* job
+    (`spelling_engine_job_finished` clears `active` unconditionally), so an
+    edit before the newer job lands isn't reported to it. That needs an
+    edit within one job's run (milliseconds) of a re-check.
 - **Every apply or remove of the no-spell-check tag re-checks that text**
   (`invalidate_tag_region_cb`), so the restyle changes the tag only where
   it differs (`Inner::sync_spell_skips`).
