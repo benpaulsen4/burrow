@@ -2866,6 +2866,8 @@ with rabbit ears, in `design/icon/`).
   case-insensitively and accent-normalised (NFC), so two names that look the
   same clash, and a tag's two spellings are one tag. Existing notes that
   already clash are left alone (Ben, 2026-12-16).
+- **No tags inside HTML.** `#word` inside HTML blocks, inline HTML or HTML
+  comments is not a tag, as links there are not links (Ben, 2026-12-13).
 
 ## 21. Revision history
 

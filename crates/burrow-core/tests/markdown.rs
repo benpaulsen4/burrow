@@ -1333,3 +1333,15 @@ fn bmp_embed_is_an_image_like_the_vault_says() {
         m.widgets
     );
 }
+
+#[test]
+fn no_tags_inside_html() {
+    for src in [
+        "<!-- #draft -->\n",
+        "<span style=\"color: #ff0000\">x</span>\n",
+        "<pre>\n#inpre\n</pre>\n",
+    ] {
+        assert!(parse(src).tags.is_empty(), "{src:?}");
+    }
+    assert_eq!(parse("text #real\n").tags.len(), 1);
+}

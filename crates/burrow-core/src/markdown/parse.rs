@@ -329,6 +329,8 @@ fn visit<'a>(
             }
             let _ = element(src, m, parent, ElementKind::Inline, r, delimited(r, n));
         }
+        // LINK-04: no tags inside HTML, as there are no links there.
+        NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_) => no_tags.push(r),
         NodeValue::Code(_) if cell => no_tags.push(r),
         NodeValue::Code(c) => {
             m.styles.push((Style::InlineCode, r));
