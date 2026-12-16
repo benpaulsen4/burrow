@@ -898,14 +898,8 @@ impl LiveView {
             // One dashed line per display line, so a wrapped link keeps its
             // underline on both lines.
             for (a, x2, ..) in self.pill_segments(*range) {
-                let y = (a.y() + a.height()) as f32 - UNDERLINE_RISE;
-                let mut x = a.x() as f32;
-                let end = x2 as f32;
-                while x < end {
-                    let w = DASH.min(end - x);
-                    snapshot.append_color(&pal.unresolved, &graphene::Rect::new(x, y, w, 1.0));
-                    x += DASH + DASH_GAP;
-                }
+                let bottom = (a.y() + a.height()) as f32;
+                draw_dashes(snapshot, a.x() as f32, x2 as f32, bottom, &pal.unresolved);
             }
         }
         // After the pills, so a match inside one shows on top of its tint.
@@ -1026,6 +1020,18 @@ const DASH: f32 = 3.0;
 const DASH_GAP: f32 = 2.0;
 /// How far above a line's bottom the dashes sit, in px.
 const UNDERLINE_RISE: f32 = 2.0;
+
+/// The dashed underline from `x1` to `x2` under a line whose bottom is at
+/// `bottom`: the editor's, and the property values' links.
+pub fn draw_dashes(snapshot: &gtk::Snapshot, x1: f32, x2: f32, bottom: f32, colour: &gdk::RGBA) {
+    let y = bottom - UNDERLINE_RISE;
+    let mut x = x1;
+    while x < x2 {
+        let w = DASH.min(x2 - x);
+        snapshot.append_color(colour, &graphene::Rect::new(x, y, w, 1.0));
+        x += DASH + DASH_GAP;
+    }
+}
 
 /// A search match's box: C2's `.hit` has 1 px of padding and 3 px corners.
 const MATCH_PAD: f32 = 1.0;
