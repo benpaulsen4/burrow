@@ -100,8 +100,14 @@ pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal
             if display::list_items(&block.props[*index].value, *ty).as_ref() != Some(base) {
                 return Err(Refusal::Stale);
             }
-            edit::set_value(text, &block, *index, &NewValue::List(items.clone()))
-                .map_err(Refusal::Core)
+            // Tag chips are names; the written items they came from change
+            // only where a chip was added or removed (PROP-01).
+            let items = if *ty == PropType::Tags {
+                burrow_core::tags::written_after_edit(&block.props[*index].value, items)
+            } else {
+                items.clone()
+            };
+            edit::set_value(text, &block, *index, &NewValue::List(items)).map_err(Refusal::Core)
         }
         PropEdit::Rename {
             index,
@@ -1283,6 +1289,30 @@ pub(crate) mod tests {
         assert!(set_list(t, "tags", &["a", "b"], &["a"]).unwrap().is_some());
         let t = "---\nl:\n---\n";
         assert!(set_list(t, "l", &[], &["x"]).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_tag_chip_edit_changes_only_the_item_it_touches() {
+        let apply = |t: &str, base: &[&str], items: &[&str]| {
+            let s = set_list(t, "tags", base, items).unwrap().unwrap();
+            edit::apply(t, &s)
+        };
+        let t = "---\ntags: [a, \"#b\", 2024, \"[[My note]]\"]\n---\n";
+        let shown = ["a", "b", "[[My", "note]]"];
+        assert_eq!(
+            apply(t, &shown, &["a", "b", "[[My", "note]]", "new"]),
+            "---\ntags: [a, \"#b\", 2024, \"[[My note]]\", new]\n---\n"
+        );
+        let t = "---\ntags: [a b, c]\n---\n";
+        assert_eq!(
+            apply(t, &["a", "b", "c"], &["a", "c"]),
+            "---\ntags: [a, c]\n---\n"
+        );
+        let t = "---\ntags: [a, \"#b\", c]\n---\n";
+        assert_eq!(
+            apply(t, &["a", "b", "c"], &["a", "c"]),
+            "---\ntags: [a, c]\n---\n"
+        );
     }
 
     #[test]

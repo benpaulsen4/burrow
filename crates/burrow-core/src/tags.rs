@@ -46,8 +46,49 @@ pub fn front_matter_tags(value: &Value) -> Vec<String> {
     }
 }
 
+/// The items a front-matter `tags` value is written as once its shown names
+/// become `names` (a chip added or removed): an item whose names all stay is
+/// kept exactly as written, an item whose names all go is dropped, an item
+/// that loses some names is rewritten without those words, and names that no
+/// item holds are appended as new items. Items that name no tag (such as
+/// `2024`) stay.
+pub fn written_after_edit(value: &Value, names: &[String]) -> Vec<String> {
+    let items: Vec<String> = match value {
+        Value::Text(s) => vec![s.clone()],
+        Value::Number(n) => vec![n.clone()],
+        Value::List { items, .. } => items.clone(),
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    let mut covered: Vec<String> = Vec::new();
+    for item in &items {
+        let own = tag_names([item.as_str()]);
+        if own.is_empty() {
+            out.push(item.clone());
+            continue;
+        }
+        let kept = own.iter().filter(|n| names.contains(n)).count();
+        covered.extend(own.iter().filter(|n| names.contains(n)).cloned());
+        if kept == own.len() {
+            out.push(item.clone());
+        } else if kept > 0 {
+            let words: Vec<&str> = item
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|w| {
+                    let n = w.trim_start_matches('#');
+                    !w.is_empty()
+                        && (n.chars().all(|c| c.is_ascii_digit()) || names.iter().any(|x| x == n))
+                })
+                .collect();
+            out.push(words.join(" "));
+        }
+    }
+    out.extend(names.iter().filter(|n| !covered.contains(n)).cloned());
+    out
+}
+
 /// [`front_matter_tags`] for items already read out of the YAML.
-pub(crate) fn tag_names<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+pub fn tag_names<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     items
         .into_iter()
         .flat_map(|s| s.split(|c: char| c == ',' || c.is_whitespace()))
@@ -267,6 +308,49 @@ mod tests {
         };
         assert_eq!(front_matter_tags(&block.props[0].value), ["x", "y", "z"]);
         assert_eq!(front::read(text).tags, ["x", "y", "z"]);
+    }
+
+    fn written(yaml_value: &str) -> Value {
+        let text = format!("---\ntags: {yaml_value}\n---\n");
+        let Parsed::Block(block) = parse(&text) else {
+            panic!("a block");
+        };
+        block.props[0].value.clone()
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn adding_a_tag_leaves_the_written_items_alone() {
+        let v = written("[a, \"#b\", 2024, \"[[My note]]\"]");
+        let shown = front_matter_tags(&v);
+        assert_eq!(shown, ["a", "b", "[[My", "note]]"]);
+        let mut after = shown.clone();
+        after.push("new".into());
+        assert_eq!(
+            written_after_edit(&v, &after),
+            ["a", "#b", "2024", "[[My note]]", "new"]
+        );
+    }
+
+    #[test]
+    fn removing_a_tag_touches_only_its_item() {
+        let v = written("[a b, c]");
+        assert_eq!(written_after_edit(&v, &names(&["a", "c"])), ["a", "c"]);
+        // A whole-item tag removes just that item.
+        let v = written("[a, \"#b\", 2024, c]");
+        assert_eq!(
+            written_after_edit(&v, &names(&["a", "c"])),
+            ["a", "2024", "c"]
+        );
+        // Several names in one item keep their other words as written.
+        let v = written("\"x, #y z\"");
+        assert_eq!(written_after_edit(&v, &names(&["x", "z"])), ["x z"]);
+        // Nothing changed: nothing rewritten.
+        let v = written("[\"#a\", 7]");
+        assert_eq!(written_after_edit(&v, &names(&["a"])), ["#a", "7"]);
     }
 
     fn lines(text: &str, tag: &str) -> Vec<(i32, String, bool)> {

@@ -373,7 +373,14 @@ impl ChipState {
             base,
             items: items.clone(),
         });
-        *self.items.borrow() == items
+        // A tag item typed with a space reads back as the names the index
+        // derives from it.
+        let held = if self.tags {
+            burrow_core::tags::tag_names(items.iter().map(String::as_str))
+        } else {
+            items
+        };
+        *self.items.borrow() == held
     }
 
     /// The add couldn't go in: the entry keeps the text and says so.

@@ -2868,6 +2868,9 @@ with rabbit ears, in `design/icon/`).
   already clash are left alone (Ben, 2026-12-16).
 - **No tags inside HTML.** `#word` inside HTML blocks, inline HTML or HTML
   comments is not a tag, as links there are not links (Ben, 2026-12-13).
+- **Tag chips follow the index.** Tag chips show one chip per tag the index
+  knows; adding or removing a chip changes only the list item it touches
+  (Ben, 2026-12-16).
 
 ## 21. Revision history
 
