@@ -3,6 +3,7 @@
 //! the uses inside one note's text.
 
 use crate::edit::{Prefix, prefix};
+use crate::frontmatter::Value;
 use crate::index::{SNIPPET_CONTEXT, SNIPPET_MAX, front};
 use crate::markdown::{self, Src};
 use crate::title::fold;
@@ -30,6 +31,30 @@ pub struct TagLine {
 /// compares them.
 pub fn tag_key(tag: &str) -> String {
     fold(tag.trim_start_matches('#').trim_end_matches('/'))
+}
+
+/// The tag names a front-matter `tags` value holds (LINK-04, PROP-01): every
+/// item and a scalar split on commas and whitespace, a leading `#` stripped,
+/// empty and all-digit names dropped. The index and the properties block's
+/// chips both read a `tags` value through this.
+pub fn front_matter_tags(value: &Value) -> Vec<String> {
+    match value {
+        Value::Text(s) => tag_names([s.as_str()]),
+        Value::Number(n) if n.parse::<i64>().is_ok() => tag_names([n.as_str()]),
+        Value::List { items, .. } => tag_names(items.iter().map(String::as_str)),
+        _ => Vec::new(),
+    }
+}
+
+/// [`front_matter_tags`] for items already read out of the YAML.
+pub(crate) fn tag_names<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    items
+        .into_iter()
+        .flat_map(|s| s.split(|c: char| c == ',' || c.is_whitespace()))
+        .map(|t| t.trim_start_matches('#'))
+        .filter(|t| !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Whether `name` is the already folded `wanted` or nested under it.
@@ -224,6 +249,25 @@ mod tests {
     }
 
     use super::*;
+    use crate::frontmatter::{Parsed, parse};
+
+    #[test]
+    fn a_front_matter_tags_value_splits_one_way_for_chips_and_index() {
+        let text = "---\ntags: [a b, \"#c\", 2024]\n---\n";
+        let Parsed::Block(block) = parse(text) else {
+            panic!("a block");
+        };
+        let from_value = front_matter_tags(&block.props[0].value);
+        assert_eq!(from_value, ["a", "b", "c"]);
+        assert_eq!(front::read(text).tags, from_value);
+        // A scalar splits on commas and whitespace too.
+        let text = "---\ntags: \"x, #y z\"\n---\n";
+        let Parsed::Block(block) = parse(text) else {
+            panic!("a block");
+        };
+        assert_eq!(front_matter_tags(&block.props[0].value), ["x", "y", "z"]);
+        assert_eq!(front::read(text).tags, ["x", "y", "z"]);
+    }
 
     fn lines(text: &str, tag: &str) -> Vec<(i32, String, bool)> {
         tag_lines(text, tag)

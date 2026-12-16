@@ -4,6 +4,7 @@
 use burrow_core::frontmatter::dates::{parse_date, parse_date_time};
 use burrow_core::frontmatter::{Block, Prop, PropType, Value, fits, infer};
 use burrow_core::links::scan::{SpanKind, scan};
+use burrow_core::tags::front_matter_tags;
 use std::ops::Range;
 
 /// One row of the properties block.
@@ -242,14 +243,9 @@ pub fn linked(value: &str) -> Linked {
 pub fn list_items(value: &Value, ty: PropType) -> Option<Vec<String>> {
     match (value, ty) {
         (Value::Empty, _) => Some(Vec::new()),
+        // A chip names a tag the index has: the one normaliser (PROP-01).
+        (Value::List { .. } | Value::Text(_), PropType::Tags) => Some(front_matter_tags(value)),
         (Value::List { items, .. }, _) => Some(items.clone()),
-        // `tags: a, b` reads as two tags, as the index reads it.
-        (Value::Text(s), PropType::Tags) => Some(
-            s.split(|c: char| c == ',' || c.is_whitespace())
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-                .collect(),
-        ),
         // An alias may hold spaces: a single string is one alias.
         (Value::Text(s), PropType::Aliases) => Some(vec![s.clone()]),
         _ => None,
@@ -322,6 +318,17 @@ mod tests {
             RowState::Value(s) => s,
             other => panic!("not a value: {other:?}"),
         }
+    }
+
+    #[test]
+    fn tag_chips_are_the_names_the_index_has() {
+        let types = |_: &str| Some(PropType::Tags);
+        let chips = |yaml: &str| match one(yaml, &types).state {
+            RowState::Value(Shown::Chips(c)) => c,
+            other => panic!("not chips: {other:?}"),
+        };
+        assert_eq!(chips("tags: [a b, \"#c\", 2024]\n"), ["a", "b", "c"]);
+        assert_eq!(chips("tags: \"x, #y\"\n"), ["x", "y"]);
     }
 
     #[test]

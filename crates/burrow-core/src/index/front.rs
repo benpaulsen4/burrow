@@ -9,6 +9,7 @@
 
 use crate::frontmatter::{self, Parsed, PropType, Value};
 use crate::markdown::{Src, front_matter_close};
+use crate::tags::tag_names;
 use saphyr::{Yaml, YamlLoader};
 use saphyr_parser::{Event, Parser};
 
@@ -122,16 +123,12 @@ pub fn read(text: &str) -> Front {
     }
     let aliases = doc
         .as_mapping_get("aliases")
-        .map(|v| strings(v, false))
+        .map(strings)
         .unwrap_or_default();
     let tags = doc
         .as_mapping_get("tags")
-        .map(|v| strings(v, true))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|t| t.trim_start_matches('#').to_string())
-        .filter(|t| !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()))
-        .collect();
+        .map(|v| tag_names(strings(v).iter().map(String::as_str)))
+        .unwrap_or_default();
     Front { aliases, tags }
 }
 
@@ -155,19 +152,12 @@ fn too_deep(yaml: &str) -> bool {
     false
 }
 
-/// A scalar or a list of scalars, as strings. `split` splits each scalar on
-/// commas and whitespace.
-fn strings(v: &Yaml, split: bool) -> Vec<String> {
+/// A scalar or a list of scalars, as strings.
+fn strings(v: &Yaml) -> Vec<String> {
     let mut out = Vec::new();
     let mut add = |item: &Yaml| {
         let Some(s) = scalar(item) else { return };
-        if split {
-            out.extend(
-                s.split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_string),
-            );
-        } else if !s.trim().is_empty() {
+        if !s.trim().is_empty() {
             out.push(s);
         }
     };
