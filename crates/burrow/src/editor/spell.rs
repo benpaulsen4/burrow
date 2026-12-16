@@ -223,6 +223,94 @@ fn discard_running(buffer: &sourceview5::Buffer) -> Rc<dyn Fn()> {
     })
 }
 
+/// Checks the word libspelling leaves out at the end of a run (ED-22).
+///
+/// libspelling 0.4.11's check never checks a run's last word (its word
+/// scan stops one character before the run's end), yet clears its tag from
+/// the whole run and counts it as checked. A run it re-checks (around the
+/// word a cursor move leaves or enters, or an edit) is extended to the end
+/// of the next word, so that word loses its underline until it is next
+/// edited. So each time libspelling clears its tag from text ending exactly
+/// at the end of a word, that word is checked here once the main loop is
+/// idle, and underlined if it's wrong, as libspelling would: not in text it
+/// skips, at the cursor, or with checking off. The note's last word, which
+/// libspelling never checks, is left as it is. Marks keep the words in
+/// place across an edit in between.
+fn check_run_ends(
+    buffer: &sourceview5::Buffer,
+    adapter: &libspelling::TextBufferAdapter,
+    checker: &libspelling::Checker,
+) {
+    let Some(tag) = adapter.tag() else {
+        return;
+    };
+    let pending: Rc<RefCell<Vec<(gtk::TextMark, gtk::TextMark)>>> = Rc::default();
+    let queued = Rc::new(Cell::new(false));
+    let check = {
+        let (pending, queued, tag) = (pending.clone(), queued.clone(), tag.clone());
+        let (a, c) = (adapter.downgrade(), checker.downgrade());
+        move |b: &sourceview5::Buffer| {
+            queued.set(false);
+            let words = pending.take();
+            let (Some(a), Some(c)) = (a.upgrade(), c.upgrade()) else {
+                return;
+            };
+            let skip = b.tag_table().lookup(NO_SPELL_CHECK);
+            let cursor = b.iter_at_mark(&b.get_insert()).offset();
+            for (ms, me) in words {
+                let (s, e) = (b.iter_at_mark(&ms), b.iter_at_mark(&me));
+                b.delete_mark(&ms);
+                b.delete_mark(&me);
+                let mut end = s;
+                let one_word = s.starts_word() && end.forward_word_end() && end == e;
+                let skipped = skip.as_ref().is_some_and(|t| {
+                    let mut i = s;
+                    s.has_tag(t) || (i.forward_to_tag_toggle(Some(t)) && i < e)
+                });
+                let at_cursor = s.offset() <= cursor && e.offset() >= cursor;
+                if !a.is_enabled() || !one_word || e.is_end() || skipped || at_cursor {
+                    continue;
+                }
+                if !c.check_word(&b.slice(&s, &e, true)) {
+                    b.apply_tag(&tag, &s, &e);
+                }
+            }
+        }
+    };
+    let a = adapter.downgrade();
+    buffer.connect_closure(
+        "remove-tag",
+        true,
+        glib::closure_local!(move |b: sourceview5::Buffer,
+                                   t: gtk::TextTag,
+                                   s: gtk::TextIter,
+                                   e: gtk::TextIter| {
+            let e = if s <= e { e } else { s };
+            if t != tag
+                || e.is_end()
+                || !e.ends_word()
+                || !a.upgrade().is_some_and(|a| a.is_enabled())
+            {
+                return;
+            }
+            let mut s = e;
+            s.backward_word_start();
+            pending.borrow_mut().push((
+                b.create_mark(None, &s, false),
+                b.create_mark(None, &e, true),
+            ));
+            if !queued.replace(true) {
+                let (b, check) = (b.downgrade(), check.clone());
+                glib::idle_add_local_once(move || {
+                    if let Some(b) = b.upgrade() {
+                        check(&b);
+                    }
+                });
+            }
+        }),
+    );
+}
+
 /// What makes libspelling check a whole note again (ED-22). Each of its
 /// re-checks (`invalidate_all`, inside a language change, turning
 /// checking on or off, Add to Dictionary and Ignore) forgets the running
@@ -305,6 +393,7 @@ impl Spell {
     ) -> Self {
         let checker = checker(settings);
         let adapter = libspelling::TextBufferAdapter::new(buffer, &checker);
+        check_run_ends(buffer, &adapter, &checker);
         let recheck = Recheck {
             adapter: adapter.downgrade(),
             discard: discard_running(buffer),

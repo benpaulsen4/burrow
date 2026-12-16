@@ -179,6 +179,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
         drawn > 0 && !plain,
         || format!("{drawn} drawn, underline-set {plain}"),
     );
+    cursor_move(ed, &tag, r);
     right_click_suggests(ed, &adapter, r);
     menu(ed, &adapter, r);
     language(ed, &adapter, &tag, r);
@@ -375,6 +376,57 @@ fn check_in_flight(ed: &LiveEditor, tag: &gtk::TextTag) -> bool {
     running
 }
 
+/// A cursor move keeps the underline of the misspelling after the
+/// cursor's word. libspelling re-checks the word the cursor moves into
+/// with a run that ends at the end of the next word, and never checks a
+/// run's last word (`editor::spell::check_run_ends`).
+fn cursor_move(ed: &LiveEditor, tag: &gtk::TextTag, r: &mut Report) {
+    let Some(a) = find(ed, "a mispelt", 0) else {
+        return;
+    };
+    let Some(word) = find(ed, "mispelt", 1) else {
+        return;
+    };
+    ed.place_cursor(ed.first_body_pos());
+    pump(400);
+    let before = underlined(ed, tag, "mispelt", 1);
+    // libspelling clears its tag from each run it checks: wait for the run
+    // over "mispelt" that the move starts.
+    let at = word.offset();
+    let cleared = std::rc::Rc::new(std::cell::Cell::new(false));
+    let c = cleared.clone();
+    let t = tag.clone();
+    let handler = ed.buffer().connect_remove_tag(move |_, tg, s, e| {
+        if tg == &t && s.offset() <= at && e.offset() > at {
+            c.set(true);
+        }
+    });
+    ed.buffer().place_cursor(&a);
+    for _ in 0..50 {
+        pump(100);
+        if cleared.get() {
+            break;
+        }
+    }
+    pump(300);
+    ed.buffer().disconnect(handler);
+    let after = underlined(ed, tag, "mispelt", 1);
+    r.check(
+        "a cursor move keeps the next misspelling's underline (ED-22)",
+        before == Some(true) && cleared.get() && after == Some(true),
+        || {
+            format!(
+                "\"mispelt\" underlined before {before:?}, re-checked {}, after {after:?}; \
+                 underlined: {}",
+                cleared.get(),
+                misspelled(ed, tag)
+            )
+        },
+    );
+    ed.place_cursor(ed.first_body_pos());
+    pump(400);
+}
+
 /// Whether every misspelled run is one whole word.
 fn whole_words(ed: &LiveEditor, tag: &gtk::TextTag) -> bool {
     let mut it = ed.buffer().start_iter();
@@ -416,17 +468,14 @@ fn language(
     ed.view()
         .activate_action("spelling.language", Some(&"de_DE".to_variant()))
         .ok();
-    // "and" is English: wrong in German. Not "with": it follows the word
-    // at the cursor ("Prose"), and libspelling re-checks that word with a
-    // run ending after "with" when the cursor's move is handled, and never
-    // checks a run's last word, so "with" can lose its underline.
-    let switched = wait_underlined(ed, tag, "and", 0);
+    // "with" is English: wrong in German ("Prose" is German too).
+    let switched = wait_underlined(ed, tag, "with", 0);
     r.check(
         "choosing German from the menu re-checks the note in German",
         adapter.language().as_deref() == Some("de_DE") && switched,
         || {
             format!(
-                "language {:?}, \"and\" underlined {switched}, English check \
+                "language {:?}, \"with\" underlined {switched}, English check \
                  running at the switch {running}, underlined: {}",
                 adapter.language(),
                 misspelled(ed, tag)

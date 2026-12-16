@@ -253,13 +253,27 @@ positions (`pango_layout_get_cursor_pos`), never a point to an index.
 **libspelling behaviours to know.**
 - **A word at the end of a checked run isn't checked.** The job's word
   scan (`find_word_end`) stops one character before each fragment's end,
-  so a word that ends exactly where a skipped range starts is never
-  checked (`**wrod**` with the `**` skipped). Burrow leaves the punctuation
-  a skipped range starts with unskipped (`Inner::spell_skip`), so each run
-  ends in a non-letter. The re-check of the word at the cursor, after a
-  cursor move, runs on to the end of the next word, so that word isn't
-  checked and loses its underline (cursor at the start of "Prose with":
-  "with" goes plain; seen 2026-12-15, not worked around).
+  so a word that ends exactly there is never checked, yet the job clears
+  its tag from the whole fragment and marks it checked.
+  - Where a skipped range starts: Burrow leaves the punctuation a skipped
+    range starts with unskipped (`Inner::spell_skip`), so each run ends in
+    a non-letter (`**wrod**` with the `**` skipped).
+  - Every partial re-check: the engine extends a run to be checked
+    (`spelling_engine_extend_range`, `spelling-engine.c:89`) back to a word
+    start and on to the end of the *next* word, so the word after it is
+    the run's last. After a cursor move (`cursor_moved_cb` invalidates the
+    word left and the word entered) or an edit, the next word lost its
+    underline until it was edited (cursor on "a" in "a mispelt wrod":
+    "mispelt" went plain). Re-invalidating that word can't help: its own
+    run is extended to the word after, and so on to the end of the note.
+    So `editor::spell::check_run_ends` watches libspelling clear its tag:
+    when a cleared range ends exactly at the end of a word, that word is
+    checked once the main loop is idle (marks keep it in place) and
+    underlined if wrong, skipping what libspelling skips (the no-spell-check
+    tag, the word at the cursor, checking off). Fixed 2026-12-16 (R3 Task
+    2c, ED-22).
+  - The note's last word, when no newline follows it, is never checked by
+    libspelling; Burrow leaves that as it is.
 - **A forgotten check's results still land** (0.4.11; found 2026-12-15,
   ED-22). `spelling_engine_invalidate_all` drops the engine's pointer to
   the running job but not the job: when its worker finishes, its callback
