@@ -297,6 +297,15 @@ impl<'a> Src<'a> {
     }
 }
 
+/// The display column after `s` (a line's start): a tab moves to the next
+/// multiple of four, as CommonMark counts indentation.
+pub(crate) fn columns(s: &str) -> usize {
+    s.chars().fold(0, |col, c| match c {
+        '\t' => col + 4 - col % 4,
+        _ => col + 1,
+    })
+}
+
 #[cfg(test)]
 #[path = "pos_tests.rs"]
 mod tests;

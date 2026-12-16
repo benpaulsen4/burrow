@@ -7,6 +7,7 @@
 //! that replaces them. Line breaks in inserted text are `"\n"`; the editor
 //! converts them to the note's line ending as they go in (FILE-01).
 
+use crate::markdown::columns;
 use std::ops::Range;
 
 /// Replace bytes `range` of a line with `text`.
@@ -337,15 +338,6 @@ pub fn on_enter_in(lines: &[&str], line: usize, cursor_col: usize) -> Option<Vec
             Some(finish(lines, primary, &touched, &[]))
         }
     }
-}
-
-/// Columns of leading whitespace in `ws` (a tab moves to the next multiple
-/// of four).
-fn columns(ws: &str) -> usize {
-    ws.chars().fold(0, |col, c| match c {
-        '\t' => col + 4 - col % 4,
-        _ => col + 1,
-    })
 }
 
 /// A line's quote prefix, the end of its indentation, and that

@@ -173,3 +173,16 @@ fn comrak_lines_do_not_break_at_a_paragraph_separator() {
     let got: Vec<&str> = line_breaks_with(t, false).map(|r| &t[r]).collect();
     assert_eq!(got, ["a\u{2029}b", "c"]);
 }
+
+#[test]
+fn a_tab_moves_to_the_next_multiple_of_four() {
+    assert_eq!(columns(""), 0);
+    assert_eq!(columns("  "), 2);
+    assert_eq!(columns("\t"), 4);
+    assert_eq!(columns(" \t"), 4);
+    assert_eq!(columns("   \t"), 4);
+    assert_eq!(columns("    \t"), 8);
+    assert_eq!(columns("\t\t"), 8);
+    // Every other char is one column, whatever its width in bytes.
+    assert_eq!(columns("\u{e9}>\t"), 4);
+}

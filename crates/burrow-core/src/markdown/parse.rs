@@ -1,7 +1,7 @@
 //! Markdown text → [`Model`]. Pure: no GTK, no I/O.
 
 use super::model::*;
-use super::pos::{Pos, Range, Src};
+use super::pos::{Pos, Range, Src, columns};
 use crate::callout::CALLOUT_HEADER;
 use crate::edit::prefix;
 use comrak::nodes::{AstNode, ListType, NodeValue};
@@ -748,15 +748,6 @@ fn tail<'a>(src: &Src<'a>, l: i32, col: i32) -> (usize, &'a str) {
     (from, &line[from..])
 }
 
-/// The display column after `s` (a line's start): a tab moves to the next
-/// multiple of four, as CommonMark counts indentation.
-fn columns(s: &str) -> i32 {
-    s.chars().fold(0, |col, c| match c {
-        '\t' => col + 4 - col % 4,
-        _ => col + 1,
-    })
-}
-
 /// For a block directly inside a list item: the item's content column (the
 /// column after its marker and the spaces after that, tabs expanded), on
 /// the item's line.
@@ -769,7 +760,7 @@ fn item_content_col<'a>(node: &'a AstNode<'a>, src: &Src) -> Option<i32> {
     let r = src.range(d.sourcepos);
     let end = (r.start.col + marker_width(src, r.start.line, r.start.col)) as usize;
     let line = src.line(r.start.line);
-    Some(columns(&line[..end.min(line.len())]))
+    Some(columns(&line[..end.min(line.len())]) as i32)
 }
 
 /// Line `l` holds only a list marker (`-`, `*`, `+`, or one to nine digits
@@ -783,7 +774,7 @@ fn lone_marker(src: &Src, l: i32, min_col: i32) -> Option<(i32, bool)> {
         .take_while(|b| matches!(b, b' ' | b'\t' | b'>'))
         .count();
     let rest = &line[lead..];
-    if columns(&line[..lead]) < min_col {
+    if (columns(&line[..lead]) as i32) < min_col {
         return None;
     }
     // A marker and nothing after it but blanks.
