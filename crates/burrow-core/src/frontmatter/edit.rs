@@ -329,13 +329,42 @@ fn quoted(s: &str) -> String {
     out
 }
 
+/// Why a property's name can't be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProblem {
+    /// Nothing, or only blanks.
+    Empty,
+    /// Holds a line break ([`is_line_break`]).
+    LineBreak,
+    /// `<<` is a merge for YAML 1.1 readers, not a name.
+    Reserved,
+    /// Over [`MAX_KEY_CHARS`] characters.
+    TooLong,
+}
+
+/// What stops `key` from being a property's name, if anything. The rule for
+/// `add_property` and `rename_key`, and for the rename popover to explain.
+pub fn key_problem(key: &str) -> Option<KeyProblem> {
+    if key.trim().is_empty() {
+        Some(KeyProblem::Empty)
+    } else if !is_single_line(key) {
+        Some(KeyProblem::LineBreak)
+    } else if key == "<<" {
+        Some(KeyProblem::Reserved)
+    } else if key.chars().count() > MAX_KEY_CHARS {
+        Some(KeyProblem::TooLong)
+    } else {
+        None
+    }
+}
+
 /// `key` as it will be written, or why it can't be one.
 fn written_key(key: &str) -> Result<String, EditError> {
-    // `<<` is a merge for YAML 1.1 readers, not a name.
-    if key.trim().is_empty() || !is_single_line(key) || key == "<<" {
+    if key_problem(key).is_some() {
         return Err(EditError::BadInput);
     }
     let written = scalar(key, Context::Key);
+    // Quoting can make a key longer than it was typed.
     if written.chars().count() > MAX_KEY_CHARS {
         return Err(EditError::BadInput);
     }

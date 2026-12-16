@@ -3,7 +3,7 @@
 //! changes in this note only (§20).
 
 use crate::i18n::gettext;
-use burrow_core::frontmatter::edit::is_single_line;
+use burrow_core::frontmatter::edit::{self, KeyProblem};
 use relm4::gtk::{self, glib, prelude::*};
 use relm4::view;
 use std::rc::Rc;
@@ -20,16 +20,17 @@ pub fn same_key(a: &str, b: &str) -> bool {
 /// fine.
 pub fn key_problem(name: &str, others: &[String]) -> Option<String> {
     let name = name.trim();
-    if name.is_empty() {
-        Some(gettext("Enter a name"))
-    } else if !is_single_line(name) {
-        Some(gettext("A property name can’t have line breaks"))
-    } else if name == "<<" {
-        Some(gettext("This name can’t be used for a property"))
-    } else if others.iter().any(|k| same_key(k, name)) {
-        Some(gettext("This name is already taken"))
-    } else {
-        None
+    match edit::key_problem(name) {
+        Some(KeyProblem::Empty) => Some(gettext("Enter a name")),
+        Some(KeyProblem::LineBreak) => Some(gettext("A property name can’t have line breaks")),
+        Some(KeyProblem::Reserved) => Some(gettext("This name can’t be used for a property")),
+        Some(KeyProblem::TooLong) => {
+            Some(gettext("A property name can be at most 1,024 characters"))
+        }
+        None if others.iter().any(|k| same_key(k, name)) => {
+            Some(gettext("This name is already taken"))
+        }
+        None => None,
     }
 }
 
@@ -176,6 +177,11 @@ mod tests {
         assert_eq!(
             key_problem("<<", &others).as_deref(),
             Some("This name can’t be used for a property")
+        );
+        assert_eq!(key_problem(&"k".repeat(1024), &others), None);
+        assert_eq!(
+            key_problem(&"k".repeat(1025), &others).as_deref(),
+            Some("A property name can be at most 1,024 characters")
         );
     }
 

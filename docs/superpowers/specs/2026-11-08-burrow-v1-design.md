@@ -2856,6 +2856,9 @@ with rabbit ears, in `design/icon/`).
   line as a list or task item exactly when the editor renders it as one
   (CommonMark: 1–9 digits, a space or tab after the marker), so an over-long
   number or a bare `[ ]` is plain text everywhere (Ben, 2026-12-15).
+- **Property name length.** Property names over 1,024 characters are refused
+  in the popover with a message, matching the editor's rule ("A property name
+  can be at most 1,024 characters", PROP-01; controller, 2026-12-15).
 
 ## 21. Revision history
 

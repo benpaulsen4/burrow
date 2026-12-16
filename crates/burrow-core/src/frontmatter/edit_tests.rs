@@ -1979,3 +1979,41 @@ fn single_line_is_every_break_gtk_or_yaml_makes() {
     assert!(!is_line_break('a'));
     assert!(!is_line_break('\u{b}'));
 }
+
+#[test]
+fn key_problems_in_the_order_they_are_checked() {
+    assert_eq!(key_problem("owner"), None);
+    assert_eq!(key_problem("a: b # c"), None);
+    assert_eq!(key_problem(""), Some(KeyProblem::Empty));
+    assert_eq!(key_problem(" \t"), Some(KeyProblem::Empty));
+    for br in ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+        assert_eq!(key_problem(&format!("a{br}b")), Some(KeyProblem::LineBreak));
+    }
+    assert_eq!(key_problem("<<"), Some(KeyProblem::Reserved));
+    assert_eq!(key_problem("<<<"), None);
+    // Characters, not bytes.
+    assert_eq!(key_problem(&"\u{e9}".repeat(MAX_KEY_CHARS)), None);
+    assert_eq!(
+        key_problem(&"x".repeat(MAX_KEY_CHARS + 1)),
+        Some(KeyProblem::TooLong)
+    );
+}
+
+#[test]
+fn the_edits_refuse_what_key_problem_refuses() {
+    let t = "---\na: 1\n---\n";
+    for bad in ["", "a\nb", "<<", &"x".repeat(1025)] {
+        assert_eq!(
+            add(t, &parse(t), bad, &NewValue::Empty),
+            Err(EditError::BadInput),
+            "{bad:?}"
+        );
+        assert_eq!(
+            rename_key(t, &block(t), 0, bad),
+            Err(EditError::BadInput),
+            "{bad:?}"
+        );
+    }
+    let at_limit = "x".repeat(1024);
+    assert!(add(t, &parse(t), &at_limit, &NewValue::Empty).is_ok());
+}
