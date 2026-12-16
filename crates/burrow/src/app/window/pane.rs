@@ -23,7 +23,6 @@ use crate::editor::links::{Follow, LinkState};
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
 use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal, TypeUndo};
-use burrow_core::attach;
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::frontmatter::edit::EditError;
 use burrow_core::frontmatter::types::TypesError;
@@ -441,9 +440,7 @@ fn install_attach(
         let vault = weak.upgrade()?;
         let root = vault.root();
         let note = root.join(&*note.borrow());
-        let app_json = std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok();
-        let setting = vault.settings().attachment_folder;
-        let folder = attach::folder_for(&root, &note, &setting, app_json.as_deref());
+        let folder = vault.attachment_folder_for(&note);
         Some(AttachTarget {
             vault: root,
             note,

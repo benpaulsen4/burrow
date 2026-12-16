@@ -19,10 +19,6 @@ pub(super) fn read_types(root: &Path, use_obsidian: bool) -> TypesFile {
     load(&types_path(root, use_obsidian)).unwrap_or_default()
 }
 
-/// Why a type couldn't be stored (PROP-03). `Malformed` means the types
-/// file isn't one Burrow understands: it is left exactly as it was.
-pub type TypesSaveError = TypesError;
-
 /// What `key`'s entry in a types file was before a type was stored for
 /// it, exactly, whatever its type name: [`Vault::restore_property_type`]
 /// puts it back.
@@ -41,7 +37,7 @@ fn store_type(
     use_obsidian: bool,
     key: &str,
     ty: PropType,
-) -> Result<Option<(TypesFile, TypeBefore)>, TypesSaveError> {
+) -> Result<Option<(TypesFile, TypeBefore)>, TypesError> {
     let path = types_path(root, use_obsidian);
     change_types(&path, |file| {
         let entry = file.entry(key);
@@ -56,7 +52,7 @@ fn store_type(
 /// The entry put back in the file it was taken from. `Ok(None)` when it
 /// already was as before, so nothing is written (FILE-03); otherwise the
 /// file as saved.
-fn restore_type(before: TypeBefore) -> Result<Option<TypesFile>, TypesSaveError> {
+fn restore_type(before: TypeBefore) -> Result<Option<TypesFile>, TypesError> {
     let TypeBefore { path, key, entry } = before;
     let saved = change_types(&path, |file| file.put_back(&key, entry).then_some(()))?;
     Ok(saved.map(|(file, ())| file))
@@ -69,7 +65,7 @@ fn restore_type(before: TypeBefore) -> Result<Option<TypesFile>, TypesSaveError>
 fn change_types<R>(
     path: &Path,
     change: impl FnOnce(&mut TypesFile) -> Option<R>,
-) -> Result<Option<(TypesFile, R)>, TypesSaveError> {
+) -> Result<Option<(TypesFile, R)>, TypesError> {
     let mut file = load(path)?;
     let Some(changed) = change(&mut file) else {
         return Ok(None);
@@ -86,7 +82,7 @@ impl Vault {
         &self,
         key: &str,
         ty: PropType,
-    ) -> Result<Option<TypeBefore>, TypesSaveError> {
+    ) -> Result<Option<TypeBefore>, TypesError> {
         let use_obsidian = self.settings().use_obsidian_property_types;
         let Some((file, before)) = store_type(&self.root(), use_obsidian, key, ty)? else {
             return Ok(None);
@@ -103,7 +99,7 @@ impl Vault {
     /// PROP-03, PROP-04: put back the entry `set_property_type` changed,
     /// exactly as it was in the file (or gone again if there was none), and
     /// tell every window. A refused Add property does this.
-    pub fn restore_property_type(&self, before: TypeBefore) -> Result<(), TypesSaveError> {
+    pub fn restore_property_type(&self, before: TypeBefore) -> Result<(), TypesError> {
         if restore_type(before)?.is_some() {
             // Read back from the file in force, which may not be the one the
             // entry went back to if the setting changed in between.

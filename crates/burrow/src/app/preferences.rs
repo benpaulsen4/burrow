@@ -342,13 +342,12 @@ impl Component for Preferences {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let root_dir = init.vault.root();
-        let app_json = std::fs::read_to_string(root_dir.join(".obsidian").join("app.json")).ok();
+        let obsidian_folder = init.vault.obsidian_attachment_folder();
         let model = Preferences {
             settings: init.settings.clone(),
             stored: init.vault.settings(),
             vault: init.vault,
-            obsidian_folder: attach::obsidian_override(app_json.as_deref()),
+            obsidian_folder,
             font_name_handler: None,
         };
         let line_widths = gtk::StringList::new(&[]);
