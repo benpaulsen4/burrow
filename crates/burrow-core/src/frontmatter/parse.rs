@@ -333,6 +333,21 @@ fn index_string(reading: &Reading) -> Option<String> {
     }
 }
 
+/// The byte length [`index_string`] would give, without building it.
+fn index_len(reading: &Reading) -> Option<usize> {
+    match reading {
+        Reading::Str(s) if !s.trim().is_empty() => Some(s.len()),
+        Reading::Int(i) => {
+            let digits = i
+                .unsigned_abs()
+                .checked_ilog10()
+                .map_or(1, |d| d as usize + 1);
+            Some(digits + usize::from(*i < 0))
+        }
+        _ => None,
+    }
+}
+
 enum Kind<'a> {
     Scalar {
         text: Cow<'a, str>,
@@ -552,7 +567,7 @@ impl<'a> Walk<'a> {
             ) => PropType::special(s)?,
             _ => return None,
         };
-        if self.alias_nodes > MAX_ALIAS_NODES {
+        if self.alias_nodes > MAX_ALIAS_NODES || self.index_bytes > MAX_INDEX_BYTES {
             return Some((key, Value::Empty));
         }
         let reading = shape(value).reading;
@@ -561,12 +576,15 @@ impl<'a> Walk<'a> {
             one => std::slice::from_ref(one),
         };
         let mut out = Vec::new();
-        for s in items.iter().filter_map(index_string) {
-            self.index_bytes = self.index_bytes.saturating_add(s.len());
+        for item in items {
+            let Some(len) = index_len(item) else {
+                continue;
+            };
+            self.index_bytes = self.index_bytes.saturating_add(len);
             if self.index_bytes > MAX_INDEX_BYTES {
                 return Some((key, Value::Empty));
             }
-            out.push(s);
+            out.extend(index_string(item));
         }
         let value = match reading {
             _ if out.is_empty() => Value::Empty,

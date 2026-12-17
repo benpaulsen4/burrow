@@ -82,3 +82,24 @@ fn aliases_cost_no_more_than_the_text() {
         );
     }
 }
+
+/// Once the expanded tags and aliases pass the 1 MiB cap, later entries
+/// build no strings: a note with a thousand more of them allocates only
+/// a little more than the note that crosses the cap, not 30 KB each.
+#[test]
+fn nothing_is_built_once_past_the_index_cap() {
+    let head = format!(
+        "---\na: &a {}\ntags: [{}]\n",
+        "x".repeat(30_000),
+        vec!["*a"; 40].join(",")
+    );
+    let crossing = format!("{head}---\n");
+    let more = format!("{head}{}---\n", "aliases: *a\n".repeat(1_000));
+    let (_, base) = allocated(|| front::read(&crossing));
+    let (f, bytes) = allocated(|| front::read(&more));
+    assert_eq!(f, Front::default(), "past the cap, the index gets nothing");
+    assert!(
+        bytes < 3 * base,
+        "read allocated {bytes} bytes, the note that crosses the cap {base}"
+    );
+}
