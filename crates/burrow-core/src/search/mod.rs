@@ -35,7 +35,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use body::{Body, map_line, merge};
+use crate::ranges::merge_ranges;
+use body::{Body, map_line};
 use corpus::Note;
 use fold::marks_of;
 use snippet::snippet;
@@ -182,7 +183,7 @@ fn note_result(
         .collect();
     let body = &note.body;
     let hits = body.find(query, scratch, |k| !title_hits[k].is_empty())?;
-    let title_hits = merge(title_hits.concat());
+    let title_hits = merge_ranges(title_hits.concat(), false);
     let title_ranges = if title_hits.is_empty() {
         Vec::new()
     } else {

@@ -23,6 +23,7 @@ use super::Query;
 use super::fold::{fold_text, fold_visible, folds_as_ascii_case, marks_of, special_lines};
 use crate::frontmatter::{self, Parsed};
 use crate::markdown;
+use crate::ranges::merge_ranges;
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -202,7 +203,7 @@ impl<'a> Body<'a> {
         }
         // One term's hits are already sorted and apart.
         Some(if query.terms.len() > 1 {
-            merge(hits)
+            merge_ranges(hits, false)
         } else {
             hits
         })
@@ -313,19 +314,6 @@ fn group_lines(folded: &str, hits: &[Range<usize>], limit: usize) -> Grouped {
     out
 }
 
-/// Sorted, with overlapping ranges joined.
-pub(super) fn merge(mut hits: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    hits.sort_unstable_by_key(|r| (r.start, r.end));
-    let mut out: Vec<Range<usize>> = Vec::with_capacity(hits.len());
-    for h in hits {
-        match out.last_mut() {
-            Some(last) if h.start < last.end => last.end = last.end.max(h.end),
-            _ => out.push(h),
-        }
-    }
-    out
-}
-
 /// Visible bytes of a line matched in place, back to bytes of the line:
 /// each byte's place plus the length of the marks before it. Asked in
 /// ascending order, so the whole line costs one pass over its marks.
@@ -391,7 +379,10 @@ pub(super) fn map_line(
     let mut map = Vec::new();
     fold_visible(line, base, front, marks, &mut String::new(), Some(&mut map));
     // Widening can make two matches meet inside one character.
-    merge(ranges.iter().map(|r| map_range(&map, r.clone())).collect())
+    merge_ranges(
+        ranges.iter().map(|r| map_range(&map, r.clone())).collect(),
+        false,
+    )
 }
 
 /// `r` without the `marks` inside it: its visible pieces. Only the marks
