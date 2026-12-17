@@ -2903,6 +2903,28 @@ with rabbit ears, in `design/icon/`).
   backlinks and don't move with renames, and its text isn't searched. This
   follows FILE-01, and the link rewrite already skipped such notes
   (Ben, 2026-12-17).
+- **Search, backlinks and the tag filter show snippets one way:** the
+  line's visible text, as the editor shows it with no element active, cut
+  to about 120 characters around the first highlight. Every marker the
+  editor hides is hidden, so backlinks now also hide bold and code markers,
+  and search now also hides single `*` and `_`; the tag filter still leaves
+  its tags out of the line (Ben, 2026-12-17). One core routine
+  (`burrow_core::snippet`) builds them from the parser's model, and the app
+  shows what it is given. In detail:
+  - What the editor shows stays: ordered-list numbers, code (a code block's
+    lines as written), a note embed, a block reference, an inline image, an
+    escaped marker. A code fence and a setext underline show nothing.
+  - Lines the editor draws as something else (an image on its own line, a
+    rule, a table row, a callout's header, front matter) show as search
+    showed them before: an image as its alt text, a table row with its
+    pipes, a callout's header with its `[!type]`, a front-matter line with
+    its key.
+  - A search match keeps the markers inside it, so no highlight loses text.
+    A backlink's link shows as the editor shows it, the highlight on what
+    is left.
+  - Runs of whitespace become one space. The cut puts the highlight first,
+    a third of the room left before it, with "…" at each cut; with no
+    highlight (the tag filter) the line is cut from its start.
 
 ## 21. Revision history
 

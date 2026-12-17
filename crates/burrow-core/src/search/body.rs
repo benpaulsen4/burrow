@@ -110,7 +110,7 @@ impl<'a> Body<'a> {
 
     /// The marks in `line` (bytes `base..base + len` of the text), from the
     /// line's start.
-    fn marks_in(&self, base: usize, len: usize) -> Vec<Range<usize>> {
+    pub(super) fn marks_in(&self, base: usize, len: usize) -> Vec<Range<usize>> {
         let from = self.marks.partition_point(|m| m.end as usize <= base);
         self.marks[from..]
             .iter()

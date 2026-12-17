@@ -18,6 +18,7 @@ pub mod links;
 pub mod markdown;
 mod ranges;
 pub mod search;
+pub mod snippet;
 pub mod table;
 pub mod tags;
 pub mod title;

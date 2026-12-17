@@ -23,9 +23,9 @@ use crate::app::window::backlinks::{chipped_all, snippet_attrs};
 use crate::app::window::pane::Goto;
 use crate::editor::palette;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
-use burrow_core::edit::{Prefix, prefix};
 use burrow_core::markdown::Pos;
 use burrow_core::search::{Query, Results};
+use burrow_core::snippet::Snippet;
 use burrow_core::title::of_path;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gdk, gio, glib, pango};
@@ -55,14 +55,12 @@ pub enum Item {
         folder: String,
     },
     /// A matching line: where its first match is (`col`, bytes), the
-    /// snippet with its matches (as search cut it: `shown` makes what the
-    /// row shows, only for the rows on screen), and whether it is a
-    /// front-matter value's.
+    /// line as it shows with its matches (`LineHit::snippet`), and whether
+    /// it is a front-matter value's.
     Line {
         line: i32,
         col: i32,
-        snippet: String,
-        ranges: Vec<Range<usize>>,
+        snippet: Snippet,
         front: bool,
     },
     /// "{n} more in this note", after the note's last listed line.
@@ -113,13 +111,6 @@ impl Row {
     }
 }
 
-/// What a line row shows: its snippet without Markdown's markers, cut to
-/// about three lines, and its matches there.
-pub fn shown(snippet: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
-    let (text, ranges) = plain(snippet, ranges);
-    shorten(&text, &ranges, SNIPPET_CHARS)
-}
-
 /// A key's modifiers that count: Caps Lock (and Num Lock) don't.
 pub(crate) fn key_mods(mods: gdk::ModifierType) -> gdk::ModifierType {
     // GTK's default modifier mask (`accelerator_get_default_mod_mask`),
@@ -138,163 +129,6 @@ fn folder_of(path: &Path) -> String {
     path.parent()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-/// The length of a block marker at the start of `s` (a heading's `#`s, a
-/// quote's `>`, a list's bullet or number, a task's box), with the blanks
-/// after it; 0 if there is none.
-fn block_marker(s: &str) -> usize {
-    let b = s.as_bytes();
-    let spaced = |n: usize| (b.get(n) == Some(&b' ')).then_some(n + 1);
-    let hashes = b.iter().take_while(|c| **c == b'#').count();
-    if (1..=6).contains(&hashes) {
-        return spaced(hashes).unwrap_or(0);
-    }
-    if b.first() == Some(&b'>') {
-        return spaced(1).unwrap_or(1);
-    }
-    // A list or task marker is the editor's (`edit::prefix`).
-    match prefix(s) {
-        Prefix {
-            quote: 0,
-            item: Some(item),
-            ..
-        } => item.content,
-        _ => 0,
-    }
-}
-
-/// A snippet as C2 shows it: plain text, without Markdown's markers (a
-/// heading's `#`s, list bullets and task boxes at the start; `**`, `__`,
-/// `~~`, `==` and backtick pairs; a wikilink's brackets and target when it
-/// has an alias; a link's URL), its matches (`ranges`, bytes) moved with
-/// it. A marker inside a match is kept, so no match loses its text. Single
-/// `*` and `_` emphasis stays: telling it from `2 * 3` or `snake_case`
-/// needs the parser, and a stray mark is harmless here.
-pub fn plain(text: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
-    let b = text.as_bytes();
-    let mut drop = vec![false; b.len()];
-    let mut at = 0;
-    loop {
-        let n = block_marker(&text[at..]);
-        if n == 0 {
-            break;
-        }
-        drop[at..at + n].fill(true);
-        at += n;
-    }
-    let find =
-        |from: usize, pat: &str| text.get(from..).and_then(|t| t.find(pat)).map(|i| from + i);
-    while at < b.len() {
-        let rest = &text.as_bytes()[at..];
-        if rest.starts_with(b"[[") || rest.starts_with(b"![[") {
-            let open = if rest[0] == b'!' { 3 } else { 2 };
-            if let Some(close) = find(at + open, "]]") {
-                let inner = &text[at + open..close];
-                // `[[target|alias]]` shows the alias, `[[target]]` the target.
-                let shown = inner.rfind('|').map_or(at + open, |i| at + open + i + 1);
-                drop[at..shown].fill(true);
-                drop[close..close + 2].fill(true);
-                at = close + 2;
-                continue;
-            }
-        }
-        // `[text](url)`: the first `]` after the `[` must open the URL.
-        if rest[0] == b'['
-            && let Some(mid) = find(at + 1, "]")
-            && b.get(mid + 1) == Some(&b'(')
-            && let Some(close) = find(mid + 2, ")")
-        {
-            drop[at] = true;
-            if at > 0 && b[at - 1] == b'!' {
-                drop[at - 1] = true;
-            }
-            drop[mid..=close].fill(true);
-            at = mid;
-            continue;
-        }
-        let pair = ["**", "__", "~~", "=="]
-            .into_iter()
-            .find(|d| rest.starts_with(d.as_bytes()));
-        if let Some(d) = pair
-            && !matches!(b.get(at + 2), None | Some(b' '))
-            && let Some(close) = find(at + 2, d)
-        {
-            drop[at..at + 2].fill(true);
-            drop[close..close + 2].fill(true);
-            at += 2;
-            continue;
-        }
-        if rest[0] == b'`'
-            && let Some(close) = find(at + 1, "`")
-            && close > at + 1
-        {
-            drop[at] = true;
-            drop[close] = true;
-            at = close + 1;
-            continue;
-        }
-        at += 1;
-    }
-    for r in ranges {
-        if let Some(d) = drop.get_mut(r.clone()) {
-            d.fill(false);
-        }
-    }
-    // Where each byte of `text` lands in the result.
-    let mut kept = Vec::with_capacity(b.len() + 1);
-    let mut out = Vec::with_capacity(b.len());
-    for (i, byte) in b.iter().enumerate() {
-        kept.push(out.len());
-        if !drop[i] {
-            out.push(*byte);
-        }
-    }
-    kept.push(out.len());
-    // Only ASCII bytes are dropped, so the result is still UTF-8.
-    let out = String::from_utf8(out).unwrap_or_else(|_| text.to_string());
-    let moved = ranges
-        .iter()
-        .filter(|r| r.end <= b.len() && r.start < r.end)
-        .map(|r| kept[r.start]..kept[r.end])
-        .filter(|r| r.start < r.end)
-        .collect();
-    (out, moved)
-}
-
-/// A snippet is cut to about this many characters, a third of them
-/// before its first match: three lines or so of the sidebar (C2's are one
-/// or two).
-const SNIPPET_CHARS: usize = 120;
-
-/// `text` cut to `max` characters around its first match, with "…" where
-/// it was cut; the matches that are still whole move with it.
-pub fn shorten(text: &str, ranges: &[Range<usize>], max: usize) -> (String, Vec<Range<usize>>) {
-    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    let total = starts.len();
-    if total <= max {
-        return (text.to_string(), ranges.to_vec());
-    }
-    let first = ranges.first().map_or(0, |r| r.start);
-    let at = starts.partition_point(|b| *b < first);
-    let to = (at.saturating_sub(max / 3) + max).min(total);
-    let from = to.saturating_sub(max);
-    let byte = |c: usize| starts.get(c).copied().unwrap_or(text.len());
-    let (lo, hi) = (byte(from), byte(to));
-    let mut out = String::with_capacity(hi - lo + 6);
-    if from > 0 {
-        out.push('…');
-    }
-    let shift = out.len();
-    out.push_str(&text[lo..hi]);
-    if to < total {
-        out.push('…');
-    }
-    let moved = (ranges.iter())
-        .filter(|r| r.start >= lo && r.end <= hi)
-        .map(|r| r.start - lo + shift..r.end - lo + shift)
-        .collect();
-    (out, moved)
 }
 
 /// The rows for `results`, in its order (title matches first, §20).
@@ -321,7 +155,6 @@ pub fn rows(results: &Results) -> Vec<Row> {
                     line: hit.line,
                     col: hit.ranges.first().map_or(0, |r| r.start as i32),
                     snippet: hit.snippet.clone(),
-                    ranges: hit.snippet_ranges.clone(),
                     front: hit.property.is_some(),
                 },
             });
@@ -390,9 +223,7 @@ fn spoken(row: &Row) -> String {
         Item::Note { title, folder, .. } => {
             gettext_f("{title}, {folder}", &[("title", title), ("folder", folder)])
         }
-        Item::Line {
-            snippet, ranges, ..
-        } => shown(snippet, ranges).0,
+        Item::Line { snippet, .. } => snippet.text.clone(),
         Item::More { n, .. } => more_text(*n),
     }
 }
@@ -545,16 +376,13 @@ impl RelmListItem for ResultRow {
                 w.folder.set_label(folder);
                 w.folder.set_visible(!folder.is_empty());
             }
-            Item::Line {
-                snippet, ranges, ..
-            } => {
-                let (text, ranges) = shown(snippet, ranges);
-                let (shown, chips) = chipped_all(&text, &ranges);
+            Item::Line { snippet, .. } => {
+                let (shown, chips) = chipped_all(&snippet.text, &snippet.marks);
                 w.line.set_label(&shown);
                 w.line
                     .set_attributes(Some(&snippet_attrs(shown.len(), &chips, hit, true)));
                 if let Some(item) = w.item.upgrade() {
-                    item.set_accessible_label(&text);
+                    item.set_accessible_label(&snippet.text);
                 }
             }
             Item::More { n, .. } => w.more.set_label(&more_text(*n)),
@@ -1074,14 +902,18 @@ impl Component for SearchView {
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
+    use burrow_core::markdown;
     use burrow_core::search::{LineHit, NoteResult};
+    use burrow_core::snippet::of_line;
 
     fn hit(line: i32, at: usize, text: &str) -> LineHit {
         LineHit {
             line,
             ranges: vec![at..at + 3],
-            snippet: text.to_string(),
-            snippet_ranges: vec![0..3],
+            snippet: Snippet {
+                text: text.to_string(),
+                marks: vec![0..3],
+            },
             property: None,
         }
     }
@@ -1197,72 +1029,22 @@ mod tests {
     }
 
     #[test]
-    fn snippets_show_without_markdown_markers() {
-        let p = |t: &str, r: Vec<Range<usize>>| {
-            let (s, r) = plain(t, &r);
-            let hits: Vec<String> = r.iter().map(|r| s[r.clone()].to_string()).collect();
-            (s, hits)
+    fn a_line_row_shows_the_core_snippet_with_its_matches_chipped() {
+        // The core shows the line (`burrow_core::snippet`); the row pads
+        // each match inside its chip.
+        let text = "- [ ] Configure **restic** backups #todo";
+        let snippet = of_line(text, &markdown::parse(text), 0, &[18..24], &[]);
+        let mut results = results();
+        results.notes[1].lines[1].snippet = snippet;
+        let r = rows(&results);
+        let Item::Line { snippet, .. } = &r[3].item else {
+            panic!("{:?}", r[3].item);
         };
-        // C2: a task, its bold, and the tag kept.
-        assert_eq!(
-            p("- [ ] Configure **restic** backups #todo", vec![18..24]),
-            (
-                "Configure restic backups #todo".into(),
-                vec!["restic".into()]
-            )
-        );
-        assert_eq!(p("## Backups", vec![3..10]).0, "Backups");
-        // The editor's list rule: a tab after the marker, any blanks, an
-        // empty item; but an over-long number or a bare box is text.
-        assert_eq!(p("-\tx", vec![]).0, "x");
-        assert_eq!(p("-  x", vec![]).0, "x");
-        assert_eq!(p("1.\tx", vec![]).0, "x");
-        assert_eq!(p("-", vec![]).0, "");
-        assert_eq!(p("1234567890. x", vec![]).0, "1234567890. x");
-        assert_eq!(p("[ ] x", vec![]).0, "[ ] x");
-        assert_eq!(p("12. restic init", vec![4..10]).1, ["restic"]);
-        assert_eq!(p("> quoted `code` here", vec![]).0, "quoted code here");
-        // Links show their text.
-        assert_eq!(
-            p("for [[Home server setup]] and [[NAS|the box]]", vec![]).0,
-            "for Home server setup and the box"
-        );
-        assert_eq!(
-            p("see [the docs](https://x.y/restic) now", vec![5..13]),
-            ("see the docs now".into(), vec!["the docs".into()])
-        );
-        // A marker inside a match stays, and so does a lone or spaced one.
-        assert_eq!(p("a **b** c", vec![2..5]).1, ["**b"]);
-        assert_eq!(p("x == y and 2 * 3", vec![]).0, "x == y and 2 * 3");
-        assert_eq!(p("snake_case_name", vec![]).0, "snake_case_name");
-        // A bracket that isn't a link's stays.
-        assert_eq!(
-            p("see [x] and [docs](u) now", vec![]).0,
-            "see [x] and docs now"
-        );
-        // Multibyte text around markers.
-        assert_eq!(
-            p("é **ünï** ü", vec![5..10]),
-            ("é ünï ü".into(), vec!["ünï".into()])
-        );
-    }
-
-    #[test]
-    fn a_long_snippet_is_cut_around_its_first_match() {
-        let text = format!("{}restic and restic{}", "a ".repeat(100), " b".repeat(100));
-        let at = text.find("restic").unwrap();
-        let (s, r) = shorten(&text, &[at..at + 6, at + 11..at + 17], 40);
-        assert!(s.starts_with('…') && s.ends_with('…'), "{s}");
-        assert_eq!(s.chars().count(), 42);
-        let shown: Vec<&str> = r.iter().map(|r| &s[r.clone()]).collect();
-        assert_eq!(shown, ["restic", "restic"]);
-        // A match the cut leaves out is dropped; a short line is left alone.
-        let (_, r) = shorten(&text, &[at..at + 6, text.len() - 2..text.len()], 40);
-        assert_eq!(r.len(), 1);
-        assert_eq!(
-            shorten("short", &[0..2], 40),
-            ("short".to_string(), vec![0..2])
-        );
+        assert_eq!(snippet.text, "Configure restic backups #todo");
+        assert_eq!(spoken(&r[3]), "Configure restic backups #todo");
+        let (shown, chips) = chipped_all(&snippet.text, &snippet.marks);
+        let chipped: Vec<&str> = chips.iter().map(|c| &shown[c.clone()]).collect();
+        assert_eq!(chipped, ["\u{202f}restic\u{202f}"]);
     }
 
     #[test]

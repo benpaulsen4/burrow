@@ -156,8 +156,8 @@ fn front_matter_keys_are_not_searched() {
     let r = search(&c, "draft");
     assert_eq!(lines_of(&r), vec![(1, vec![8..13], Some("status".into()))]);
     let hit = &r.notes[0].lines[0];
-    assert_eq!(hit.snippet, "status: draft");
-    assert_eq!(hit.snippet_ranges, vec![8..13]);
+    assert_eq!(hit.snippet.text, "status: draft");
+    assert_eq!(hit.snippet.marks, vec![8..13]);
 }
 
 #[test]
@@ -223,18 +223,20 @@ fn snippets_are_trimmed_and_cut_around_the_first_match() {
     let r = search(&c, "world");
     let hit = &r.notes[0].lines[0];
     assert_eq!(hit.ranges, vec![9..14]);
-    assert_eq!(hit.snippet, "hello world");
-    assert_eq!(hit.snippet_ranges, vec![6..11]);
+    assert_eq!(hit.snippet.text, "hello world");
+    assert_eq!(hit.snippet.marks, vec![6..11]);
 
     let long = format!("{}needle{} needle", "a ".repeat(200), " b".repeat(200));
     let c = corpus(&[("n.md", &long)]);
     let r = search(&c, "needle");
     let hit = &r.notes[0].lines[0];
     assert_eq!(hit.ranges, vec![400..406, long.len() - 6..long.len()]);
-    assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
+    let s = &hit.snippet;
+    assert!(s.text.starts_with('…') && s.text.ends_with('…'));
+    assert_eq!(s.text.chars().count(), crate::snippet::CHARS + 2);
     // The second match is outside the window.
-    assert_eq!(hit.snippet_ranges.len(), 1);
-    assert_eq!(&hit.snippet[hit.snippet_ranges[0].clone()], "needle");
+    assert_eq!(s.marks.len(), 1);
+    assert_eq!(&s.text[s.marks[0].clone()], "needle");
 }
 
 #[test]
@@ -529,9 +531,9 @@ mod props {
                     .collect();
                 prop_assert_eq!(&found[..shown.len()], &shown[..]);
                 for l in &n.lines {
-                    for sr in &l.snippet_ranges {
-                        prop_assert!(l.snippet.is_char_boundary(sr.start));
-                        prop_assert!(l.snippet.is_char_boundary(sr.end));
+                    for sr in &l.snippet.marks {
+                        prop_assert!(l.snippet.text.is_char_boundary(sr.start));
+                        prop_assert!(l.snippet.text.is_char_boundary(sr.end));
                     }
                 }
             }

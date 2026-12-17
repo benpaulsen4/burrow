@@ -1,8 +1,10 @@
 //! The corpus (PERF-05): every note's text, kept once, and the note reader.
 
 use super::body::Body;
-use super::fold::fold_str;
+use super::fold::{fold_str, marks_in};
 use super::{Query, Results, note_result};
+use crate::markdown::{self, Src};
+use crate::snippet::Hidden;
 use crate::vault::{LARGE_NOTE_BYTES, is_note_path, move_under, read_all, under};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -15,6 +17,9 @@ pub(super) struct Note {
     pub(super) title: String,
     pub(super) title_folded: String,
     pub(super) body: Body<'static>,
+    /// What the editor hides in the text besides `body`'s marks, for
+    /// snippets.
+    pub(super) hidden: Hidden,
 }
 
 impl Note {
@@ -30,13 +35,20 @@ impl Note {
     fn new(path: &Path, text: String) -> Note {
         let mut note = Note::title_only(path);
         if text.len() as u64 <= LARGE_NOTE_BYTES {
-            note.body = Body::new(Cow::Owned(text), false);
+            let model = markdown::parse(&text);
+            let src = Src::new(&text);
+            note.hidden = Hidden::beside_marks(&model, &src);
+            let marks = marks_in(&model, &src);
+            note.body = Body::with_marks(Cow::Owned(text), marks, false);
         }
         note
     }
 
     fn heap_size(&self) -> usize {
-        self.title.capacity() + self.title_folded.capacity() + self.body.heap_size()
+        self.title.capacity()
+            + self.title_folded.capacity()
+            + self.body.heap_size()
+            + self.hidden.heap_size()
     }
 }
 

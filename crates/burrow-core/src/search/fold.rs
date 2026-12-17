@@ -105,7 +105,11 @@ pub(super) fn fold_visible(
 /// `Inline` elements as the editor hides them, cut at line ends, as bytes
 /// of `text`, ascending and apart. `model` is `markdown::parse(text)`.
 pub(super) fn marks_of(model: &Model, text: &str) -> Vec<Range<u32>> {
-    let src = Src::new(text);
+    marks_in(model, &Src::new(text))
+}
+
+/// [`marks_of`] with the text's lines already split.
+pub(super) fn marks_in(model: &Model, src: &Src) -> Vec<Range<u32>> {
     let mut out: Vec<Range<u32>> = Vec::new();
     let elements = (model.elements.iter())
         .filter(|e| matches!(e.kind, ElementKind::Heading | ElementKind::Inline));

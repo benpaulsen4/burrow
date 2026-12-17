@@ -133,6 +133,12 @@ fn links_carry_kind_target_heading_range_and_embed() {
     assert_eq!(links[0].range.end, Pos::new(0, 20));
 }
 
+/// A backlink's snippet and the text of its one mark.
+fn marked(b: &Backlink) -> (&str, &str) {
+    assert_eq!(b.snippet.marks.len(), 1, "{:?}", b.snippet);
+    (&b.snippet.text, &b.snippet.text[b.snippet.marks[0].clone()])
+}
+
 #[test]
 fn backlinks_resolve_and_carry_a_snippet() {
     let ix = index(&[
@@ -150,10 +156,9 @@ fn backlinks_resolve_and_carry_a_snippet() {
     assert_eq!(paths, [p("Md.md"), p("Other.md"), p("x/From.md")]);
     let b = &got[2];
     assert_eq!(b.line, 1);
-    assert_eq!(b.snippet, "Go to [[T|the target]] now");
-    assert_eq!(&b.snippet[b.snippet_range.clone()], "[[T|the target]]");
-    let m = &got[0];
-    assert_eq!(&m.snippet[m.snippet_range.clone()], "[link](T.md)");
+    // The line as it shows, the link marked (§20, R4).
+    assert_eq!(marked(b), ("Go to the target now", "the target"));
+    assert_eq!(marked(&got[0]), ("A link here.", "link"));
     assert!(ix.has_backlinks(Path::new("T.md")));
     assert!(!ix.has_backlinks(Path::new("x/From.md")));
     // A note's link to itself isn't a backlink.
@@ -165,8 +170,9 @@ fn long_lines_give_a_bounded_snippet() {
     let line = format!("{} [[T]] {}", "word ".repeat(200), "tail ".repeat(200));
     let ix = index(&[("T.md", ""), ("L.md", &line)]);
     let b = &ix.backlinks(Path::new("T.md"))[0];
-    assert!(b.snippet.len() < 400, "{}", b.snippet.len());
-    assert_eq!(&b.snippet[b.snippet_range.clone()], "[[T]]");
+    let n = b.snippet.text.chars().count();
+    assert!(n <= crate::snippet::CHARS + 2, "{n}");
+    assert_eq!(marked(b).1, "T");
 }
 
 #[test]
@@ -194,7 +200,8 @@ fn embeds_of_files_and_notes_count_and_missing_ones_are_unresolved() {
     // Note embeds are links.
     let n = ix.backlinks(Path::new("Note.md"));
     assert_eq!(n.len(), 1);
-    assert_eq!(&n[0].snippet[n[0].snippet_range.clone()], "![[Note]]");
+    // A note embed shows as written, as the editor shows it.
+    assert_eq!(marked(&n[0]), ("![[Note]]", "![[Note]]"));
     assert!(ix.has_backlinks(Path::new("Note.md")));
     assert_eq!(ix.unresolved(), [(p("a.md"), "missing.png".into())]);
     assert_eq!(ix.note(Path::new("a.md")).unwrap().links.len(), 3);
@@ -226,13 +233,12 @@ fn reference_definitions_inline_images_and_front_matter_links_count() {
     let t = ix.backlinks(Path::new("T.md"));
     assert_eq!(t.len(), 2, "front matter string and the definition");
     assert_eq!(t[0].line, 1);
-    assert_eq!(&t[0].snippet[t[0].snippet_range.clone()], "[[T]]");
-    assert_eq!(&t[1].snippet[t[1].snippet_range.clone()], "[r]: T.md");
+    // Front matter shows as search showed it; a definition and an image in
+    // a line of text show as written, as the editor shows them.
+    assert_eq!(marked(&t[0]), ("related: \"T\"", "T"));
+    assert_eq!(marked(&t[1]), ("[r]: T.md \"title\"", "[r]: T.md"));
     let pic = ix.backlinks(Path::new("pic.png"));
-    assert_eq!(
-        &pic[0].snippet[pic[0].snippet_range.clone()],
-        "![i](pic.png)"
-    );
+    assert_eq!(marked(&pic[0]).1, "![i](pic.png)");
     assert!(ix.unresolved().is_empty(), "{:?}", ix.unresolved());
 }
 
@@ -410,7 +416,7 @@ fn update_replaces_a_note_and_its_aliases() {
     ix.update(Path::new("T.md"), "---\naliases: [New]\n---\n# H\n");
     let got = ix.backlinks(Path::new("T.md"));
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].snippet_range, 8..15);
+    assert_eq!(got[0].snippet.marks, vec![4..7]);
     assert_eq!(ix.note(Path::new("T.md")).unwrap().headings.len(), 1);
     assert_eq!(ix.unresolved(), [(p("a.md"), "Old".into())]);
 }
