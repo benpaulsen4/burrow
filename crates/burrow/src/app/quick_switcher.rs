@@ -12,6 +12,7 @@ use super::suggest::{self, creatable, folder_of};
 use crate::editor::complete::{Entry, Suggestion, row_for};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::index::Index;
+use burrow_core::title::{fold, of_path};
 use relm4::adw::prelude::*;
 use relm4::gtk::{gdk, glib, pango};
 // `view!` by its own name, so xgettext sees the strings in it (§15).
@@ -70,7 +71,7 @@ pub fn results(
             .take(MAX_RESULTS)
             .map(|p| Hit {
                 path: p.clone(),
-                label: stem_of(p),
+                label: of_path(p),
                 positions: Vec::new(),
                 detail: folder_of(p, vault),
             })
@@ -102,7 +103,7 @@ pub fn results(
         // name can still be made.
         None => match create_target(query).and_then(|n| named_note(notes, n)) {
             Some(path) => {
-                let label = stem_of(path);
+                let label = of_path(path);
                 Results {
                     hits: vec![Hit {
                         positions: (0..label.chars().count()).collect(),
@@ -124,12 +125,13 @@ pub fn results(
 }
 
 /// The note `name` names without the index (VLT-07): a bare name by file
-/// name, a path (`a/b`, `/a/b`, either with `.md`) by vault path, ignoring
-/// case. Aliases need the index, so they aren't matched here. Several
-/// matches: the shallowest, then the first by path.
+/// name, a path (`a/b`, `/a/b`, either with `.md`) by vault path, compared
+/// the one way names are (`title::fold`: case and Unicode normalisation).
+/// Aliases need the index, so they aren't matched here. Several matches: the
+/// shallowest, then the first by path.
 pub fn named_note<'a>(notes: &'a [PathBuf], name: &str) -> Option<&'a Path> {
     let name = name.trim().trim_start_matches('/');
-    let name = super::follow::strip_md(name).to_lowercase();
+    let name = fold(super::follow::strip_md(name));
     if name.is_empty() {
         return None;
     }
@@ -138,20 +140,14 @@ pub fn named_note<'a>(notes: &'a [PathBuf], name: &str) -> Option<&'a Path> {
         .iter()
         .filter(|p| {
             let key = if bare {
-                stem_of(p)
+                of_path(p)
             } else {
                 p.with_extension("").to_string_lossy().into_owned()
             };
-            key.to_lowercase() == name
+            fold(&key) == name
         })
         .min_by_key(|p| (p.components().count(), p.as_path()))
         .map(PathBuf::as_path)
-}
-
-fn stem_of(p: &Path) -> String {
-    p.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// What Ctrl+Enter makes (or opens, if a note has that name): the typed
@@ -756,6 +752,30 @@ mod tests {
         assert_eq!(named_note(&notes, "Other/Plan"), None);
         assert_eq!(named_note(&notes, "Pla"), None);
         assert_eq!(named_note(&notes, ""), None);
+    }
+
+    #[test]
+    fn named_note_matches_composed_and_decomposed_names() {
+        // "Café" as one code point (NFC) and as "e" + combining acute (NFD):
+        // the same name, so Create is never offered for a twin.
+        let composed = "Caf\u{e9}";
+        let decomposed = "Cafe\u{301}";
+        let notes: Vec<PathBuf> = [format!("{composed}.md"), format!("Work/{composed}.md")]
+            .map(PathBuf::from)
+            .into();
+        assert_eq!(
+            named_note(&notes, decomposed),
+            Some(Path::new(&format!("{composed}.md")))
+        );
+        assert_eq!(
+            named_note(&notes, &format!("work/{decomposed}.MD")),
+            Some(Path::new(&format!("Work/{composed}.md")))
+        );
+        let notes: Vec<PathBuf> = vec![PathBuf::from(format!("{decomposed}.md"))];
+        assert_eq!(
+            named_note(&notes, composed),
+            Some(Path::new(&format!("{decomposed}.md")))
+        );
     }
 
     #[test]

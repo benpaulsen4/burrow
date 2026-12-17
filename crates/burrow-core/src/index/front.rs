@@ -1,22 +1,9 @@
 //! The two front matter keys the index reads (PROP-01, LINK-04, LINK-01):
-//! `aliases` and `tags`.
-//!
-//! The YAML reader is `saphyr`: a maintained pure-Rust YAML 1.2 parser
-//! (the successor to `yaml-rust2`, same author). It returns errors instead
-//! of panicking, and its parser exposes source positions (markers), which
-//! the surgical property edits need. A serde crate would hide
-//! both.
+//! `aliases` and `tags`, taken from the properties `frontmatter::parse`
+//! reads.
 
-use crate::frontmatter::{self, Parsed, PropType, Value};
-use crate::markdown::{Src, front_matter_close};
-use saphyr::{Yaml, YamlLoader};
-use saphyr_parser::{Event, Parser};
-
-/// Front matter bigger than this reads as none.
-const MAX_FRONT_BYTES: usize = 64 * 1024;
-/// Deeper nesting than this reads as none: saphyr's loader recurses once per
-/// level, so a hostile note could overflow a worker's stack.
-const MAX_DEPTH: usize = 64;
+use crate::frontmatter::{self, Block, Parsed, PropType, Value};
+use crate::tags::front_matter_tags;
 
 /// What the index reads from a note's front matter.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,7 +32,12 @@ pub struct PropUse {
 /// with no front matter, or front matter `frontmatter::parse` calls invalid,
 /// yields nothing. `tags` and `aliases` vote for their special types.
 pub fn properties(text: &str) -> Vec<PropUse> {
-    let Parsed::Block(block) = frontmatter::parse(text) else {
+    properties_parsed(frontmatter::parse(text))
+}
+
+/// [`properties`] for front matter already parsed.
+pub fn properties_parsed(parsed: Parsed) -> Vec<PropUse> {
+    let Parsed::Block(block) = parsed else {
         return Vec::new();
     };
     let mut out: Vec<PropUse> = Vec::new();
@@ -88,102 +80,40 @@ pub fn properties(text: &str) -> Vec<PropUse> {
     out
 }
 
-/// Reads `aliases` and `tags`. A note with no front matter, front matter that
-/// isn't a YAML map, invalid YAML, over 64 KB or nested over 64 levels deep,
-/// yields nothing. A key given twice keeps its last value.
+/// Reads `aliases` and `tags`. A note with no front matter, or front matter
+/// `frontmatter::parse` calls invalid (not a YAML map, invalid YAML, over
+/// 64 KB or nested over 64 levels deep), yields nothing. A key given twice
+/// keeps its last value, though the properties block shows it read-only.
 ///
 /// - `aliases`: a list, or a single string (kept whole: an alias may hold
 ///   spaces).
 /// - `tags`: a list, or a single string split on commas and whitespace (as
-///   Obsidian reads `tags: a, b`).
+///   Obsidian reads `tags: a, b`), through `tags::front_matter_tags`.
 pub fn read(text: &str) -> Front {
-    let src = Src::new(text);
-    let Some(close) = front_matter_close(&src) else {
-        return Front::default();
-    };
-    let yaml = (1..close)
-        .map(|l| src.line(l))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if yaml.len() > MAX_FRONT_BYTES || too_deep(&yaml) {
-        return Front::default();
-    }
-    let mut loader = YamlLoader::<Yaml>::default();
-    loader.allow_duplicate_keys(true);
-    if Parser::new_from_str(&yaml).load(&mut loader, true).is_err() || loader.error().is_some() {
-        return Front::default();
-    }
-    let docs = loader.into_documents();
-    let Some(doc) = docs.first() else {
-        return Front::default();
-    };
-    if !doc.is_mapping() {
-        return Front::default();
-    }
-    let aliases = doc
-        .as_mapping_get("aliases")
-        .map(|v| strings(v, false))
-        .unwrap_or_default();
-    let tags = doc
-        .as_mapping_get("tags")
-        .map(|v| strings(v, true))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|t| t.trim_start_matches('#').to_string())
-        .filter(|t| !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()))
-        .collect();
-    Front { aliases, tags }
+    read_parsed(&frontmatter::parse(text))
 }
 
-/// Whether the YAML nests deeper than `MAX_DEPTH` (or fails to parse), found
-/// from the parser's events, which don't recurse.
-fn too_deep(yaml: &str) -> bool {
-    let mut depth = 0usize;
-    for event in Parser::new_from_str(yaml) {
-        match event {
-            Ok((Event::SequenceStart(..) | Event::MappingStart(..), _)) => {
-                depth += 1;
-                if depth > MAX_DEPTH {
-                    return true;
-                }
-            }
-            Ok((Event::SequenceEnd | Event::MappingEnd, _)) => depth = depth.saturating_sub(1),
-            Ok(_) => {}
-            Err(_) => return false,
-        }
-    }
-    false
-}
-
-/// A scalar or a list of scalars, as strings. `split` splits each scalar on
-/// commas and whitespace.
-fn strings(v: &Yaml, split: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut add = |item: &Yaml| {
-        let Some(s) = scalar(item) else { return };
-        if split {
-            out.extend(
-                s.split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_string),
-            );
-        } else if !s.trim().is_empty() {
-            out.push(s);
-        }
+/// [`read`] for front matter already parsed.
+pub fn read_parsed(parsed: &Parsed) -> Front {
+    let Parsed::Block(block) = parsed else {
+        return Front::default();
     };
-    match v.as_sequence() {
-        Some(items) => items.iter().for_each(&mut add),
-        None => add(v),
+    Front {
+        aliases: match last_value(block, PropType::Aliases) {
+            Some(Value::Text(s)) => vec![s.clone()],
+            Some(Value::List { items, .. }) => items.clone(),
+            _ => Vec::new(),
+        },
+        tags: last_value(block, PropType::Tags).map_or_else(Vec::new, front_matter_tags),
     }
-    out
 }
 
-fn scalar(v: &Yaml) -> Option<String> {
-    if let Some(s) = v.as_str() {
-        Some(s.to_string())
-    } else {
-        v.as_integer().map(|i| i.to_string())
-    }
+/// What the index reads of `key`'s last occurrence.
+fn last_value(block: &Block, key: PropType) -> Option<&Value> {
+    block.props.iter().rev().find_map(|p| match &p.index {
+        Some((k, value)) if *k == key => Some(value),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -271,8 +201,8 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_refused_without_overflowing_the_stack() {
-        // saphyr's loader recurses: on a 2 MiB stack this aborts the process
-        // unless `read` refuses the nesting first.
+        // `frontmatter::parse` walks the YAML recursively: on a 2 MiB stack
+        // this aborts the process unless the nesting is refused first.
         let text = format!("---\n{}x\n---\n", "- ".repeat(20_000));
         let f = std::thread::Builder::new()
             .stack_size(2 << 20)
@@ -314,5 +244,187 @@ mod tests {
         let f = read("\u{feff}---\r\naliases: [A]\r\ntags: [t]\r\n---\r\nbody");
         assert_eq!(f.aliases, ["A"]);
         assert_eq!(f.tags, ["t"]);
+    }
+
+    #[test]
+    fn a_duplicated_key_reads_as_its_last_occurrence_for_the_index() {
+        // The properties block shows both occurrences read-only; the index
+        // keeps reading the last (§20, Ben, 2026-12-14).
+        let f = read(&fm("tags: [a]\ntags: [b]\naliases: [X]\naliases: [Y]"));
+        assert_eq!(f.tags, ["b"]);
+        assert_eq!(f.aliases, ["Y"]);
+        let text = fm("tags: [a]\ntags: [b]");
+        let Parsed::Block(block) = frontmatter::parse(&text) else {
+            panic!("a block");
+        };
+        assert!(block.props.iter().all(|p| p.value == Value::Empty));
+        // An empty last occurrence is the last occurrence.
+        assert!(read(&fm("tags: [a]\ntags:")).tags.is_empty());
+    }
+
+    #[test]
+    fn a_value_the_properties_block_cannot_edit_is_still_indexed() {
+        let f = read(&fm("tags: [a, # why\n  b]\naliases: |\n  Long name\n"));
+        assert_eq!(f.tags, ["a", "b"]);
+        assert_eq!(f.aliases, ["Long name\n"]);
+        let f = read(&fm("base: &t [x, y]\ntags: *t"));
+        assert_eq!(f.tags, ["x", "y"]);
+    }
+
+    #[test]
+    fn plain_scalars_read_as_yaml_core_schema_types() {
+        let f = read(&fm(
+            "aliases: [a, 1.5, true, null, 0x1F, 0o17, +5, 007, '1.5']",
+        ));
+        assert_eq!(f.aliases, ["a", "31", "15", "5", "7", "1.5"]);
+    }
+
+    #[test]
+    fn a_str_tag_keeps_a_scalar_a_string() {
+        assert_eq!(read(&fm("tags: !!str true")).tags, ["true"]);
+        let f = read(&fm("aliases: [!!str true, !!str 1.5, !!str null]"));
+        assert_eq!(f.aliases, ["true", "1.5", "null"]);
+    }
+
+    #[test]
+    fn a_kept_newline_block_scalar_ends_as_the_old_reader_ended_it() {
+        // The old reader parsed the lines without the block's final line
+        // break, so a `+` scalar at the very end keeps one newline fewer
+        // than the text as written holds (LINK-04). Anywhere but the end it
+        // keeps all of them.
+        assert_eq!(read(&fm("aliases: >+\n  Long\n\n")).aliases, ["Long\n\n"]);
+        assert_eq!(read(&fm("aliases: |+\n  Long\n\n")).aliases, ["Long\n\n"]);
+        assert_eq!(
+            read(&fm("aliases:\n  - >+\n    Long\n\n")).aliases,
+            ["Long\n\n"]
+        );
+        assert_eq!(
+            read(&fm("aliases: >+\n  Long\n\nx: 1")).aliases,
+            ["Long\n\n"]
+        );
+        assert_eq!(
+            read("---\r\naliases: >+\r\n  Long\r\n\r\n\r\n---\r\n").aliases,
+            ["Long\n\n"]
+        );
+        // Indicators in either order; a comment or a key can't fool the header.
+        for body in [
+            "aliases: >2+\n  Long\n\n",
+            "aliases: |+2\n  Long\n\n",
+            "\"a>+\": x\naliases: >+ # >-\n  Long\n\n",
+        ] {
+            assert_eq!(read(&fm(body)).aliases, ["Long\n\n"], "{body:?}");
+        }
+        assert_eq!(read(&fm("aliases: > # >+\n  Long\n\n")).aliases, ["Long\n"]);
+        assert_eq!(
+            read(&fm("\"a>+\": >-\naliases: >-\n  Long\n\n")).aliases,
+            ["Long"]
+        );
+        // Other chomping is the same either way.
+        assert_eq!(read(&fm("aliases: >\n  Long\n\n")).aliases, ["Long\n"]);
+        assert_eq!(read(&fm("aliases: |-\n  Long\n\n")).aliases, ["Long"]);
+    }
+
+    #[test]
+    fn core_schema_tags_read_as_their_type() {
+        // `!!int` reads a decimal only; `!!float`, `!!bool` and `!!null`
+        // aren't strings; a value its tag can't read is nothing.
+        let f = read(&fm(
+            "aliases: [!!float 5, !!int 0x1F, !!bool foo, !!int +5, !!null x]",
+        ));
+        assert_eq!(f.aliases, ["5"]);
+    }
+
+    #[test]
+    fn a_custom_tag_gives_nothing() {
+        assert_eq!(read(&fm("tags: !custom [a, b]")).tags, Vec::<String>::new());
+        assert_eq!(
+            read(&fm("aliases: !custom A")).aliases,
+            Vec::<String>::new()
+        );
+        let f = read(&fm("aliases: [A, !custom B, !custom [C]]
+!custom tags: [t]"));
+        assert_eq!(f.aliases, ["A"]);
+        assert!(f.tags.is_empty(), "a key with a custom tag isn't `tags`");
+    }
+
+    #[test]
+    fn an_integer_too_big_stays_a_string() {
+        // A decimal too big reads as a float, which isn't a string.
+        let f = read(&fm("aliases: [0xFFFFFFFFFFFFFFFFFF, 99999999999999999999]"));
+        assert_eq!(f.aliases, ["0xFFFFFFFFFFFFFFFFFF"]);
+    }
+
+    #[test]
+    fn plain_scalars_read_as_saphyr_read_them() {
+        let f = read(&fm(
+            "aliases: [-0x1F, 0x-1, +0x1, 1_000, 0b101, inf, .inf, 1e3, '', ~, Null, TRUE, -7]",
+        ));
+        assert_eq!(
+            f.aliases,
+            ["-0x1F", "0x-1", "+0x1", "1_000", "0b101", "inf", "-7"]
+        );
+        assert_eq!(read(&fm("!!str tags: [a]")).tags, ["a"]);
+    }
+
+    #[test]
+    fn an_alias_key_names_the_key_it_resolves_to() {
+        let f = read(&fm("k: &t tags
+*t : [a]"));
+        assert_eq!(f.tags, ["a"]);
+    }
+
+    #[test]
+    fn alias_expansion_past_the_budget_gives_nothing() {
+        // As saphyr's loader did: past 100,000 alias-made nodes it gave up.
+        let items = vec!["x"; 10_000].join(",");
+        let aliases = vec!["*a"; 10_000].join(",");
+        let text = fm(&format!(
+            "a: &a [{items}]
+tags: [A]
+b: [{aliases}]"
+        ));
+        assert!(text.len() < 64 * 1024);
+        assert_eq!(read(&text), Front::default());
+        // Under the budget, aliases expand.
+        let text = fm(&format!(
+            "a: &a [{items}]
+b: [{}]
+tags: [A]",
+            ["*a"; 9].join(",")
+        ));
+        assert_eq!(read(&text).tags, ["A"]);
+        let text = fm("a: &a [x, y]
+tags: [*a, *a]
+aliases: *a");
+        assert_eq!(read(&text).aliases, ["x", "y"]);
+        assert!(read(&text).tags.is_empty(), "a list in a list is not a tag");
+    }
+
+    #[test]
+    fn index_values_past_a_mebibyte_give_nothing() {
+        let aliases = vec!["*a"; 1000].join(",");
+        let text = fm(&format!(
+            "a: &a {}
+aliases: [{aliases}]",
+            "x".repeat(2000)
+        ));
+        assert_eq!(read(&text), Front::default());
+        let aliases = vec!["*a"; 100].join(",");
+        let text = fm(&format!(
+            "a: &a {}
+aliases: [{aliases}]",
+            "x".repeat(2000)
+        ));
+        assert_eq!(read(&text).aliases.len(), 100);
+    }
+
+    #[test]
+    fn front_matter_the_block_reader_refuses_is_not_indexed() {
+        // Valid YAML that `frontmatter::parse` refuses (PROP-05/06): the one
+        // reader reads no tags or aliases from it, as the properties block
+        // shows it as unreadable.
+        for body in ["{tags: [a]}", "tags: [a]\n...", "tags:\t[a]"] {
+            assert_eq!(read(&fm(body)), Front::default(), "{body:?}");
+        }
     }
 }

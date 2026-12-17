@@ -71,16 +71,6 @@ pub enum PrefsMsg {
 /// Create New Notes In's choices, in the list's order.
 const NEW_NOTES_IN: [NewNotesIn; 2] = [NewNotesIn::CurrentFolder, NewNotesIn::VaultRoot];
 
-/// A path for showing: the home folder as `~` (board F2).
-fn display_path(path: &Path) -> String {
-    let home = glib::home_dir();
-    match path.strip_prefix(&home) {
-        Ok(rel) if rel.as_os_str().is_empty() => "~".into(),
-        Ok(rel) => format!("~/{}", rel.display()),
-        Err(_) => path.display().to_string(),
-    }
-}
-
 /// A path as the file system names it, symlinks resolved, so a vault opened
 /// through a symlink still contains the folders chosen in it.
 fn resolved(path: &Path) -> PathBuf {
@@ -274,7 +264,7 @@ impl Component for Preferences {
                     // Read-only: another folder is Open Folder as Vault… (§20).
                     #[name = "location"]
                     add = &adw::ActionRow {
-                        set_title: &display_path(&model.vault.root()),
+                        set_title: &super::paths::tilde(&model.vault.root()),
                         set_use_markup: false,
                         set_subtitle: &gettext("The folder this vault lives in"),
 
@@ -352,13 +342,12 @@ impl Component for Preferences {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let root_dir = init.vault.root();
-        let app_json = std::fs::read_to_string(root_dir.join(".obsidian").join("app.json")).ok();
+        let obsidian_folder = init.vault.obsidian_attachment_folder();
         let model = Preferences {
             settings: init.settings.clone(),
             stored: init.vault.settings(),
             vault: init.vault,
-            obsidian_folder: attach::obsidian_override(app_json.as_deref()),
+            obsidian_folder,
             font_name_handler: None,
         };
         let line_widths = gtk::StringList::new(&[]);

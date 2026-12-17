@@ -29,15 +29,15 @@
 pub mod front;
 pub mod moves;
 
-use crate::frontmatter::PropType;
+use crate::frontmatter::{self, PropType};
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
 use crate::markdown::{self, LinkKind, Range, Src, Style};
+use crate::title::{fold, of_path};
 use crate::vault::{LARGE_NOTE_BYTES, is_note_path, natural_cmp, reprefix};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{fs, thread};
-use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heading {
@@ -138,7 +138,7 @@ impl Names {
                 .unwrap_or_default();
             n.files.insert(fold(&name));
             if is_note_path(t) {
-                n.files.insert(fold(&title_of(t)));
+                n.files.insert(fold(&of_path(t)));
             }
             for a in index.note(t).map_or(&[][..], |i| &i.aliases) {
                 n.aliases.insert(fold(a.trim()));
@@ -288,7 +288,7 @@ impl Index {
         if is_note_path(&path) && !self.notes.contains_key(&path) {
             let stored = Stored {
                 info: NoteInfo {
-                    title: title_of(&path),
+                    title: of_path(&path),
                     ..NoteInfo::default()
                 },
                 ..Stored::default()
@@ -336,7 +336,7 @@ impl Index {
             self.files.insert(new.clone());
             match (stored, is_note_path(&new)) {
                 (Some(mut stored), true) => {
-                    stored.info.title = title_of(&new);
+                    stored.info.title = of_path(&new);
                     self.catalog.set_aliases(&new, stored.info.aliases.clone());
                     self.notes.insert(new, stored);
                 }
@@ -607,18 +607,6 @@ impl Index {
     }
 }
 
-/// The title: the file stem, as in the tree.
-fn title_of(path: &Path) -> String {
-    path.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-/// NFC, then lowercase (the catalog's folding).
-pub(crate) fn fold(s: &str) -> String {
-    s.nfc().flat_map(char::to_lowercase).collect()
-}
-
 /// A note read from disk; no info when it can't be read.
 fn read_note(root: &Path, rel: &Path) -> Stored {
     let abs = root.join(rel);
@@ -631,7 +619,7 @@ fn read_note(root: &Path, rel: &Path) -> Stored {
         Some(text) => analyze(rel, &text),
         None => Stored {
             info: NoteInfo {
-                title: title_of(rel),
+                title: of_path(rel),
                 ..NoteInfo::default()
             },
             ..Stored::default()
@@ -643,8 +631,9 @@ fn read_note(root: &Path, rel: &Path) -> Stored {
 fn analyze(path: &Path, text: &str) -> Stored {
     let model = markdown::parse(text);
     let src = Src::new(text);
-    let front = front::read(text);
-    let props = front::properties(text);
+    let parsed = frontmatter::parse(text);
+    let front = front::read_parsed(&parsed);
+    let props = front::properties_parsed(parsed);
 
     let headings = headings_in(&src, &model);
 
@@ -672,7 +661,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
 
     Stored {
         info: NoteInfo {
-            title: title_of(path),
+            title: of_path(path),
             headings,
             links,
             tags,

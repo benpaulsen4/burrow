@@ -154,3 +154,35 @@ fn caret_neighbours_on_the_left_keep_multi_codepoint_graphemes_whole() {
     assert_eq!(c.before, Pos::new(0, 5));
     assert!(r.touches(c));
 }
+
+#[test]
+fn line_breaks_follow_gtk() {
+    let t = "a\nb\r\nc\rd\u{2029}e";
+    let got: Vec<&str> = line_breaks(t).map(|r| &t[r]).collect();
+    assert_eq!(got, ["a", "b", "c", "d", "e"]);
+    assert_eq!(line_breaks("").count(), 1);
+    assert_eq!(
+        line_breaks("x\n").map(|r| r.len()).collect::<Vec<_>>(),
+        [1, 0]
+    );
+}
+
+#[test]
+fn comrak_lines_do_not_break_at_a_paragraph_separator() {
+    let t = "a\u{2029}b\rc";
+    let got: Vec<&str> = line_breaks_with(t, false).map(|r| &t[r]).collect();
+    assert_eq!(got, ["a\u{2029}b", "c"]);
+}
+
+#[test]
+fn a_tab_moves_to_the_next_multiple_of_four() {
+    assert_eq!(columns(""), 0);
+    assert_eq!(columns("  "), 2);
+    assert_eq!(columns("\t"), 4);
+    assert_eq!(columns(" \t"), 4);
+    assert_eq!(columns("   \t"), 4);
+    assert_eq!(columns("    \t"), 8);
+    assert_eq!(columns("\t\t"), 8);
+    // Every other char is one column, whatever its width in bytes.
+    assert_eq!(columns("\u{e9}>\t"), 4);
+}

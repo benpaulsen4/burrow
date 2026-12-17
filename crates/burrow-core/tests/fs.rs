@@ -7,6 +7,10 @@ fn detects_line_endings() {
     assert_eq!(detect_line_ending("a\r\nb"), LineEnding::CrLf);
     assert_eq!(detect_line_ending("a\nb"), LineEnding::Lf);
     assert_eq!(detect_line_ending("no breaks"), LineEnding::Lf);
+    // A lone CR is no line ending here (`frontmatter` reads it, and its own
+    // tests pin that).
+    assert_eq!(detect_line_ending("a\rb"), LineEnding::Lf);
+    assert_eq!(detect_line_ending("a\rb\r\nc"), LineEnding::CrLf);
 }
 
 #[test]
@@ -300,6 +304,40 @@ fn rename_no_replace_refuses_a_case_variant_that_is_another_file() {
     assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&a).unwrap(), b"mine");
     assert_eq!(std::fs::read(&b).unwrap(), b"theirs");
+}
+
+#[test]
+fn rename_no_replace_refuses_an_accent_twin_that_is_another_file() {
+    // A disk can hold "Café.md" composed and decomposed as two notes. This
+    // pins only that a rename onto the other twin is refused and that both
+    // files stay intact (not how the names fold, `title::fold`).
+    let dir = tempfile::tempdir().unwrap();
+    let nfc = dir.path().join("Caf\u{e9}.md");
+    let nfd = dir.path().join("Cafe\u{301}.md");
+    std::fs::write(&nfd, "mine").unwrap();
+    std::fs::write(&nfc, "theirs").unwrap();
+    let err = rename_no_replace(&nfd, &nfc).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&nfd).unwrap(), b"mine");
+    assert_eq!(std::fs::read(&nfc).unwrap(), b"theirs");
+    let err = rename_no_replace(&nfc, &nfd).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+}
+
+#[test]
+fn rename_no_replace_allows_a_file_to_become_its_own_spelling_variant() {
+    // A case-folding filesystem answers EEXIST for a rename to the file's
+    // own variant; a hard link stands in for it here (same inode).
+    let dir = tempfile::tempdir().unwrap();
+    let nfd = dir.path().join("Cafe\u{301}.md");
+    let nfc = dir.path().join("Caf\u{e9}.md");
+    std::fs::write(&nfd, "same").unwrap();
+    std::fs::hard_link(&nfd, &nfc).unwrap();
+    rename_no_replace(&nfd, &nfc).unwrap();
+    assert_eq!(std::fs::read(&nfc).unwrap(), b"same");
+    let upper = dir.path().join("CAF\u{c9}.md");
+    std::fs::hard_link(&nfc, &upper).unwrap();
+    rename_no_replace(&nfc, &upper).unwrap();
 }
 
 #[test]

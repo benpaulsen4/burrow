@@ -8,6 +8,7 @@ mod app;
 #[cfg(feature = "dev")]
 mod dev;
 mod editor;
+mod entry;
 mod hooks;
 mod i18n;
 mod note_header;

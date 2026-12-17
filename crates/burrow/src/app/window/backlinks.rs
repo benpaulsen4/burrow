@@ -62,11 +62,7 @@ pub struct Entry {
 /// from: by name with `natural_cmp`, then by folder, then in document order.
 pub fn entries(links: Vec<Backlink>) -> (Vec<Entry>, usize) {
     let mut links = links;
-    let name_of = |p: &Path| {
-        p.file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
+    let name_of = burrow_core::title::of_path;
     links.sort_by(|a, b| {
         natural_cmp(&name_of(&a.from), &name_of(&b.from))
             .then_with(|| a.from.cmp(&b.from))

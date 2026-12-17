@@ -2,7 +2,9 @@
 //! popover (NAV-02), with a name entry, a button and errors inline. The name
 //! changes in this note only (§20).
 
+use crate::entry::mark_entry_invalid;
 use crate::i18n::gettext;
+use burrow_core::frontmatter::edit::{self, KeyProblem};
 use relm4::gtk::{self, glib, prelude::*};
 use relm4::view;
 use std::rc::Rc;
@@ -19,16 +21,17 @@ pub fn same_key(a: &str, b: &str) -> bool {
 /// fine.
 pub fn key_problem(name: &str, others: &[String]) -> Option<String> {
     let name = name.trim();
-    if name.is_empty() {
-        Some(gettext("Enter a name"))
-    } else if name.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
-        Some(gettext("A property name can’t have line breaks"))
-    } else if name == "<<" {
-        Some(gettext("This name can’t be used for a property"))
-    } else if others.iter().any(|k| same_key(k, name)) {
-        Some(gettext("This name is already taken"))
-    } else {
-        None
+    match edit::key_problem(name) {
+        Some(KeyProblem::Empty) => Some(gettext("Enter a name")),
+        Some(KeyProblem::LineBreak) => Some(gettext("A property name can’t have line breaks")),
+        Some(KeyProblem::Reserved) => Some(gettext("This name can’t be used for a property")),
+        Some(KeyProblem::TooLong) => {
+            Some(gettext("A property name can be at most 1,024 characters"))
+        }
+        None if others.iter().any(|k| same_key(k, name)) => {
+            Some(gettext("This name is already taken"))
+        }
+        None => None,
     }
 }
 
@@ -100,14 +103,7 @@ pub fn build(init: Init) -> gtk::Popover {
         button.set_sensitive(problem.is_none());
         error.set_label(problem.as_deref().unwrap_or(""));
         error.set_visible(problem.is_some());
-        let state = if problem.is_some() {
-            entry.add_css_class("error");
-            gtk::AccessibleInvalidState::True
-        } else {
-            entry.remove_css_class("error");
-            gtk::AccessibleInvalidState::False
-        };
-        entry.update_state(&[gtk::accessible::State::Invalid(state)]);
+        mark_entry_invalid(&entry, problem.is_some());
         problem.is_none()
     });
     refresh();
@@ -175,6 +171,11 @@ mod tests {
         assert_eq!(
             key_problem("<<", &others).as_deref(),
             Some("This name can’t be used for a property")
+        );
+        assert_eq!(key_problem(&"k".repeat(1024), &others), None);
+        assert_eq!(
+            key_problem(&"k".repeat(1025), &others).as_deref(),
+            Some("A property name can be at most 1,024 characters")
         );
     }
 

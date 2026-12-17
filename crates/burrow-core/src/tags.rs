@@ -2,8 +2,11 @@
 //! filter. Which notes carry a tag is `Index::notes_with_tag`; this finds
 //! the uses inside one note's text.
 
-use crate::index::{SNIPPET_CONTEXT, SNIPPET_MAX, fold, front};
+use crate::edit::{Prefix, prefix};
+use crate::frontmatter::Value;
+use crate::index::{SNIPPET_CONTEXT, SNIPPET_MAX, front};
 use crate::markdown::{self, Src};
+use crate::title::fold;
 use std::ops::Range;
 
 /// Where a note uses a tag (NAV-06, C3).
@@ -28,6 +31,118 @@ pub struct TagLine {
 /// compares them.
 pub fn tag_key(tag: &str) -> String {
     fold(tag.trim_start_matches('#').trim_end_matches('/'))
+}
+
+/// The tag names a front-matter `tags` value holds (LINK-04, PROP-01): every
+/// item and a scalar split on commas and whitespace, a leading `#` stripped,
+/// empty and all-digit names dropped. The index and the properties block's
+/// chips both read a `tags` value through this.
+pub fn front_matter_tags(value: &Value) -> Vec<String> {
+    match value {
+        Value::Text(s) => tag_names([s.as_str()]),
+        Value::Number(n) if n.parse::<i64>().is_ok() => tag_names([n.as_str()]),
+        Value::List { items, .. } => tag_names(items.iter().map(String::as_str)),
+        _ => Vec::new(),
+    }
+}
+
+/// The items a front-matter `tags` value is written as once its shown names
+/// become `names` (a chip added or removed). An item that loses no name is
+/// kept exactly as written. An item that loses a name is rewritten without
+/// that word and the separator beside it, keeping its other words (and
+/// separators) as written, and is dropped only if no word is left. Of a
+/// repeated name only as many items lose it as chips were removed. Names that
+/// no item holds are appended as new items. Items that name no tag (such as
+/// `2024`) stay.
+pub fn written_after_edit(value: &Value, names: &[String]) -> Vec<String> {
+    let items: Vec<String> = match value {
+        Value::Text(s) => vec![s.clone()],
+        Value::Number(n) => vec![n.clone()],
+        Value::List { items, .. } => items.clone(),
+        _ => Vec::new(),
+    };
+    // Which shown names the new list still has (one for one), and so which
+    // went and which are new.
+    let mut gone: Vec<String> = tag_names(items.iter().map(String::as_str));
+    let mut added = Vec::new();
+    for n in names {
+        match gone.iter().position(|g| g == n) {
+            Some(at) => {
+                gone.remove(at);
+            }
+            None => added.push(n.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    for item in &items {
+        if gone.is_empty() || tag_names([item.as_str()]).is_empty() {
+            out.push(item.clone());
+            continue;
+        }
+        let edited = without_names(item, &mut gone);
+        if !edited.trim().is_empty() {
+            out.push(edited);
+        }
+    }
+    out.extend(added);
+    out
+}
+
+/// `item` without the words that name a tag in `gone` (each entry used once,
+/// and taken out of `gone`), with the separator beside each removed word.
+fn without_names(item: &str, gone: &mut Vec<String>) -> String {
+    let is_sep = |c: char| c == ',' || c.is_whitespace();
+    let mut words: Vec<&str> = Vec::new();
+    let mut seps: Vec<&str> = Vec::new();
+    let lead = item.len() - item.trim_start_matches(is_sep).len();
+    let mut rest = &item[lead..];
+    while !rest.is_empty() {
+        let end = rest.find(is_sep).unwrap_or(rest.len());
+        words.push(&rest[..end]);
+        rest = &rest[end..];
+        let sep_end = rest.len() - rest.trim_start_matches(is_sep).len();
+        seps.push(&rest[..sep_end]);
+        rest = &rest[sep_end..];
+    }
+    // `seps[k]` follows `words[k]`; the last is the trailing one.
+    let mut k = 0;
+    while k < words.len() {
+        let name = words[k].trim_start_matches('#');
+        let at = (!name.is_empty())
+            .then(|| gone.iter().position(|g| g == name))
+            .flatten();
+        let Some(at) = at else {
+            k += 1;
+            continue;
+        };
+        gone.remove(at);
+        words.remove(k);
+        if k == words.len() && k > 0 {
+            // The last word went: its predecessor's separator goes with it,
+            // and the trailing one stays.
+            let trailing = seps.remove(k);
+            seps[k - 1] = trailing;
+        } else {
+            seps.remove(k);
+        }
+    }
+    let mut out = item[..lead].to_string();
+    for (w, sep) in words.iter().zip(&seps) {
+        out.push_str(w);
+        out.push_str(sep);
+    }
+    out
+}
+
+/// [`front_matter_tags`] for items already read out of the YAML.
+pub fn tag_names<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    items
+        .into_iter()
+        .flat_map(|s| s.split(|c: char| c == ',' || c.is_whitespace()))
+        .map(|t| t.trim_start_matches('#'))
+        .filter(|t| !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Whether `name` is the already folded `wanted` or nested under it.
@@ -136,7 +251,14 @@ fn snippet(line: &str, remove: &[Range<usize>]) -> String {
     let mut start = line.len() - line.trim_start().len();
     loop {
         let rest = &line[start..];
-        let skip = marker_len(rest);
+        let skip = match prefix(rest) {
+            Prefix {
+                quote: 0,
+                item: Some(item),
+                ..
+            } => item.content,
+            _ => heading_len(rest),
+        };
         if skip == 0 {
             break;
         }
@@ -190,26 +312,17 @@ fn snippet(line: &str, remove: &[Range<usize>]) -> String {
     format!("{lead}{}{trail}", &text[from..to])
 }
 
-/// The length of a list, task or heading marker at the start of `s` (0 when
-/// there is none), not counting the space after it.
-fn marker_len(s: &str) -> usize {
+/// The length of a heading's `#`s at the start of `s` (0 when there is
+/// none), not counting the space after them. List and task markers are
+/// `edit::prefix`'s.
+fn heading_len(s: &str) -> usize {
     let b = s.as_bytes();
-    let spaced = |n: usize| b.get(n) == Some(&b' ');
-    if matches!(b.first(), Some(b'-' | b'*' | b'+')) && spaced(1) {
-        return 1;
-    }
-    let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
-    if digits > 0 && matches!(b.get(digits), Some(b'.' | b')')) && spaced(digits + 1) {
-        return digits + 1;
-    }
-    if matches!(s.get(..3), Some("[ ]" | "[x]" | "[X]")) && spaced(3) {
-        return 3;
-    }
     let hashes = b.iter().take_while(|&&c| c == b'#').count();
-    if (1..=6).contains(&hashes) && spaced(hashes) {
-        return hashes;
+    if (1..=6).contains(&hashes) && b.get(hashes) == Some(&b' ') {
+        hashes
+    } else {
+        0
     }
-    0
 }
 
 #[cfg(test)]
@@ -224,6 +337,89 @@ mod tests {
     }
 
     use super::*;
+    use crate::frontmatter::{Parsed, parse};
+
+    #[test]
+    fn a_front_matter_tags_value_splits_one_way_for_chips_and_index() {
+        let text = "---\ntags: [a b, \"#c\", 2024]\n---\n";
+        let Parsed::Block(block) = parse(text) else {
+            panic!("a block");
+        };
+        let from_value = front_matter_tags(&block.props[0].value);
+        assert_eq!(from_value, ["a", "b", "c"]);
+        assert_eq!(front::read(text).tags, from_value);
+        // A scalar splits on commas and whitespace too.
+        let text = "---\ntags: \"x, #y z\"\n---\n";
+        let Parsed::Block(block) = parse(text) else {
+            panic!("a block");
+        };
+        assert_eq!(front_matter_tags(&block.props[0].value), ["x", "y", "z"]);
+        assert_eq!(front::read(text).tags, ["x", "y", "z"]);
+    }
+
+    fn written(yaml_value: &str) -> Value {
+        let text = format!("---\ntags: {yaml_value}\n---\n");
+        let Parsed::Block(block) = parse(&text) else {
+            panic!("a block");
+        };
+        block.props[0].value.clone()
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn adding_a_tag_leaves_the_written_items_alone() {
+        let v = written("[a, \"#b\", 2024, \"[[My note]]\"]");
+        let shown = front_matter_tags(&v);
+        assert_eq!(shown, ["a", "b", "[[My", "note]]"]);
+        let mut after = shown.clone();
+        after.push("new".into());
+        assert_eq!(
+            written_after_edit(&v, &after),
+            ["a", "#b", "2024", "[[My note]]", "new"]
+        );
+    }
+
+    #[test]
+    fn removing_a_tag_touches_only_its_item() {
+        let v = written("[a b, c]");
+        assert_eq!(written_after_edit(&v, &names(&["a", "c"])), ["a", "c"]);
+        // A whole-item tag removes just that item.
+        let v = written("[a, \"#b\", 2024, c]");
+        assert_eq!(
+            written_after_edit(&v, &names(&["a", "c"])),
+            ["a", "2024", "c"]
+        );
+        // Several names in one item keep their other words as written.
+        let v = written("\"x, #y z\"");
+        assert_eq!(written_after_edit(&v, &names(&["x", "z"])), ["x, z"]);
+        // Nothing changed: nothing rewritten.
+        let v = written("[\"#a\", 7]");
+        assert_eq!(written_after_edit(&v, &names(&["a"])), ["#a", "7"]);
+    }
+
+    #[test]
+    fn removing_a_name_keeps_the_items_other_words_and_separators() {
+        // Non-name words stay; an item with nothing left goes.
+        let v = written("[\"2024 b\", c]");
+        assert_eq!(written_after_edit(&v, &names(&["c"])), ["2024", "c"]);
+        let v = written("[\"#b\", c]");
+        assert_eq!(written_after_edit(&v, &names(&["c"])), ["c"]);
+        // The item's own separators stay.
+        let v = written("\"a, b, c\"");
+        assert_eq!(written_after_edit(&v, &names(&["a", "c"])), ["a, c"]);
+        assert_eq!(written_after_edit(&v, &names(&["b", "c"])), ["b, c"]);
+        assert_eq!(written_after_edit(&v, &names(&["a", "b"])), ["a, b"]);
+        let v = written("\"a  b\"");
+        assert_eq!(written_after_edit(&v, &names(&["a"])), ["a"]);
+        // One chip removed of a repeated name takes one item.
+        let v = written("[a, a]");
+        assert_eq!(written_after_edit(&v, &names(&["a"])), ["a"]);
+        let v = written("[a, \"#a\", b]");
+        assert_eq!(written_after_edit(&v, &names(&["a", "b"])), ["#a", "b"]);
+    }
 
     fn lines(text: &str, tag: &str) -> Vec<(i32, String, bool)> {
         tag_lines(text, tag)
@@ -315,6 +511,13 @@ mod tests {
             ("## Heading #a", "Heading"),
             ("#a starts the line", "starts the line"),
             ("   padded   #a   text   ", "padded text"),
+            // The editor's list rule: a tab after the marker, an empty
+            // item's box; but an over-long number or a bare box is text.
+            ("-\titem #a", "item"),
+            ("1.\titem #a", "item"),
+            ("-  item #a", "item"),
+            ("1234567890. item #a", "1234567890. item"),
+            ("[ ] item #a", "[ ] item"),
         ] {
             assert_eq!(lines(line, "a"), [(0, want.to_string(), false)], "{line}");
         }

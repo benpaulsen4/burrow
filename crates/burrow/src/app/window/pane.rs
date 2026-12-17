@@ -20,10 +20,10 @@ use crate::editor::attach::AttachTarget;
 use crate::editor::complete::Source;
 use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
+use crate::editor::view;
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
 use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal, TypeUndo};
-use burrow_core::attach;
 use burrow_core::doc::{DiskStep, NoteDoc, Opened, ReadOnly, SaveStep, open_note};
 use burrow_core::frontmatter::edit::EditError;
 use burrow_core::frontmatter::types::TypesError;
@@ -32,7 +32,7 @@ use burrow_core::fs::{ContentHash, LineEnding, content_hash, write_note};
 use burrow_core::links::ImageTarget;
 use burrow_core::markdown::{Pos, Range};
 use burrow_core::search::{self, Query};
-use burrow_core::title::is_empty_note;
+use burrow_core::title::{is_empty_note, of_path};
 use relm4::adw;
 use relm4::gtk::{self, gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -314,13 +314,8 @@ fn plain_go(v: &gtk::TextView, to: &Goto) {
     let mut it = b
         .iter_at_line(at.line.max(0))
         .unwrap_or_else(|| b.end_iter());
-    let mut end = it;
-    if !end.ends_line() {
-        end.forward_to_line_end();
-    }
-    let len = b.text(&it, &end, true).len() as i32;
-    let mut col = at.col.clamp(0, len);
-    let line = b.text(&it, &end, true);
+    let line = view::line_str(&it);
+    let mut col = at.col.clamp(0, line.len() as i32);
     while !line.is_char_boundary(col as usize) {
         col -= 1;
     }
@@ -441,9 +436,7 @@ fn install_attach(
         let vault = weak.upgrade()?;
         let root = vault.root();
         let note = root.join(&*note.borrow());
-        let app_json = std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok();
-        let setting = vault.settings().attachment_folder;
-        let folder = attach::folder_for(&root, &note, &setting, app_json.as_deref());
+        let folder = vault.attachment_folder_for(&note);
         Some(AttachTarget {
             vault: root,
             note,
@@ -714,7 +707,7 @@ impl Pane {
             .child(&view)
             .build();
         let header = NoteHeader::new(&scroller, &view);
-        header.set_title(&stem(rel), vault.is_auto_titled(rel));
+        header.set_title(&of_path(rel), vault.is_auto_titled(rel));
         header.connect_title(on_title);
         let properties = PropertiesBlock::new();
         header.append_row(properties.widget());
@@ -1035,7 +1028,7 @@ impl Pane {
 
     /// The note's name: its file name without `.md`.
     pub fn name(&self) -> String {
-        stem(&self.rel)
+        of_path(&self.rel)
     }
 
     pub fn header(&self) -> &NoteHeader {
@@ -1090,7 +1083,8 @@ impl Pane {
             e.links_changed();
         }
         self.doc.borrow_mut().set_path(self.full.clone());
-        self.header.set_title(&stem(rel), vault.is_auto_titled(rel));
+        self.header
+            .set_title(&of_path(rel), vault.is_auto_titled(rel));
     }
 
     /// The buffer's text, once it has loaded (a plain, too-large note has
@@ -1478,13 +1472,6 @@ impl Pane {
     }
 }
 
-/// The note's name: its file name without `.md`.
-fn stem(rel: &Path) -> String {
-    rel.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 enum WeakBody {
     Live(crate::editor::WeakEditor),
     Plain(glib::WeakRef<gtk::TextView>),
@@ -1653,10 +1640,5 @@ mod tests {
         assert_eq!(first_after(&hits, 9), Pos::new(14, 1));
         // None after it (the note changed): the next line.
         assert_eq!(first_after(&hits, 14), Pos::new(15, 0));
-    }
-
-    #[test]
-    fn names_are_stems() {
-        assert_eq!(stem(Path::new("Sub/My note.md")), "My note");
     }
 }

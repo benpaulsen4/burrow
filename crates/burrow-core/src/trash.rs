@@ -1,13 +1,14 @@
 //! NOTE-07's pending-trash queue. Pure state: no timers and no GIO. The app
 //! drives it with timestamps and does the actual trashing itself.
 
+use crate::title;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Each component lower-cased, as NOTE-04 compares names.
+/// Each component folded, as NOTE-04 compares names.
 fn fold(path: &Path) -> PathBuf {
     path.components()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .map(|c| title::fold(&c.as_os_str().to_string_lossy()))
         .collect()
 }
 
@@ -60,7 +61,7 @@ impl TrashQueue {
 
     /// Creating `path` commits a pending trash of the same path, or of a
     /// folder containing it, first. Names are compared case-insensitively,
-    /// like NOTE-04's taken-name check (`title.rs` folds with `to_lowercase`).
+    /// like NOTE-04's taken-name check (`title::fold`).
     ///
     /// The app must call this for every path it is about to create: new
     /// notes and folders, and the destination of every rename and move.

@@ -459,7 +459,7 @@ struct Note {
 
 impl Note {
     fn title_only(path: &Path) -> Note {
-        let title = title_of(path);
+        let title = crate::title::of_path(path);
         Note {
             title_folded: fold_str(&title),
             title,
@@ -567,7 +567,7 @@ impl Corpus {
         }
         for (new, mut note) in moving {
             if is_note_path(&new) {
-                note.title = title_of(&new);
+                note.title = crate::title::of_path(&new);
                 note.title_folded = fold_str(&note.title);
                 self.notes.insert(new, note);
             }
@@ -929,71 +929,59 @@ fn snippet(line: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
     (s, inside)
 }
 
-/// The editor's lines (`\n`, `\r\n`, `\r` and U+2029 end one), as
-/// `markdown::Src` splits them, read forward.
+/// The editor's lines (the `markdown::line_breaks` rule), read forward.
 struct Lines<'a> {
     text: &'a str,
-    /// Where the current line starts; past the end after the last line.
-    at: usize,
-    line: usize,
+    ranges: Box<dyn Iterator<Item = Range<usize>> + 'a>,
+    /// The line `ranges` last gave, and its number.
+    current: Option<(usize, Range<usize>)>,
 }
 
 impl<'a> Lines<'a> {
     fn new(text: &'a str) -> Self {
         Lines {
             text,
-            at: 0,
-            line: 0,
+            ranges: Box::new(markdown::line_breaks(text)),
+            current: None,
         }
     }
 
-    /// Where the current line's text ends, and where the next line starts
-    /// (past the end of the text when there is none).
-    fn end_of_line(&self) -> (usize, usize) {
-        let b = self.text.as_bytes();
-        let mut i = self.at;
-        while i < b.len() {
-            match b[i] {
-                b'\n' => return (i, i + 1),
-                b'\r' if b.get(i + 1) == Some(&b'\n') => return (i, i + 2),
-                b'\r' => return (i, i + 1),
-                0xE2 if self.text[i..].starts_with('\u{2029}') => return (i, i + 3),
-                _ => i += 1,
+    /// Line `n` (at or after the one last asked for) and the byte it starts
+    /// at; empty at the end of the text when there is no such line.
+    fn nth_line(&mut self, n: usize) -> (&'a str, usize) {
+        debug_assert!(
+            self.current.as_ref().is_none_or(|(l, _)| *l <= n),
+            "lines are asked for in ascending order"
+        );
+        loop {
+            match &self.current {
+                Some((l, r)) if *l == n => return (&self.text[r.clone()], r.start),
+                Some((l, _)) if *l > n => break,
+                _ => {}
+            }
+            let next = self.current.as_ref().map_or(0, |(l, _)| l + 1);
+            match self.ranges.next() {
+                Some(r) => self.current = Some((next, r)),
+                None => break,
             }
         }
-        (b.len(), b.len() + 1)
-    }
-
-    fn advance(&mut self) {
-        self.at = self.end_of_line().1;
-        self.line += 1;
-    }
-
-    /// Line `n` (at or after the current one) and the byte it starts at.
-    fn nth_line(&mut self, n: usize) -> (&'a str, usize) {
-        while self.line < n && self.at <= self.text.len() {
-            self.advance();
-        }
-        if self.at > self.text.len() {
-            return ("", self.text.len());
-        }
-        let (end, _) = self.end_of_line();
-        (&self.text[self.at..end], self.at)
+        ("", self.text.len())
     }
 }
 
 /// The note's visible text folded, each line break a `\n`.
 fn fold_text(text: &str, front: Option<&Front>, marks: &[Range<u32>]) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut lines = Lines::new(text);
     let mut m = 0;
-    loop {
-        let (end, next) = lines.end_of_line();
-        let at = lines.at;
+    for (n, r) in markdown::line_breaks(text).enumerate() {
+        let (at, end) = (r.start, r.end);
         let line = &text[at..end];
         let from = m;
         while m < marks.len() && (marks[m].start as usize) < end {
             m += 1;
+        }
+        if n > 0 {
+            out.push('\n');
         }
         if from < m || front.is_some_and(|f| at < f.end) {
             let marks: Vec<Range<usize>> = (marks[from..m].iter())
@@ -1003,11 +991,6 @@ fn fold_text(text: &str, front: Option<&Front>, marks: &[Range<u32>]) -> String 
         } else {
             fold_line(line, &mut out);
         }
-        if next > text.len() {
-            break;
-        }
-        out.push('\n');
-        lines.advance();
     }
     out
 }
@@ -1188,13 +1171,6 @@ fn fold_char(c: char, out: &mut String) {
             out.extend(d.to_lowercase().filter(|l| !is_combining_mark(*l)));
         }
     });
-}
-
-/// The title: the file stem, as in the tree.
-fn title_of(path: &Path) -> String {
-    path.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// A note read from disk; title only when it can't be read.

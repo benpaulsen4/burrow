@@ -330,6 +330,60 @@ fn escaped_pipe_stays_in_cell() {
 }
 
 #[test]
+fn a_row_ending_in_an_escaped_backslash_has_no_phantom_cell() {
+    let m = parse("| a | b |\n| - | - |\n| x \\\\| y \\\\|\n");
+    let rows = match &m.widgets[..] {
+        [Widget::Table { rows, .. }] => rows,
+        w => panic!("{w:?}"),
+    };
+    assert_eq!(
+        rows[1].len(),
+        burrow_core::table::cells("| x \\\\| y \\\\|").len()
+    );
+    assert_eq!(rows[1], ["x \\\\", "y \\\\"]);
+}
+
+/// The grid's rows of `s`'s only table.
+fn grid(s: &str) -> Vec<Vec<String>> {
+    match &parse(s).widgets[..] {
+        [Widget::Table { rows, .. }] => rows.clone(),
+        w => panic!("{w:?}"),
+    }
+}
+
+#[test]
+fn the_grid_has_the_cells_editing_finds_in_every_row() {
+    for row in [
+        "| x | y |",
+        "x | y",
+        "  | x | y |  ",
+        "   | x | y |\t",
+        "| a \\| b | c |",
+        "| a \\| b | c \\|",
+        "| a \\\\| b",
+        "| | |",
+        "||",
+        "| x |\u{a0}",
+    ] {
+        let want: Vec<String> = burrow_core::table::cells(row)
+            .into_iter()
+            .map(|c| row[c.text].to_string())
+            .collect();
+        let rows = grid(&format!("| a | b |\n|---|---|\n{row}"));
+        assert_eq!(rows.get(1), Some(&want), "{row:?}");
+    }
+}
+
+#[test]
+fn grid_cells_trim_spaces_and_tabs_only() {
+    // As GFM (comrak) does: a no-break space is cell text, even before a
+    // row's first pipe.
+    let rows = grid("| a | b |\n|---|---|\n| \u{a0}x\u{a0} |\t y\t|\n\u{a0}| p | q |");
+    assert_eq!(rows[1], ["\u{a0}x\u{a0}", "y"]);
+    assert_eq!(rows[2], ["\u{a0}", "p", "q"]);
+}
+
+#[test]
 fn image_on_its_own_line_with_size_hint() {
     let s = "![Network diagram|380](attachments/network.png)";
     let m = parse(s);
@@ -1277,5 +1331,67 @@ fn bmp_embed_is_an_image_like_the_vault_says() {
         matches!(&m.widgets[..], [Widget::Image { source: ImageSource::Embed(s), .. }] if s == "scan.bmp"),
         "{:?}",
         m.widgets
+    );
+}
+
+#[test]
+fn no_tags_inside_html() {
+    for src in [
+        "<!-- #draft -->\n",
+        "<span style=\"color: #ff0000\">x</span>\n",
+        "<pre>\n#inpre\n</pre>\n",
+    ] {
+        assert!(parse(src).tags.is_empty(), "{src:?}");
+    }
+    assert_eq!(parse("text #real\n").tags.len(), 1);
+}
+
+fn embed_cols(src: &str) -> Vec<(i32, i32, i32)> {
+    parse(src)
+        .embeds
+        .iter()
+        .map(|r| {
+            assert_eq!(r.start.line, r.end.line, "{src:?}");
+            (r.start.line, r.start.col, r.end.col)
+        })
+        .collect()
+}
+
+#[test]
+fn embeds_are_in_the_model() {
+    assert_eq!(
+        embed_cols("see ![[Note]] and ![[a.png|200]]."),
+        [(0, 4, 13), (0, 18, 32)]
+    );
+    assert_eq!(embed_cols("[[Note]] is a link, not an embed"), []);
+    assert_eq!(embed_cols("an unclosed ![[Note"), []);
+    // Columns are bytes.
+    assert_eq!(embed_cols("café ![[Ünï]]"), [(0, 6, 16)]);
+    assert_eq!(
+        embed_cols("one\n![[a.png]]\n\n- ![[B]]"),
+        [(1, 0, 10), (3, 2, 8)]
+    );
+}
+
+#[test]
+fn embeds_in_tables_quotes_and_with_headings_are_in_the_model() {
+    // A table cell shows raw text; Obsidian writes a sized image as `\|200`.
+    assert_eq!(
+        embed_cols("| a | b |\n|---|---|\n| ![[x.png\\|200]] | ![[n]] |"),
+        [(2, 2, 17), (2, 20, 26)]
+    );
+    assert_eq!(
+        embed_cols("| ![[x.png]] | z |\n|---|---|\n| 1 | 2 |"),
+        [(0, 2, 12)]
+    );
+    // After a quote's own prefix.
+    assert_eq!(embed_cols("> see ![[n]]"), [(0, 6, 12)]);
+    assert_eq!(
+        embed_cols("> | ![[x.png\\|20]] |\n> |---|\n> | z |"),
+        [(0, 4, 18)]
+    );
+    assert_eq!(
+        embed_cols("![[x#h]] and ![[y#^b]]"),
+        [(0, 0, 8), (0, 13, 22)]
     );
 }

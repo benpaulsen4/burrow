@@ -26,6 +26,7 @@ use super::images::{self, Located};
 use super::tags::TASK_INDENT;
 use super::view::BLOCK_INSET;
 use crate::i18n::gettext;
+use burrow_core::links::percent_decode;
 use burrow_core::markdown::{ElementKind, ImageSource, Model, Pos, Widget};
 use relm4::gtk::{self, gdk, glib, graphene, prelude::*};
 use std::collections::HashMap;
@@ -525,7 +526,7 @@ impl Inner {
                 };
                 let name = match source {
                     ImageSource::Path(p) | ImageSource::Embed(p) => {
-                        let p = images::percent_decode(p);
+                        let p = percent_decode(p);
                         p.rsplit('/').next().unwrap_or(&p).to_string()
                     }
                     ImageSource::Remote(url) => url.clone(),

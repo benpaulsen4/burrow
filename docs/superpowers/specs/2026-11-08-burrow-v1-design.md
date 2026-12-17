@@ -2851,6 +2851,52 @@ with rabbit ears, in `design/icon/`).
   extension, so `[[2026.Q1]]` and `[[Mr.Smith]]` get "Couldn't find" and
   create nothing. Kept on purpose (Ben, 2026-12-13).
 
+**Decided for the rectification sweep (R3, 2026-12-15):**
+- **One list marker rule.** Note titles and tag and search snippets treat a
+  line as a list or task item exactly when the editor renders it as one
+  (CommonMark: 1–9 digits, a space or tab after the marker), so an over-long
+  number or a bare `[ ]` is plain text everywhere (Ben, 2026-12-15).
+- **Property name length.** Property names over 1,024 characters are refused
+  in the popover with a message, matching the editor's rule ("A property name
+  can be at most 1,024 characters", PROP-01; Ben, 2026-12-17, who confirmed
+  the message).
+- **One percent-decoder.** A link or image path with an invalid %-sequence is
+  used as written, so a file literally named `%FF.png` still matches and
+  captions show what was typed (Ben, 2026-12-16).
+- **One name comparison.** Note and folder names, links and tags compare
+  case-insensitively and accent-normalised (NFC), so two names that look the
+  same clash, and a tag's two spellings are one tag. Existing notes that
+  already clash are left alone (Ben, 2026-12-16).
+- **No tags inside HTML.** `#word` inside an HTML tag, an HTML comment or an
+  HTML block is not a tag, as links there are not links. Text between inline
+  tags (e.g. `<b>#x</b>`) still is a tag, as links there are links
+  (Ben, 2026-12-13).
+- **Tag chips follow the index.** Each chip is a tag name the index reads, and
+  a name written twice shows twice; adding or removing a chip changes only
+  the list item it touches (Ben, 2026-12-16).
+- **One front-matter reader.** For the tag and alias index, a duplicated
+  `tags` or `aliases` key reads as its last occurrence, as before. The
+  properties block still shows every occurrence read-only (Ben, 2026-12-14).
+- **Unreadable front matter adds nothing to the index.** Front matter Burrow
+  can't read as properties (a flow-map document, a `...` end, a tab before a
+  value) adds no tags or aliases to the index either, so the two always agree
+  (Ben, 2026-12-17).
+- **The last word is checked.** A misspelling at the very end of a note is
+  underlined even with no final line break (Ben, 2026-12-17).
+- **Front matter can't blow up.** YAML aliases in front matter are shared,
+  not copied; a note whose tag and alias text expands past 1 MiB adds no tags
+  or aliases to the index, as notes past the old reader's alias limit already
+  did (Ben, 2026-12-17).
+- **Table cells trim only spaces and tabs.** The table grid trims only spaces
+  and tabs at a cell's edges, like table editing, so a non-breaking or
+  ideographic space there stays (controller, 2026-12-16).
+- **Spell check skips only embeds.** Spell check skips only what renders as
+  an embed, so an escaped or malformed `![[…]]` shown as text is checked like
+  text (controller, 2026-12-17).
+- **Digit-only tags are refused.** A tag made only of digits is refused when
+  typed, with "A tag needs at least one letter", since the tag index never
+  lists such tags (Ben, 2026-12-17).
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.

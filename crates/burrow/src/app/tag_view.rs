@@ -14,11 +14,12 @@
 //!   button, close the filter (`TagOut::Close`).
 
 use crate::app::click::{OpenKind, open_kind};
-use crate::app::search_view::{self, Open, key_mods, title_of};
+use crate::app::search_view::{self, Open, key_mods};
 use crate::app::window::pane::Goto;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::markdown::Pos;
 use burrow_core::tags::TagLine;
+use burrow_core::title::of_path;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gdk, gio, glib, pango};
 use relm4::prelude::*;
@@ -143,7 +144,7 @@ pub fn rows(notes: &[(PathBuf, String, Vec<TagLine>)]) -> Vec<NoteRow> {
         .map(|(path, title, lines)| {
             let body = lines.iter().find(|l| !l.in_front_matter);
             let title = if title.is_empty() {
-                title_of(path)
+                of_path(path)
             } else {
                 title.clone()
             };

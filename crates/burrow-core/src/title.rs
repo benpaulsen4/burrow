@@ -1,9 +1,13 @@
 //! Note titles: deriving one from a note's first line (spec NOTE-03), making
 //! it unique, and validating titles typed by the user (spec NOTE-04).
 
+use crate::callout::CALLOUT_HEADER;
+use crate::edit::prefix;
 use crate::markdown::{BOM, Src, front_matter_close};
 use regex::Regex;
+use std::path::Path;
 use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const MAX_TITLE_CHARS: usize = 80;
@@ -17,9 +21,9 @@ const FORBIDDEN: [char; 13] = [
     '/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '^', '[', ']',
 ];
 
-static BLOCK_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:[ \t]*>[ \t]?)*[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+(?:\[[ xX]\][ \t]+)?)?(?:\[![A-Za-z-]+\][+-]?[ \t]*)?").unwrap()
-});
+/// Quote markers and indentation, then a heading's `#`s (group 1).
+static QUOTE_HEADING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:[ \t]*>[ \t]?)*[ \t]*(#{1,6}[ \t]+)?").unwrap());
 /// A thematic break (`---`, `* * *`, `___`): no text, so it never titles a note.
 static THEMATIC_BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$").unwrap()
@@ -60,7 +64,7 @@ fn line_title(line: &str) -> String {
     if THEMATIC_BREAK.is_match(line) || SETEXT_UNDERLINE.is_match(line) {
         return String::new();
     }
-    let s = BLOCK_PREFIX.replace(line, "");
+    let s = strip_block_prefix(line);
     let s = IMAGE.replace_all(&s, "$1");
     let s = WIKI.replace_all(&s, |c: &regex::Captures| {
         c.get(2)
@@ -81,6 +85,24 @@ fn line_title(line: &str) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let s = truncate_words(trim_title(&s), MAX_TITLE_CHARS, MAX_DERIVED_TITLE_BYTES);
     trim_title(s).to_string()
+}
+
+/// The line without its quote markers, then its heading's `#`s or its list
+/// and task marker (`edit::prefix`: the editor's rule), then a callout tag.
+fn strip_block_prefix(line: &str) -> String {
+    let caps = QUOTE_HEADING.captures(line).unwrap();
+    let rest = &line[caps.get(0).unwrap().end()..];
+    let rest = if caps.get(1).is_some() {
+        rest
+    } else {
+        prefix(rest).item.map_or(rest, |i| &rest[i.content..])
+    };
+    // The callout rule wants its `>`; the quote markers are already gone.
+    let quoted = format!("> {rest}");
+    match CALLOUT_HEADER.find(&quoted) {
+        Some(m) => quoted[m.end()..].to_string(),
+        None => rest.to_string(),
+    }
 }
 
 /// Drop `_` unless it sits between two alphanumerics (`snake_case` stays).
@@ -187,13 +209,31 @@ pub fn file_name(title: &str) -> String {
     format!("{title}.md")
 }
 
-/// Whether `name` is one of `siblings`, ignoring case. `siblings` are the
-/// *other* notes in the folder and never include the note itself (callers
-/// guarantee it), so a case-only rename of the note itself passes while a
+/// The one case-insensitive comparison key for note and folder names, links
+/// and tags: NFC, then lowercase.
+pub fn fold(name: &str) -> String {
+    name.nfc().flat_map(char::to_lowercase).collect()
+}
+
+/// Whether two names are the same name: equal after [`fold`].
+pub fn names_clash(a: &str, b: &str) -> bool {
+    fold(a) == fold(b)
+}
+
+/// Whether `name` clashes with any of `names`. `names` are the *other*
+/// entries in the folder and never include the one being named (callers
+/// guarantee it), so a case-only rename of the item itself passes while a
 /// case-variant sibling still counts as taken.
-fn taken_by_sibling(name: &str, siblings: &[String]) -> bool {
-    let lower = name.to_lowercase();
-    siblings.iter().any(|s| s.to_lowercase() == lower)
+pub fn is_taken(name: &str, names: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    let key = fold(name);
+    names.into_iter().any(|n| fold(n.as_ref()) == key)
+}
+
+/// The title of a file: its stem, as in the tree.
+pub fn of_path(p: &Path) -> String {
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The title an auto-titled note should have now: `derive_title(text)`, made
@@ -202,7 +242,7 @@ fn taken_by_sibling(name: &str, siblings: &[String]) -> bool {
 /// note's own stem is not in `siblings`, so a note already named correctly
 /// gets its own name back.
 pub fn auto_title(text: &str, siblings: &[String]) -> String {
-    unique_name(&derive_title(text), |n| taken_by_sibling(n, siblings))
+    unique_name(&derive_title(text), |n| is_taken(n, siblings))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,7 +256,7 @@ pub enum RenameError {
 /// case-only rename of the note is legal.
 pub fn check_rename(new_title: &str, siblings: &[String]) -> Result<(), RenameError> {
     validate_title(new_title).map_err(RenameError::Invalid)?;
-    if taken_by_sibling(new_title, siblings) {
+    if is_taken(new_title, siblings) {
         return Err(RenameError::Taken);
     }
     Ok(())

@@ -87,33 +87,33 @@ message names the ID (`SA-F09`); IDs never go into code.
 
 ### R3 · One rule per concept in core
 
-- [ ] **D1** (medium) Tags are found inside HTML blocks, comments and attributes, where links are not
-- [ ] **D6** (low) Two table-row splitters disagree: the grid shows a phantom cell that editing doesn't see
-- [ ] **D7** (low) Tag chips split tags differently from the tag index, so a chip can name a tag that doesn't exist
-- [ ] **F03** (high) YAML date and date-time parsing implemented three times with different validation
-- [ ] **F09** (high) GTK line-break tokenizing (\n, \r\n, lone \r, U+2029) reimplemented five times
-- [ ] **F14** (medium) Identical file-stem 'title' helper copied seven times
-- [ ] **F17** (medium) Path-for-display `tilde` reimplemented as `display_path`; `stem` duplicated
-- [ ] **F19** (medium) List and task marker recognition reimplemented about 7 times with drifting rules
-- [ ] **F22** (medium) .obsidian/app.json read and parsed in four places
-- [ ] **F24** (medium) Two divergent percent_decode implementations (editor vs core)
-- [ ] **F30** (medium) Case-insensitive name/tag comparison hand-rolled in many places with three different folds
-- [ ] **F31** (medium) Two YAML front-matter readers parse every note, with conflicting duplicate-key rules
-- [ ] **F34** (medium) Marker-tag rules encoded twice: full restyle vs incremental reveal
-- [ ] **F35** (medium) Two near-identical point-to-iter hit-testers in view.rs, each with its own 'is hidden' test
-- [ ] **F44** (medium) Core/editor seam drawn inconsistently: pure text logic kept in the GUI crate
-- [ ] **F53** (low) Identical tab-stop `columns` helper in two modules
-- [ ] **F54** (low) The dashed unresolved-link underline is copied from editor/view.rs
-- [ ] **F56** (low) Identical inode helpers and a third 'name taken in any case' check
-- [ ] **F57** (low) The YAML line-break character set is written out in four places
-- [ ] **F58** (low) Layout magic numbers and strings are duplicated instead of shared
-- [ ] **F59** (low) Callout-header regex copied three times
-- [ ] **F63** (low) The entry invalid-state toggle is copied five times
-- [ ] **F67** (low) 'Text of the cursor's line' fetched by six hand-rolled iter walks
-- [ ] **F68** (low) The app's key validation mirrors core's written_key and has already drifted from it
-- [ ] **F78** (low) Small ceremony: a type alias for nothing, a duplicated app.json read, triple staleness checks
-- [ ] **F79** (low) Four Splice shapes and three line-ending notions across the text layer
-- [ ] **F83** (low) Embeds re-scanned from raw line text on every restyle, beside the model's own wikilink parse
+- [x] **D1** (medium) Tags are found inside HTML blocks, comments and attributes, where links are not
+- [x] **D6** (low) Two table-row splitters disagree: the grid shows a phantom cell that editing doesn't see
+- [x] **D7** (low) Tag chips split tags differently from the tag index, so a chip can name a tag that doesn't exist
+- [x] **F03** (high) YAML date and date-time parsing implemented three times with different validation
+- [x] **F09** (high) GTK line-break tokenizing (\n, \r\n, lone \r, U+2029) reimplemented five times
+- [x] **F14** (medium) Identical file-stem 'title' helper copied seven times
+- [x] **F17** (medium) Path-for-display `tilde` reimplemented as `display_path`; `stem` duplicated
+- [x] **F19** (medium) List and task marker recognition reimplemented about 7 times with drifting rules
+- [x] **F22** (medium) .obsidian/app.json read and parsed in four places
+- [x] **F24** (medium) Two divergent percent_decode implementations (editor vs core)
+- [x] **F30** (medium) Case-insensitive name/tag comparison hand-rolled in many places with three different folds
+- [x] **F31** (medium) Two YAML front-matter readers parse every note, with conflicting duplicate-key rules
+- [x] **F34** (medium) Marker-tag rules encoded twice: full restyle vs incremental reveal
+- [x] **F35** (medium) Two near-identical point-to-iter hit-testers in view.rs, each with its own 'is hidden' test
+- [x] **F44** (medium) Core/editor seam drawn inconsistently: pure text logic kept in the GUI crate
+- [x] **F53** (low) Identical tab-stop `columns` helper in two modules
+- [x] **F54** (low) The dashed unresolved-link underline is copied from editor/view.rs
+- [x] **F56** (low) Identical inode helpers and a third 'name taken in any case' check
+- [x] **F57** (low) The YAML line-break character set is written out in four places
+- [x] **F58** (low) Layout magic numbers and strings are duplicated instead of shared
+- [x] **F59** (low) Callout-header regex copied three times
+- [x] **F63** (low) The entry invalid-state toggle is copied five times
+- [x] **F67** (low) 'Text of the cursor's line' fetched by six hand-rolled iter walks
+- [x] **F68** (low) The app's key validation mirrors core's written_key and has already drifted from it
+- [x] **F78** (low) Small ceremony: a type alias for nothing, a duplicated app.json read, triple staleness checks
+- [x] **F79** (low) Four Splice shapes and three line-ending notions across the text layer
+- [x] **F83** (low) Embeds re-scanned from raw line text on every restyle, beside the model's own wikilink parse
 
 ### R4 · One note pipeline
 

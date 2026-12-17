@@ -19,7 +19,8 @@ use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor, popup_menu};
 use crate::editor::complete::Source;
 use crate::editor::links::Follow;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
-use burrow_core::frontmatter::edit::{self, EditError, NewValue, Splice};
+use burrow_core::edit::Splice;
+use burrow_core::frontmatter::edit::{self, EditError, NewValue};
 use burrow_core::frontmatter::{Block, Parsed, PropType, parse};
 use burrow_core::index::PropertyName;
 use burrow_core::markdown::{LinkKind, LinkRef, Pos, Range};
@@ -99,8 +100,14 @@ pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal
             if display::list_items(&block.props[*index].value, *ty).as_ref() != Some(base) {
                 return Err(Refusal::Stale);
             }
-            edit::set_value(text, &block, *index, &NewValue::List(items.clone()))
-                .map_err(Refusal::Core)
+            // Tag chips are names; the written items they came from change
+            // only where a chip was added or removed (PROP-01).
+            let items = if *ty == PropType::Tags {
+                burrow_core::tags::written_after_edit(&block.props[*index].value, items)
+            } else {
+                items.clone()
+            };
+            edit::set_value(text, &block, *index, &NewValue::List(items)).map_err(Refusal::Core)
         }
         PropEdit::Rename {
             index,
@@ -454,10 +461,6 @@ impl Host {
     }
 }
 
-/// Where the rename popover points along the row: the start of the value
-/// column.
-const RENAME_ANCHOR_X: i32 = 148;
-
 /// How far along the row a menu opened from the keyboard points.
 const MENU_KEY_X: i32 = 48;
 
@@ -776,7 +779,7 @@ impl PropertiesBlock {
         if let Some(b) = row.compute_bounds(&inner.root) {
             crate::popover_anchor::point_at(
                 &popover,
-                b.x() as i32 + RENAME_ANCHOR_X,
+                b.x() as i32 + row::KEY_COLUMN,
                 b.y() as i32,
                 b.height() as i32,
             );
@@ -1282,6 +1285,72 @@ pub(crate) mod tests {
         assert!(set_list(t, "tags", &["a", "b"], &["a"]).unwrap().is_some());
         let t = "---\nl:\n---\n";
         assert!(set_list(t, "l", &[], &["x"]).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_tag_chip_edit_changes_only_the_item_it_touches() {
+        let apply = |t: &str, base: &[&str], items: &[&str]| {
+            let s = set_list(t, "tags", base, items).unwrap().unwrap();
+            edit::apply(t, &s)
+        };
+        let t = "---\ntags: [a, \"#b\", 2024, \"[[My note]]\"]\n---\n";
+        let shown = ["a", "b", "[[My", "note]]"];
+        assert_eq!(
+            apply(t, &shown, &["a", "b", "[[My", "note]]", "new"]),
+            "---\ntags: [a, \"#b\", 2024, \"[[My note]]\", new]\n---\n"
+        );
+        let t = "---\ntags: [a b, c]\n---\n";
+        assert_eq!(
+            apply(t, &["a", "b", "c"], &["a", "c"]),
+            "---\ntags: [a, c]\n---\n"
+        );
+        let t = "---\ntags: [a, \"#b\", c]\n---\n";
+        assert_eq!(
+            apply(t, &["a", "b", "c"], &["a", "c"]),
+            "---\ntags: [a, c]\n---\n"
+        );
+    }
+
+    #[test]
+    fn tag_chip_edits_are_byte_exact_in_every_list_style() {
+        let apply = |t: &str, base: &[&str], items: &[&str]| {
+            let s = set_list(t, "tags", base, items).unwrap().unwrap();
+            edit::apply(t, &s)
+        };
+        // A block list with a quoted item and a number; the comment after
+        // it is outside the list.
+        let t = "---\ntags:\n  - a\n  - \"#b\"\n  - 2024\n# after\n---\nBody\n";
+        assert_eq!(
+            apply(t, &["a", "b"], &["a", "b", "new"]),
+            "---\ntags:\n  - a\n  - \"#b\"\n  - 2024\n  - new\n# after\n---\nBody\n"
+        );
+        assert_eq!(
+            apply(t, &["a", "b"], &["a"]),
+            "---\ntags:\n  - a\n  - 2024\n# after\n---\nBody\n"
+        );
+        // A comment inside the list makes it read-only: no chip edit.
+        let t = "---\ntags:\n  - a  # note\n  - b\n---\nBody\n";
+        assert!(set_list(t, "tags", &["a", "b"], &["a"]).is_err());
+        // A flow list.
+        let t = "---\ntags: [a,  \"#b\", 2024, \"c d\"]\n---\nBody\n";
+        assert_eq!(
+            apply(t, &["a", "b", "c", "d"], &["a", "b", "c", "d", "new"]),
+            "---\ntags: [a,  \"#b\", 2024, \"c d\",  new]\n---\nBody\n"
+        );
+        assert_eq!(
+            apply(t, &["a", "b", "c", "d"], &["a", "b", "d"]),
+            "---\ntags: [a,  \"#b\", 2024, d]\n---\nBody\n"
+        );
+        // A scalar.
+        let t = "---\ntags: a b\n---\nBody\n";
+        assert_eq!(
+            apply(t, &["a", "b"], &["a", "b", "new"]),
+            "---\ntags:\n  - a b\n  - new\n---\nBody\n"
+        );
+        assert_eq!(
+            apply(t, &["a", "b"], &["a"]),
+            "---\ntags:\n  - a\n---\nBody\n"
+        );
     }
 
     #[test]

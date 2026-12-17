@@ -7,12 +7,16 @@
 //! each, and GtkCalendar's days can't be focused or named one by one, which
 //! PROP-02's keyboard and screen reader rules need (§20).
 
-use super::dates::{self, Day};
+use super::dates;
 use super::display::{self, RowModel};
 use super::editors::Commit;
+use super::types_menu::type_name;
 use super::{Host, PropEdit};
 use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor};
+use crate::entry::set_entry_invalid;
 use crate::i18n::{gettext, gettext_f};
+use burrow_core::frontmatter::PropType;
+use burrow_core::frontmatter::dates::{Day, parse_date_time};
 use burrow_core::frontmatter::edit::NewValue;
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -133,7 +137,7 @@ pub(super) fn short_date_time(
 /// What the time entry shows for `value`: its time on the locale's clock,
 /// or nothing.
 fn time_text(value: &str) -> String {
-    dates::parse_date_time(value)
+    parse_date_time(value)
         .and_then(|(_, t)| short_time(t.hour, t.minute))
         .unwrap_or_default()
 }
@@ -330,22 +334,8 @@ impl Picker {
     }
 
     fn set_time_invalid(&self, invalid: bool) {
-        let state = if invalid {
-            self.time.add_css_class("error");
-            gtk::AccessibleInvalidState::True
-        } else {
-            self.time.remove_css_class("error");
-            gtk::AccessibleInvalidState::False
-        };
-        self.time
-            .update_state(&[gtk::accessible::State::Invalid(state)]);
-        let why = if invalid {
-            gettext("This isn’t a time")
-        } else {
-            String::new()
-        };
-        self.time
-            .update_property(&[gtk::accessible::Property::Description(&why)]);
+        let why = invalid.then(|| gettext("This isn’t a time"));
+        set_entry_invalid(&self.time, why.as_deref());
     }
 
     /// The typed time: `None` if untouched, `Some(None)` if it isn't a time.
@@ -426,11 +416,11 @@ impl DateState {
         // The type is the description: without one, GTK makes one from the
         // open picker's days ("Selected Today"). The toggle inside the menu
         // button is what takes focus, so it gets both too.
-        let kind = if self.with_time {
-            gettext("Date & Time")
+        let kind = type_name(if self.with_time {
+            PropType::DateTime
         } else {
-            gettext("Date")
-        };
+            PropType::Date
+        });
         let inner = self.button.first_child();
         let widgets = std::iter::once(self.button.upcast_ref::<gtk::Widget>()).chain(&inner);
         for w in widgets {
@@ -499,7 +489,7 @@ impl DateState {
 
     /// Whether the value already has this hour and minute.
     fn same_time(&self, (hour, minute): (u32, u32)) -> bool {
-        dates::parse_date_time(&self.value.borrow())
+        parse_date_time(&self.value.borrow())
             .is_some_and(|(_, t)| (t.hour, t.minute) == (hour, minute))
     }
 

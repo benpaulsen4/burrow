@@ -21,13 +21,14 @@
 //! - **Empty target:** `resolve_wiki` returns `None` (a `[[#Heading]]` link
 //!   points into the linking note; the caller handles it).
 
+pub mod complete;
 pub mod rewrite;
 pub mod scan;
 
 use crate::markdown::ImageSource;
+use crate::title::fold;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use unicode_normalization::UnicodeNormalization;
 
 /// A wikilink's resolution: the file, and whether an alias found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -410,11 +411,6 @@ fn fold_heading(s: &str) -> String {
     fold(&s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// NFC, then lowercase.
-fn fold(s: &str) -> String {
-    s.nfc().flat_map(char::to_lowercase).collect()
-}
-
 fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -497,7 +493,10 @@ fn outside_path(base: &Path, rel: &str) -> PathBuf {
     std::iter::repeat_n("..", ups).chain(tail).collect()
 }
 
-pub(crate) fn percent_decode(s: &str) -> String {
+/// Decode the valid `%XX` escapes of a link or image path. A path that is
+/// not UTF-8 once decoded (`%FF.png`) is returned as written, so a file
+/// literally named that still matches.
+pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -513,7 +512,7 @@ pub(crate) fn percent_decode(s: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 fn hex(b: u8) -> Option<u8> {
@@ -538,4 +537,25 @@ fn percent_encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod percent_tests {
+    use super::percent_decode;
+
+    #[test]
+    fn valid_escapes_decode_and_invalid_ones_stay_as_written() {
+        assert_eq!(
+            percent_decode("Pasted%20image%201.png"),
+            "Pasted image 1.png"
+        );
+        assert_eq!(percent_decode("caf%C3%A9.png"), "café.png");
+        assert_eq!(percent_decode("100%.png"), "100%.png");
+        assert_eq!(percent_decode("a%zzb"), "a%zzb");
+        assert_eq!(percent_decode("%+A"), "%+A");
+        assert_eq!(percent_decode("x%+Ay"), "x%+Ay");
+        // Not UTF-8 once decoded: the whole input, as written.
+        assert_eq!(percent_decode("%FF.png"), "%FF.png");
+        assert_eq!(percent_decode("a%20%E9b"), "a%20%E9b");
+    }
 }

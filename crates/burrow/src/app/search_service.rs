@@ -12,7 +12,8 @@
 //! - **Generations.** Each question carries the asking window's generation.
 //!   The worker takes everything queued at once and answers only the newest
 //!   question of each kind per window, after applying every change in the
-//!   batch; the main thread drops any answer that isn't the newest asked.
+//!   batch; the asking window drops any answer that isn't the newest it
+//!   asked.
 //! - **Before the fill ends** a question gets `Found::Indexing` at once (the
 //!   vault sends it) and its answer once the fill is done.
 //!
@@ -22,7 +23,7 @@ use super::vault::WinId;
 use super::vault_index::{self as vix, IndexOp};
 use burrow_core::search::{Corpus, Query, Results};
 use burrow_core::tags::{self, TagLine};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -111,7 +112,7 @@ pub enum Reply {
         took: Duration,
         ok: bool,
     },
-    Found(WinId, Kind, Found),
+    Found(WinId, Found),
 }
 
 /// The worker's state: the corpus. `run` is the whole of its work, so the
@@ -207,7 +208,7 @@ impl Worker {
     /// The answer to a question. A panic answers with nothing found rather
     /// than leave the window waiting.
     fn answer(&self, ask: Job) -> Option<Reply> {
-        let (win, kind) = ask.asker()?;
+        let (win, _) = ask.asker()?;
         let found = match ask {
             Job::Search {
                 generation, query, ..
@@ -244,7 +245,7 @@ impl Worker {
             }
             Job::Fill { .. } | Job::Op(_) | Job::Reread(_) => return None,
         };
-        Some(Reply::Found(win, kind, found))
+        Some(Reply::Found(win, found))
     }
 
     /// NAV-06: each note's uses of `tag`. With the index's list every note
@@ -272,7 +273,7 @@ impl Worker {
                 .texts()
                 .filter_map(|(path, text)| {
                     let lines = tags::tag_lines(text, tag);
-                    let title = path.file_stem()?.to_string_lossy().into_owned();
+                    let title = burrow_core::title::of_path(path);
                     (!lines.is_empty()).then(|| (path.to_path_buf(), title, lines))
                 })
                 .collect(),
@@ -306,8 +307,6 @@ pub struct SearchService {
     /// Where renames during the fill put things: the fill may have read
     /// those notes under their old names, so they are read again.
     renamed: Vec<PathBuf>,
-    /// The newest generation each window asked of each kind.
-    latest: HashMap<(WinId, Kind), u64>,
     /// Tag questions waiting for the index (a window's newest).
     waiting_tags: BTreeMap<WinId, (u64, String)>,
 }
@@ -344,7 +343,6 @@ impl SearchService {
             filled: false,
             started: Instant::now(),
             renamed: Vec::new(),
-            latest: HashMap::new(),
             waiting_tags: BTreeMap::new(),
         }
     }
@@ -367,27 +365,19 @@ impl SearchService {
         self.jobs.send(Job::Op(op.clone())).ok();
     }
 
-    /// Queue a question; it becomes the newest of its kind for its window.
-    /// True if the vault's text is filled (else the window is told it's
-    /// still indexing).
+    /// Queue a question (a newer one from the same window replaces it while
+    /// it waits). Returns true if the vault's text is filled (else the
+    /// window is told it's still indexing).
     pub fn ask(&mut self, job: Job) -> bool {
-        if let Some((win, kind)) = job.asker() {
-            let generation = match &job {
-                Job::Search { generation, .. } | Job::Tagged { generation, .. } => *generation,
-                _ => 0,
-            };
-            self.latest.insert((win, kind), generation);
-            if kind == Kind::Tagged {
-                self.waiting_tags.remove(&win);
-            }
+        if let Some((win, Kind::Tagged)) = job.asker() {
+            self.waiting_tags.remove(&win);
         }
         self.jobs.send(job).ok();
         self.filled
     }
 
-    /// A tag question that waits for the index: newest of its kind, too.
+    /// A tag question that waits for the index.
     pub fn wait_for_index(&mut self, win: WinId, generation: u64, tag: &str) {
-        self.latest.insert((win, Kind::Tagged), generation);
         self.waiting_tags.insert(win, (generation, tag.to_string()));
     }
 
@@ -416,15 +406,8 @@ impl SearchService {
         Some(self.started.elapsed())
     }
 
-    /// The answer is the newest asked of its kind by that window, which is
-    /// still open.
-    pub fn is_current(&self, win: WinId, kind: Kind, generation: u64) -> bool {
-        self.latest.get(&(win, kind)) == Some(&generation)
-    }
-
     /// The window has gone: nothing more is sent to it.
     pub fn forget(&mut self, win: WinId) {
-        self.latest.retain(|(w, _), _| *w != win);
         self.waiting_tags.remove(&win);
     }
 }
@@ -456,7 +439,6 @@ mod tests {
             .filter_map(|r| match r {
                 Reply::Found(
                     w,
-                    _,
                     Found::Search {
                         generation,
                         results,
@@ -500,10 +482,11 @@ mod tests {
                 (1, 2, vec!["b.md".into()])
             ]
         );
-        assert!(replies.iter().any(|r| matches!(
-            r,
-            Reply::Found(_, Kind::Tagged, Found::Tagged { generation: 3, .. })
-        )));
+        assert!(
+            replies
+                .iter()
+                .any(|r| matches!(r, Reply::Found(_, Found::Tagged { generation: 3, .. })))
+        );
     }
 
     #[test]
@@ -562,7 +545,7 @@ mod tests {
         let tagged: Vec<_> = replies
             .iter()
             .filter_map(|r| match r {
-                Reply::Found(w, _, Found::Tagged { notes, .. }) => Some((w.0, notes.clone())),
+                Reply::Found(w, Found::Tagged { notes, .. }) => Some((w.0, notes.clone())),
                 _ => None,
             })
             .collect();
@@ -634,9 +617,6 @@ mod tests {
         s.op(&IndexOp::Rename(p("d"), p("e")));
         assert!(!s.ask(search(1, 1, "x")));
         assert!(!s.ask(search(1, 2, "x")));
-        assert!(s.is_current(WinId(1), Kind::Search, 2));
-        assert!(!s.is_current(WinId(1), Kind::Search, 1));
-        assert!(!s.is_current(WinId(1), Kind::Tagged, 2));
         assert_eq!(jobs(&rx), ["fill 1", "op", "search 1", "search 2"]);
         // A rescan's fill makes the first one stale, and reads everything
         // afresh: the first fill's renames are forgotten.
@@ -650,10 +630,8 @@ mod tests {
         assert!(s.filled(2).is_some());
         assert_eq!(jobs(&rx), ["search 3", "op"], "only renames during a fill");
         s.wait_for_index(WinId(2), 5, "t");
-        assert!(s.is_current(WinId(2), Kind::Tagged, 5));
         assert_eq!(s.take_waiting(), [(WinId(2), 5, "t".to_string())]);
         assert!(s.take_waiting().is_empty());
         s.forget(WinId(1));
-        assert!(!s.is_current(WinId(1), Kind::Search, 3));
     }
 }

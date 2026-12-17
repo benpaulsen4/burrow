@@ -3,8 +3,8 @@
 //! asks `plan` what it points at, against the index, and then acts on the
 //! answer. No GTK in here.
 
-use crate::editor::images::percent_decode;
 use burrow_core::index::Index;
+use burrow_core::links::percent_decode;
 use burrow_core::markdown::{LinkKind, LinkRef};
 use burrow_core::title;
 use burrow_core::vault::is_note_path;

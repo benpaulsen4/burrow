@@ -905,3 +905,67 @@ fn scalar_spans_are_the_values_leaves() {
     assert_eq!(scalars(&t, &b.props[0]), vec!["tagged"]);
     assert!(b.props[1].scalar_spans.is_empty());
 }
+
+#[test]
+fn a_duplicated_key_keeps_each_occurrences_index_value() {
+    // The properties block shows both read-only and empty; the index reads
+    // the last one (§20, Ben, 2026-12-14).
+    let b = block(&note("tags: [a]\ntags: [b]\n"));
+    assert!(
+        b.props
+            .iter()
+            .all(|p| p.read_only == Some(ReadOnly::DuplicateKey))
+    );
+    assert!(b.props.iter().all(|p| p.value == Value::Empty));
+    let values: Vec<_> = b.props.iter().map(|p| p.index.clone()).collect();
+    assert_eq!(
+        values,
+        [
+            Some((PropType::Tags, list(&["a"], ListStyle::Flow))),
+            Some((PropType::Tags, list(&["b"], ListStyle::Flow)))
+        ]
+    );
+}
+
+#[test]
+fn the_index_value_reads_scalars_the_way_the_index_always_did() {
+    let iv = |yaml: &str| {
+        let (key, value) = one(&note(&format!("aliases: {yaml}"))).index.unwrap();
+        assert_eq!(key, PropType::Aliases);
+        value
+    };
+    assert_eq!(iv("x y\n"), text("x y"));
+    assert_eq!(iv("\"1.5\"\n"), text("1.5"));
+    assert_eq!(iv("007\n"), text("7"));
+    assert_eq!(iv("1.5\n"), Value::Empty, "a float isn't a string");
+    assert_eq!(iv("true\n"), Value::Empty);
+    assert_eq!(iv("'  '\n"), Value::Empty, "blank");
+    assert_eq!(
+        iv("[a, 1, true, '', [b], {c: d}]\n"),
+        list(&["a", "1"], ListStyle::Flow)
+    );
+    assert_eq!(iv("{a: b}\n"), Value::Empty);
+    // Read-only for editing, still read by the index.
+    assert_eq!(iv("[a, # note\n  b]\n"), list(&["a", "b"], ListStyle::Flow));
+    assert_eq!(iv("|\n  x\n  y\n"), text("x\ny\n"));
+}
+
+#[test]
+fn only_tags_and_aliases_get_an_index_value() {
+    let b = block(&note("k: [a]\n'tags': [b]\nAliases: c\n"));
+    let keys: Vec<_> = b
+        .props
+        .iter()
+        .map(|p| p.index.as_ref().map(|i| i.0))
+        .collect();
+    assert_eq!(keys, [None, Some(PropType::Tags), None]);
+}
+
+#[test]
+fn an_alias_reads_as_the_node_it_names() {
+    let b = block(&note("a: &x [p, q]\ntags: *x\n"));
+    assert_eq!(
+        b.props[1].index,
+        Some((PropType::Tags, list(&["p", "q"], ListStyle::Flow)))
+    );
+}

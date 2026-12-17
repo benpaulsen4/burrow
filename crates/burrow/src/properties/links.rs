@@ -5,14 +5,9 @@
 
 use super::display::{Linked, ValueLink, linked};
 use crate::editor::palette::{self, Palette};
+use crate::editor::view::draw_dashes;
 use relm4::gtk::{self, gdk, glib, graphene, pango, prelude::*, subclass::prelude::*};
 use std::cell::RefCell;
-
-/// R1's dashed underline, as the editor draws it (`editor/view.rs`): 1 px
-/// dashes, 3 px long with 2 px gaps, 2 px above the line's bottom.
-const DASH: f32 = 3.0;
-const DASH_GAP: f32 = 2.0;
-const UNDERLINE_RISE: f32 = 2.0;
 
 /// A press and release this far apart (px) is a drag, not a click.
 const CLICK_SLOP: f64 = 6.0;
@@ -84,14 +79,13 @@ mod imp {
             let layout = label.layout();
             for (link, _) in links.iter().filter(|(_, resolved)| !*resolved) {
                 for (x1, x2, bottom) in segments(&layout, &link.shown) {
-                    let y = origin.y() + bottom - UNDERLINE_RISE;
-                    let mut x = origin.x() + x1;
-                    let end = origin.x() + x2;
-                    while x < end {
-                        let w = DASH.min(end - x);
-                        snapshot.append_color(&colour, &graphene::Rect::new(x, y, w, 1.0));
-                        x += DASH + DASH_GAP;
-                    }
+                    draw_dashes(
+                        snapshot,
+                        origin.x() + x1,
+                        origin.x() + x2,
+                        origin.y() + bottom,
+                        &colour,
+                    );
                 }
             }
         }

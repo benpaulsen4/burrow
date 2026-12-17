@@ -2,9 +2,11 @@
 //! block is, each property's exact bytes, and what type its value has.
 //!
 //! This is read-only. Every span is a byte range in the note's text, so an
-//! edit can replace just those bytes (PROP-05). `index::front` stays the
-//! index's own, simpler reader of `tags` and `aliases`.
+//! edit can replace just those bytes (PROP-05). It is the one reader of every
+//! note's front matter: the index takes `tags` and `aliases` from each
+//! property's [`Prop::index`].
 
+pub mod dates;
 pub mod edit;
 mod parse;
 pub mod types;
@@ -148,6 +150,17 @@ pub struct Prop {
     pub read_only: Option<ReadOnly>,
     /// The value's source text, for read-only display.
     pub raw: String,
+    /// What the tag and alias index reads, whether or not the value can be
+    /// edited. `Some` when the key reads as the string `tags` or `aliases`
+    /// in YAML's core schema (`PropType::Tags` or `Aliases`), as the index's
+    /// reader always read it. The value: `Text` for a string (or integer)
+    /// scalar, `List` of the string and integer scalars of a sequence
+    /// (styles are not meaningful), else `Empty`. Blank strings and nodes
+    /// with a custom tag are left out, aliases resolve to the node they
+    /// name, and a key given twice keeps each occurrence's own value (the
+    /// index reads the last). `None` on every property when aliases expand
+    /// past the reader's budget.
+    pub index: Option<(PropType, Value)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -209,7 +222,10 @@ pub fn parse(text: &str) -> Parsed {
     }
 }
 
-/// The line ending at the start of `after_fence`.
+/// The line ending at the start of `after_fence`. Unlike
+/// `fs::detect_line_ending`, which ignores a lone `\r`, this reads one, so a
+/// CR-only note's properties block is written back with `\r`; the two differ
+/// on purpose and merging them would change saved files.
 fn newline(after_fence: &str) -> &'static str {
     if after_fence.starts_with("\r\n") {
         "\r\n"
@@ -228,8 +244,8 @@ pub fn infer(value: &Value) -> PropType {
         Value::Bool(_) => PropType::Checkbox,
         Value::Number(_) => PropType::Number,
         Value::List { .. } => PropType::List,
-        Value::Text(s) if is_date(s) => PropType::Date,
-        Value::Text(s) if is_date_time(s) => PropType::DateTime,
+        Value::Text(s) if dates::parse_date(s).is_some() => PropType::Date,
+        Value::Text(s) if dates::parse_date_time(s).is_some() => PropType::DateTime,
         Value::Text(_) => PropType::Text,
     }
 }
@@ -249,8 +265,8 @@ pub fn fits(value: &Value, ty: PropType) -> bool {
         (Value::Text(_), PropType::Tags | PropType::Aliases) => true,
         (Value::Number(_), PropType::Number) => true,
         (Value::Bool(_), PropType::Checkbox) => true,
-        (Value::Text(s), PropType::Date) => is_date(s),
-        (Value::Text(s), PropType::DateTime) => is_date_time(s),
+        (Value::Text(s), PropType::Date) => dates::parse_date(s).is_some(),
+        (Value::Text(s), PropType::DateTime) => dates::parse_date_time(s).is_some(),
         _ => false,
     }
 }
@@ -264,51 +280,6 @@ fn plain_scalar(s: &str) -> Value {
         _ if NUMBER_RE.is_match(s) => Value::Number(s.to_string()),
         _ => Value::Text(s.to_string()),
     }
-}
-
-/// The number written in exactly `digits.len()` ASCII digits.
-fn digits(written: &[u8]) -> Option<u32> {
-    written.iter().try_fold(0, |n, d| {
-        d.is_ascii_digit().then(|| n * 10 + u32::from(d - b'0'))
-    })
-}
-
-/// A real calendar date, `YYYY-MM-DD`.
-fn is_date(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-        return false;
-    }
-    let (Some(year), Some(month), Some(day)) =
-        (digits(&b[..4]), digits(&b[5..7]), digits(&b[8..10]))
-    else {
-        return false;
-    };
-    // Year 0000 isn't a date the picker can show (it starts at 0001).
-    if year == 0 {
-        return false;
-    }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let last = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    (1..=last).contains(&day)
-}
-
-/// A real date and time, `YYYY-MM-DDTHH:MM[:SS]`.
-fn is_date_time(s: &str) -> bool {
-    let b = s.as_bytes();
-    if !matches!(b.len(), 16 | 19) || b[10] != b'T' || b[13] != b':' {
-        return false;
-    }
-    // Byte 10 is the ASCII `T`, so slicing the date there is safe.
-    let in_range = |d: &[u8], max| digits(d).is_some_and(|n| n <= max);
-    let seconds = b.len() == 16 || (b[16] == b':' && in_range(&b[17..19], 59));
-    is_date(&s[..10]) && in_range(&b[11..13], 23) && in_range(&b[14..16], 59) && seconds
 }
 
 #[cfg(test)]

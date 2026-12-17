@@ -109,27 +109,12 @@ pub fn scan(text: &str, exclude: &[Range<usize>]) -> Vec<LinkSpan> {
     out.sort_by_key(|s| (s.range.start, s.tail.start));
     let (mut at, mut line) = (0, 0);
     for s in &mut out {
-        line += line_breaks(&text[at..s.range.start]);
+        // A slice of `n` breaks has `n + 1` lines.
+        line += crate::markdown::line_breaks(&text[at..s.range.start]).count() - 1;
         at = s.range.start;
         s.line = line;
     }
     out
-}
-
-/// Line breaks in `s`, which ends at a link's start, so never between a
-/// `\r` and its `\n`.
-fn line_breaks(s: &str) -> usize {
-    let b = s.as_bytes();
-    let mut n = 0;
-    for (i, &c) in b.iter().enumerate() {
-        match c {
-            b'\n' => n += 1,
-            b'\r' if b.get(i + 1) != Some(&b'\n') => n += 1,
-            0xE2 if s[i..].starts_with('\u{2029}') => n += 1,
-            _ => {}
-        }
-    }
-    n
 }
 
 /// Sorted, merged byte ranges where links don't count: code (inline, fenced,

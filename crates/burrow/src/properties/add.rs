@@ -5,6 +5,7 @@
 use super::rename::{key_problem, same_key};
 use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::types_menu::TypeList;
+use crate::entry::mark_entry_invalid;
 use crate::i18n::gettext;
 use burrow_core::frontmatter::PropType;
 use burrow_core::index::PropertyName;
@@ -232,15 +233,7 @@ impl State {
     fn show_problem(&self, problem: Option<&str>) {
         self.error.set_label(problem.unwrap_or(""));
         self.error.set_visible(problem.is_some());
-        let state = if problem.is_some() {
-            self.entry.add_css_class("error");
-            gtk::AccessibleInvalidState::True
-        } else {
-            self.entry.remove_css_class("error");
-            gtk::AccessibleInvalidState::False
-        };
-        self.entry
-            .update_state(&[gtk::accessible::State::Invalid(state)]);
+        mark_entry_invalid(&self.entry, problem.is_some());
     }
 
     fn suggestions(&self) {

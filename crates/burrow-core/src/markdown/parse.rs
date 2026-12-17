@@ -1,17 +1,16 @@
 //! Markdown text → [`Model`]. Pure: no GTK, no I/O.
 
 use super::model::*;
-use super::pos::{Pos, Range, Src};
+use super::pos::{Pos, Range, Src, columns};
+use crate::callout::CALLOUT_HEADER;
+use crate::edit::prefix;
+use crate::table;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options, parse_document};
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-static TASK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\][ \t]?").unwrap());
-static CALLOUT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([ \t]*>[ \t]?)\[!([A-Za-z-]+)\][+-]?[ \t]*").unwrap());
 static QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ \t]*>[ \t]?").unwrap());
 static TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[\s(])(#[\p{L}\p{N}_][\p{L}\p{N}_/-]*)").unwrap());
@@ -57,6 +56,8 @@ pub fn parse(text: &str) -> Model {
         }
     }
     tags(&src, &mut m, &no_tags);
+    m.embeds
+        .sort_unstable_by_key(|r| (r.start.line, r.start.col));
     m
 }
 
@@ -330,6 +331,8 @@ fn visit<'a>(
             }
             let _ = element(src, m, parent, ElementKind::Inline, r, delimited(r, n));
         }
+        // LINK-04: no tags inside HTML, as there are no links there.
+        NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_) => no_tags.push(r),
         NodeValue::Code(_) if cell => no_tags.push(r),
         NodeValue::Code(c) => {
             m.styles.push((Style::InlineCode, r));
@@ -397,6 +400,10 @@ fn visit<'a>(
                 return;
             }
             no_tags.push(r);
+            // A cell's embeds come from the table's own scan.
+            if raw.starts_with("![[") && !cell {
+                m.embeds.push(r);
+            }
             let (target_part, alias) = match w.url.split_once('|') {
                 Some((t, a)) => (t.to_string(), Some(a.to_string())),
                 None => {
@@ -505,7 +512,7 @@ fn visit<'a>(
                 let (from, rest) = tail(src, l, r.start.col);
                 let at = |n: usize| Pos::new(l, (from + n) as i32);
                 if l == first
-                    && let Some(c) = CALLOUT_RE.captures(rest)
+                    && let Some(c) = CALLOUT_HEADER.captures(rest)
                 {
                     let kind = CalloutKind::from_type(&c[2]);
                     callout = Some(kind);
@@ -660,13 +667,15 @@ fn visit<'a>(
             let l = r.start.line;
             let line = src.line(l);
             let from = r.start.col as usize;
-            if let Some(c) = TASK_RE.captures(&line[from.min(line.len())..]) {
-                let marker = Range::new(
-                    Pos::new(l, from as i32),
-                    Pos::new(l, from as i32 + c.get(0).unwrap().end() as i32),
-                );
-                let sym = c.get(1).unwrap();
-                let checked = sym.as_str() != " ";
+            let rest = &line[from.min(line.len())..];
+            if let Some(item) = prefix(rest).item
+                && let Some(task) = item.task
+                && let Some(end) = item.task_marker_end(rest)
+            {
+                let marker = Range::new(Pos::new(l, from as i32), Pos::new(l, (from + end) as i32));
+                // The symbol sits inside the box: `[`, then ` `, `x` or `X`.
+                let sym = Pos::new(l, (from + task + 1) as i32);
+                let checked = rest.as_bytes()[task + 1] != b' ';
                 let Some(el) = element(src, m, parent, ElementKind::Task, marker, vec![marker])
                 else {
                     return;
@@ -681,7 +690,7 @@ fn visit<'a>(
                     element: el,
                     line: l,
                     text_start: marker.end,
-                    symbol: Pos::new(l, from as i32 + sym.start() as i32),
+                    symbol: sym,
                     checked,
                 });
             }
@@ -712,8 +721,20 @@ fn visit<'a>(
                 .filter(|&l| l != first + 1) // the delimiter row
                 // Skip a container's prefix, such as a callout's `> `.
                 .map(|l| tail(src, l, r.start.col).1)
-                .map(split_row)
+                .map(grid_row)
                 .collect();
+            // The grid shows raw cell text, and comrak doesn't find an embed
+            // whose size is written `\|` in a cell, so scan the rows' text.
+            for l in (first..=last).filter(|&l| l != first + 1) {
+                let (col, text) = tail(src, l, r.start.col);
+                for (a, b) in embed_spans(text) {
+                    let at = col as i32;
+                    m.embeds.push(Range::new(
+                        Pos::new(l, at + a as i32),
+                        Pos::new(l, at + b as i32),
+                    ));
+                }
+            }
             let whole = Range::new(Pos::new(first, 0), Pos::new(last, src.len(last)));
             // Every line vanishes except the last newline, which carries the
             // grid's space (spec §6.1 G7).
@@ -748,15 +769,6 @@ fn tail<'a>(src: &Src<'a>, l: i32, col: i32) -> (usize, &'a str) {
     (from, &line[from..])
 }
 
-/// The display column after `s` (a line's start): a tab moves to the next
-/// multiple of four, as CommonMark counts indentation.
-fn columns(s: &str) -> i32 {
-    s.chars().fold(0, |col, c| match c {
-        '\t' => col + 4 - col % 4,
-        _ => col + 1,
-    })
-}
-
 /// For a block directly inside a list item: the item's content column (the
 /// column after its marker and the spaces after that, tabs expanded), on
 /// the item's line.
@@ -769,7 +781,7 @@ fn item_content_col<'a>(node: &'a AstNode<'a>, src: &Src) -> Option<i32> {
     let r = src.range(d.sourcepos);
     let end = (r.start.col + marker_width(src, r.start.line, r.start.col)) as usize;
     let line = src.line(r.start.line);
-    Some(columns(&line[..end.min(line.len())]))
+    Some(columns(&line[..end.min(line.len())]) as i32)
 }
 
 /// Line `l` holds only a list marker (`-`, `*`, `+`, or one to nine digits
@@ -782,17 +794,13 @@ fn lone_marker(src: &Src, l: i32, min_col: i32) -> Option<(i32, bool)> {
         .bytes()
         .take_while(|b| matches!(b, b' ' | b'\t' | b'>'))
         .count();
-    let rest = line[lead..].trim_end_matches([' ', '\t']);
-    if columns(&line[..lead]) < min_col || rest.is_empty() {
+    let rest = &line[lead..];
+    if (columns(&line[..lead]) as i32) < min_col {
         return None;
     }
-    let bullet = matches!(rest, "-" | "*" | "+");
-    // The delimiter first: after it, `len - 1` is a char boundary.
-    let digits = rest.len() - 1;
-    let ordered = rest.ends_with(['.', ')'])
-        && (1..=9).contains(&digits)
-        && rest[..digits].bytes().all(|b| b.is_ascii_digit());
-    (bullet || ordered).then_some((lead as i32, bullet))
+    // A marker and nothing after it but blanks.
+    let item = prefix(rest).item.filter(|i| i.after_marker == rest.len())?;
+    Some((lead as i32, item.is_bullet()))
 }
 
 /// Ben's ruling of 2026-11-29 (spec §20): lines `first..=last` that are a
@@ -831,49 +839,40 @@ fn empty_items<'a>(
     }
 }
 
-/// Width of a list marker plus the spaces after it, starting at `col`.
+/// Width of a list marker plus the blanks after it, starting at `col`.
 fn marker_width(src: &Src, line: i32, col: i32) -> i32 {
     let rest = &src.line(line)[(col as usize).min(src.len(line) as usize)..];
-    let marker = rest
-        .bytes()
-        .take_while(|b| !b.is_ascii_whitespace())
-        .count();
-    let spaces = rest[marker..]
-        .bytes()
-        .take_while(|&b| b == b' ' || b == b'\t')
-        .count();
-    (marker + spaces) as i32
+    prefix(rest).item.map_or(0, |i| i.after_marker as i32)
 }
 
-/// Split a table row on unescaped pipes, trimming cells.
-fn split_row(line: &str) -> Vec<String> {
-    let t = line.trim();
-    let t = t.strip_prefix('|').unwrap_or(t);
-    let t = t
-        .strip_suffix('|')
-        .filter(|s| !s.ends_with('\\'))
-        .unwrap_or(t);
-    let mut cells = Vec::new();
-    let mut cur = String::new();
-    let mut escaped = false;
-    for ch in t.chars() {
-        match ch {
-            '\\' if !escaped => {
-                escaped = true;
-                cur.push(ch);
-            }
-            '|' if !escaped => {
-                cells.push(cur.trim().to_string());
-                cur.clear();
-            }
-            _ => {
-                escaped = false;
-                cur.push(ch);
-            }
-        }
+/// The `![[…]]` embeds in `line`, as byte ranges. An unclosed `![[` is not
+/// an embed.
+fn embed_spans(line: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = line[from..].find("![[") {
+        let start = from + i;
+        let Some(j) = line[start + 3..].find("]]") else {
+            break;
+        };
+        let end = start + 3 + j + 2;
+        out.push((start, end));
+        from = end;
     }
-    cells.push(cur.trim().to_string());
-    cells
+    out
+}
+
+/// A table row's cells as the grid shows them: the ones editing finds
+/// ([`table::cells_from`]), so the grid and the editing helpers agree.
+fn grid_row(line: &str) -> Vec<String> {
+    // Not `table::row_start`: that also skips quote markers, but the
+    // container's prefix is already gone (`tail`), so only the blanks left
+    // after it are skipped, and a `>` here would be a cell's text.
+    let start = line.len() - line.trim_start_matches([' ', '\t']).len();
+    table::cells_from(line, start)
+        .into_iter()
+        .map(|c| line[c.text].to_string())
+        .collect()
 }
 
 fn tags(src: &Src, m: &mut Model, no_tags: &[Range]) {

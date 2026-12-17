@@ -9,17 +9,11 @@ use super::parse::Meanings;
 use super::{
     BOM, Block, ListStyle, NUMBER_RE, Parsed, Prop, ReadOnly, Value, newline, parse, plain_scalar,
 };
+use crate::edit::Splice;
 use std::ops::Range;
 
 /// YAML's limit on the length of an implicit key, in characters.
 const MAX_KEY_CHARS: usize = 1024;
-
-/// Replace `range` of the note's text with `text`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Splice {
-    pub range: Range<usize>,
-    pub text: String,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum NewValue {
@@ -169,9 +163,8 @@ pub fn add(text: &str, parsed: &Parsed, key: &str, value: &NewValue) -> Result<S
 
 pub fn apply(text: &str, splice: &Splice) -> String {
     let mut out = String::with_capacity(text.len() + splice.text.len());
-    out.push_str(&text[..splice.range.start]);
-    out.push_str(&splice.text);
-    out.push_str(&text[splice.range.end..]);
+    out.push_str(text);
+    splice.apply(&mut out);
     out
 }
 
@@ -194,10 +187,16 @@ fn editable<'a>(text: &str, block: &'a Block, index: usize) -> Result<&'a Prop, 
         .ok_or(EditError::NotEditable)
 }
 
-/// No line break of any kind: GTK breaks lines at U+2029, and YAML 1.1 readers
+/// A line break of any kind: GTK breaks lines at U+2029, and YAML 1.1 readers
 /// at U+0085 and U+2028.
-fn single_line(s: &str) -> bool {
-    !s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+pub fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+/// `s` has no line break of any kind ([`is_line_break`]): the rule for what a
+/// property's key or value may hold.
+pub fn is_single_line(s: &str) -> bool {
+    !s.contains(is_line_break)
 }
 
 /// Whether `value` can be written.
@@ -205,8 +204,8 @@ fn check_value(value: &NewValue) -> Result<(), EditError> {
     let usable = match value {
         NewValue::Empty | NewValue::Bool(_) => true,
         NewValue::Number(n) => NUMBER_RE.is_match(n),
-        NewValue::Text(s) => single_line(s),
-        NewValue::List(items) => items.iter().all(|s| single_line(s)),
+        NewValue::Text(s) => is_single_line(s),
+        NewValue::List(items) => items.iter().all(|s| is_single_line(s)),
     };
     usable.then_some(()).ok_or(EditError::BadInput)
 }
@@ -323,17 +322,43 @@ fn quoted(s: &str) -> String {
     out
 }
 
+/// Why a property's name can't be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProblem {
+    /// Nothing, or only blanks.
+    Empty,
+    /// Holds a line break ([`is_line_break`]).
+    LineBreak,
+    /// `<<` is a merge for YAML 1.1 readers, not a name.
+    Reserved,
+    /// Over [`MAX_KEY_CHARS`] characters as written (quoting can add some).
+    TooLong,
+}
+
+/// What stops `key` from being a property's name, if anything. The rule for
+/// `add_property` and `rename_key`, and for the rename popover to explain.
+pub fn key_problem(key: &str) -> Option<KeyProblem> {
+    if key.trim().is_empty() {
+        Some(KeyProblem::Empty)
+    } else if !is_single_line(key) {
+        Some(KeyProblem::LineBreak)
+    } else if key == "<<" {
+        Some(KeyProblem::Reserved)
+    } else if scalar(key, Context::Key).chars().count() > MAX_KEY_CHARS {
+        // The length that counts is the written one: quoting can make a
+        // key longer than it was typed.
+        Some(KeyProblem::TooLong)
+    } else {
+        None
+    }
+}
+
 /// `key` as it will be written, or why it can't be one.
 fn written_key(key: &str) -> Result<String, EditError> {
-    // `<<` is a merge for YAML 1.1 readers, not a name.
-    if key.trim().is_empty() || !single_line(key) || key == "<<" {
+    if key_problem(key).is_some() {
         return Err(EditError::BadInput);
     }
-    let written = scalar(key, Context::Key);
-    if written.chars().count() > MAX_KEY_CHARS {
-        return Err(EditError::BadInput);
-    }
-    Ok(written)
+    Ok(scalar(key, Context::Key))
 }
 
 /// The scalar text of a value that isn't a list. `None` writes nothing.

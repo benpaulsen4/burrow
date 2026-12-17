@@ -9,6 +9,7 @@ pub mod dialogs;
 pub mod folder_popover;
 pub mod follow;
 pub mod move_dialog;
+pub mod paths;
 pub mod preferences;
 pub mod quick_switcher;
 pub mod search_service;

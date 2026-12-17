@@ -7,9 +7,11 @@
 //! that replaces them. Line breaks in inserted text are `"\n"`; the editor
 //! converts them to the note's line ending as they go in (FILE-01).
 
+use crate::markdown::columns;
 use std::ops::Range;
 
-/// Replace bytes `range` of a line with `text`.
+/// Replace bytes `range` of some text (a line, an entry's text, a note)
+/// with `text`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Splice {
     pub range: Range<usize>,
@@ -17,11 +19,16 @@ pub struct Splice {
 }
 
 impl Splice {
-    pub(crate) fn new(range: Range<usize>, text: impl Into<String>) -> Self {
+    pub fn new(range: Range<usize>, text: impl Into<String>) -> Self {
         Self {
             range,
             text: text.into(),
         }
+    }
+
+    /// Make the change in `text`, which is the text the range was made for.
+    pub fn apply(&self, text: &mut String) {
+        text.replace_range(self.range.clone(), &self.text);
     }
 }
 
@@ -66,6 +73,20 @@ pub struct Item {
     pub task: Option<usize>,
     /// Where the item's text starts.
     pub content: usize,
+}
+
+impl Item {
+    /// Whether the marker is a bullet (`-`, `*`, `+`), not a number.
+    pub fn is_bullet(&self) -> bool {
+        matches!(self.kind, ItemKind::Bullet(_))
+    }
+
+    /// Where a task's marker ends in `line` (the one `prefix` read): after
+    /// its box and the one space or tab that follows, if there is one.
+    pub fn task_marker_end(&self, line: &str) -> Option<usize> {
+        let end = self.task? + 3;
+        Some(end + usize::from(line.as_bytes().get(end).is_some_and(|&c| is_blank(c))))
+    }
 }
 
 /// How a line starts: its quote markers, then a list item's marker.
@@ -323,15 +344,6 @@ pub fn on_enter_in(lines: &[&str], line: usize, cursor_col: usize) -> Option<Vec
             Some(finish(lines, primary, &touched, &[]))
         }
     }
-}
-
-/// Columns of leading whitespace in `ws` (a tab moves to the next multiple
-/// of four).
-fn columns(ws: &str) -> usize {
-    ws.chars().fold(0, |col, c| match c {
-        '\t' => col + 4 - col % 4,
-        _ => col + 1,
-    })
 }
 
 /// A line's quote prefix, the end of its indentation, and that
@@ -1306,6 +1318,61 @@ mod tests {
         assert!(prefix("- [ ]x").item.unwrap().task.is_none());
         assert_eq!(prefix(">quote").quote, 1);
         assert_eq!(prefix("    > deep").depth, 0);
+    }
+
+    /// The one list and task marker rule (CommonMark's, on one line): a
+    /// bullet or one to nine digits and `.`/`)`, then a space, a tab or the
+    /// line's end. Each row: the line, then `(marker_end, after_marker,
+    /// task, content)` of the item, or `None`.
+    #[test]
+    fn prefix_marker_table() {
+        type Row = Option<(usize, usize, Option<usize>, usize)>;
+        let table: [(&str, Row); 18] = [
+            ("- x", Some((1, 2, None, 2))),
+            ("* x", Some((1, 2, None, 2))),
+            ("+ x", Some((1, 2, None, 2))),
+            ("1. x", Some((2, 3, None, 3))),
+            ("1) x", Some((2, 3, None, 3))),
+            ("123456789. x", Some((10, 11, None, 11))),
+            ("1234567890. x", None),
+            ("-\tx", Some((1, 2, None, 2))),
+            ("1.\tx", Some((2, 3, None, 3))),
+            ("- [ ] x", Some((1, 2, Some(2), 6))),
+            ("- [x] x", Some((1, 2, Some(2), 6))),
+            ("- [X]\tx", Some((1, 2, Some(2), 6))),
+            ("- [ ]x", Some((1, 2, None, 2))),
+            ("-x", None),
+            ("-", Some((1, 1, None, 1))),
+            ("1.", Some((2, 2, None, 2))),
+            ("", None),
+            ("[ ] x", None),
+        ];
+        for (line, want) in table {
+            let got = prefix(line)
+                .item
+                .map(|i| (i.marker_end, i.after_marker, i.task, i.content));
+            assert_eq!(got, want, "{line:?}");
+        }
+        // Indentation moves the marker; a quote is not part of the item.
+        let it = prefix("  - x").item.unwrap();
+        assert_eq!((it.marker, it.marker_end), (2, 3));
+        let p = prefix("> - x");
+        assert_eq!((p.depth, p.item.unwrap().marker), (1, 2));
+    }
+
+    #[test]
+    fn item_helpers_say_bullet_and_where_a_task_marker_ends() {
+        assert!(prefix("- x").item.unwrap().is_bullet());
+        assert!(!prefix("1. x").item.unwrap().is_bullet());
+        // The box and the one blank after it; none after a box at the end.
+        for (line, end) in [
+            ("- [ ] x", Some(6)),
+            ("1.  [x]\tx", Some(8)),
+            ("- [X]", Some(5)),
+        ] {
+            assert_eq!(prefix(line).item.unwrap().task_marker_end(line), end);
+        }
+        assert_eq!(prefix("- x").item.unwrap().task_marker_end("- x"), None);
     }
 
     #[test]

@@ -17,6 +17,7 @@ use super::sidebar::{Sidebar, TreeStore};
 use super::vault_index::{self as vix, IndexOp, IndexState, MAIN_THREAD_READS, Status};
 use super::window::pane::{Pane, PaneSlot};
 use super::window::{NoteWindow, WinInit, WinMsg};
+use burrow_core::attach;
 use burrow_core::fs::{ContentHash, content_hash};
 use burrow_core::index::Index;
 use burrow_core::title::{self, RenameError};
@@ -46,7 +47,7 @@ pub use moving::{
     MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
     updated_text,
 };
-pub use trashing::{TrashError, UndoError, file_ident};
+pub use trashing::{TrashError, UndoError};
 
 /// The smallest window Burrow restores (WIN-04's minimum size). A stored
 /// size below it (an edited file, a bug) would give an unusable window.
@@ -351,6 +352,17 @@ fn live_size(w: &adw::ApplicationWindow) -> (i32, i32) {
     w.default_size()
 }
 
+/// The text of `.obsidian/app.json`, if the vault has one.
+fn read_obsidian_app_json(root: &Path) -> Option<String> {
+    std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok()
+}
+
+/// The vault-relative folder the sidebar leaves out while it holds no notes
+/// (ED-18, §20), by the vault preference or `.obsidian/app.json`.
+fn shared_attachments(root: &Path, setting: &str) -> Option<PathBuf> {
+    attach::shared_folder(setting, read_obsidian_app_json(root).as_deref())
+}
+
 impl Vault {
     /// Scan the vault and load `.burrow/`. Starts nothing: no window, no
     /// watcher (`start_watching`). `fx` is what it does outside itself: the
@@ -361,11 +373,7 @@ impl Vault {
         let vault_settings = state::load_settings(&root);
         // ED-18, §20: the attachments folder stays out of the tree while it
         // holds no notes.
-        let app_json = std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok();
-        tree.set_attachments(burrow_core::attach::shared_folder(
-            &vault_settings.attachment_folder,
-            app_json.as_deref(),
-        ));
+        tree.set_attachments(shared_attachments(&root, &vault_settings.attachment_folder));
         let types = properties::read_types(&root, vault_settings.use_obsidian_property_types);
         Ok(Vault(Rc::new(RefCell::new(Inner {
             settings: vault_settings,
@@ -437,6 +445,22 @@ impl Vault {
             .unwrap_or_default()
     }
 
+    /// The folder `note`'s pasted or dropped attachments go in, by the vault
+    /// preference or `.obsidian/app.json`, read now so a change made in
+    /// Obsidian counts (ED-18).
+    pub fn attachment_folder_for(&self, note: &Path) -> PathBuf {
+        let root = self.root();
+        let setting = self.settings().attachment_folder;
+        let app_json = read_obsidian_app_json(&root);
+        attach::folder_for(&root, note, &setting, app_json.as_deref())
+    }
+
+    /// Obsidian's attachment folder setting, when `.obsidian/app.json` has a
+    /// usable one (ED-18).
+    pub fn obsidian_attachment_folder(&self) -> Option<String> {
+        attach::obsidian_override(read_obsidian_app_json(&self.root()).as_deref())
+    }
+
     /// The vault's own preferences (`.burrow/settings.json`).
     pub fn settings(&self) -> VaultSettings {
         self.0.borrow().settings.clone()
@@ -459,12 +483,8 @@ impl Vault {
         state::save_settings(&root, &new)?;
         self.0.borrow_mut().settings = new.clone();
         if new.attachment_folder != old.attachment_folder {
-            let app_json = std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok();
-            let tree = self.tree();
-            tree.set_attachments(burrow_core::attach::shared_folder(
-                &new.attachment_folder,
-                app_json.as_deref(),
-            ));
+            self.tree()
+                .set_attachments(shared_attachments(&root, &new.attachment_folder));
         }
         if new.use_obsidian_property_types != old.use_obsidian_property_types {
             self.reload_types();
@@ -995,22 +1015,9 @@ impl Vault {
                     );
                 }
             }
-            Reply::Found(win, kind, found) => {
-                let generation = match &found {
-                    Found::Search { generation, .. }
-                    | Found::Tagged { generation, .. }
-                    | Found::Indexing { generation } => *generation,
-                };
-                let current = self
-                    .0
-                    .borrow()
-                    .search
-                    .as_ref()
-                    .is_some_and(|s| s.is_current(win, kind, generation));
-                if current {
-                    self.send(win, WinMsg::Found(found));
-                }
-            }
+            // Staleness is the window's call: it drops a generation that is
+            // not its newest.
+            Reply::Found(win, found) => self.send(win, WinMsg::Found(found)),
         }
     }
 
@@ -2003,9 +2010,7 @@ impl Vault {
         let root = self.root();
         let mut taken = self.stems_in_folder(folder, None)?;
         let rel = loop {
-            let name = title::unique_name(title::UNTITLED, |n| {
-                taken.iter().any(|t| t.to_lowercase() == n.to_lowercase())
-            });
+            let name = title::unique_name(title::UNTITLED, |n| title::is_taken(n, &taken));
             let rel = folder.join(title::file_name(&name));
             // NOTE-07: creating what waits for the trash commits it first.
             self.commit_conflicting(&rel)?;
@@ -3451,23 +3456,6 @@ mod tests {
         v.search(WinId(1), 3, "apple");
         s.pump(&v);
         found_one(&v, 1, "search 3: a.md");
-    }
-
-    #[test]
-    fn a_stale_answer_is_never_sent() {
-        let (_dir, v) = vault_of(&[("a.md", "apple")]);
-        let mut s = start_search(&v);
-        s.pump(&v);
-        v.search(WinId(1), 1, "apple");
-        let replies = s.run();
-        // The window asked again before the first answer reached it.
-        v.search(WinId(1), 2, "apple pie");
-        for r in replies {
-            v.search_reply(r);
-        }
-        assert!(found(&v).is_empty());
-        s.pump(&v);
-        found_one(&v, 1, "search 2: ");
     }
 
     #[test]

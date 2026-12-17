@@ -5,9 +5,8 @@
 //! `app.switch-vault` (the path as a string), `app.open-folder`,
 //! `app.new-vault` and `app.show-in-files`.
 
-use super::window::tilde;
+use super::paths::tilde;
 use crate::i18n::gettext;
-use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 use std::path::{Path, PathBuf};
@@ -37,7 +36,7 @@ fn listed(current: &Path, recent: &[PathBuf]) -> Vec<PathBuf> {
 /// A vault row: name over path, with a check on the current one. The rows
 /// come from the recent-vaults list, so they are made one by one (each with
 /// its own `view!`) and appended to the popover's list.
-fn vault_row(path: &Path, current: bool, home: &Path, menu: &gtk::MenuButton) -> gtk::Button {
+fn vault_row(path: &Path, current: bool, menu: &gtk::MenuButton) -> gtk::Button {
     relm4::view! {
         row = gtk::Button {
             set_action_name: Some("app.switch-vault"),
@@ -59,7 +58,7 @@ fn vault_row(path: &Path, current: bool, home: &Path, menu: &gtk::MenuButton) ->
                         add_css_class: "heading",
                     },
                     gtk::Label {
-                        set_label: &tilde(path, home),
+                        set_label: &tilde(path),
                         set_xalign: 0.0,
                         set_ellipsize: gtk::pango::EllipsizeMode::Middle,
                         add_css_class: "caption",
@@ -175,11 +174,10 @@ impl SimpleComponent for Switcher {
         _sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let widgets = view_output!();
-        let home = glib::home_dir();
         for p in listed(&init.current, &init.recent) {
             widgets
                 .vault_rows
-                .append(&vault_row(&p, p == init.current, &home, &root));
+                .append(&vault_row(&p, p == init.current, &root));
         }
         ComponentParts {
             model: Switcher,

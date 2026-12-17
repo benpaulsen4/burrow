@@ -19,8 +19,10 @@ use super::link_entry::{EntryLinks, KeyOutcome};
 use super::links::LinkText;
 use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::{Host, PropEdit};
+use crate::entry::{mark_entry_invalid, set_entry_invalid};
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
+use burrow_core::frontmatter::edit::is_line_break;
 use relm4::adw;
 use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
@@ -51,8 +53,8 @@ pub fn clean_item(text: &str, tags: bool) -> Option<String> {
 /// case, as the tag index does (LINK-04); other items exactly.
 pub fn same_item(tags: bool, a: &str, b: &str) -> bool {
     if tags {
-        let fold = |s: &str| s.trim().trim_start_matches('#').to_lowercase();
-        fold(a) == fold(b)
+        let key = |s: &str| burrow_core::title::fold(s.trim().trim_start_matches('#'));
+        key(a) == key(b)
     } else {
         a.trim() == b.trim()
     }
@@ -70,8 +72,7 @@ pub fn chip_text(item: &str, tags: bool) -> &str {
 /// What ends an item: a comma or a line break, and in `tags` any space too,
 /// since a tag can't hold one (§20).
 fn is_separator(c: char, tags: bool) -> bool {
-    matches!(c, ',' | '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
-        || (tags && c.is_whitespace())
+    c == ',' || is_line_break(c) || (tags && c.is_whitespace())
 }
 
 /// Typed text cut at separators that aren't inside a `[[…]]`: the finished
@@ -110,6 +111,14 @@ pub fn typed_items(text: &str, tags: bool) -> Vec<String> {
         .iter()
         .filter_map(|p| clean_item(&flatten(p), tags))
         .collect()
+}
+
+/// Whether some typed tag has no name the tag index would read (an
+/// all-digit one): it would be written and never shown.
+fn has_no_tag_name(typed: &[String], tags: bool) -> bool {
+    tags && typed
+        .iter()
+        .any(|t| burrow_core::tags::tag_names([t.as_str()]).is_empty())
 }
 
 /// The list after adding `typed` to `items`. An item that is there already
@@ -373,28 +382,38 @@ impl ChipState {
             base,
             items: items.clone(),
         });
-        *self.items.borrow() == items
+        // A tag item typed with a space reads back as the names the index
+        // derives from it.
+        let held = if self.tags {
+            burrow_core::tags::tag_names(items.iter().map(String::as_str))
+        } else {
+            items
+        };
+        *self.items.borrow() == held
     }
 
     /// The add couldn't go in: the entry keeps the text and says so.
     fn refused(&self) {
-        self.entry.add_css_class("error");
-        self.entry.update_state(&[gtk::accessible::State::Invalid(
-            gtk::AccessibleInvalidState::True,
-        )]);
+        mark_entry_invalid(&self.entry, true);
     }
 
     fn clear_refused(&self) {
-        self.entry.remove_css_class("error");
-        self.entry.update_state(&[gtk::accessible::State::Invalid(
-            gtk::AccessibleInvalidState::False,
-        )]);
+        set_entry_invalid(&self.entry, None);
     }
 
     /// Add what is typed. True if it went in, and the entry is cleared.
     /// An item that is there already refuses the add (§20): the text stays,
     /// the existing chip is highlighted and a screen reader hears why.
     fn add(&self, typed: &[String]) -> bool {
+        if has_no_tag_name(typed, self.tags) {
+            // The tag index never lists a tag made only of digits, so the
+            // chip would never show: nothing is written.
+            let why = gettext("A tag needs at least one letter");
+            set_entry_invalid(&self.entry, Some(&why));
+            self.entry
+                .announce(&why, gtk::AccessibleAnnouncementPriority::Medium);
+            return false;
+        }
         let added = add_items(&self.items.borrow(), typed, self.tags);
         if let Some(at) = added.duplicate {
             let chip = self.chips.borrow().get(at).cloned();
@@ -1101,7 +1120,21 @@ mod tests {
             }
         );
         assert!(same_item(true, "#A", "a"));
+        // One tag, two spellings of the accent (NFC).
+        assert!(same_item(true, "#caf\u{e9}", "cafe\u{301}"));
+        assert!(!same_item(false, "caf\u{e9}", "cafe\u{301}"));
         assert!(!same_item(false, "A", "a"));
+    }
+
+    #[test]
+    fn a_tag_of_only_digits_has_no_name() {
+        assert!(has_no_tag_name(&s(&["2024"]), true));
+        assert!(has_no_tag_name(&s(&["ok", "2024"]), true));
+        assert!(!has_no_tag_name(&s(&["2024a", "y2024", "a/1"]), true));
+        // Other lists take digits as they are.
+        assert!(!has_no_tag_name(&s(&["2024"]), false));
+        // Typing `2024` writes nothing: the add is refused before any send.
+        assert_eq!(typed_items("2024", true), s(&["2024"]));
     }
 
     #[test]

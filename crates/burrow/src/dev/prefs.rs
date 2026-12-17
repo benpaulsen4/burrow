@@ -11,7 +11,7 @@ use crate::app::preferences::{Preferences, PrefsInit, PrefsMsg};
 use crate::app::vault::{GioEffects, Vault};
 use crate::editor::LiveEditor;
 use crate::editor::prefs::{self, EditorFont};
-use crate::editor::view::column_margin;
+use crate::editor::view::{self, column_margin};
 use burrow_core::markdown::Pos;
 use burrow_core::vault::state::{self, NewNotesIn};
 use relm4::adw;
@@ -26,9 +26,7 @@ fn line_height(ed: &LiveEditor, start: &str) -> Option<i32> {
     let b = ed.buffer();
     (0..b.line_count()).find_map(|l| {
         let a = b.iter_at_line(l)?;
-        let mut e = a;
-        e.forward_to_line_end();
-        b.text(&a, &e, true)
+        view::line_str(&a)
             .starts_with(start)
             .then(|| ed.view().line_yrange(&ed.view().iter_at(Pos::new(l, 0))).1)
     })

@@ -11,8 +11,9 @@ use super::display::{RowModel, RowState, Shown};
 use super::link_entry::{EntryLinks, KeyOutcome};
 use super::links::LinkText;
 use super::{Host, PropEdit};
+use crate::entry::set_entry_invalid;
 use crate::i18n::{gettext, gettext_f};
-use burrow_core::frontmatter::edit::NewValue;
+use burrow_core::frontmatter::edit::{NewValue, is_line_break};
 use burrow_core::frontmatter::{Parsed, PropType, Value, is_number, parse};
 use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
@@ -76,11 +77,6 @@ pub fn editor_kind(model: &RowModel) -> EditorKind {
         } => EditorKind::Field(Mode::Raw, raw.clone()),
         _ => EditorKind::None,
     }
-}
-
-/// YAML and GTK both break lines at these.
-fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 /// A paste on one line: each run of line breaks becomes one space.
@@ -207,20 +203,7 @@ impl FieldState {
     }
 
     fn set_invalid(&self, reason: Option<&str>) {
-        let state = match reason {
-            Some(_) => {
-                self.entry.add_css_class("error");
-                gtk::AccessibleInvalidState::True
-            }
-            None => {
-                self.entry.remove_css_class("error");
-                gtk::AccessibleInvalidState::False
-            }
-        };
-        self.entry
-            .update_state(&[gtk::accessible::State::Invalid(state)]);
-        self.entry
-            .update_property(&[gtk::accessible::Property::Description(reason.unwrap_or(""))]);
+        set_entry_invalid(&self.entry, reason);
     }
 
     fn show_text(&self, text: &str) {

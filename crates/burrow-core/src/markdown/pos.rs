@@ -109,31 +109,54 @@ impl Caret {
 pub(crate) const BOM: &str = "\u{feff}";
 const PARAGRAPH_SEPARATOR: &str = "\u{2029}";
 
+/// Each line's byte range, without its break, by GTK's rule: `\n`, `\r\n`, a
+/// lone `\r` and U+2029 each end a line. Text with no break is one line, the
+/// empty text is one empty line, and a trailing break leaves an empty last
+/// line.
+pub fn line_breaks(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    line_breaks_with(text, true)
+}
+
+/// [`line_breaks`], where U+2029 ends a line only if `paragraph_separator_breaks`
+/// (GTK's lines, true, count it; comrak's, false, do not).
+pub(crate) fn line_breaks_with(
+    text: &str,
+    paragraph_separator_breaks: bool,
+) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let bytes = text.as_bytes();
+    let mut at = Some(0);
+    std::iter::from_fn(move || {
+        let start = at?;
+        let mut i = start;
+        while i < bytes.len() {
+            let delim = match bytes[i] {
+                b'\n' => 1,
+                b'\r' if bytes.get(i + 1) == Some(&b'\n') => 2,
+                b'\r' => 1,
+                0xE2 if paragraph_separator_breaks
+                    && text[i..].starts_with(PARAGRAPH_SEPARATOR) =>
+                {
+                    3
+                }
+                _ => 0,
+            };
+            if delim > 0 {
+                at = Some(i + delim);
+                return Some(start..i);
+            }
+            i += 1;
+        }
+        at = None;
+        Some(start..bytes.len())
+    })
+}
+
 /// Byte offsets where each line starts, and where each line's text ends
 /// (before its delimiter).
 fn line_table(text: &str, paragraph_separator_breaks: bool) -> (Vec<usize>, Vec<usize>) {
-    let bytes = text.as_bytes();
-    let mut starts = vec![0];
-    let mut ends = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let delim = match bytes[i] {
-            b'\n' => 1,
-            b'\r' if bytes.get(i + 1) == Some(&b'\n') => 2,
-            b'\r' => 1,
-            0xE2 if paragraph_separator_breaks && text[i..].starts_with(PARAGRAPH_SEPARATOR) => 3,
-            _ => 0,
-        };
-        if delim > 0 {
-            ends.push(i);
-            starts.push(i + delim);
-            i += delim;
-        } else {
-            i += 1;
-        }
-    }
-    ends.push(bytes.len());
-    (starts, ends)
+    line_breaks_with(text, paragraph_separator_breaks)
+        .map(|r| (r.start, r.end))
+        .unzip()
 }
 
 /// The note's text, with conversions from comrak's positions to GTK's.
@@ -272,6 +295,15 @@ impl<'a> Src<'a> {
     pub fn valid(&self, r: Range) -> bool {
         r.start <= r.end && self.pos_ok(r.start) && self.pos_ok(r.end)
     }
+}
+
+/// The display column after `s` (a line's start): a tab moves to the next
+/// multiple of four, as CommonMark counts indentation.
+pub(crate) fn columns(s: &str) -> usize {
+    s.chars().fold(0, |col, c| match c {
+        '\t' => col + 4 - col % 4,
+        _ => col + 1,
+    })
 }
 
 #[cfg(test)]
