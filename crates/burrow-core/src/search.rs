@@ -949,6 +949,10 @@ impl<'a> Lines<'a> {
     /// Line `n` (at or after the one last asked for) and the byte it starts
     /// at; empty at the end of the text when there is no such line.
     fn nth_line(&mut self, n: usize) -> (&'a str, usize) {
+        debug_assert!(
+            self.current.as_ref().is_none_or(|(l, _)| *l <= n),
+            "lines are asked for in ascending order"
+        );
         loop {
             match &self.current {
                 Some((l, r)) if *l == n => return (&self.text[r.clone()], r.start),

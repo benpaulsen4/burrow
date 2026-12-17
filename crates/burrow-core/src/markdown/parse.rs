@@ -833,6 +833,9 @@ fn marker_width(src: &Src, line: i32, col: i32) -> i32 {
 /// A table row's cells as the grid shows them: the ones editing finds
 /// ([`table::cells_from`]), so the grid and the editing helpers agree.
 fn grid_row(line: &str) -> Vec<String> {
+    // Not `table::row_start`: that also skips quote markers, but the
+    // container's prefix is already gone (`tail`), so only the blanks left
+    // after it are skipped, and a `>` here would be a cell's text.
     let start = line.len() - line.trim_start_matches([' ', '\t']).len();
     table::cells_from(line, start)
         .into_iter()

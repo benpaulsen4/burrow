@@ -7,6 +7,10 @@ fn detects_line_endings() {
     assert_eq!(detect_line_ending("a\r\nb"), LineEnding::CrLf);
     assert_eq!(detect_line_ending("a\nb"), LineEnding::Lf);
     assert_eq!(detect_line_ending("no breaks"), LineEnding::Lf);
+    // A lone CR is no line ending here (`frontmatter` reads it, and its own
+    // tests pin that).
+    assert_eq!(detect_line_ending("a\rb"), LineEnding::Lf);
+    assert_eq!(detect_line_ending("a\rb\r\nc"), LineEnding::CrLf);
 }
 
 #[test]
@@ -304,9 +308,9 @@ fn rename_no_replace_refuses_a_case_variant_that_is_another_file() {
 
 #[test]
 fn rename_no_replace_refuses_an_accent_twin_that_is_another_file() {
-    // A disk can hold "Café.md" composed and decomposed as two notes; they
-    // are one name (`title::fold`), so a rename onto the other twin is
-    // refused and both stay intact.
+    // A disk can hold "Café.md" composed and decomposed as two notes. This
+    // pins only that a rename onto the other twin is refused and that both
+    // files stay intact (not how the names fold, `title::fold`).
     let dir = tempfile::tempdir().unwrap();
     let nfc = dir.path().join("Caf\u{e9}.md");
     let nfd = dir.path().join("Cafe\u{301}.md");

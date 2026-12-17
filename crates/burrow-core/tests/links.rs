@@ -357,6 +357,15 @@ fn image_relative_to_note_beats_root() {
     assert_eq!(r, ImageTarget::File("pic.png".into()));
 }
 
+/// A source that doesn't decode to UTF-8 is read as written, so a file
+/// literally named `%FF.png` is found.
+#[test]
+fn an_image_path_that_does_not_decode_finds_the_file_named_so() {
+    let c = cat(&["a/%FF.png"]);
+    let r = c.resolve_image(Path::new("a/n.md"), &ImageSource::Path("%FF.png".into()));
+    assert_eq!(r, ImageTarget::File("a/%FF.png".into()));
+}
+
 #[test]
 fn wiki_text_is_the_bare_name_when_unique() {
     let c = cat(&["a/Note.md", "b/Other.md", "b/pic.png", "Äpfel.md"]);

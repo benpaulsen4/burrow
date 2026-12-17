@@ -357,6 +357,8 @@ fn a_title_reads_list_markers_as_the_editor_does() {
     // A tab after the marker, and a bare box that is text.
     assert_eq!(derive_title("-\tx"), "x");
     assert_eq!(derive_title("[ ] x"), "x");
+    // A quote around a task marker.
+    assert_eq!(derive_title("> - [ ] x"), "x");
 }
 
 // The one name comparison: NFC, then lowercase.
