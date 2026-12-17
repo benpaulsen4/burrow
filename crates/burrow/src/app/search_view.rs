@@ -1,13 +1,15 @@
 //! The sidebar's search page (NAV-05, boards C2 and C4): a search entry over
 //! the vault's text, then "N results in M notes" and the matching notes,
 //! each with its title, its folder and up to five matching lines, or C4's
-//! "No Results".
+//! "No Results", or, if the notes couldn't be read, C4's layout with
+//! "Search Unavailable".
 //!
 //! - **Asking.** The entry waits 150 ms after the last keystroke (its own
 //!   `search-delay`), then the page tells the window the query
 //!   (`SearchOut::Query`). The window asks `Vault::search` with a new
 //!   generation and hands the answer back (`SearchMsg::Found`), or says the
-//!   vault's text isn't read yet (`SearchMsg::Indexing`).
+//!   vault's text isn't read yet (`SearchMsg::Indexing`) or couldn't be read
+//!   (`SearchMsg::Unavailable`).
 //! - **The list** is a `gtk::ListView` (virtualized: a common word lists
 //!   every note in a 5,000-note vault). Its rows are `Row`s, made by `rows`:
 //!   a note's title row, its line rows, then "{n} more in this note".
@@ -578,6 +580,8 @@ enum Page {
     Results,
     /// C4.
     NoResults,
+    /// The vault's text couldn't be read (C4's layout).
+    Unavailable,
 }
 
 impl Page {
@@ -587,6 +591,7 @@ impl Page {
             Page::Indexing => "indexing",
             Page::Results => "results",
             Page::NoResults => "none",
+            Page::Unavailable => "unavailable",
         }
     }
 }
@@ -612,6 +617,8 @@ pub enum SearchMsg {
     },
     /// The vault's text isn't read yet; the answer for `query` follows.
     Indexing(String),
+    /// The vault's text couldn't be read: nothing can be said of `query`.
+    Unavailable(String),
     /// Open row `pos` (a click, Enter in the list), in a new window or not.
     OpenRow(u32, bool),
     /// Enter or Shift+Enter in the list: the selected row.
@@ -936,6 +943,15 @@ impl Component for SearchView {
                     set_valign: gtk::Align::Start,
                 },
 
+                // C4's layout: the notes couldn't be read.
+                add_named[Some(Page::Unavailable.name())] = &adw::StatusPage {
+                    set_icon_name: Some("dialog-warning-symbolic"),
+                    set_title: &gettext("Search Unavailable"),
+                    set_description: Some(&gettext("Burrow couldn’t read the notes for search.")),
+                    add_css_class: "compact",
+                    set_valign: gtk::Align::Start,
+                },
+
                 #[watch]
                 set_visible_child_name: model.page.name(),
             },
@@ -1019,6 +1035,20 @@ impl Component for SearchView {
                 // A re-run while results show keeps them until the answer.
                 if query == self.asked && !(query == self.shown && self.page == Page::Results) {
                     self.page = Page::Indexing;
+                }
+            }
+            SearchMsg::Unavailable(query) => {
+                if query == self.asked {
+                    // Like no results: nothing to open, and an Enter made
+                    // for this query has nothing to wait for.
+                    let focus = self.list_focused();
+                    self.show_rows(Vec::new(), None);
+                    self.shown = query;
+                    self.page = Page::Unavailable;
+                    self.pending = None;
+                    if focus {
+                        self.entry.grab_focus();
+                    }
                 }
             }
             SearchMsg::OpenRow(pos, new_window) => self.open(pos, new_window, &sender),

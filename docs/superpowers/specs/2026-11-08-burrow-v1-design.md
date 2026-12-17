@@ -2897,6 +2897,15 @@ with rabbit ears, in `design/icon/`).
   typed, with "A tag needs at least one letter", since the tag index never
   lists such tags (Ben, 2026-12-17).
 
+**Decided for the rectification sweep (R4, 2026-12-17):**
+- **A search that can't read the vault says so.** If reading the notes for
+  search fails, search and the tag filter show a status page in C4's layout,
+  "Search Unavailable" / "Burrow couldn’t read the notes for search.", not
+  "No Results". The next question starts one new read, as a move starts one
+  new index build after a failed build; if that fails too, the page stays
+  until the vault is read again (a rescan) (NAV-05, NAV-06; Ben,
+  2026-12-17).
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
