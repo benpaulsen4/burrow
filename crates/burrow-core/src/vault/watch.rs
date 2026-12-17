@@ -9,6 +9,8 @@ use notify_debouncer_full::{
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::{is_hidden_name, remap_longest};
+
 /// How long the debouncer waits for a path to go quiet. Delivery happens
 /// this long after the last event plus up to a quarter of it (the tick).
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -75,11 +77,7 @@ impl VaultWatcher {
 /// anything under a dot-file or dot-folder (VLT-01).
 fn relative(root: &Path, p: &Path) -> Option<PathBuf> {
     let rel = p.strip_prefix(root).ok()?;
-    if rel.as_os_str().is_empty()
-        || rel
-            .components()
-            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
-    {
+    if rel.as_os_str().is_empty() || rel.components().any(|c| is_hidden_name(c.as_os_str())) {
         return None;
     }
     Some(rel.to_path_buf())
@@ -175,21 +173,7 @@ pub fn classify(root: &Path, events: &[DebouncedEvent]) -> Vec<Change> {
 /// Callers must check that the remapped path exists and rescan when it
 /// doesn't.
 pub fn remap(path: &Path, renames: &[(PathBuf, PathBuf)]) -> PathBuf {
-    renames
-        .iter()
-        .filter_map(|(from, to)| {
-            let rest = path.strip_prefix(from).ok()?;
-            Some((from.components().count(), to, rest))
-        })
-        .max_by_key(|(depth, _, _)| *depth)
-        .map(|(_, to, rest)| {
-            if rest.as_os_str().is_empty() {
-                to.clone()
-            } else {
-                to.join(rest)
-            }
-        })
-        .unwrap_or_else(|| path.to_path_buf())
+    remap_longest(path, renames).unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -198,6 +182,30 @@ mod tests {
 
     fn r(a: &str, b: &str) -> (PathBuf, PathBuf) {
         (PathBuf::from(a), PathBuf::from(b))
+    }
+
+    #[test]
+    fn relative_drops_the_root_outsiders_and_anything_under_a_dot_name() {
+        let root = Path::new("/v");
+        let rel = |p: &str| relative(root, Path::new(p));
+        assert_eq!(rel("/v/a/b.md"), Some("a/b.md".into()));
+        assert_eq!(rel("/v"), None);
+        assert_eq!(rel("/elsewhere/a.md"), None);
+        assert_eq!(rel("/v/.hidden.md"), None);
+        assert_eq!(rel("/v/.burrow/state.json"), None);
+        assert_eq!(rel("/v/a/.git/config"), None);
+        assert_eq!(rel("/v/a/b.d/c.md"), Some("a/b.d/c.md".into()));
+    }
+
+    #[test]
+    fn relative_judges_a_name_that_is_not_utf8_by_its_first_byte() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new("/v");
+        let name = |b: &[u8]| root.join(OsStr::from_bytes(b));
+        assert!(relative(root, &name(b"a\xFF.md")).is_some());
+        assert!(relative(root, &name(b"\xFFa.md")).is_some());
+        assert!(relative(root, &name(b".\xFF.md")).is_none());
     }
 
     #[test]

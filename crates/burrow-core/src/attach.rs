@@ -5,7 +5,7 @@
 use crate::fs::{create_new, sync_parents};
 use crate::links::markdown_url;
 use crate::markdown::{ElementKind, Model, Range, Style};
-use crate::vault::{is_hidden_name, is_image_path};
+use crate::vault::{is_hidden_name, is_image_path, lexical};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -198,23 +198,6 @@ pub fn safe_file_name(name: &str) -> String {
         s.insert(stem_len, '_');
     }
     s
-}
-
-/// `p` with `.` and `..` worked out, without touching the disk.
-fn lexical(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            c => out.push(c.as_os_str()),
-        }
-    }
-    out
 }
 
 /// Where `file` is inside `vault` (both absolute), as `vault` joined with

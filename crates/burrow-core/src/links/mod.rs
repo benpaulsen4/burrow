@@ -27,6 +27,7 @@ pub mod scan;
 
 use crate::markdown::ImageSource;
 use crate::title::fold;
+use crate::vault::lexical;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -457,40 +458,15 @@ fn has_scheme(s: &str) -> bool {
 /// `base` joined with `rel` (a leading `/` is ignored), with `.` and `..`
 /// resolved. `None` if it climbs out of the vault.
 fn normalize(base: &Path, rel: &str) -> Option<PathBuf> {
-    let mut stack: Vec<String> = base
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    for seg in rel.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop()?;
-            }
-            s => stack.push(s.to_string()),
-        }
-    }
-    Some(stack.iter().collect())
+    let path = outside_path(base, rel);
+    (!path.starts_with("..")).then_some(path)
 }
 
-/// The lexical path of a link that climbs out of the vault, leading `..`
-/// kept, for `Missing`.
+/// `base` joined with `rel` (a leading `/` is ignored), `.` and `..`
+/// resolved and any leading `..` kept: the path of a link that climbs out of
+/// the vault, for `Missing`.
 fn outside_path(base: &Path, rel: &str) -> PathBuf {
-    let mut depth = base.components().count();
-    let mut ups = 0usize;
-    let mut tail: Vec<&str> = Vec::new();
-    for seg in rel.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." if !tail.is_empty() => {
-                tail.pop();
-            }
-            ".." if depth > 0 => depth -= 1,
-            ".." => ups += 1,
-            s => tail.push(s),
-        }
-    }
-    std::iter::repeat_n("..", ups).chain(tail).collect()
+    lexical(&base.join(rel.trim_start_matches('/')))
 }
 
 /// Decode the valid `%XX` escapes of a link or image path. A path that is
@@ -557,5 +533,75 @@ mod percent_tests {
         // Not UTF-8 once decoded: the whole input, as written.
         assert_eq!(percent_decode("%FF.png"), "%FF.png");
         assert_eq!(percent_decode("a%20%E9b"), "a%20%E9b");
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::{normalize, outside_path};
+    use std::path::Path;
+
+    fn n(base: &str, rel: &str) -> Option<String> {
+        normalize(Path::new(base), rel).map(|p| p.to_string_lossy().into_owned())
+    }
+
+    fn out(base: &str, rel: &str) -> String {
+        outside_path(Path::new(base), rel)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn normalize_joins_and_resolves_dots() {
+        assert_eq!(n("a/b", "c.md").as_deref(), Some("a/b/c.md"));
+        assert_eq!(n("a/b", "./c.md").as_deref(), Some("a/b/c.md"));
+        assert_eq!(n("a/b", "../c.md").as_deref(), Some("a/c.md"));
+        assert_eq!(n("a/b", "x//y/./z").as_deref(), Some("a/b/x/y/z"));
+        assert_eq!(n("a/b", "c/").as_deref(), Some("a/b/c"));
+        assert_eq!(n("", "c.md").as_deref(), Some("c.md"));
+        assert_eq!(n("a", "").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn normalize_ignores_a_leading_slash() {
+        assert_eq!(n("a/b", "/c.md").as_deref(), Some("a/b/c.md"));
+        assert_eq!(n("", "/c.md").as_deref(), Some("c.md"));
+        assert_eq!(n("a", "//c.md").as_deref(), Some("a/c.md"));
+        assert_eq!(n("a", "/../c.md").as_deref(), Some("c.md"));
+        assert_eq!(n("a", "/../../c.md"), None);
+    }
+
+    #[test]
+    fn normalize_is_none_exactly_when_the_link_climbs_out_of_the_vault() {
+        assert_eq!(n("a", "../b.md").as_deref(), Some("b.md"));
+        assert_eq!(n("a", "../../b.md"), None);
+        assert_eq!(n("", "../b.md"), None);
+        assert_eq!(n("", ".."), None);
+        assert_eq!(n("a", ".."), Some(String::new()));
+        assert_eq!(n("a/b", "../../.."), None);
+        assert_eq!(n("a", "x/../../../b.md"), None);
+        assert_eq!(n("a", "x/../../b.md").as_deref(), Some("b.md"));
+    }
+
+    #[test]
+    fn normalize_keeps_a_base_folder_that_is_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let base = Path::new(OsStr::from_bytes(b"d\xFFir"));
+        let kept = normalize(base, "x.md").unwrap();
+        assert_eq!(kept.as_os_str().as_bytes(), b"d\xFFir/x.md");
+    }
+
+    #[test]
+    fn outside_path_keeps_every_leading_parent() {
+        assert_eq!(out("a", "../../b.md"), "../b.md");
+        assert_eq!(out("", "../b.md"), "../b.md");
+        assert_eq!(out("a/b", "../../../c/d.md"), "../c/d.md");
+        assert_eq!(out("a", "../../.."), "../..");
+        assert_eq!(out("a/b", "../../../x/.."), "..");
+        assert_eq!(out("a/b", "../../../x/../.."), "../..");
+        assert_eq!(out("a", "x/../../../b.md"), "../b.md");
+        assert_eq!(out("a", "/../../b.md"), "../b.md");
+        assert_eq!(out("a", "../../b/./c//d.md"), "../b/c/d.md");
     }
 }

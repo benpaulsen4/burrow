@@ -387,10 +387,8 @@ impl TreeStore {
             return; // the new folder is unknown: the row is gone
         };
         for (old, i) in moved {
-            let new = match old.strip_prefix(from) {
-                Ok(rest) if rest.as_os_str().is_empty() => to.to_path_buf(),
-                Ok(rest) => to.join(rest),
-                Err(_) => continue,
+            let Some(new) = vault::reprefix(&old, from, to) else {
+                continue;
             };
             i.set_rel(&new);
             self.0.index.borrow_mut().insert(new, i);

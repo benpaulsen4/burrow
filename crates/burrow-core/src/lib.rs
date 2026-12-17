@@ -16,6 +16,7 @@ pub mod index;
 pub mod insert;
 pub mod links;
 pub mod markdown;
+mod ranges;
 pub mod search;
 pub mod table;
 pub mod tags;
