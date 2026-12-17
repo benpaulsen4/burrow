@@ -12,7 +12,8 @@
 //! - **Generations.** Each question carries the asking window's generation.
 //!   The worker takes everything queued at once and answers only the newest
 //!   question of each kind per window, after applying every change in the
-//!   batch; the main thread drops any answer that isn't the newest asked.
+//!   batch; the asking window drops any answer that isn't the newest it
+//!   asked.
 //! - **Before the fill ends** a question gets `Found::Indexing` at once (the
 //!   vault sends it) and its answer once the fill is done.
 //!
@@ -306,7 +307,6 @@ pub struct SearchService {
     /// Where renames during the fill put things: the fill may have read
     /// those notes under their old names, so they are read again.
     renamed: Vec<PathBuf>,
-    /// The newest generation each window asked of each kind.
     /// Tag questions waiting for the index (a window's newest).
     waiting_tags: BTreeMap<WinId, (u64, String)>,
 }
@@ -366,9 +366,8 @@ impl SearchService {
     }
 
     /// Queue a question (a newer one from the same window replaces it while
-    /// it waits).
-    /// True if the vault's text is filled (else the window is told it's
-    /// still indexing).
+    /// it waits). Returns true if the vault's text is filled (else the
+    /// window is told it's still indexing).
     pub fn ask(&mut self, job: Job) -> bool {
         if let Some((win, Kind::Tagged)) = job.asker() {
             self.waiting_tags.remove(&win);
