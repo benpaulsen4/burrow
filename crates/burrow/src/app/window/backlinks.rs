@@ -875,13 +875,12 @@ mod tests {
 
     #[test]
     fn row_speech_names_the_note_then_the_line() {
-        let (list, _) = entries(vec![link(
-            "a/NAS.md",
-            0,
-            0,
-            "Backups go to [[NAS]].",
-            14..21,
-        )]);
+        // The line as the core shows it (`burrow_core::snippet`).
+        let text = "Backups go to [[NAS]].";
+        let (list, _) = entries(vec![Backlink {
+            snippet: of_link(text, &markdown::parse(text), 0, 14..21),
+            ..link("a/NAS.md", 0, 0, "", 0..0)
+        }]);
         assert_eq!(spoken(&list[0]), "NAS: Backups go to NAS.");
     }
 }
