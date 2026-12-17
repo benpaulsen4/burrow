@@ -1,19 +1,28 @@
 //! YAML aliases can't make reading front matter costly (PROP-06): a node
-//! aliased many times costs no more than its id. Its own binary, so the
-//! allocator counts only these reads.
+//! aliased many times costs no more than its id. Its own binary, and the
+//! count is per thread, so the allocator counts only the test's own reads
+//! while the tests run in parallel.
 
 use burrow_core::frontmatter::{self, Parsed};
 use burrow_core::index::front::{self, Front};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
 
 struct Counting;
 
-static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    // Const-initialised with no destructor, so the allocator can use it.
+    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
+}
+
+fn count(bytes: usize) {
+    // During thread teardown the slot may be gone; those bytes aren't a test's.
+    let _ = ALLOCATED.try_with(|n| n.set(n.get() + bytes));
+}
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
+        count(layout.size());
         unsafe { System.alloc(layout) }
     }
 
@@ -22,7 +31,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATED.fetch_add(new_size, Ordering::Relaxed);
+        count(new_size);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -30,14 +39,13 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// Bytes allocated while running `f`, in total (not at the peak).
+/// Bytes this thread allocated while running `f`, in total (not at the peak).
 fn allocated<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    let before = ALLOCATED.load(Ordering::Relaxed);
+    let before = ALLOCATED.with(Cell::get);
     let out = f();
-    (out, ALLOCATED.load(Ordering::Relaxed) - before)
+    (out, ALLOCATED.with(Cell::get) - before)
 }
 
-/// Every case runs in this one test, so no other test allocates meanwhile.
 #[test]
 fn aliases_cost_no_more_than_the_text() {
     let items = vec!["x"; 10_000].join(",");
