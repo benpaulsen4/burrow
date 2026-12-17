@@ -25,8 +25,8 @@
 //! - **Headings** keep inline markup as written (`## **Bold**`).
 //! - **Tags:** a note's list is the `tags` property first, then inline tags,
 //!   deduplicated case-insensitively, a trailing `/` trimmed.
-//! - **Snippets** longer than 300 bytes are cut to a window around the link,
-//!   with `…` at the cut ends.
+//! - **Snippets:** each link keeps its line (`snippet::Line`) when the note
+//!   is analysed, and [`Index::backlinks`] builds the shown snippet.
 
 pub mod front;
 pub mod moves;
@@ -35,7 +35,7 @@ use crate::frontmatter::{self, PropType};
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
 use crate::markdown::{self, LinkKind, Pos, Range, Src, Style};
-use crate::snippet::{Hidden, Snippet};
+use crate::snippet::{self, Hidden, Snippet};
 use crate::title::{fold, of_path};
 use crate::vault::{is_note_path, move_under, natural_cmp, read_all, under};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -110,7 +110,7 @@ pub struct Backlink {
 #[derive(Clone, Debug, Default)]
 struct Stored {
     info: NoteInfo,
-    snippets: Vec<Snippet>,
+    snippets: Vec<snippet::Line>,
     /// The folded, decoded target of each link (see [`link_key`]), so a query
     /// skips most links without resolving them.
     keys: Vec<String>,
@@ -351,7 +351,7 @@ impl Index {
                         from: from.clone(),
                         line: link.line,
                         range: link.range,
-                        snippet: snippet.clone(),
+                        snippet: snippet.snippet(),
                     });
                 }
             }
@@ -694,9 +694,9 @@ fn heading(src: &Src, level: u8, r: Range) -> Option<Heading> {
     })
 }
 
-/// The linking line as it shows, with the link (to the line's end when it
-/// goes on) its mark.
-fn snippet(src: &Src, hidden: &Hidden, r: Range) -> Snippet {
+/// The linking line kept to be shown, with the link (to the line's end when
+/// it goes on) its mark.
+fn snippet(src: &Src, hidden: &Hidden, r: Range) -> snippet::Line {
     let l = r.start.line;
     let line = src.line(l);
     let start = r.start.col.max(0) as usize;

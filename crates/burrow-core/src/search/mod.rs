@@ -35,7 +35,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::ranges::merge_ranges;
-use crate::snippet::Snippet;
+use crate::snippet;
 use body::{Body, map_line};
 use corpus::Note;
 use fold::marks_of;
@@ -58,8 +58,9 @@ pub struct LineHit {
     pub line: i32,
     /// Byte ranges of the matches in that line, ascending, not overlapping.
     pub ranges: Vec<Range<usize>>,
-    /// The line as it shows, with the matches that survive its cut.
-    pub snippet: Snippet,
+    /// The line kept to be shown with its matches: `shown.snippet()` is
+    /// what the row shows.
+    pub shown: snippet::Line,
     /// The property key when the line is a front-matter value's line.
     pub property: Option<String>,
 }
@@ -193,7 +194,7 @@ fn note_result(
             let property = body.property(l.base, &ranges);
             LineHit {
                 line: l.line as i32,
-                snippet: {
+                shown: {
                     let marks = body.marks_in(l.base, l.text.len());
                     (note.hidden).line(l.text, l.base, &ranges, &[], &marks)
                 },

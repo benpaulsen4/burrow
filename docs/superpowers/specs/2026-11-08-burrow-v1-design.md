@@ -2911,9 +2911,15 @@ with rabbit ears, in `design/icon/`).
   its tags out of the line (Ben, 2026-12-17). One core routine
   (`burrow_core::snippet`) builds them from the parser's model, and the app
   shows what it is given. In detail:
-  - What the editor shows stays: ordered-list numbers, code (a code block's
-    lines as written), a note embed, a block reference, an inline image, an
-    escaped marker. A code fence and a setext underline show nothing.
+  - **Some snippets now show more than before.** Taking "as the editor
+    shows it" literally, what the editor shows as text stays in the
+    snippet, where search, backlinks and the tag filter used to strip it:
+    an ordered list's number (`12. restic init`), a note embed
+    (`![[Note]]`, so a backlink from one now reads `![[Note]]`), an image
+    or embed in the middle of a line (`![alt](p.png)`), a block reference
+    (`[[A#^blk]]`), and a code block's lines as written (`**` and all).
+    Escaped markers stay too. A code fence and a setext underline show
+    nothing.
   - Lines the editor draws as something else (an image on its own line, a
     rule, a table row, a callout's header, front matter) show as search
     showed them before: an image as its alt text, a table row with its
@@ -2922,6 +2928,9 @@ with rabbit ears, in `design/icon/`).
   - A search match keeps the markers inside it, so no highlight loses text.
     A backlink's link shows as the editor shows it, the highlight on what
     is left.
+  - Snippets are built when a row shows them: search and the index keep a
+    window of the line (a few hundred bytes either side of the first
+    highlight) with what is hidden in it.
   - Runs of whitespace become one space. The cut puts the highlight first,
     a third of the room left before it, with "…" at each cut; with no
     highlight (the tag filter) the line is cut from its start.

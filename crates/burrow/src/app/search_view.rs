@@ -25,7 +25,7 @@ use crate::editor::palette;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::markdown::Pos;
 use burrow_core::search::{Query, Results};
-use burrow_core::snippet::Snippet;
+use burrow_core::snippet;
 use burrow_core::title::of_path;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gdk, gio, glib, pango};
@@ -54,13 +54,13 @@ pub enum Item {
         ranges: Vec<Range<usize>>,
         folder: String,
     },
-    /// A matching line: where its first match is (`col`, bytes), the
-    /// line as it shows with its matches (`LineHit::snippet`), and whether
-    /// it is a front-matter value's.
+    /// A matching line: where its first match is (`col`, bytes), the line
+    /// kept with its matches (`LineHit::shown`, built into what the row
+    /// shows when it is bound), and whether it is a front-matter value's.
     Line {
         line: i32,
         col: i32,
-        snippet: Snippet,
+        shown: snippet::Line,
         front: bool,
     },
     /// "{n} more in this note", after the note's last listed line.
@@ -154,7 +154,7 @@ pub fn rows(results: &Results) -> Vec<Row> {
                 item: Item::Line {
                     line: hit.line,
                     col: hit.ranges.first().map_or(0, |r| r.start as i32),
-                    snippet: hit.snippet.clone(),
+                    shown: hit.shown.clone(),
                     front: hit.property.is_some(),
                 },
             });
@@ -223,7 +223,7 @@ fn spoken(row: &Row) -> String {
         Item::Note { title, folder, .. } => {
             gettext_f("{title}, {folder}", &[("title", title), ("folder", folder)])
         }
-        Item::Line { snippet, .. } => snippet.text.clone(),
+        Item::Line { shown, .. } => shown.snippet().text,
         Item::More { n, .. } => more_text(*n),
     }
 }
@@ -376,7 +376,9 @@ impl RelmListItem for ResultRow {
                 w.folder.set_label(folder);
                 w.folder.set_visible(!folder.is_empty());
             }
-            Item::Line { snippet, .. } => {
+            Item::Line { shown, .. } => {
+                // Built here, for the rows on screen (NAV-05).
+                let snippet = shown.snippet();
                 let (shown, chips) = chipped_all(&snippet.text, &snippet.marks);
                 w.line.set_label(&shown);
                 w.line
@@ -904,16 +906,13 @@ mod tests {
     use super::*;
     use burrow_core::markdown;
     use burrow_core::search::{LineHit, NoteResult};
-    use burrow_core::snippet::of_line;
+    use burrow_core::snippet::Line;
 
     fn hit(line: i32, at: usize, text: &str) -> LineHit {
         LineHit {
             line,
             ranges: vec![at..at + 3],
-            snippet: Snippet {
-                text: text.to_string(),
-                marks: vec![0..3],
-            },
+            shown: Line::of(text, &markdown::parse(text), 0, &[0..3], &[]),
             property: None,
         }
     }
@@ -1033,13 +1032,13 @@ mod tests {
         // The core shows the line (`burrow_core::snippet`); the row pads
         // each match inside its chip.
         let text = "- [ ] Configure **restic** backups #todo";
-        let snippet = of_line(text, &markdown::parse(text), 0, &[18..24], &[]);
         let mut results = results();
-        results.notes[1].lines[1].snippet = snippet;
+        results.notes[1].lines[1].shown = Line::of(text, &markdown::parse(text), 0, &[18..24], &[]);
         let r = rows(&results);
-        let Item::Line { snippet, .. } = &r[3].item else {
+        let Item::Line { shown, .. } = &r[3].item else {
             panic!("{:?}", r[3].item);
         };
+        let snippet = shown.snippet();
         assert_eq!(snippet.text, "Configure restic backups #todo");
         assert_eq!(spoken(&r[3]), "Configure restic backups #todo");
         let (shown, chips) = chipped_all(&snippet.text, &snippet.marks);

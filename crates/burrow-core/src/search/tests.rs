@@ -155,9 +155,9 @@ fn front_matter_keys_are_not_searched() {
     assert!(search(&c, "status").notes.is_empty());
     let r = search(&c, "draft");
     assert_eq!(lines_of(&r), vec![(1, vec![8..13], Some("status".into()))]);
-    let hit = &r.notes[0].lines[0];
-    assert_eq!(hit.snippet.text, "status: draft");
-    assert_eq!(hit.snippet.marks, vec![8..13]);
+    let s = r.notes[0].lines[0].shown.snippet();
+    assert_eq!(s.text, "status: draft");
+    assert_eq!(s.marks, vec![8..13]);
 }
 
 #[test]
@@ -223,15 +223,16 @@ fn snippets_are_trimmed_and_cut_around_the_first_match() {
     let r = search(&c, "world");
     let hit = &r.notes[0].lines[0];
     assert_eq!(hit.ranges, vec![9..14]);
-    assert_eq!(hit.snippet.text, "hello world");
-    assert_eq!(hit.snippet.marks, vec![6..11]);
+    let s = hit.shown.snippet();
+    assert_eq!(s.text, "hello world");
+    assert_eq!(s.marks, vec![6..11]);
 
     let long = format!("{}needle{} needle", "a ".repeat(200), " b".repeat(200));
     let c = corpus(&[("n.md", &long)]);
     let r = search(&c, "needle");
     let hit = &r.notes[0].lines[0];
     assert_eq!(hit.ranges, vec![400..406, long.len() - 6..long.len()]);
-    let s = &hit.snippet;
+    let s = &hit.shown.snippet();
     assert!(s.text.starts_with('…') && s.text.ends_with('…'));
     assert_eq!(s.text.chars().count(), crate::snippet::CHARS + 2);
     // The second match is outside the window.
@@ -531,9 +532,10 @@ mod props {
                     .collect();
                 prop_assert_eq!(&found[..shown.len()], &shown[..]);
                 for l in &n.lines {
-                    for sr in &l.snippet.marks {
-                        prop_assert!(l.snippet.text.is_char_boundary(sr.start));
-                        prop_assert!(l.snippet.text.is_char_boundary(sr.end));
+                    let s = l.shown.snippet();
+                    for sr in &s.marks {
+                        prop_assert!(s.text.is_char_boundary(sr.start));
+                        prop_assert!(s.text.is_char_boundary(sr.end));
                     }
                 }
             }

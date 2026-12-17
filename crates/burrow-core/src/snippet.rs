@@ -25,6 +25,12 @@
 //!   it and the rest after it, with "…" at each cut. A highlight the cut
 //!   splits is clipped; one wholly outside is dropped. With no highlight,
 //!   the text is cut from its start.
+//! - **Built when shown:** search and the index keep a [`Line`] per listed
+//!   line or link: a window of the line around its first mark (a few
+//!   hundred bytes each side, the whole line when it is shorter) with what
+//!   is hidden there. [`Line::snippet`] builds the [`Snippet`] when a row
+//!   shows it. In the rare line where hidden markers or runs of whitespace
+//!   take most of the window, the cut shows less around the mark.
 
 use crate::edit::{Prefix, prefix};
 use crate::markdown::{ElementKind, Model, Pos, Src};
@@ -55,9 +61,7 @@ pub fn of_line(
     marks: &[Range<usize>],
     omit: &[Range<usize>],
 ) -> Snippet {
-    let src = Src::new(text);
-    let base = src.offset(Pos::new(line, 0));
-    Hidden::of(model, &src).line(src.line(line), base, marks, omit, &[])
+    Line::of(text, model, line, marks, omit).snippet()
 }
 
 /// Line `line` of `text` for a backlink: `link` (bytes in the line as
@@ -66,7 +70,105 @@ pub fn of_line(
 pub fn of_link(text: &str, model: &Model, line: i32, link: Range<usize>) -> Snippet {
     let src = Src::new(text);
     let base = src.offset(Pos::new(line, 0));
-    Hidden::of(model, &src).link(src.line(line), base, link)
+    Hidden::of(model, &src)
+        .link(src.line(line), base, link)
+        .snippet()
+}
+
+/// How far a [`Line`] reaches before its first mark and past its end,
+/// bytes: about three times what the cut shows of ASCII.
+const KEEP: usize = 3 * CHARS;
+
+/// A line kept to be shown later (see the module's rules): a window of it
+/// around its first mark, what is hidden there, and the marks, all bytes of
+/// `text`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    text: String,
+    /// Ascending by start.
+    hidden: Vec<Range<usize>>,
+    /// Ascending, apart.
+    marks: Vec<Range<usize>>,
+    /// Hidden bytes inside a mark show (search's matches).
+    keep: bool,
+    /// The line goes on before or after `text`.
+    cut_before: bool,
+    cut_after: bool,
+}
+
+impl Line {
+    /// [`of_line`], kept to be shown later.
+    pub fn of(
+        text: &str,
+        model: &Model,
+        line: i32,
+        marks: &[Range<usize>],
+        omit: &[Range<usize>],
+    ) -> Line {
+        let src = Src::new(text);
+        let base = src.offset(Pos::new(line, 0));
+        Hidden::of(model, &src).line(src.line(line), base, marks, omit, &[])
+    }
+
+    /// The snippet as a row shows it.
+    pub fn snippet(&self) -> Snippet {
+        let (text, marks, first) = visible(&self.text, &self.hidden, &self.marks, self.keep);
+        cut(text, marks, first, self.cut_before, self.cut_after)
+    }
+
+    /// `line` kept around its first mark, reaching `before` bytes before it
+    /// and `after` past its end; `hidden` gives what is hidden in a window
+    /// of the line (bytes of the line, in it or reaching into it).
+    fn new(
+        line: &str,
+        hidden: impl FnOnce(Range<usize>) -> Vec<Range<usize>>,
+        marks: &[Range<usize>],
+        keep: bool,
+        before: usize,
+        after: usize,
+    ) -> Line {
+        let len = line.len();
+        let fits = |r: &&Range<usize>| {
+            r.start < r.end
+                && r.end <= len
+                && line.is_char_boundary(r.start)
+                && line.is_char_boundary(r.end)
+        };
+        let ordered = marks.windows(2).all(|w| w[0].end <= w[1].start);
+        let marks: Cow<[Range<usize>]> = if ordered && marks.iter().all(|m| fits(&m)) {
+            Cow::Borrowed(marks)
+        } else {
+            let fitting = marks.iter().filter(fits).cloned().collect();
+            Cow::Owned(merge_ranges(fitting, false))
+        };
+        let first = marks.first().cloned().unwrap_or(0..0);
+        let mut lo = first.start.saturating_sub(before);
+        while !line.is_char_boundary(lo) {
+            lo -= 1;
+        }
+        let mut hi = first.end.saturating_add(after).min(len);
+        while !line.is_char_boundary(hi) {
+            hi += 1;
+        }
+        let window = lo..hi;
+        let shift = |r: &Range<usize>| r.start.max(lo) - lo..r.end.min(hi) - lo;
+        let mut hidden = hidden(window.clone());
+        hidden.retain(|r| overlaps(r, &window));
+        hidden.iter_mut().for_each(|r| *r = shift(r));
+        hidden.sort_unstable_by_key(|r| r.start);
+        let marks = (marks.iter())
+            .filter(|m| overlaps(m, &window))
+            .map(shift)
+            .collect();
+        Line {
+            text: line[window].to_string(),
+            hidden,
+            marks,
+            keep,
+            cut_before: lo > 0,
+            cut_after: hi < len,
+        }
+    }
 }
 
 /// What the editor hides in one note: built once per note, then asked for
@@ -187,7 +289,7 @@ impl Hidden {
         marks: &[Range<usize>],
         omit: &[Range<usize>],
         inline: &[Range<usize>],
-    ) -> Snippet {
+    ) -> Line {
         let widget = self.is_widget(base);
         let hidden = |window: Range<usize>| {
             let mut out = self.hidden(text, base, window.clone(), widget);
@@ -195,15 +297,16 @@ impl Hidden {
             out.extend(more.filter(|r| overlaps(r, &window)).cloned());
             out
         };
-        build(text, hidden, marks, true)
+        Line::new(text, hidden, marks, true, KEEP, KEEP)
     }
 
     /// The line `text` that starts at byte `base` of the note, for a
     /// backlink at `link` (see [`of_link`]).
-    pub(crate) fn link(&self, text: &str, base: usize, link: Range<usize>) -> Snippet {
+    pub(crate) fn link(&self, text: &str, base: usize, link: Range<usize>) -> Line {
         let link = link.start.min(text.len())..link.end.min(text.len());
         let widget = self.is_widget(base);
-        build(text, |w| self.hidden(text, base, w, widget), &[link], false)
+        let hidden = |w| self.hidden(text, base, w, widget);
+        Line::new(text, hidden, &[link], false, KEEP, KEEP)
     }
 
     /// What is hidden in the line `text` at byte `base`, bytes from its
@@ -245,89 +348,19 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-/// The snippet of `line` without what `hidden` gives for a window of it,
-/// with `marks` moved into it (see the module's rules); `keep` keeps the
-/// hidden bytes inside a mark. Only a window around the first mark is
-/// read, widened until it holds all the cut shows, so a long line costs a
-/// few hundred bytes, not the line.
-fn build(
-    line: &str,
-    hidden: impl Fn(Range<usize>) -> Vec<Range<usize>>,
-    marks: &[Range<usize>],
-    keep: bool,
-) -> Snippet {
-    // About what the cut shows on either side, in bytes of ASCII.
-    build_in(line, hidden, marks, keep, CHARS / 3 + 8, CHARS + 8)
-}
-
-/// [`build`], reading `before` bytes before the first mark and `after`
-/// past its end first.
-fn build_in(
-    line: &str,
-    hidden: impl Fn(Range<usize>) -> Vec<Range<usize>>,
-    marks: &[Range<usize>],
-    keep: bool,
-    mut before: usize,
-    mut after: usize,
-) -> Snippet {
-    let len = line.len();
-    let fits = |r: &&Range<usize>| {
-        r.start < r.end
-            && r.end <= len
-            && line.is_char_boundary(r.start)
-            && line.is_char_boundary(r.end)
-    };
-    let ordered = marks.windows(2).all(|w| w[0].end <= w[1].start);
-    let marks: Cow<[Range<usize>]> = if ordered && marks.iter().all(|m| fits(&m)) {
-        Cow::Borrowed(marks)
-    } else {
-        Cow::Owned(merge_ranges(
-            marks.iter().filter(fits).cloned().collect(),
-            false,
-        ))
-    };
-    let first = marks.first().cloned().unwrap_or(0..0);
-    loop {
-        let mut lo = first.start.saturating_sub(before);
-        while !line.is_char_boundary(lo) {
-            lo -= 1;
-        }
-        let mut hi = first.end.saturating_add(after).min(len);
-        while !line.is_char_boundary(hi) {
-            hi += 1;
-        }
-        let shift = |r: &Range<usize>| r.start.max(lo) - lo..r.end.min(hi) - lo;
-        let mut hidden = hidden(lo..hi);
-        if lo > 0 || hi < len {
-            hidden.iter_mut().for_each(|r| *r = shift(r));
-        }
-        let inside: Cow<[Range<usize>]> = if lo == 0 && hi == len {
-            Cow::Borrowed(&marks)
-        } else {
-            let inside = marks.iter().filter(|m| overlaps(m, &(lo..hi)));
-            Cow::Owned(inside.map(shift).collect())
-        };
-        let (text, shown) = visible(&line[lo..hi], hidden, &inside, keep);
-        if let Some(snippet) = cut(text, shown, lo > 0, hi < len) {
-            return snippet;
-        }
-        before = before.saturating_mul(4);
-        after = after.saturating_mul(4);
-    }
-}
-
 /// `line` without `hidden`, its whitespace runs made one space and its ends
-/// trimmed, and `marks` (ascending, apart) moved into it.
+/// trimmed, `marks` (ascending, apart) moved into it, and where the first
+/// mark is in it (empty where it was when none of it shows). `hidden` is
+/// sorted by start, overlapping or not: a range that covers a byte comes
+/// before any that starts after it.
 fn visible(
     line: &str,
-    hidden: Vec<Range<usize>>,
+    hidden: &[Range<usize>],
     marks: &[Range<usize>],
     keep: bool,
-) -> (String, Vec<Range<usize>>) {
-    let mut hidden = hidden;
-    // Sorted by start, overlapping or not: a range that covers a byte comes
-    // before any that starts after it.
-    hidden.sort_unstable_by_key(|r| r.start);
+) -> (String, Vec<Range<usize>>, Range<usize>) {
+    let mut anchor = None;
+    let mut first = None;
     let mut text = String::with_capacity(line.len());
     let mut shown = Vec::with_capacity(marks.len());
     let (mut h, mut m) = (0, 0);
@@ -336,8 +369,14 @@ fn visible(
     let mut space = false;
     for (i, c) in line.char_indices() {
         while m < marks.len() && marks[m].end <= i {
+            if m == 0 {
+                first = open.clone();
+            }
             shown.extend(open.take());
             m += 1;
+        }
+        if anchor.is_none() && marks.first().is_some_and(|f| f.start <= i) {
+            anchor = Some(text.len());
         }
         while h < hidden.len() && hidden[h].end <= i {
             h += 1;
@@ -364,38 +403,43 @@ fn visible(
             open = Some(start..text.len());
         }
     }
+    if m == 0 {
+        first = first.or(open.clone());
+    }
     shown.extend(open);
-    (text, shown)
+    let at = if marks.is_empty() {
+        0
+    } else {
+        anchor.unwrap_or(text.len())
+    };
+    (text, shown, first.unwrap_or(at..at))
 }
 
-/// `text` cut to [`CHARS`] characters around its first mark. `text` is a
-/// window of the line, cut short before (`more_before`) or after it; `None`
-/// when the cut needs what lies past such an end.
+/// `text` cut to [`CHARS`] characters around its first mark (`first`), with "…"
+/// where it is cut, or where the line went on before (`cut_before`) or
+/// after (`cut_after`) the window `text` was kept from.
 fn cut(
     text: String,
     marks: Vec<Range<usize>>,
-    more_before: bool,
-    more_after: bool,
-) -> Option<Snippet> {
-    let whole = !more_before && !more_after;
-    if text.len() <= CHARS && whole {
-        return Some(Snippet { text, marks });
+    first: Range<usize>,
+    cut_before: bool,
+    cut_after: bool,
+) -> Snippet {
+    if text.len() <= CHARS && !cut_before && !cut_after {
+        return Snippet { text, marks };
     }
-    let first = marks.first().cloned().unwrap_or(0..0);
     let s = text[..first.start].chars().count();
     let e = s + text[first.start..first.end].chars().count();
     let total = e + text[first.end..].chars().count();
-    if total <= CHARS {
-        return whole.then_some(Snippet { text, marks });
-    }
-    // The mark first, then a third of the room left before it.
-    let mark = (e - s).min(CHARS);
-    let from = s.saturating_sub((CHARS - mark) / 3);
-    let to = (from + CHARS).min(total);
-    let from = from.min(to - CHARS);
-    if (more_before && from == 0) || (more_after && to == total) {
-        return None;
-    }
+    let (from, to) = if total <= CHARS {
+        (0, total)
+    } else {
+        // The mark first, then a third of the room left before it.
+        let mark = (e - s).min(CHARS);
+        let from = s.saturating_sub((CHARS - mark) / 3);
+        let to = (from + CHARS).min(total);
+        (from.min(to - CHARS), to)
+    };
     let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
     let lo = byte(from);
     let hi = lo
@@ -403,18 +447,19 @@ fn cut(
             .char_indices()
             .nth(to - from)
             .map_or(text.len() - lo, |(b, _)| b);
+    let lead = from > 0 || cut_before;
     let mut out = text;
     out.truncate(hi);
-    out.replace_range(..lo, if from > 0 { "…" } else { "" });
-    let shift = if from > 0 { '…'.len_utf8() } else { 0 };
-    if to < total {
+    out.replace_range(..lo, if lead { "…" } else { "" });
+    let shift = if lead { '…'.len_utf8() } else { 0 };
+    if to < total || cut_after {
         out.push('…');
     }
     let marks = (marks.into_iter())
         .filter(|m| m.start < hi && m.end > lo)
         .map(|m| m.start.max(lo) - lo + shift..m.end.min(hi) - lo + shift)
         .collect();
-    Some(Snippet { text: out, marks })
+    Snippet { text: out, marks }
 }
 
 /// The markers a widget line drops, by search's old scan of the text: a
@@ -815,15 +860,13 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Reading a window around the first mark gives what reading the
-        /// whole line gives.
+        /// A window of the line reads as the whole line when the window
+        /// holds what the cut shows.
         #[test]
         fn a_window_reads_as_the_whole_line(
-            words in proptest::collection::vec("[a-zé ]{0,12}|\\*\\*|\\[\\[|\\]\\]| {3}", 0..120),
+            words in proptest::collection::vec("[a-zé]{1,12} |\\*\\*|\\[\\[|\\]\\]", 0..120),
             mark in 0usize..2000,
             size in 1usize..40,
-            before in 1usize..300,
-            after in 1usize..300,
         ) {
             let line = words.concat();
             let model = markdown::parse(&line);
@@ -837,13 +880,13 @@ mod tests {
             while !line.is_char_boundary(end) {
                 end += 1;
             }
+            let widget = hidden.is_widget(0);
             for keep in [true, false] {
-                let widget = hidden.is_widget(0);
                 let get = |w: Range<usize>| hidden.hidden(&line, 0, w, widget);
                 let marks = [start..end];
-                let small = build_in(&line, get, &marks, keep, before, after);
-                let whole = build_in(&line, get, &marks, keep, line.len(), line.len());
-                proptest::prop_assert_eq!(small, whole);
+                let kept = Line::new(&line, get, &marks, keep, KEEP, KEEP).snippet();
+                let whole = Line::new(&line, get, &marks, keep, line.len(), line.len());
+                proptest::prop_assert_eq!(kept, whole.snippet());
             }
         }
     }

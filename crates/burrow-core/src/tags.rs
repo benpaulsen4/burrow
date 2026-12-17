@@ -185,13 +185,15 @@ pub fn tag_lines(text: &str, tag: &str) -> Vec<TagLine> {
         out.push(TagLine {
             line,
             range,
-            snippet: hidden.line(
-                src.line(line),
-                src.offset(Pos::new(line, 0)),
-                &[],
-                &same_line,
-                &[],
-            ),
+            snippet: (hidden)
+                .line(
+                    src.line(line),
+                    src.offset(Pos::new(line, 0)),
+                    &[],
+                    &same_line,
+                    &[],
+                )
+                .snippet(),
             in_front_matter: false,
         });
     }
