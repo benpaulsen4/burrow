@@ -301,6 +301,14 @@ impl Index {
                 self.catalog.remove(f);
             }
         }
+        // A moved file that isn't a note overwrites notes too: `notes`
+        // only cleared what its own moved notes landed on.
+        for (new, ()) in &moved {
+            let overwritten: Vec<PathBuf> = under(&self.notes, new).cloned().collect();
+            for p in overwritten {
+                self.notes.remove(&p);
+            }
+        }
         for (new, ()) in moved {
             self.catalog.insert(new.clone());
             self.files.insert(new.clone(), ());
