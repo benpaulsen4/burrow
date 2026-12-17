@@ -97,10 +97,10 @@ the IDs you need with `python3 -c`.
   `line_breaks_with(text, paragraph_separator_breaks: bool)` too, and name
   which callers need which.
 
-- [ ] **Step 1: Record the fidelity baseline.** Run `make container-fidelity`,
+- [x] **Step 1: Record the fidelity baseline.** Run `make container-fidelity`,
   then `tools/xvfb/fidelity-names.sh build > build/r3-fidelity-baseline.txt`.
   Every line must be PASS, or SKIP on a non-`r1` fixture.
-- [ ] **Step 2: Write the failing test** in `pos.rs`'s tests:
+- [x] **Step 2: Write the failing test** in `pos.rs`'s tests:
 
 ```rust
 #[test]
@@ -113,14 +113,14 @@ fn line_breaks_follow_gtk() {
 }
 ```
 
-- [ ] **Step 3: Run it.** Expected: FAIL to compile.
-- [ ] **Step 4: Implement `line_breaks`.** Switch `search.rs`,
+- [x] **Step 3: Run it.** Expected: FAIL to compile.
+- [x] **Step 4: Implement `line_breaks`.** Switch `search.rs`,
   `restyle.rs` (both sites) and `find.rs` to it, and delete their loops.
   Follow the copies-disagree rule (Global Constraints) for any copy that
   treats `\r` or U+2029 differently.
-- [ ] **Step 5: Verify.** Run the core tests, `make container-check`, and the
+- [x] **Step 5: Verify.** Run the core tests, `make container-check`, and the
   fidelity comparison (empty).
-- [ ] **Step 6: Commit.** `refactor(core): one line-break rule (SA-F09, ED-02)`
+- [x] **Step 6: Commit.** `refactor(core): one line-break rule (SA-F09, ED-02)`
 
 ### Task 2: One list and task marker rule
 
@@ -143,7 +143,7 @@ fn line_breaks_follow_gtk() {
 - If `parse.rs` needs a regex for performance, the regex lives next to
   `prefix`, and a test proves the two agree on a table of inputs.
 
-- [ ] **Step 1: Write the comparison table.** Cover every recogniser's
+- [x] **Step 1: Write the comparison table.** Cover every recogniser's
   answers on these inputs:
   - `- x`, `* x`, `+ x`
   - `1. x`, `1) x`, `1234567890. x` (10 digits), `-\tx`, `- [ ] x`,
@@ -154,12 +154,12 @@ fn line_breaks_follow_gtk() {
   counts. CommonMark allows 1–9 digits and a space or tab after the marker:
   pick that, and name every caller whose visible result changes. If any
   does, stop and report it as a decision.
-- [ ] **Step 2: Write the failing test** in `edit.rs` that pins the table
+- [x] **Step 2: Write the failing test** in `edit.rs` that pins the table
   for `prefix`.
-- [ ] **Step 3: Switch every caller** and delete its copy.
-- [ ] **Step 4: Verify.** Run the core tests, `make container-check`, and the
+- [x] **Step 3: Switch every caller** and delete its copy.
+- [x] **Step 4: Verify.** Run the core tests, `make container-check`, and the
   fidelity comparison (empty).
-- [ ] **Step 5: Commit.** `refactor(core): one list and task marker rule (SA-F19, ED-19)`
+- [x] **Step 5: Commit.** `refactor(core): one list and task marker rule (SA-F19, ED-19)`
 
 ### Task 3: Small core rules
 
@@ -197,14 +197,14 @@ fn line_breaks_follow_gtk() {
 
   It follows §15 copy rules and goes through `gettext`.
 
-- [ ] **Step 1: Write the failing tests.** For each rule, add a test in its
+- [x] **Step 1: Write the failing tests.** For each rule, add a test in its
   survivor module that pins the merged behaviour, including the comparison
   cases where copies differed. For F68, also add a test that a 1,025-char
   key gives `KeyProblem::TooLong`.
-- [ ] **Step 2: Implement**, one rule at a time, building after each.
-- [ ] **Step 3: Verify.** Run the core tests, `make container-check`, and the
+- [x] **Step 2: Implement**, one rule at a time, building after each.
+- [x] **Step 3: Verify.** Run the core tests, `make container-check`, and the
   fidelity comparison (empty).
-- [ ] **Step 4: Commit.** Make one commit per rule, each naming its ID.
+- [x] **Step 4: Commit.** Make one commit per rule, each naming its ID.
   F68's commit adds the §20 entry:
 
   > Property names over 1,024 characters are refused in the popover with a
@@ -225,7 +225,7 @@ fn line_breaks_follow_gtk() {
   editing helpers then agree on every row, including a trailing `\\|` and
   trimming (spaces and tabs only, as `table.rs` does).
 
-- [ ] **Step 1: Write the failing test** (`tests/markdown.rs`):
+- [x] **Step 1: Write the failing test** (`tests/markdown.rs`):
 
 ```rust
 #[test]
@@ -241,12 +241,12 @@ fn a_row_ending_in_an_escaped_backslash_has_no_phantom_cell() {
 
   Adjust the field names to `Widget::Table`'s real shape. Keep the claim:
   the grid's cell count equals `table::cells`'s.
-- [ ] **Step 2: Run it.** Expected: FAIL (3 cells against 2).
-- [ ] **Step 3: Implement.** Build the rows from `cells_from` and delete
+- [x] **Step 2: Run it.** Expected: FAIL (3 cells against 2).
+- [x] **Step 3: Implement.** Build the rows from `cells_from` and delete
   `split_row`.
-- [ ] **Step 4: Verify.** Run the core tests, `make container-check`, and the
+- [x] **Step 4: Verify.** Run the core tests, `make container-check`, and the
   fidelity comparison (empty: the table fixtures have no such rows).
-- [ ] **Step 5: Commit.** `fix(core): the table grid splits rows the way editing does (SA-D6, ED-14)`
+- [x] **Step 5: Commit.** `fix(core): the table grid splits rows the way editing does (SA-D6, ED-14)`
 
 ### Task 5: Tags: none inside HTML; one tag normaliser
 
@@ -274,7 +274,7 @@ spec §5).
   The index uses it. The properties block shows one chip per name it
   returns, so a chip always names a tag the index knows.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```rust
 // tests/markdown.rs
@@ -291,13 +291,13 @@ fn no_tags_inside_html() {
   `front_matter_tags` and assert the result is `["a", "b", "c"]`. Then
   assert that the index (`index::front`) produces the same names for that
   note.
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Switch `display.rs`'s `list_items` (for
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.** Switch `display.rs`'s `list_items` (for
   `PropType::Tags`) and `chips.rs` to `front_matter_tags`.
-- [ ] **Step 4: Verify.** Run the core tests and `make container-check`. Run
+- [x] **Step 4: Verify.** Run the core tests and `make container-check`. Run
   the fidelity comparison: it may only differ where a fixture had `#` inside
   HTML. List any such checks.
-- [ ] **Step 5: Commit.** Make two commits.
+- [x] **Step 5: Commit.** Make two commits.
   - `fix(core): no tags inside HTML (SA-D1, LINK-04)`. It carries the §20
     entry:
 
@@ -336,12 +336,12 @@ fn no_tags_inside_html() {
   > as its last occurrence, as before. The properties block still shows
   > every occurrence read-only (Ben, 2026-12-14).
 
-- [ ] **Step 1: Write the failing test** for Ben's chosen rule, on a note
+- [x] **Step 1: Write the failing test** for Ben's chosen rule, on a note
   with `tags: [a]` then `tags: [b]`.
-- [ ] **Step 2: Implement.** Delete the loader path and run the index's
+- [x] **Step 2: Implement.** Delete the loader path and run the index's
   existing tests unchanged; they must still pass.
-- [ ] **Step 3: Verify.** Run the core tests and `make container-check`.
-- [ ] **Step 4: Commit.**
+- [x] **Step 3: Verify.** Run the core tests and `make container-check`.
+- [x] **Step 4: Commit.**
   `refactor(core): one front-matter reader for properties and the index (SA-F31, PROP-01, LINK-04)`
 
 ### Task 7: Dates in core
@@ -373,14 +373,14 @@ fn no_tags_inside_html() {
   three copies disagree on a value, keep core's inference result and say
   so; if that changes how a property displays, stop and report it.
 
-- [ ] **Step 1: Write the table test** in core, and run it against the
+- [x] **Step 1: Write the table test** in core, and run it against the
   three copies to show where they differ (a temporary harness is fine; it
   isn't committed).
-- [ ] **Step 2: Move the code and switch callers.** The properties block
+- [x] **Step 2: Move the code and switch callers.** The properties block
   keeps only formatting and picker code.
-- [ ] **Step 3: Verify.** Run the core tests, `make container-check`, and the
+- [x] **Step 3: Verify.** Run the core tests, `make container-check`, and the
   fidelity comparison (empty).
-- [ ] **Step 4: Commit.** `refactor: one date parser, in core (SA-F03, PROP-02)`
+- [x] **Step 4: Commit.** `refactor: one date parser, in core (SA-F03, PROP-02)`
 
 ### Task 8: One name fold; path and title helpers
 
@@ -428,13 +428,13 @@ fn no_tags_inside_html() {
   visible result changes (a rename now refused or allowed), stop and report
   it.
 
-- [ ] **Step 1: Write the comparison table**, and the failing tests for
+- [x] **Step 1: Write the comparison table**, and the failing tests for
   `fold`, `names_clash`, `is_taken` and `of_path`.
-- [ ] **Step 2: Implement.** Switch the callers one file at a time and
+- [x] **Step 2: Implement.** Switch the callers one file at a time and
   delete the copies.
-- [ ] **Step 3: Verify.** Run the core tests, `make container-check`, and the
+- [x] **Step 3: Verify.** Run the core tests, `make container-check`, and the
   fidelity comparison (empty).
-- [ ] **Step 4: Commit.** Make two commits:
+- [x] **Step 4: Commit.** Make two commits:
   - `refactor: one name fold and clash rule (SA-F30, SA-F56, NOTE-03)`
   - `refactor: one title-of-path and display-path helper (SA-F14, SA-F17)`
 
@@ -459,13 +459,13 @@ fn no_tags_inside_html() {
 - One CR-aware line-ending detector, `fs::detect_line_ending`, is the
   survivor. `frontmatter`'s own copy calls it.
 
-- [ ] **Step 1: List each `Splice` shape's fields and users,** and the
+- [x] **Step 1: List each `Splice` shape's fields and users,** and the
   mapping to the shared type.
-- [ ] **Step 2: Convert one shape at a time.** The existing tests (for
+- [x] **Step 2: Convert one shape at a time.** The existing tests (for
   edit, frontmatter edits and completion) must pass unchanged.
-- [ ] **Step 3: Verify.** Run the core tests, `make container-check`, and the
+- [x] **Step 3: Verify.** Run the core tests, `make container-check`, and the
   fidelity comparison (empty).
-- [ ] **Step 4: Commit.** `refactor(core): one Splice and one line-ending detector (SA-F79)`
+- [x] **Step 4: Commit.** `refactor(core): one Splice and one line-ending detector (SA-F79)`
 
 ### Task 10: Pure text logic out of the editor
 
@@ -492,13 +492,13 @@ fn no_tags_inside_html() {
   from `#[cfg(test)]` in the GUI crate into core tests. That's GTK-free, so
   they run on the host.
 
-- [ ] **Step 1: Move each unit with its tests** and build. No behaviour
+- [x] **Step 1: Move each unit with its tests** and build. No behaviour
   changes.
-- [ ] **Step 2: Implement F83.** Add a failing core test that an embed's
+- [x] **Step 2: Implement F83.** Add a failing core test that an embed's
   range is in the model, then switch spell and restyle to it.
-- [ ] **Step 3: Verify.** Run the core tests, `make container-check`, and the
+- [x] **Step 3: Verify.** Run the core tests, `make container-check`, and the
   fidelity comparison (empty).
-- [ ] **Step 4: Commit.** Make two commits:
+- [x] **Step 4: Commit.** Make two commits:
   - `refactor: completion, find and image sizing are core text logic (SA-F44)`
   - `refactor: embeds come from the model (SA-F83, ED-11)`
 
@@ -519,13 +519,13 @@ fn no_tags_inside_html() {
 - `Inner::line_text(line)`, or a view-level `line_str(iter)`, replaces the
   six hand-rolled walks to get the cursor line's text (F67).
 
-- [ ] **Step 1: Read docs/spike/FINDINGS.md and spec §6.1** before touching
+- [x] **Step 1: Read docs/spike/FINDINGS.md and spec §6.1** before touching
   the editor (AGENTS.md).
-- [ ] **Step 2: Implement each helper** and switch its callers.
-- [ ] **Step 3: Verify.** Run `make container-check`, the fidelity
+- [x] **Step 2: Implement each helper** and switch its callers.
+- [x] **Step 3: Verify.** Run `make container-check`, the fidelity
   comparison (empty), and the release bench on long-5000. Keystroke and
   restyle times must stay within noise of the base.
-- [ ] **Step 4: Commit.** `refactor(editor): one marker-tag rule, one hit-tester, one line-text helper (SA-F34, SA-F35, SA-F67, ED-03)`
+- [x] **Step 4: Commit.** `refactor(editor): one marker-tag rule, one hit-tester, one line-text helper (SA-F34, SA-F35, SA-F67, ED-03)`
 
 ### Task 12: App and properties helpers
 
@@ -548,14 +548,14 @@ fn no_tags_inside_html() {
 - **The invalid-entry toggle (F63):** `properties/{editors,date,chips,rename,add}.rs`.
   Add one `set_entry_invalid(&gtk::Entry, Option<&str>)`.
 
-- [ ] **Step 1: Implement each helper** and switch its callers.
-- [ ] **Step 2: Verify.** Run `make container-check` and the fidelity
+- [x] **Step 1: Implement each helper** and switch its callers.
+- [x] **Step 2: Verify.** Run `make container-check` and the fidelity
   comparison (empty).
-- [ ] **Step 3: Commit.** Make one commit per finding group.
+- [x] **Step 3: Commit.** Make one commit per finding group.
 
 ### Task 13: Close-out
 
-- [ ] **Step 1: Run every check.**
+- [x] **Step 1: Run every check.**
   - `make container-check`
   - `make container-fidelity`, plus the comparison against the Task 1
     baseline: only Task 5's listed differences
@@ -567,15 +567,97 @@ fn no_tags_inside_html() {
   the note in German" (the word wasn't underlined within 15 s), and it
   passed on a re-run. If it fails again, find the race and fix it; don't
   just re-run.
-- [ ] **Step 2: Tick the R3 findings** in the rectification ledger, and this
+- [x] **Step 2: Tick the R3 findings** in the rectification ledger, and this
   plan's steps.
-- [ ] **Step 3: Write As built.** Cover every comparison table's outcome,
+- [x] **Step 3: Write As built.** Cover every comparison table's outcome,
   where copies disagreed and which behaviour won, and Ben's Task 6
   decision.
-- [ ] **Step 4: Tell Ben what to look at.** D1, D6, D7, the new key-length
+- [x] **Step 4: Tell Ben what to look at.** D1, D6, D7, the new key-length
   message and Task 6 are user-visible. Say which of them an agent couldn't
   check.
 
 ## As built
 
-(Filled in at close-out.)
+R3 landed on `r3-core-rules` (draft PR #5), 2026-12-17. All 27 R3 findings
+are fixed. One was partly waived: F79's line-ending half (see below). Every
+task passed a task review, many after a fix round. The whole branch passed
+a final review, and its fix wave passed a scoped re-review.
+
+**How it ran.** Ben asked for light parallelism, so independent tasks ran at
+the same time, each in its own worktree, and their branches were merged into
+`r3-core-rules`:
+- Tasks 2c, 4, 9 and 11, the Task 6 fix, and two follow-ups.
+
+Two API session-limit stops interrupted agents mid-task. In each case the
+work was resumed from the files the agent had left, and none was lost.
+
+**Ben's decisions** (all in §20, R3 group):
+- Titles, tag snippets and search snippets follow the editor's list marker
+  rule (CommonMark).
+- For the index, a duplicated `tags`/`aliases` key reads as its last
+  occurrence.
+- One accent-aware name comparison (NFC + lowercase) for clashes, links,
+  tags and chips. Existing clashing notes are left alone.
+- No tags inside HTML.
+- Tag chips show the index's tag names. Adding or removing a chip changes
+  only the item it touches, so untouched items stay byte for byte. A typed
+  all-digit tag is refused with "A tag needs at least one letter".
+- A link or image path with an invalid %-sequence is used as written.
+- Front matter Burrow can't read as properties adds nothing to the index.
+- A 1 MiB cap on expanded tag/alias text. Aliases are shared, not copied,
+  under a 100,000-node budget, as with saphyr.
+- "A property name can be at most 1,024 characters".
+- Two more libspelling bugs fixed, plus the last word of a note is now
+  checked.
+
+**Extra work beyond the plan:**
+- **Task 2b:** the German spell-check flake was a product bug. libspelling
+  0.4.11 lets a stale check land after a language change. Fixed by
+  discarding the running check first.
+- **Task 2c and its follow-up:**
+  - The same race on toggle, Add to Dictionary and Ignore.
+  - Cursor moves and edits dropping the next word's underline.
+  - The last word of a note never being checked.
+- All four are fixed from Burrow's side and documented in editor-notes. A
+  residual race remains until libspelling ships upstream commit b4e1fe04.
+
+**Controller rulings:**
+- **Key-length message:** an allowed visible change. Ben later confirmed
+  the wording.
+- **Find code:** `find::Edit` lives in a new `burrow-core/src/find.rs`, not
+  `search.rs`, which R4 splits.
+- **Table grid trim:** the grid trims only spaces and tabs, like table
+  editing (§20).
+- **Out of the fold's scope:** property-key comparison (`same_key`) and the
+  NFD sort fold.
+- **Two line-ending detectors stay:** `fs::detect_line_ending` and
+  `frontmatter::newline` differ on a lone `\r`, and merging them would
+  change saved files. Each comment explains why. This waives F79's
+  line-ending half.
+- **Adding a tag to a scalar `tags: a b`:** it becomes a block list, keeping
+  `- a b`.
+- **Hit-testing:** drops and right-clicks keep their two policies
+  (`Hit::{Nearest, LeftOf}`), because they differ in one wrapped-line edge
+  case.
+- **Spell check and embeds:** spell check skips only what renders as an
+  embed, so an escaped `![[…]]` is checked like text (§20).
+
+**Caught by review and fixed:**
+- **Task 6:** front-matter aliases could take gigabytes on the UI thread.
+  YAML tags were ignored. A `>+` scalar changed.
+- **Task 5:** chip edits rewrote whole tag lists, dropped non-name words and
+  changed separators.
+- **Task 10:** sized embeds in table cells were dropped.
+- **Task 8:** the quick switcher compared names without accents.
+- **Final review:** typed all-digit tags vanished, renames of accent twins
+  weren't atomic, and long quoted keys were refused late.
+
+**Known and accepted:**
+- Notes that already hold accent twins keep both. A pending trash conflicts
+  with creating an accent twin.
+- Some minors are deferred; the final review triaged them as "can wait":
+  - `nth_line` has a backwards precondition
+  - `apply_splice` has no direct test
+  - Add to Dictionary has no fidelity check
+  - other open notes don't re-check after Add or Ignore (pre-existing)
+
