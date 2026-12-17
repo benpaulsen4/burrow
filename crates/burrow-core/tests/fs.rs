@@ -192,13 +192,22 @@ fn read_note_gives_the_text_or_none_for_a_refused_file() {
 fn read_note_checks_the_size_before_reading() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("big.md");
-    // A sparse file: reading it would allocate the whole length.
+    // Over the limit and unreadable: only a size check made before reading
+    // can answer `None` rather than a permission error.
     let f = std::fs::File::create(&path).unwrap();
     f.set_len(LARGE_NOTE_BYTES + 1).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&path).is_ok() {
+        // Running as root ignores the mode bits, so reading can't be caught.
+        burrow_core::fixture::skip_test("file permissions are not enforced for this user");
+        return;
+    }
     assert_eq!(read_note(&path).unwrap(), None);
-    f.set_len(LARGE_NOTE_BYTES).unwrap();
-    // At the limit the file is read, and all NUL bytes are refused.
-    assert_eq!(read_note(&path).unwrap(), None);
+    // At the limit, valid text is read.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let text = "a".repeat(LARGE_NOTE_BYTES as usize);
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(read_note(&path).unwrap().as_deref(), Some(text.as_str()));
 }
 
 #[test]
