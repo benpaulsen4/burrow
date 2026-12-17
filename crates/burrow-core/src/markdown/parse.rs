@@ -56,6 +56,8 @@ pub fn parse(text: &str) -> Model {
         }
     }
     tags(&src, &mut m, &no_tags);
+    m.embeds
+        .sort_unstable_by_key(|r| (r.start.line, r.start.col));
     m
 }
 
@@ -398,7 +400,8 @@ fn visit<'a>(
                 return;
             }
             no_tags.push(r);
-            if raw.starts_with("![[") {
+            // A cell's embeds come from the table's own scan.
+            if raw.starts_with("![[") && !cell {
                 m.embeds.push(r);
             }
             let (target_part, alias) = match w.url.split_once('|') {
@@ -720,6 +723,18 @@ fn visit<'a>(
                 .map(|l| tail(src, l, r.start.col).1)
                 .map(grid_row)
                 .collect();
+            // The grid shows raw cell text, and comrak doesn't find an embed
+            // whose size is written `\|` in a cell, so scan the rows' text.
+            for l in (first..=last).filter(|&l| l != first + 1) {
+                let (col, text) = tail(src, l, r.start.col);
+                for (a, b) in embed_spans(text) {
+                    let at = col as i32;
+                    m.embeds.push(Range::new(
+                        Pos::new(l, at + a as i32),
+                        Pos::new(l, at + b as i32),
+                    ));
+                }
+            }
             let whole = Range::new(Pos::new(first, 0), Pos::new(last, src.len(last)));
             // Every line vanishes except the last newline, which carries the
             // grid's space (spec §6.1 G7).
@@ -828,6 +843,23 @@ fn empty_items<'a>(
 fn marker_width(src: &Src, line: i32, col: i32) -> i32 {
     let rest = &src.line(line)[(col as usize).min(src.len(line) as usize)..];
     prefix(rest).item.map_or(0, |i| i.after_marker as i32)
+}
+
+/// The `![[…]]` embeds in `line`, as byte ranges. An unclosed `![[` is not
+/// an embed.
+fn embed_spans(line: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = line[from..].find("![[") {
+        let start = from + i;
+        let Some(j) = line[start + 3..].find("]]") else {
+            break;
+        };
+        let end = start + 3 + j + 2;
+        out.push((start, end));
+        from = end;
+    }
+    out
 }
 
 /// A table row's cells as the grid shows them: the ones editing finds

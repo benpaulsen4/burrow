@@ -631,14 +631,18 @@ impl<'a> Walk<'a> {
             .rsplit(|b| *b == b'\n')
             .next()
             .unwrap_or(&[]);
-        // The header is the last `|` or `>` whose indicators follow it.
-        line.iter().enumerate().rev().any(|(i, b)| {
-            matches!(b, b'|' | b'>')
-                && line[i + 1..]
-                    .iter()
-                    .take_while(|c| matches!(c, b'+' | b'-' | b'0'..=b'9'))
-                    .any(|c| *c == b'+')
-        })
+        // The header is the last word that is a `|` or `>` and its
+        // indicators, before any comment.
+        line.split(|b| b.is_ascii_whitespace())
+            .take_while(|w| !w.starts_with(b"#"))
+            .filter(|w| {
+                matches!(w.first(), Some(b'|' | b'>'))
+                    && w[1..]
+                        .iter()
+                        .all(|c| matches!(c, b'+' | b'-' | b'0'..=b'9'))
+            })
+            .last()
+            .is_some_and(|w| w.contains(&b'+'))
     }
 
     /// Where a scalar's text really ends. `bare` is a scalar with no text

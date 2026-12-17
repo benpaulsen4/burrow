@@ -1372,3 +1372,26 @@ fn embeds_are_in_the_model() {
         [(1, 0, 10), (3, 2, 8)]
     );
 }
+
+#[test]
+fn embeds_in_tables_quotes_and_with_headings_are_in_the_model() {
+    // A table cell shows raw text; Obsidian writes a sized image as `\|200`.
+    assert_eq!(
+        embed_cols("| a | b |\n|---|---|\n| ![[x.png\\|200]] | ![[n]] |"),
+        [(2, 2, 17), (2, 20, 26)]
+    );
+    assert_eq!(
+        embed_cols("| ![[x.png]] | z |\n|---|---|\n| 1 | 2 |"),
+        [(0, 2, 12)]
+    );
+    // After a quote's own prefix.
+    assert_eq!(embed_cols("> see ![[n]]"), [(0, 6, 12)]);
+    assert_eq!(
+        embed_cols("> | ![[x.png\\|20]] |\n> |---|\n> | z |"),
+        [(0, 4, 18)]
+    );
+    assert_eq!(
+        embed_cols("![[x#h]] and ![[y#^b]]"),
+        [(0, 0, 8), (0, 13, 22)]
+    );
+}

@@ -306,6 +306,19 @@ mod tests {
             read("---\r\naliases: >+\r\n  Long\r\n\r\n\r\n---\r\n").aliases,
             ["Long\n\n"]
         );
+        // Indicators in either order; a comment or a key can't fool the header.
+        for body in [
+            "aliases: >2+\n  Long\n\n",
+            "aliases: |+2\n  Long\n\n",
+            "\"a>+\": x\naliases: >+ # >-\n  Long\n\n",
+        ] {
+            assert_eq!(read(&fm(body)).aliases, ["Long\n\n"], "{body:?}");
+        }
+        assert_eq!(read(&fm("aliases: > # >+\n  Long\n\n")).aliases, ["Long\n"]);
+        assert_eq!(
+            read(&fm("\"a>+\": >-\naliases: >-\n  Long\n\n")).aliases,
+            ["Long"]
+        );
         // Other chomping is the same either way.
         assert_eq!(read(&fm("aliases: >\n  Long\n\n")).aliases, ["Long\n"]);
         assert_eq!(read(&fm("aliases: |-\n  Long\n\n")).aliases, ["Long"]);
