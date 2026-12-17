@@ -8,9 +8,11 @@
 //! can never leave a stale answer.
 //!
 //! Choices the spec leaves open:
-//! - **Large notes** (over `vault::LARGE_NOTE_BYTES`) are not read: they open
-//!   read-only or not at all, and a 10 MB parse would stall the whole build.
-//!   They count as notes with no info, like unreadable ones.
+//! - **Notes Burrow won't edit** (`fs::note_text`'s rule, FILE-01: over
+//!   `vault::LARGE_NOTE_BYTES`, not UTF-8, or holding a NUL byte) are not
+//!   read: they open read-only or not at all, and a 10 MB parse would stall
+//!   the whole build. They count as notes with no info, like unreadable
+//!   ones: their links aren't backlinks and don't move with renames.
 //! - **What a link is** is decided by `links::scan` (the parser's model
 //!   only supplies where code is): wikilinks, Markdown links, reference
 //!   definitions, block references (`[[A#^id]]`, no heading) and quoted
@@ -34,10 +36,10 @@ use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
 use crate::markdown::{self, LinkKind, Range, Src, Style};
 use crate::title::{fold, of_path};
-use crate::vault::{LARGE_NOTE_BYTES, is_note_path, natural_cmp, reprefix};
+use crate::vault::{is_note_path, natural_cmp, reprefix};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::{fs, thread};
+use std::thread;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heading {
@@ -609,13 +611,7 @@ impl Index {
 
 /// A note read from disk; no info when it can't be read.
 fn read_note(root: &Path, rel: &Path) -> Stored {
-    let abs = root.join(rel);
-    let text = fs::metadata(&abs)
-        .ok()
-        .filter(|m| m.len() <= LARGE_NOTE_BYTES)
-        .and_then(|_| fs::read(&abs).ok())
-        .and_then(|b| String::from_utf8(b).ok());
-    match text {
+    match crate::fs::read_note(&root.join(rel)).ok().flatten() {
         Some(text) => analyze(rel, &text),
         None => Stored {
             info: NoteInfo {

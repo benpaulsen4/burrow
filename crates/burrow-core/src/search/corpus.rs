@@ -7,7 +7,7 @@ use crate::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::{fs, thread};
+use std::thread;
 
 /// One note as search keeps it.
 #[derive(Debug, Default)]
@@ -48,8 +48,9 @@ pub struct Corpus {
 
 impl Corpus {
     /// Reads every note in `notes` (vault-relative) under `root`, in parallel
-    /// like `Index::build`. Notes over `vault::LARGE_NOTE_BYTES`, unreadable
-    /// or not UTF-8 are searchable by title only. Other files are left out.
+    /// like `Index::build`. Notes `fs::note_text` refuses (FILE-01: large, not
+    /// UTF-8, a NUL byte) or that are unreadable are searchable by title
+    /// only. Other files are left out.
     pub fn build(root: &Path, notes: &[PathBuf]) -> Corpus {
         let paths: Vec<&PathBuf> = notes.iter().filter(|p| is_note_path(p)).collect();
         let threads = thread::available_parallelism()
@@ -193,13 +194,7 @@ impl Corpus {
 
 /// A note read from disk; title only when it can't be read.
 fn read_note(root: &Path, rel: &Path) -> Note {
-    let abs = root.join(rel);
-    let text = fs::metadata(&abs)
-        .ok()
-        .filter(|m| m.len() <= LARGE_NOTE_BYTES)
-        .and_then(|_| fs::read(&abs).ok())
-        .and_then(|b| String::from_utf8(b).ok());
-    match text {
+    match crate::fs::read_note(&root.join(rel)).ok().flatten() {
         Some(text) => Note::new(rel, text),
         None => Note::title_only(rel),
     }

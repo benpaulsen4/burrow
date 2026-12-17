@@ -5,7 +5,7 @@
 //! lost. No GTK in here: the `Vault` service wires it to the main loop.
 
 use burrow_core::index::Index;
-use burrow_core::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
+use burrow_core::vault::{is_note_path, reprefix};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -291,14 +291,13 @@ pub fn renamed_to(ops: &[IndexOp]) -> Vec<PathBuf> {
 }
 
 /// A note's text for the index, or `None` if it can't be read as text (gone,
-/// not UTF-8, or too large to index; the index keeps it as a note with no
-/// info, like the build does).
+/// or refused by FILE-01's rule: not UTF-8, a NUL byte, or too large; the
+/// index keeps it as a note with no info, like the build does).
 pub fn read_text(root: &Path, rel: &Path) -> Option<String> {
-    let full = root.join(rel);
-    if !is_note_path(rel) || std::fs::metadata(&full).ok()?.len() > LARGE_NOTE_BYTES {
+    if !is_note_path(rel) {
         return None;
     }
-    String::from_utf8(std::fs::read(full).ok()?).ok()
+    burrow_core::fs::read_note(&root.join(rel)).ok().flatten()
 }
 
 /// `Update` ops for the notes of `paths` that can be read.
@@ -323,6 +322,24 @@ mod tests {
             ix.update(Path::new(n), t);
         }
         ix
+    }
+
+    #[test]
+    fn read_text_is_the_text_burrow_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let write =
+            |name: &str, bytes: &[u8]| std::fs::write(dir.path().join(name), bytes).unwrap();
+        write("ok.md", b"# ok");
+        write("bad.md", &[0xff, 0xfe]);
+        // FILE-01: a NUL byte is refused like invalid UTF-8.
+        write("nul.md", b"a\0b");
+        write("pic.png", b"# not a note");
+        let text = |name: &str| read_text(dir.path(), Path::new(name));
+        assert_eq!(text("ok.md").as_deref(), Some("# ok"));
+        assert_eq!(text("bad.md"), None);
+        assert_eq!(text("nul.md"), None);
+        assert_eq!(text("pic.png"), None);
+        assert_eq!(text("gone.md"), None);
     }
 
     #[test]

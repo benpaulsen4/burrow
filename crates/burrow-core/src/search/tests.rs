@@ -381,6 +381,18 @@ fn build_reads_files_and_survives_bad_ones() {
 }
 
 #[test]
+fn build_finds_a_nul_note_by_title_only() {
+    // FILE-01: a note with a NUL byte is treated like invalid UTF-8.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Plum jam.md"), "plum in the body\0\n").unwrap();
+    let c = Corpus::build(dir.path(), &[p("Plum jam.md")]);
+    let r = search(&c, "plum");
+    assert_eq!(paths(&r), vec!["Plum jam.md"]);
+    assert!(r.notes[0].lines.is_empty());
+    assert!(search(&c, "body").notes.is_empty());
+}
+
+#[test]
 fn matches_in_agrees_with_search() {
     let text = "---\ntitle: Café notes\ntags: [cafe]\n---\n# Cafés\n\nThe CAFE and the café.\n";
     let query = Query::parse("cafe");

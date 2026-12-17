@@ -6,17 +6,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::fs::{
-    ContentHash, LineEnding, content_hash, detect_line_ending, normalize_line_endings,
+    ContentHash, LineEnding, content_hash, detect_line_ending, normalize_line_endings, note_text,
 };
 
 /// Notes larger than this open read-only.
 pub use crate::vault::LARGE_NOTE_BYTES;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadOnly {
-    NotUtf8,
-    TooLarge,
-}
+pub use crate::fs::ReadOnly;
 
 #[derive(Clone, Debug)]
 pub struct Opened {
@@ -27,23 +23,22 @@ pub struct Opened {
     pub ending: LineEnding,
 }
 
-/// Read a note and decide whether it may be edited. Invalid UTF-8 or a NUL
-/// byte gives `NotUtf8` (text is lossy, a NUL shown as U+FFFD); a valid file over
-/// `LARGE_NOTE_BYTES` gives `TooLarge` (FILE-01).
+/// Read a note and decide whether it may be edited, by `fs::note_text`'s
+/// rule (FILE-01). A refused note's text is lossy, a NUL shown as U+FFFD.
 pub fn open_note(path: &Path) -> io::Result<Opened> {
     let bytes = std::fs::read(path)?;
     let hash = content_hash(&bytes);
-    let (text, read_only) = match String::from_utf8(bytes) {
-        // GTK can't hold a NUL; the note is read-only, so it's never saved.
-        Ok(text) if text.contains('\0') => {
-            (text.replace('\0', "\u{FFFD}"), Some(ReadOnly::NotUtf8))
-        }
-        Ok(text) if text.len() as u64 > LARGE_NOTE_BYTES => (text, Some(ReadOnly::TooLarge)),
+    let (text, read_only) = match note_text(bytes) {
         Ok(text) => (text, None),
-        Err(e) => (
-            String::from_utf8_lossy(e.as_bytes()).into_owned(),
-            Some(ReadOnly::NotUtf8),
-        ),
+        Err(refused) => {
+            let text = match String::from_utf8(refused.bytes) {
+                // GTK can't hold a NUL; the note is read-only, so it's never saved.
+                Ok(text) if refused.why == ReadOnly::NotUtf8 => text.replace('\0', "\u{FFFD}"),
+                Ok(text) => text,
+                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            };
+            (text, Some(refused.why))
+        }
     };
     let ending = detect_line_ending(&text);
     Ok(Opened {

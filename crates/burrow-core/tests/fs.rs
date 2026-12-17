@@ -1,4 +1,5 @@
 use burrow_core::fs::*;
+use burrow_core::vault::LARGE_NOTE_BYTES;
 use std::borrow::Cow;
 use std::os::unix::fs::PermissionsExt;
 
@@ -128,19 +129,92 @@ fn failed_write_leaves_original_alone() {
 }
 
 #[test]
-fn read_rejects_non_utf8() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("bad.md");
-    std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
-    assert!(matches!(read_note(&path), Err(ReadError::NotUtf8)));
+fn note_text_passes_valid_text_untouched() {
+    assert_eq!(note_text(b"hello\r\n".to_vec()).unwrap(), "hello\r\n");
+    assert_eq!(note_text(Vec::new()).unwrap(), "");
+    // The limit itself is fine.
+    let at_limit = vec![b'a'; LARGE_NOTE_BYTES as usize];
+    assert_eq!(note_text(at_limit).unwrap().len() as u64, LARGE_NOTE_BYTES);
 }
 
 #[test]
-fn read_rejects_nul_in_valid_utf8() {
+fn note_text_refuses_a_large_note() {
+    let bytes = vec![b'a'; LARGE_NOTE_BYTES as usize + 1];
+    let refused = note_text(bytes.clone()).unwrap_err();
+    assert_eq!(refused.why, ReadOnly::TooLarge);
+    assert_eq!(refused.bytes, bytes);
+}
+
+#[test]
+fn note_text_refuses_invalid_utf8() {
+    let refused = note_text(vec![b'a', 0xff, b'b']).unwrap_err();
+    assert_eq!(refused.why, ReadOnly::NotUtf8);
+    assert_eq!(refused.bytes, [b'a', 0xff, b'b']);
+}
+
+#[test]
+fn note_text_refuses_a_nul_byte_in_valid_utf8() {
+    let refused = note_text(b"text\0more".to_vec()).unwrap_err();
+    assert_eq!(refused.why, ReadOnly::NotUtf8);
+    assert_eq!(refused.bytes, b"text\0more");
+}
+
+#[test]
+fn note_text_not_utf8_wins_over_too_large() {
+    let mut invalid = vec![b'a'; LARGE_NOTE_BYTES as usize + 1];
+    invalid[0] = 0xff;
+    assert_eq!(note_text(invalid).unwrap_err().why, ReadOnly::NotUtf8);
+    let mut nul = vec![b'a'; LARGE_NOTE_BYTES as usize + 1];
+    nul[0] = 0;
+    assert_eq!(note_text(nul).unwrap_err().why, ReadOnly::NotUtf8);
+}
+
+#[test]
+fn read_note_gives_the_text_or_none_for_a_refused_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("nul.md");
-    std::fs::write(&path, "text\0more").unwrap();
-    assert!(matches!(read_note(&path), Err(ReadError::NotUtf8)));
+    let write = |name: &str, bytes: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    assert_eq!(
+        read_note(&write("ok.md", b"# ok")).unwrap().as_deref(),
+        Some("# ok")
+    );
+    assert_eq!(
+        read_note(&write("bad.md", &[0xff, 0xfe, 0x00])).unwrap(),
+        None
+    );
+    assert_eq!(read_note(&write("nul.md", b"text\0more")).unwrap(), None);
+}
+
+#[test]
+fn read_note_checks_the_size_before_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.md");
+    // Over the limit and unreadable: only a size check made before reading
+    // can answer `None` rather than a permission error.
+    let f = std::fs::File::create(&path).unwrap();
+    f.set_len(LARGE_NOTE_BYTES + 1).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&path).is_ok() {
+        // Running as root ignores the mode bits, so reading can't be caught.
+        burrow_core::fixture::skip_test("file permissions are not enforced for this user");
+        return;
+    }
+    assert_eq!(read_note(&path).unwrap(), None);
+    // At the limit, valid text is read.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let text = "a".repeat(LARGE_NOTE_BYTES as usize);
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(read_note(&path).unwrap().as_deref(), Some(text.as_str()));
+}
+
+#[test]
+fn read_note_reports_a_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = read_note(&dir.path().join("gone.md")).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 }
 
 #[test]
@@ -150,7 +224,7 @@ fn bom_round_trips_byte_exactly() {
     let original = "\u{feff}# Title\r\nbody\r\n";
     std::fs::write(&path, original.as_bytes()).unwrap();
 
-    let text = read_note(&path).unwrap();
+    let text = read_note(&path).unwrap().unwrap();
     assert!(text.starts_with('\u{feff}'));
     write_atomic(&path, &text).unwrap();
 

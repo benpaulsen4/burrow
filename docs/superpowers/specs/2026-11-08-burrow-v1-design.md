@@ -2897,6 +2897,13 @@ with rabbit ears, in `design/icon/`).
   typed, with "A tag needs at least one letter", since the tag index never
   lists such tags (Ben, 2026-12-17).
 
+**Decided for the rectification sweep (R4, 2026-12-17):**
+- **A note with a NUL byte is treated like invalid UTF-8 everywhere.** The
+  index and search know it by title only: its links don't count as
+  backlinks and don't move with renames, and its text isn't searched. This
+  follows FILE-01, and the link rewrite already skipped such notes
+  (Ben, 2026-12-17).
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.
