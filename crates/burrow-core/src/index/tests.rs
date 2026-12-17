@@ -53,6 +53,27 @@ fn build_reads_files_and_survives_bad_ones() {
 }
 
 #[test]
+fn build_knows_a_nul_note_by_title_only() {
+    // FILE-01: a note with a NUL byte is treated like invalid UTF-8.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("B.md"), "# B\n").unwrap();
+    fs::write(
+        dir.path().join("Nul.md"),
+        "---\ntags: [t]\nk: 1\n---\n# Head\n\n#tag [[B]]\0\n",
+    )
+    .unwrap();
+    let ix = Index::build(dir.path(), &[p("B.md"), p("Nul.md")]);
+    let nul = ix.note(Path::new("Nul.md")).unwrap();
+    assert_eq!(nul.title, "Nul");
+    assert!(nul.links.is_empty() && nul.headings.is_empty() && nul.tags.is_empty());
+    assert!(nul.aliases.is_empty());
+    assert!(ix.backlinks(Path::new("B.md")).is_empty());
+    assert!(ix.notes_with_tag("tag").is_empty());
+    assert!(ix.notes_with_tag("t").is_empty());
+    assert!(ix.property_names().is_empty());
+}
+
+#[test]
 fn title_is_the_file_stem_and_headings_are_listed() {
     let ix = index(&[(
         "f/My note.md",

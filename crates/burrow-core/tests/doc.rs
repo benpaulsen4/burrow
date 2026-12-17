@@ -76,6 +76,16 @@ fn large_invalid_utf8_is_not_utf8() {
 }
 
 #[test]
+fn large_nul_note_is_not_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.md");
+    let mut bytes = vec![b'a'; LARGE_NOTE_BYTES as usize + 1];
+    bytes[0] = 0;
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(open_note(&path).unwrap().read_only, Some(ReadOnly::NotUtf8));
+}
+
+#[test]
 fn unchanged_text_is_clean_even_if_disk_differs() {
     let (doc, o) = doc_for("one\ntwo\n");
     let other = Some(content_hash(b"other"));
