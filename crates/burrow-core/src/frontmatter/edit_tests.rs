@@ -2000,6 +2000,19 @@ fn key_problems_in_the_order_they_are_checked() {
 }
 
 #[test]
+fn key_problem_measures_the_quoted_form() {
+    // Each `"` is escaped when written, so 600 of them pass 1,024 quoted.
+    let key = "\"".repeat(600);
+    assert!(key.chars().count() <= MAX_KEY_CHARS);
+    assert_eq!(key_problem(&key), Some(KeyProblem::TooLong));
+    let t = "---\na: 1\n---\n";
+    assert_eq!(
+        add(t, &parse(t), &key, &NewValue::Empty),
+        Err(EditError::BadInput)
+    );
+}
+
+#[test]
 fn the_edits_refuse_what_key_problem_refuses() {
     let t = "---\na: 1\n---\n";
     for bad in ["", "a\nb", "<<", &"x".repeat(1025)] {

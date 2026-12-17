@@ -331,7 +331,7 @@ pub enum KeyProblem {
     LineBreak,
     /// `<<` is a merge for YAML 1.1 readers, not a name.
     Reserved,
-    /// Over [`MAX_KEY_CHARS`] characters.
+    /// Over [`MAX_KEY_CHARS`] characters as written (quoting can add some).
     TooLong,
 }
 
@@ -344,7 +344,9 @@ pub fn key_problem(key: &str) -> Option<KeyProblem> {
         Some(KeyProblem::LineBreak)
     } else if key == "<<" {
         Some(KeyProblem::Reserved)
-    } else if key.chars().count() > MAX_KEY_CHARS {
+    } else if scalar(key, Context::Key).chars().count() > MAX_KEY_CHARS {
+        // The length that counts is the written one: quoting can make a
+        // key longer than it was typed.
         Some(KeyProblem::TooLong)
     } else {
         None
@@ -356,12 +358,7 @@ fn written_key(key: &str) -> Result<String, EditError> {
     if key_problem(key).is_some() {
         return Err(EditError::BadInput);
     }
-    let written = scalar(key, Context::Key);
-    // Quoting can make a key longer than it was typed.
-    if written.chars().count() > MAX_KEY_CHARS {
-        return Err(EditError::BadInput);
-    }
-    Ok(written)
+    Ok(scalar(key, Context::Key))
 }
 
 /// The scalar text of a value that isn't a list. `None` writes nothing.
