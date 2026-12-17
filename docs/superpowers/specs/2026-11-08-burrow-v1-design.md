@@ -2858,7 +2858,8 @@ with rabbit ears, in `design/icon/`).
   number or a bare `[ ]` is plain text everywhere (Ben, 2026-12-15).
 - **Property name length.** Property names over 1,024 characters are refused
   in the popover with a message, matching the editor's rule ("A property name
-  can be at most 1,024 characters", PROP-01; controller, 2026-12-15).
+  can be at most 1,024 characters", PROP-01; Ben, 2026-12-17, who confirmed
+  the message).
 - **One percent-decoder.** A link or image path with an invalid %-sequence is
   used as written, so a file literally named `%FF.png` still matches and
   captions show what was typed (Ben, 2026-12-16).
@@ -2866,11 +2867,13 @@ with rabbit ears, in `design/icon/`).
   case-insensitively and accent-normalised (NFC), so two names that look the
   same clash, and a tag's two spellings are one tag. Existing notes that
   already clash are left alone (Ben, 2026-12-16).
-- **No tags inside HTML.** `#word` inside HTML blocks, inline HTML or HTML
-  comments is not a tag, as links there are not links (Ben, 2026-12-13).
-- **Tag chips follow the index.** Tag chips show one chip per tag the index
-  knows; adding or removing a chip changes only the list item it touches
-  (Ben, 2026-12-16).
+- **No tags inside HTML.** `#word` inside an HTML tag, an HTML comment or an
+  HTML block is not a tag, as links there are not links. Text between inline
+  tags (e.g. `<b>#x</b>`) still is a tag, as links there are links
+  (Ben, 2026-12-13).
+- **Tag chips follow the index.** Each chip is a tag name the index reads, and
+  a name written twice shows twice; adding or removing a chip changes only
+  the list item it touches (Ben, 2026-12-16).
 - **One front-matter reader.** For the tag and alias index, a duplicated
   `tags` or `aliases` key reads as its last occurrence, as before. The
   properties block still shows every occurrence read-only (Ben, 2026-12-14).
@@ -2884,6 +2887,12 @@ with rabbit ears, in `design/icon/`).
   not copied; a note whose tag and alias text expands past 1 MiB adds no tags
   or aliases to the index, as notes past the old reader's alias limit already
   did (Ben, 2026-12-17).
+- **Table cells trim only spaces and tabs.** The table grid trims only spaces
+  and tabs at a cell's edges, like table editing, so a non-breaking or
+  ideographic space there stays (controller, 2026-12-16).
+- **Spell check skips only embeds.** Spell check skips only what renders as
+  an embed, so an escaped or malformed `![[…]]` shown as text is checked like
+  text (controller, 2026-12-17).
 - **Digit-only tags are refused.** A tag made only of digits is refused when
   typed, with "A tag needs at least one letter", since the tag index never
   lists such tags (Ben, 2026-12-17).
