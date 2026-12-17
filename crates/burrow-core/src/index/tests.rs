@@ -554,6 +554,23 @@ fn rename_a_file_onto_a_folder_replaces_what_is_in_it() {
 }
 
 #[test]
+fn rename_a_plain_file_onto_notes_replaces_them() {
+    let mut ix = index(&[
+        ("a.txt", ""),
+        ("b/x.md", "# X\n"),
+        ("c.txt", ""),
+        ("d.md", "# D\n[[b/x]]\n"),
+    ]);
+    ix.rename(Path::new("a.txt"), Path::new("b"));
+    assert!(ix.note(Path::new("b/x.md")).is_none());
+    assert!(!ix.catalog().contains(Path::new("b/x.md")));
+    // A plain file renamed to `.md` onto a note is a note not read yet.
+    ix.rename(Path::new("c.txt"), Path::new("d.md"));
+    let d = ix.note(Path::new("d.md")).unwrap();
+    assert!(d.headings.is_empty() && d.links.is_empty());
+}
+
+#[test]
 fn rename_a_folder_onto_a_folder_replaces_only_the_files_it_lands_on() {
     let mut ix = index(&[
         ("a/x.md", "# From a\n"),
