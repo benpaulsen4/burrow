@@ -9,10 +9,11 @@
 
 use super::dates;
 use super::display::{self, RowModel};
-use super::editors::{Commit, set_entry_invalid};
+use super::editors::Commit;
 use super::types_menu::type_name;
 use super::{Host, PropEdit};
 use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor};
+use crate::entry::set_entry_invalid;
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
 use burrow_core::frontmatter::dates::{Day, parse_date_time};

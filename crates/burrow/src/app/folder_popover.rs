@@ -3,6 +3,7 @@
 //! inline. The same character rules as a note's title
 //! (NOTE-04) and the same case-insensitive "taken" check.
 
+use crate::entry::mark_entry_invalid;
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::title::{self, RenameError, TitleError};
 use relm4::gtk::prelude::*;
@@ -187,14 +188,7 @@ pub fn build(init: Init) -> gtk::Popover {
 fn show_error(entry: &gtk::Entry, label: &gtk::Label, msg: Option<&str>) {
     label.set_label(msg.unwrap_or(""));
     label.set_visible(msg.is_some());
-    let state = if msg.is_some() {
-        entry.add_css_class("error");
-        gtk::AccessibleInvalidState::True
-    } else {
-        entry.remove_css_class("error");
-        gtk::AccessibleInvalidState::False
-    };
-    entry.update_state(&[gtk::accessible::State::Invalid(state)]);
+    mark_entry_invalid(entry, msg.is_some());
 }
 
 #[cfg(test)]

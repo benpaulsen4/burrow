@@ -2,10 +2,10 @@
 //! suggests the vault's property names, the six types with the chosen one
 //! checked, and an Add button. Enter in the name is the same as Add.
 
-use super::editors::mark_entry_invalid;
 use super::rename::{key_problem, same_key};
 use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::types_menu::TypeList;
+use crate::entry::mark_entry_invalid;
 use crate::i18n::gettext;
 use burrow_core::frontmatter::PropType;
 use burrow_core::index::PropertyName;

@@ -14,11 +14,12 @@
 //! Enter while it has focus. A click beside the name selects the chip.
 
 use super::display::{RowModel, ValueLink};
-use super::editors::{Commit, flatten, mark_entry_invalid};
+use super::editors::{Commit, flatten};
 use super::link_entry::{EntryLinks, KeyOutcome};
 use super::links::LinkText;
 use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::{Host, PropEdit};
+use crate::entry::mark_entry_invalid;
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::frontmatter::PropType;
 use burrow_core::frontmatter::edit::is_line_break;

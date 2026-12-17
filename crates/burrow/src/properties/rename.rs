@@ -2,7 +2,7 @@
 //! popover (NAV-02), with a name entry, a button and errors inline. The name
 //! changes in this note only (§20).
 
-use super::editors::mark_entry_invalid;
+use crate::entry::mark_entry_invalid;
 use crate::i18n::gettext;
 use burrow_core::frontmatter::edit::{self, KeyProblem};
 use relm4::gtk::{self, glib, prelude::*};
