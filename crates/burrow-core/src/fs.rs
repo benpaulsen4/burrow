@@ -640,12 +640,8 @@ fn resolve_parent(path: &Path) -> PathBuf {
 fn follow_renames(path: &Path, moved: &[(PathBuf, PathBuf)]) -> PathBuf {
     let mut path = path.to_path_buf();
     for (from, to) in moved {
-        if let Ok(rest) = path.strip_prefix(from) {
-            path = if rest.as_os_str().is_empty() {
-                to.clone()
-            } else {
-                to.join(rest)
-            };
+        if let Some(moved) = crate::vault::reprefix(&path, from, to) {
+            path = moved;
         }
     }
     path
@@ -654,6 +650,44 @@ fn follow_renames(path: &Path, moved: &[(PathBuf, PathBuf)]) -> PathBuf {
 enum Step2 {
     Io(io::Error),
     Conflict,
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    fn moved(pairs: &[(&str, &str)]) -> Vec<(PathBuf, PathBuf)> {
+        pairs
+            .iter()
+            .map(|(a, b)| (PathBuf::from(a), PathBuf::from(b)))
+            .collect()
+    }
+
+    #[test]
+    fn a_path_follows_each_rename_in_the_order_they_ran() {
+        let m = moved(&[("a", "b"), ("b", "c")]);
+        assert_eq!(follow_renames(Path::new("a/n.md"), &m), Path::new("c/n.md"));
+        assert_eq!(follow_renames(Path::new("a"), &m), Path::new("c"));
+        let reversed = moved(&[("b", "c"), ("a", "b")]);
+        assert_eq!(follow_renames(Path::new("a"), &reversed), Path::new("b"));
+    }
+
+    #[test]
+    fn a_path_no_rename_covers_stays_and_a_sibling_prefix_is_not_under() {
+        let m = moved(&[("f1", "g1")]);
+        assert_eq!(follow_renames(Path::new("x.md"), &m), Path::new("x.md"));
+        assert_eq!(
+            follow_renames(Path::new("f10/a.md"), &m),
+            Path::new("f10/a.md")
+        );
+    }
+
+    #[test]
+    fn the_renamed_item_itself_gets_no_trailing_slash() {
+        let m = moved(&[("a.md", "Z/b.md")]);
+        let got = follow_renames(Path::new("a.md"), &m);
+        assert_eq!(got.to_str(), Some("Z/b.md"));
+    }
 }
 
 #[cfg(test)]
