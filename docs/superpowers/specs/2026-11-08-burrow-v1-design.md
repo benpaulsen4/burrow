@@ -2884,6 +2884,9 @@ with rabbit ears, in `design/icon/`).
   not copied; a note whose tag and alias text expands past 1 MiB adds no tags
   or aliases to the index, as notes past the old reader's alias limit already
   did (Ben, 2026-12-17).
+- **Digit-only tags are refused.** A tag made only of digits is refused when
+  typed, with "A tag needs at least one letter", since the tag index never
+  lists such tags (Ben, 2026-12-17).
 
 ## 21. Revision history
 
