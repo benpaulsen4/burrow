@@ -8,7 +8,9 @@
 //! - **The tag filter** (C3) replaces the tree: a back button, the tag as a
 //!   pill and "N notes", then one row per note using the tag (its title, the
 //!   line the tag is on, the pill). [`TagView`] is that page. The window
-//!   asks `Vault::tagged` and hands the answer back (`TagMsg::Found`).
+//!   asks `Vault::tagged` and hands the answer back (`TagMsg::Found`), or
+//!   says the notes couldn't be read (`TagMsg::Unavailable`: the page shows
+//!   search's "Search Unavailable").
 //! - **Keys.** Enter opens the selected note, Shift+Enter (or Ctrl+click, or
 //!   a middle click) in a new window. Esc anywhere on the page, and the back
 //!   button, close the filter (`TagOut::Close`).
@@ -290,6 +292,8 @@ enum Page {
     Notes,
     /// No note uses the tag (it went, or isn't saved yet).
     NoNotes,
+    /// The vault's text couldn't be read.
+    Unavailable,
 }
 
 impl Page {
@@ -299,6 +303,7 @@ impl Page {
             Page::Indexing => "indexing",
             Page::Notes => "notes",
             Page::NoNotes => "none",
+            Page::Unavailable => "unavailable",
         }
     }
 }
@@ -315,6 +320,8 @@ pub enum TagMsg {
     },
     /// The index isn't built yet; the answer follows.
     Indexing,
+    /// The vault's text couldn't be read: the notes can't be told.
+    Unavailable,
     /// Open row `pos` (a click), in a new window or not.
     OpenRow(u32, bool),
     /// Enter or Shift+Enter in the list: the selected row.
@@ -547,6 +554,15 @@ impl Component for TagView {
                     set_valign: gtk::Align::Start,
                 },
 
+                // The notes couldn't be read (as search's page).
+                add_named[Some(Page::Unavailable.name())] = &adw::StatusPage {
+                    set_icon_name: Some("dialog-warning-symbolic"),
+                    set_title: &gettext("Search Unavailable"),
+                    set_description: Some(&gettext("Burrow couldn’t read the notes for search.")),
+                    add_css_class: "compact",
+                    set_valign: gtk::Align::Start,
+                },
+
                 #[watch]
                 set_visible_child_name: model.page.name(),
             },
@@ -632,6 +648,15 @@ impl Component for TagView {
                 // A re-run while notes show keeps them until the answer.
                 if self.page != Page::Notes {
                     self.page = Page::Indexing;
+                }
+            }
+            TagMsg::Unavailable => {
+                let focus = self.list_focused() || std::mem::take(&mut self.want_focus);
+                self.count.clear();
+                self.show_rows(Vec::new(), None);
+                self.page = Page::Unavailable;
+                if focus {
+                    self.back.grab_focus();
                 }
             }
             TagMsg::OpenRow(pos, new_window) => self.open(pos, new_window, &sender),

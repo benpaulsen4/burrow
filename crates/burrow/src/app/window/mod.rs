@@ -1730,6 +1730,15 @@ impl NoteWindow {
             Found::Indexing { .. } => {
                 self.tags.sender().send(TagMsg::Indexing).ok();
             }
+            Found::Unavailable { .. } if self.side == Side::Search => {
+                self.search
+                    .sender()
+                    .send(SearchMsg::Unavailable(self.search_query.clone()))
+                    .ok();
+            }
+            Found::Unavailable { .. } => {
+                self.tags.sender().send(TagMsg::Unavailable).ok();
+            }
         }
     }
 
@@ -3623,7 +3632,7 @@ fn answer_is_current(found: &Found, side: Side, search_gen: u64, tag_gen: u64) -
     match found {
         Found::Search { generation, .. } => side == Side::Search && *generation == search_gen,
         Found::Tagged { generation, .. } => side == Side::Tag && *generation == tag_gen,
-        Found::Indexing { generation } => match side {
+        Found::Indexing { generation } | Found::Unavailable { generation } => match side {
             Side::Search => *generation == search_gen,
             Side::Tag => *generation == tag_gen,
             Side::Tree => false,
@@ -3648,6 +3657,7 @@ mod tests {
             notes: Vec::new().into(),
         };
         let indexing = |generation| Found::Indexing { generation };
+        let unavailable = |generation| Found::Unavailable { generation };
         // The window asked again (generation 2) before the first answer
         // reached it.
         assert!(!answer_is_current(&search(1), Side::Search, 2, 0));
@@ -3663,6 +3673,12 @@ mod tests {
         assert!(!answer_is_current(&tagged(5), Side::Search, 5, 5));
         assert!(!answer_is_current(&search(2), Side::Tag, 2, 2));
         assert!(answer_is_current(&indexing(5), Side::Tag, 2, 5));
+        // "Unavailable" is a question's answer like any other.
+        assert!(answer_is_current(&unavailable(2), Side::Search, 2, 0));
+        assert!(!answer_is_current(&unavailable(1), Side::Search, 2, 0));
+        assert!(answer_is_current(&unavailable(5), Side::Tag, 2, 5));
+        assert!(!answer_is_current(&unavailable(2), Side::Tag, 2, 5));
+        assert!(!answer_is_current(&unavailable(2), Side::Tree, 2, 2));
     }
 
     #[test]
