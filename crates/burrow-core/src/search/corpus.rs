@@ -3,7 +3,7 @@
 use super::body::Body;
 use super::fold::fold_str;
 use super::{Query, Results, note_result};
-use crate::vault::{LARGE_NOTE_BYTES, is_note_path, reprefix};
+use crate::vault::{LARGE_NOTE_BYTES, is_note_path, move_under, read_all, under};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,29 +52,11 @@ impl Corpus {
     /// or not UTF-8 are searchable by title only. Other files are left out.
     pub fn build(root: &Path, notes: &[PathBuf]) -> Corpus {
         let paths: Vec<&PathBuf> = notes.iter().filter(|p| is_note_path(p)).collect();
-        let threads = thread::available_parallelism()
-            .map_or(1, usize::from)
-            .clamp(1, paths.len().max(1));
-        let chunk = paths.len().div_ceil(threads).max(1);
-        let read: Vec<Vec<(PathBuf, Note)>> = thread::scope(|s| {
-            let handles: Vec<_> = paths
-                .chunks(chunk)
-                .map(|paths| {
-                    s.spawn(move || {
-                        paths
-                            .iter()
-                            .map(|p| ((*p).clone(), read_note(root, p)))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("search worker panicked"))
-                .collect()
-        });
+        let threads = thread::available_parallelism().map_or(1, usize::from);
         Corpus {
-            notes: read.into_iter().flatten().collect(),
+            notes: read_all(&paths, threads, |p| read_note(root, p))
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -97,7 +79,8 @@ impl Corpus {
 
     /// A note, or every note under a folder.
     pub fn remove(&mut self, path: &Path) {
-        for p in self.under(path) {
+        let gone: Vec<PathBuf> = under(&self.notes, path).cloned().collect();
+        for p in gone {
             self.notes.remove(&p);
         }
     }
@@ -109,23 +92,12 @@ impl Corpus {
         if from == to {
             return;
         }
-        let moving: Vec<(PathBuf, Note)> = self
-            .under(from)
-            .into_iter()
-            .filter_map(|old| {
-                let note = self.notes.remove(&old)?;
-                Some((reprefix(&old, from, to)?, note))
-            })
-            .collect();
-        if moving.is_empty() {
+        let moved = move_under(&mut self.notes, from, to);
+        if moved.is_empty() {
             self.add_file(to);
             return;
         }
-        // Whatever was at the destination is overwritten.
-        for (new, _) in &moving {
-            self.remove(new);
-        }
-        for (new, mut note) in moving {
+        for (new, mut note) in moved {
             if is_note_path(&new) {
                 note.title = crate::title::of_path(&new);
                 note.title_folded = fold_str(&note.title);
@@ -178,16 +150,6 @@ impl Corpus {
             .iter()
             .map(|(p, n)| p.as_os_str().len() + n.heap_size())
             .sum()
-    }
-
-    /// `path` itself and every note under it.
-    fn under(&self, path: &Path) -> Vec<PathBuf> {
-        self.notes
-            .range(path.to_path_buf()..)
-            .map(|(p, _)| p)
-            .take_while(|p| p.starts_with(path))
-            .cloned()
-            .collect()
     }
 }
 

@@ -1,6 +1,7 @@
 //! The vault on disk: scanning, classification and natural sort (VLT-01, NAV-01).
 
 pub mod state;
+mod tree;
 pub mod watch;
 
 use std::cmp::Ordering;
@@ -9,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use tree::{PARSER_STACK, move_under, read_all, under};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 

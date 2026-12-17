@@ -34,7 +34,7 @@ use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
 use crate::markdown::{self, LinkKind, Range, Src, Style};
 use crate::title::{fold, of_path};
-use crate::vault::{LARGE_NOTE_BYTES, is_note_path, natural_cmp, reprefix};
+use crate::vault::{LARGE_NOTE_BYTES, is_note_path, move_under, natural_cmp, read_all, under};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{fs, thread};
@@ -205,7 +205,7 @@ enum Res {
 pub struct Index {
     catalog: Catalog,
     /// Every file, for folder operations.
-    files: BTreeSet<PathBuf>,
+    files: BTreeMap<PathBuf, ()>,
     notes: BTreeMap<PathBuf, Stored>,
 }
 
@@ -222,36 +222,13 @@ impl Index {
     /// [`Index::build`] on exactly `threads` threads (at least one).
     pub fn build_with_threads(root: &Path, files: &[PathBuf], threads: usize) -> Index {
         let note_paths: Vec<&PathBuf> = files.iter().filter(|f| is_note_path(f)).collect();
-        let threads = threads.clamp(1, note_paths.len().max(1));
-        let chunk = note_paths.len().div_ceil(threads).max(1);
-        let parsed: Vec<Vec<(PathBuf, Stored)>> = thread::scope(|s| {
-            let handles: Vec<_> = note_paths
-                .chunks(chunk)
-                .map(|paths| {
-                    // Generous stacks: the Markdown parser recurses with
-                    // the document's nesting.
-                    thread::Builder::new()
-                        .stack_size(8 << 20)
-                        .spawn_scoped(s, move || {
-                            paths
-                                .iter()
-                                .map(|p| ((*p).clone(), read_note(root, p)))
-                                .collect::<Vec<_>>()
-                        })
-                        .expect("spawn index worker")
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("index worker panicked"))
-                .collect()
-        });
+        let parsed = read_all(&note_paths, threads, |p| read_note(root, p));
         let mut ix = Index {
             catalog: Catalog::new(files.iter().cloned()),
-            files: files.iter().cloned().collect(),
+            files: files.iter().map(|f| (f.clone(), ())).collect(),
             notes: BTreeMap::new(),
         };
-        for (path, stored) in parsed.into_iter().flatten() {
+        for (path, stored) in parsed {
             ix.catalog.set_aliases(&path, stored.info.aliases.clone());
             ix.notes.insert(path, stored);
         }
@@ -274,7 +251,7 @@ impl Index {
             return;
         }
         self.catalog.insert(path.to_path_buf());
-        self.files.insert(path.to_path_buf());
+        self.files.insert(path.to_path_buf(), ());
         let stored = analyze(path, text);
         self.catalog.set_aliases(path, stored.info.aliases.clone());
         self.notes.insert(path.to_path_buf(), stored);
@@ -284,7 +261,7 @@ impl Index {
     /// becomes a note with no info, until `update`).
     pub fn add_file(&mut self, path: PathBuf) {
         self.catalog.insert(path.clone());
-        self.files.insert(path.clone());
+        self.files.insert(path.clone(), ());
         if is_note_path(&path) && !self.notes.contains_key(&path) {
             let stored = Stored {
                 info: NoteInfo {
@@ -313,28 +290,21 @@ impl Index {
         if from == to {
             return;
         }
-        let moving: Vec<(PathBuf, Option<Stored>)> = self
-            .files_under(from)
-            .into_iter()
-            .map(|f| {
-                self.catalog.remove(&f);
-                self.files.remove(&f);
-                let stored = self.notes.remove(&f);
-                (f, stored)
-            })
-            .collect();
-        let moved: Vec<(PathBuf, Option<Stored>)> = moving
-            .into_iter()
-            .filter_map(|(old, stored)| Some((reprefix(&old, from, to)?, stored)))
-            .collect();
-        // Whatever was at the destination is overwritten.
-        for (new, _) in &moved {
-            self.remove(new);
+        let leaving = self.files_under(from);
+        let at_destination = self.files_under(to);
+        let moved = move_under(&mut self.files, from, to);
+        let mut stored: BTreeMap<PathBuf, Stored> =
+            move_under(&mut self.notes, from, to).into_iter().collect();
+        // The catalog forgets what moved and whatever the move overwrote.
+        for f in leaving.iter().chain(&at_destination) {
+            if !self.files.contains_key(f) {
+                self.catalog.remove(f);
+            }
         }
-        for (new, stored) in moved {
+        for (new, ()) in moved {
             self.catalog.insert(new.clone());
-            self.files.insert(new.clone());
-            match (stored, is_note_path(&new)) {
+            self.files.insert(new.clone(), ());
+            match (stored.remove(&new), is_note_path(&new)) {
                 (Some(mut stored), true) => {
                     stored.info.title = of_path(&new);
                     self.catalog.set_aliases(&new, stored.info.aliases.clone());
@@ -583,11 +553,7 @@ impl Index {
 
     /// `path` itself and every file under it.
     fn files_under(&self, path: &Path) -> Vec<PathBuf> {
-        self.files
-            .range(path.to_path_buf()..)
-            .take_while(|f| f.starts_with(path))
-            .cloned()
-            .collect()
+        under(&self.files, path).cloned().collect()
     }
 
     fn resolve(&self, from: &Path, link: &Link) -> Res {
