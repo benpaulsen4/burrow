@@ -1008,7 +1008,7 @@ enum Hit {
 }
 
 /// The text of `it`'s line, hidden text included, without its line break.
-pub(super) fn line_str(it: &gtk::TextIter) -> glib::GString {
+pub fn line_str(it: &gtk::TextIter) -> glib::GString {
     let mut start = *it;
     start.set_line_offset(0);
     let mut end = start;

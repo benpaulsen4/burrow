@@ -4,7 +4,7 @@ use crate::app::window::find_bar::FindBar;
 use crate::app::window::pane::SearchHits;
 use crate::dev::harness::{Report, pump, settle};
 use crate::editor::LiveEditor;
-use crate::editor::view::rgba_drop_targets;
+use crate::editor::view::{self, rgba_drop_targets};
 use crate::note_header::NoteHeader;
 use crate::properties::PropertiesBlock;
 use burrow_core::frontmatter::{self};
@@ -388,13 +388,7 @@ pub(super) fn find_in_note(ed: &LiveEditor, header: &NoteHeader, original: &str,
     // §20 "Search and find match across formatting marks": one match, in
     // visible pieces; selecting it reveals the markers between them. The
     // line now starts with "Café au lait. " (15 bytes).
-    let line_text = |l: i32| {
-        let b = ed.buffer();
-        let start = ed.view().iter_at(Pos::new(l, 0));
-        let mut end = start;
-        end.forward_to_line_end();
-        b.text(&start, &end, true).to_string()
-    };
+    let line_text = |l: i32| view::line_str(&ed.view().iter_at(Pos::new(l, 0))).to_string();
     let col = |l: i32, needle: &str| line_text(l).find(needle).map_or(-1, |c| c as i32);
     typed("some BOLD");
     let across = bar.finder().spots();

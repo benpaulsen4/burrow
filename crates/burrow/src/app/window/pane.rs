@@ -20,6 +20,7 @@ use crate::editor::attach::AttachTarget;
 use crate::editor::complete::Source;
 use crate::editor::images::Located;
 use crate::editor::links::{Follow, LinkState};
+use crate::editor::view;
 use crate::i18n::gettext;
 use crate::note_header::{NoteHeader, TitleEvent};
 use crate::properties::{self, Lookup, PropEdit, PropertiesBlock, Refusal, TypeUndo};
@@ -313,13 +314,8 @@ fn plain_go(v: &gtk::TextView, to: &Goto) {
     let mut it = b
         .iter_at_line(at.line.max(0))
         .unwrap_or_else(|| b.end_iter());
-    let mut end = it;
-    if !end.ends_line() {
-        end.forward_to_line_end();
-    }
-    let len = b.text(&it, &end, true).len() as i32;
-    let mut col = at.col.clamp(0, len);
-    let line = b.text(&it, &end, true);
+    let line = view::line_str(&it);
+    let mut col = at.col.clamp(0, line.len() as i32);
     while !line.is_char_boundary(col as usize) {
         col -= 1;
     }

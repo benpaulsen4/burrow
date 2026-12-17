@@ -16,7 +16,7 @@
 //!   editor starts with (one checker for the app, §20).
 
 use super::harness::{Report, pump};
-use crate::editor::LiveEditor;
+use crate::editor::{LiveEditor, view};
 use burrow_core::markdown::{ElementKind, Pos};
 use libspelling::prelude::*;
 use relm4::gtk::{self, gio, glib};
@@ -253,7 +253,7 @@ fn right_click_suggests(ed: &LiveEditor, adapter: &libspelling::TextBufferAdapte
         let star = |ed: &LiveEditor| {
             let mut it = find(ed, "**wrod", 0).expect("bold");
             it.forward_char();
-            it.tags().iter().any(|t| t.is_invisible())
+            view::is_hidden(&it)
         };
         ed.spell_right_click(x as f64, y as f64);
         ed.drain_restyle();
@@ -685,7 +685,7 @@ fn hidden_is_unchecked(ed: &LiveEditor, r: &mut Report) {
     while !it.is_end() {
         // Hidden punctuation that starts a skipped range is left to the
         // checker (it holds no words; see `Inner::spell_skip`).
-        if it.char().is_alphanumeric() && it.tags().iter().any(|t| t.is_invisible()) {
+        if it.char().is_alphanumeric() && view::is_hidden(&it) {
             hidden += 1;
             if !it.has_tag(&no_spell) && bad.len() < 5 {
                 bad.push((it.line(), it.line_offset(), it.char()));
@@ -758,7 +758,7 @@ fn hit_test_sweep(ed: &LiveEditor, r: &mut Report) {
                     probes += 1;
                     if let Some(it) = view.iter_at_point(x, y) {
                         found += 1;
-                        if it.tags().iter().any(|t| t.is_invisible()) {
+                        if view::is_hidden(&it) {
                             on_hidden += 1;
                         }
                     }
