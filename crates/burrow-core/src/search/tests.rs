@@ -343,6 +343,32 @@ fn update_remove_and_rename() {
 }
 
 #[test]
+fn rename_onto_a_folder_or_into_one_replaces_only_what_it_lands_on() {
+    let mut c = corpus(&[
+        ("a.md", "from a"),
+        ("b/x.md", "was in b"),
+        ("b/sub/y.md", "was in b"),
+        ("bc/keep.md", "keeper"),
+    ]);
+    // A note renamed onto a folder takes its place; the folder's notes go.
+    c.rename(Path::new("a.md"), Path::new("b"));
+    assert!(search(&c, "was").notes.is_empty());
+    assert_eq!(paths(&search(&c, "keeper")), vec!["bc/keep.md"]);
+    // Not a note any more, as the new name has no `.md`.
+    assert!(search(&c, "from").notes.is_empty());
+
+    let mut c = corpus(&[
+        ("a/x.md", "from a"),
+        ("b/x.md", "was in b"),
+        ("b/keep.md", "keeper"),
+    ]);
+    c.rename(Path::new("a"), Path::new("b"));
+    assert_eq!(paths(&search(&c, "from")), vec!["b/x.md"]);
+    assert!(search(&c, "was").notes.is_empty());
+    assert_eq!(paths(&search(&c, "keeper")), vec!["b/keep.md"]);
+}
+
+#[test]
 fn add_file_is_title_only_until_updated() {
     let mut c = Corpus::default();
     c.add_file(Path::new("New note.md"));

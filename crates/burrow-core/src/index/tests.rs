@@ -538,6 +538,85 @@ fn rename_across_note_and_other_extensions() {
 }
 
 #[test]
+fn rename_onto_an_existing_note_replaces_it_and_its_aliases() {
+    let mut ix = index(&[
+        ("a.md", "---\naliases: [Al]\n---\n# A\n"),
+        ("b.md", "---\naliases: [Bee]\n---\n# B\n"),
+    ]);
+    ix.rename(Path::new("a.md"), Path::new("b.md"));
+    assert_eq!(ix.titles().collect::<Vec<_>>(), [(Path::new("b.md"), "b")]);
+    assert_eq!(ix.note(Path::new("b.md")).unwrap().headings[0].text, "A");
+    let c = ix.catalog();
+    assert!(!c.contains(Path::new("a.md")));
+    assert_eq!(
+        c.resolve_wiki(Path::new("b.md"), "Al").unwrap().path,
+        p("b.md")
+    );
+    assert!(c.resolve_wiki(Path::new("b.md"), "Bee").is_none());
+}
+
+#[test]
+fn rename_a_file_onto_a_folder_replaces_what_is_in_it() {
+    let mut ix = index(&[
+        ("a.md", "# A\n"),
+        ("b/x.md", "# X\n"),
+        ("b/pic.png", ""),
+        ("bc/keep.md", ""),
+    ]);
+    ix.rename(Path::new("a.md"), Path::new("b"));
+    let c = ix.catalog();
+    assert!(c.contains(Path::new("b")));
+    assert!(!c.contains(Path::new("b/x.md")) && !c.contains(Path::new("b/pic.png")));
+    assert!(ix.note(Path::new("b/x.md")).is_none());
+    assert_eq!(
+        ix.titles().map(|(p, _)| p).collect::<Vec<_>>(),
+        [Path::new("bc/keep.md")]
+    );
+}
+
+#[test]
+fn rename_a_plain_file_onto_notes_replaces_them() {
+    let mut ix = index(&[
+        ("a.txt", ""),
+        ("b/x.md", "# X\n"),
+        ("c.txt", ""),
+        ("d.md", "# D\n[[b/x]]\n"),
+    ]);
+    ix.rename(Path::new("a.txt"), Path::new("b"));
+    assert!(ix.note(Path::new("b/x.md")).is_none());
+    assert!(!ix.catalog().contains(Path::new("b/x.md")));
+    // A plain file renamed to `.md` onto a note is a note not read yet.
+    ix.rename(Path::new("c.txt"), Path::new("d.md"));
+    let d = ix.note(Path::new("d.md")).unwrap();
+    assert!(d.headings.is_empty() && d.links.is_empty());
+}
+
+#[test]
+fn rename_a_folder_onto_a_folder_replaces_only_the_files_it_lands_on() {
+    let mut ix = index(&[
+        ("a/x.md", "# From a\n"),
+        ("b/x.md", "# Was in b\n"),
+        ("b/keep.md", ""),
+    ]);
+    ix.rename(Path::new("a"), Path::new("b"));
+    assert_eq!(
+        ix.note(Path::new("b/x.md")).unwrap().headings[0].text,
+        "From a"
+    );
+    assert!(ix.note(Path::new("b/keep.md")).is_some());
+    assert!(!ix.catalog().contains(Path::new("a/x.md")));
+    assert_eq!(ix.catalog().files().count(), 2);
+}
+
+#[test]
+fn renaming_what_the_index_does_not_know_changes_nothing() {
+    let mut ix = index(&[("a.md", "# A\n")]);
+    ix.rename(Path::new("gone.md"), Path::new("new.md"));
+    assert!(!ix.catalog().contains(Path::new("new.md")));
+    assert_eq!(ix.titles().count(), 1);
+}
+
+#[test]
 fn link_targets_resolves_only_that_notes_links() {
     let ix = index(&[
         (
