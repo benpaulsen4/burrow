@@ -296,11 +296,11 @@ fn dangling_target(path: &Path) -> io::Result<PathBuf> {
 
 /// Rename `from` to `to` without ever replacing something already at `to`
 /// (NOTE-04). `ErrorKind::AlreadyExists` if `to` is taken. A rename that
-/// only changes the case of the name (`from` and `to` equal ignoring case)
-/// is a plain `rename` when `to` is missing or is `from` itself (the same
-/// inode, on a case-folding filesystem), since `RENAME_NOREPLACE` would
-/// refuse it there. On a case-sensitive filesystem `to` can be another
-/// note, which is `AlreadyExists`.
+/// only changes the case of the name (`from` and `to` equal after
+/// `title::fold`) of the same file (the same inode, on a case-folding
+/// filesystem) is a plain `rename` after `RENAME_NOREPLACE` has refused it.
+/// On a case-sensitive filesystem `to` can be another note, which is
+/// `AlreadyExists`.
 ///
 /// Uses `renameat2(RENAME_NOREPLACE)`, which is atomic. Where the kernel or
 /// the filesystem lacks it (`EINVAL`, `ENOSYS`) it falls back to checking
@@ -308,19 +308,6 @@ fn dangling_target(path: &Path) -> io::Result<PathBuf> {
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let case_only = from.parent() == to.parent()
-        && from.file_name().map(|n| title::fold(&n.to_string_lossy()))
-            == to.file_name().map(|n| title::fold(&n.to_string_lossy()));
-    if case_only {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(target) = fs::symlink_metadata(to) {
-            let source = fs::symlink_metadata(from)?;
-            if (target.dev(), target.ino()) != (source.dev(), source.ino()) {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-        }
-        return fs::rename(from, to);
-    }
     let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
     let (cf, ct) = (c(from)?, c(to)?);
     // SAFETY: both are valid NUL-terminated paths that outlive the call.
@@ -338,6 +325,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
     let err = io::Error::last_os_error();
     match err.raw_os_error() {
+        Some(libc::EEXIST) if same_name_same_file(from, to) => fs::rename(from, to),
         Some(libc::EEXIST) => Err(io::ErrorKind::AlreadyExists.into()),
         Some(libc::EINVAL | libc::ENOSYS) => {
             if fs::symlink_metadata(to).is_ok() {
@@ -346,6 +334,21 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
             fs::rename(from, to)
         }
         _ => Err(err),
+    }
+}
+
+/// Whether `to` is `from` under another spelling of its name (case or
+/// NFC/NFD) and the same file: a case-folding filesystem answers `EEXIST`
+/// for a rename of a file to its own case variant.
+fn same_name_same_file(from: &Path, to: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let folded = |p: &Path| p.file_name().map(|n| title::fold(&n.to_string_lossy()));
+    if from.parent() != to.parent() || folded(from) != folded(to) {
+        return false;
+    }
+    match (fs::symlink_metadata(from), fs::symlink_metadata(to)) {
+        (Ok(f), Ok(t)) => (f.dev(), f.ino()) == (t.dev(), t.ino()),
+        _ => false,
     }
 }
 

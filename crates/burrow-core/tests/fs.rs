@@ -325,6 +325,22 @@ fn rename_no_replace_refuses_an_accent_twin_that_is_another_file() {
 }
 
 #[test]
+fn rename_no_replace_allows_a_file_to_become_its_own_spelling_variant() {
+    // A case-folding filesystem answers EEXIST for a rename to the file's
+    // own variant; a hard link stands in for it here (same inode).
+    let dir = tempfile::tempdir().unwrap();
+    let nfd = dir.path().join("Cafe\u{301}.md");
+    let nfc = dir.path().join("Caf\u{e9}.md");
+    std::fs::write(&nfd, "same").unwrap();
+    std::fs::hard_link(&nfd, &nfc).unwrap();
+    rename_no_replace(&nfd, &nfc).unwrap();
+    assert_eq!(std::fs::read(&nfc).unwrap(), b"same");
+    let upper = dir.path().join("CAF\u{c9}.md");
+    std::fs::hard_link(&nfc, &upper).unwrap();
+    rename_no_replace(&nfc, &upper).unwrap();
+}
+
+#[test]
 fn create_new_writes_a_new_file_and_never_replaces_one() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
