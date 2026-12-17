@@ -38,7 +38,7 @@ const MIN_LINE_PX: i32 = 8;
 const UNALLOCATED_HEIGHT: i32 = 1200;
 
 /// GTK line breaks in `s` (FILE-01).
-pub(super) fn line_breaks(s: &str) -> i32 {
+pub(super) fn break_count(s: &str) -> i32 {
     markdown::line_breaks(s).count() as i32 - 1
 }
 
@@ -716,9 +716,9 @@ mod tests {
 
     #[test]
     fn counts_gtk_line_breaks() {
-        assert_eq!(line_breaks("a\nb\r\nc\rd\u{2029}e"), 4);
-        assert_eq!(line_breaks("plain"), 0);
-        assert_eq!(line_breaks("\r\n\r\n"), 2);
+        assert_eq!(break_count("a\nb\r\nc\rd\u{2029}e"), 4);
+        assert_eq!(break_count("plain"), 0);
+        assert_eq!(break_count("\r\n\r\n"), 2);
     }
 
     #[cfg(debug_assertions)]

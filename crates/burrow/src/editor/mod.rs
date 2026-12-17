@@ -658,7 +658,7 @@ impl LiveEditor {
         let w = Rc::downgrade(&inner);
         inner.buffer.connect_insert_text(move |_, at, text| {
             if let Some(i) = w.upgrade() {
-                i.note_edit(Edit::insert(at.line(), restyle::line_breaks(text)));
+                i.note_edit(Edit::insert(at.line(), restyle::break_count(text)));
             }
         });
         // ED-17: renumbering after edits that add or remove line breaks.

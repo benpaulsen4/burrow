@@ -141,7 +141,7 @@ fn folder_of(path: &Path) -> String {
 }
 
 /// The length of a block marker at the start of `s` (a heading's `#`s, a
-/// quote's `>`, a list's bullet or number, a task's box), with the space
+/// quote's `>`, a list's bullet or number, a task's box), with the blanks
 /// after it; 0 if there is none.
 fn block_marker(s: &str) -> usize {
     let b = s.as_bytes();
