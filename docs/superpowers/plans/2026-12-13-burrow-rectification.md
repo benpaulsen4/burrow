@@ -117,6 +117,8 @@ message names the ID (`SA-F09`); IDs never go into code.
 
 ### R4 · One note pipeline
 
+Plan: `2026-12-17-burrow-r4-note-pipeline.md`. Ben's decisions are in it (NUL notes title-only, one snippet look, a search failure page).
+
 - [ ] **F04** (high) Five separate snippet-windowing implementations, plus a second pass in the app
 - [ ] **F05** (high) 'Read a note as text' implemented five times, and the copies have drifted on NUL and size rules
 - [ ] **F06** (high) Index and search Corpus are parallel copies: build, rename, under, title_of, snippet
