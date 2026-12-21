@@ -1,17 +1,22 @@
 //! The sidebar tree (NAV-01, NAV-03).
 //!
-//! - [`TreeStore`] is the vault's folder tree as nested `gio::ListStore`s of
-//!   [`SidebarItem`]s, one store per folder, each kept sorted (folders first,
-//!   then natural order). One store is shared by every window of the vault,
-//!   so a file that appears is inserted once and every window shows it.
-//! - [`Sidebar`] is one window's view of it: a `gtk::ListView` over its own
-//!   `gtk::TreeListModel`, so expansion and selection are per window.
-//! - The Tags section (NAV-01, A1) is the same list's second section: a
-//!   `gtk::FlattenListModel` of the tree's rows, then a "Tags" heading item
-//!   and one item per tag (`tag_view::TagEntry`). The tree's rows keep
-//!   their positions (they come first), so every position the tree code
-//!   uses is the list's; and the tags scroll with the tree, in one list
-//!   that stays virtualized.
+//! - [`TreeStore`] (`tree`) is the vault's folder tree as nested
+//!   `gio::ListStore`s of [`SidebarItem`]s, one store per folder, each kept
+//!   sorted (folders first, then natural order). One store is shared by
+//!   every window of the vault, so a file that appears is inserted once and
+//!   every window shows it.
+//! - [`SidebarView`] is one window's view of it, a Relm4 component: a
+//!   `gtk::ListView` over its own `gtk::TreeListModel`, so expansion and
+//!   selection are per window. [`Sidebar`] is its handle, which the window
+//!   and the vault call.
+//! - The Tags section (NAV-01, A1, `tags`) is the same list's second
+//!   section: a `gtk::FlattenListModel` of the tree's rows, then a "Tags"
+//!   heading item and one item per tag (`tag_view::TagEntry`). The tree's
+//!   rows keep their positions (they come first), so every position the
+//!   tree code uses is the list's; and the tags scroll with the tree, in one
+//!   list that stays virtualized.
+//! - The list's parts: its rows (`rows`), drag and drop (`dnd`), context
+//!   menus (`menus`) and keys (`keys`), each a named controller.
 
 mod dnd;
 mod keys;
@@ -28,6 +33,7 @@ use keys::Keys;
 use menus::{ContextMenus, Menus};
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gio, glib};
+use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 use rows::{RowFactory, Rows};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -112,7 +118,8 @@ impl Expansion {
 /// per window, so a rename can reach every sidebar.
 #[derive(Clone)]
 pub struct Sidebar {
-    overlay: gtk::Overlay,
+    /// `SidebarView`'s root.
+    shell: gtk::Overlay,
     list: gtk::ListView,
     model: gtk::TreeListModel,
     selection: gtk::SingleSelection,
@@ -134,13 +141,16 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    /// A tree over `store`, with `expanded` open. `on_event` is called from
-    /// the main loop.
-    pub fn new(
+    /// A tree over `store`, with `expanded` open, shown in `shell`
+    /// (`SidebarView`'s root): its model, its list with the rows and
+    /// controllers, and the drag and drop the shell's root drop target
+    /// uses. `on_event` is called from the main loop.
+    fn new(
         store: &TreeStore,
         expanded: &BTreeSet<PathBuf>,
+        shell: &gtk::Overlay,
         on_event: impl Fn(SidebarEvent) + 'static,
-    ) -> Sidebar {
+    ) -> (Sidebar, Dnd) {
         let on_event: Handler = Rc::new(on_event);
         let expanded = Rc::new(RefCell::new(expanded.clone()));
         let token = next_token();
@@ -191,11 +201,6 @@ impl Sidebar {
         // Not `single-click-activate`: it selects on hover. A click
         // activates through the row's own gesture (factory setup).
         list.set_single_click_activate(false);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&list)
-            .build();
 
         // Enter and a click: GTK's "activate". A folder toggles, a note opens,
         // a tag opens its filter (NAV-06).
@@ -238,55 +243,13 @@ impl Sidebar {
         // NAV-02: a right click opens a context menu.
         list.add_controller(context.gesture(&list));
 
-        // E5: an empty tree says so.
-        let empty = gtk::Label::builder()
-            .label(gettext("No notes yet"))
-            .css_classes(["dim-label"])
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Start)
-            .margin_top(23)
-            .can_target(false)
-            .visible(store.root().n_items() == 0)
-            .build();
-        // NOTE-06: a drop on the empty area moves to the vault root. A row
-        // takes its own drops (or refuses them). What is left of the list,
-        // a row's padding and the gaps between rows, belongs to the nearest
-        // row, so the highlight holds still across them.
-        let root_drop =
-            gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
-        let d = dnd.clone();
-        root_drop.connect_enter(move |t, x, y| d.root_over(t, x, y));
-        let d = dnd.clone();
-        root_drop.connect_motion(move |t, x, y| d.root_over(t, x, y));
-        let d = dnd.clone();
-        root_drop.connect_leave(move |t| d.root_leave(t));
-        root_drop.connect_drop(move |t, value, x, y| dnd.root_drop(t, value, x, y));
-        list.add_controller(root_drop);
-
-        let overlay = gtk::Overlay::builder().child(&scroller).build();
-        overlay.add_overlay(&empty);
-        let weak = empty.downgrade();
-        let root = store.root().clone();
-        let id = root.connect_items_changed(move |s, _, _, _| {
-            if let Some(l) = weak.upgrade() {
-                l.set_visible(s.n_items() == 0);
-            }
-        });
-        // The store outlives the window: leave it alone once this goes.
-        let id = RefCell::new(Some(id));
-        overlay.connect_destroy(move |_| {
-            if let Some(id) = id.take() {
-                root.disconnect(id);
-            }
-        });
-
         // Any change the sidebar didn't make itself is the user's pick.
         let cleared: Rc<std::cell::Cell<bool>> = Rc::default();
         let c = cleared.clone();
         selection.connect_selection_changed(move |_, _, _| c.set(false));
         let sidebar = Sidebar {
             cleared,
-            overlay,
+            shell: shell.clone(),
             list,
             model,
             selection,
@@ -299,7 +262,7 @@ impl Sidebar {
             tags,
         };
         sidebar.reapply_expanded();
-        sidebar
+        (sidebar, dnd)
     }
 
     /// NAV-01: the Tags section shows these tags (`Index::tags()`), in this
@@ -320,7 +283,7 @@ impl Sidebar {
     }
 
     pub fn widget(&self) -> &gtk::Widget {
-        self.overlay.upcast_ref()
+        self.shell.upcast_ref()
     }
 
     /// Focus the tree: its focused row, as GTK's list keeps it.
@@ -530,6 +493,110 @@ impl Sidebar {
     }
 }
 
+/// What a window's sidebar starts from.
+pub struct SidebarInit {
+    pub store: TreeStore,
+    /// The folders open in it.
+    pub expanded: BTreeSet<PathBuf>,
+}
+
+/// One window's sidebar tree (NAV-01): the list (its rows are dynamic, see
+/// `Sidebar::new`) in a scroller, the empty state over it (E5), and the
+/// vault root's drop target on it. It tells the window what the user asks
+/// for (`SidebarEvent`). The window and the vault call `Sidebar`, its
+/// shared handle (`SidebarView::sidebar`), directly: they need answers, and
+/// the vault's calls across every window run in an order that matters.
+pub struct SidebarView {
+    sidebar: Sidebar,
+    dnd: Dnd,
+}
+
+impl SidebarView {
+    /// The tree's handle, for the window and the vault.
+    pub fn sidebar(&self) -> &Sidebar {
+        &self.sidebar
+    }
+}
+
+#[relm4::component(pub)]
+impl SimpleComponent for SidebarView {
+    type Init = SidebarInit;
+    type Input = ();
+    type Output = SidebarEvent;
+
+    view! {
+        gtk::Overlay {
+            #[wrap(Some)]
+            set_child = &gtk::ScrolledWindow {
+                set_hscrollbar_policy: gtk::PolicyType::Never,
+                set_vexpand: true,
+
+                #[local_ref]
+                list -> gtk::ListView {
+                    // NOTE-06: a drop on the empty area moves to the vault
+                    // root. A row takes its own drops (or refuses them).
+                    // What is left of the list, a row's padding and the gaps
+                    // between rows, belongs to the nearest row, so the
+                    // highlight holds still across them.
+                    add_controller = gtk::DropTarget {
+                        set_actions: gtk::gdk::DragAction::MOVE,
+                        set_types: &[SidebarItem::static_type()],
+                        connect_enter[dnd = model.dnd.clone()] => move |t, x, y| dnd.root_over(t, x, y),
+                        connect_motion[dnd = model.dnd.clone()] => move |t, x, y| dnd.root_over(t, x, y),
+                        connect_leave[dnd = model.dnd.clone()] => move |t| dnd.root_leave(t),
+                        connect_drop[dnd = model.dnd.clone()] => move |t, value, x, y| {
+                            dnd.root_drop(t, value, x, y)
+                        },
+                    },
+                },
+            },
+
+            // E5: an empty tree says so.
+            #[name = "empty"]
+            add_overlay = &gtk::Label {
+                set_label: &gettext("No notes yet"),
+                add_css_class: "dim-label",
+                set_halign: gtk::Align::Center,
+                set_valign: gtk::Align::Start,
+                set_margin_top: 23,
+                set_can_target: false,
+                set_visible: init_empty,
+            },
+        }
+    }
+
+    fn init(
+        init: SidebarInit,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let out = sender.output_sender().clone();
+        let (sidebar, dnd) = Sidebar::new(&init.store, &init.expanded, &root, move |ev| {
+            out.send(ev).ok();
+        });
+        let init_empty = init.store.root().n_items() == 0;
+        let model = SidebarView { sidebar, dnd };
+        let list = &model.sidebar.list;
+        let widgets = view_output!();
+
+        let weak = widgets.empty.downgrade();
+        let store_root = init.store.root().clone();
+        let id = store_root.connect_items_changed(move |s, _, _, _| {
+            if let Some(l) = weak.upgrade() {
+                l.set_visible(s.n_items() == 0);
+            }
+        });
+        // The store outlives the window: leave it alone once this goes.
+        let id = RefCell::new(Some(id));
+        root.connect_destroy(move |_| {
+            if let Some(id) = id.take() {
+                store_root.disconnect(id);
+            }
+        });
+        ComponentParts { model, widgets }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::tags::tag_item;
@@ -552,7 +619,10 @@ pub(crate) mod tests {
         let t = sample();
         let events: Rc<RefCell<Vec<SidebarEvent>>> = Rc::default();
         let sink = events.clone();
-        let side = Sidebar::new(&t, &BTreeSet::new(), move |e| sink.borrow_mut().push(e));
+        let shell = gtk::Overlay::new();
+        let (side, _) = Sidebar::new(&t, &BTreeSet::new(), &shell, move |e| {
+            sink.borrow_mut().push(e)
+        });
         let tree_n = side.model.n_items();
         let first = side.model.row(0).as_ref().and_then(row_item).unwrap();
         let entry = |n: &str, c| TagEntry {
@@ -592,7 +662,7 @@ pub(crate) mod tests {
     /// user picking a row selects again.
     fn a_cleared_selection_stays_empty_until_the_user_picks_a_row() {
         let t = sample();
-        let side = Sidebar::new(&t, &BTreeSet::new(), |_| {});
+        let (side, _) = Sidebar::new(&t, &BTreeSet::new(), &gtk::Overlay::new(), |_| {});
         side.select(Some(Path::new("Zed.md")));
         assert_ne!(side.selection.selected(), gtk::INVALID_LIST_POSITION);
         side.clear_selection();

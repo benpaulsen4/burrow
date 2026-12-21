@@ -19,7 +19,7 @@ use super::paths::{ident, tilde};
 use super::quick_switcher::{self, Choice, QuickSwitcher};
 use super::search_service::Found;
 use super::search_view::{self, SearchMsg, SearchOut, SearchView};
-use super::sidebar::{Sidebar, SidebarEvent, can_drop};
+use super::sidebar::{Sidebar, SidebarEvent, SidebarInit, SidebarView, can_drop};
 use super::suggest;
 use super::switcher::{Switcher, SwitcherInit};
 use super::tag_view::{self, TagMsg, TagOut, TagView};
@@ -479,7 +479,10 @@ pub struct NoteWindow {
     /// FILE-02: the pending autosave timeout. The timeout clears this itself
     /// when it runs, so a stale id is never removed.
     autosave: Rc<Cell<Option<glib::SourceId>>>,
+    /// The sidebar tree's handle (`SidebarView::sidebar`).
     sidebar: Sidebar,
+    /// NAV-01: the sidebar tree, whose events come in as `WinMsg::Sidebar`.
+    sidebar_view: Controller<SidebarView>,
     rename: gio::SimpleAction,
     /// ED-13: `win.insert`, Insert…: on while the note shown is one Burrow
     /// edits (the live editor, not read-only).
@@ -801,7 +804,7 @@ impl Component for NoteWindow {
                                     // their place; the tree keeps its state meanwhile.
                                     #[wrap(Some)]
                                     set_content = &gtk::Stack {
-                                        add_named[Some(Side::Tree.name())] = &model.sidebar.widget().clone() {},
+                                        add_named[Some(Side::Tree.name())] = &model.sidebar_view.widget().clone() {},
                                         add_named[Some(Side::Search.name())] = &model.search.widget().clone() {},
                                         add_named[Some(Side::Tag.name())] = &model.tags.widget().clone() {},
                                         #[watch]
@@ -973,10 +976,13 @@ impl Component for NoteWindow {
     ) -> ComponentParts<Self> {
         let (width, height) = restored_size(&init.state);
         let vault_name = init.vault.name();
-        let s = sender.clone();
-        let sidebar = Sidebar::new(&init.vault.tree(), &init.vault.expanded(), move |ev| {
-            s.input_sender().send(WinMsg::Sidebar(ev)).ok();
-        });
+        let sidebar_view = SidebarView::builder()
+            .launch(SidebarInit {
+                store: init.vault.tree(),
+                expanded: init.vault.expanded(),
+            })
+            .forward(sender.input_sender(), WinMsg::Sidebar);
+        let sidebar = sidebar_view.model().sidebar().clone();
         init.vault.register_sidebar(init.id, sidebar.clone());
         let switcher = Switcher::builder()
             .launch(SwitcherInit {
@@ -1180,6 +1186,7 @@ impl Component for NoteWindow {
             save_toast: Rc::default(),
             autosave: Rc::default(),
             sidebar,
+            sidebar_view,
             rename,
             insert,
             find,
