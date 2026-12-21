@@ -9,8 +9,9 @@
 //! Ctrl+Enter, Esc). The window does what was chosen (`Choice`).
 
 use super::suggest::{self, creatable, folder_of};
-use crate::editor::complete::{Entry, Suggestion, row_for};
+use crate::editor::complete::Suggestion;
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::suggest::{Entry, row_for};
 use burrow_core::index::Index;
 use burrow_core::title::{fold, of_path};
 use relm4::adw::prelude::*;

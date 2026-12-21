@@ -21,10 +21,10 @@
 //!   row's match, and keyboard focus stays on this page.
 
 use crate::app::click::{OpenKind, open_kind};
-use crate::app::window::backlinks::{chipped_all, snippet_attrs};
 use crate::app::window::pane::Goto;
 use crate::editor::palette;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
+use crate::ui::snippet::{chipped_all, snippet_attrs};
 use burrow_core::markdown::Pos;
 use burrow_core::search::{Query, Results};
 use burrow_core::snippet;
