@@ -2,10 +2,11 @@
 //! and unbinds each row's widgets, and [`Rows`], the rows bound now by the
 //! tree row they show.
 
+use super::dnd::Dnd;
 use super::menus::Menus;
 use super::tags::Tags;
 use super::tree::{SidebarItem, row_item};
-use super::{Dnd, Expansion, Handler, SidebarEvent};
+use super::{Expansion, Handler, SidebarEvent};
 use crate::app::click::{OpenKind, open_kind};
 use crate::i18n::gettext;
 use relm4::gtk::prelude::*;

@@ -13,6 +13,7 @@
 //!   uses is the list's; and the tags scroll with the tree, in one list
 //!   that stays virtualized.
 
+mod dnd;
 mod menus;
 mod rows;
 mod tags;
@@ -21,6 +22,8 @@ mod tree;
 use super::context_menu::{self, menu_anchor};
 use super::tag_view::TagEntry;
 use crate::i18n::gettext;
+use dnd::Dnd;
+pub use dnd::can_drop;
 use menus::Menus;
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gio, glib};
@@ -35,15 +38,6 @@ use tree::{apply_expanded, find_row, find_row_of, new_model, next_token, remap_p
 
 /// Where the folder name popover's arrow points along its row.
 const FOLDER_POPOVER_X: i32 = 48;
-
-/// NOTE-06: whether dragging `from` onto the folder `into` (empty for the
-/// vault root) moves anything: not into itself or something inside it, and
-/// not into the folder it is in already.
-pub fn can_drop(from: &Path, into: &Path) -> bool {
-    !from.as_os_str().is_empty()
-        && !into.starts_with(from)
-        && from.parent().unwrap_or(Path::new("")) != into
-}
 
 /// What the tree asks its window to do (NAV-03). Raised only by keys that
 /// arrive while the tree has focus, by clicks, and by activation.
@@ -76,206 +70,6 @@ pub enum SidebarEvent {
 }
 
 type Handler = Rc<dyn Fn(SidebarEvent)>;
-
-thread_local! {
-    /// The row being dragged. The drop targets read it while the pointer
-    /// moves (the drag's value only arrives with the drop), and it is shared
-    /// by every window's sidebar, since a drag may cross windows.
-    static DRAGGED: RefCell<Option<SidebarItem>> = const { RefCell::new(None) };
-}
-
-fn dragged() -> Option<SidebarItem> {
-    DRAGGED.with(|d| d.borrow().clone())
-}
-
-/// The CSS classes of the drop highlights (`style.css`).
-const DROP_ROW: &str = "drop-target";
-const DROP_ROOT: &str = "drop-root";
-
-/// Where a drop on the row `rel` goes: into a folder row's folder, into a
-/// note row's folder (empty: the vault root).
-fn drop_into(rel: &Path, is_folder: bool) -> PathBuf {
-    if is_folder {
-        rel.to_path_buf()
-    } else {
-        rel.parent().map(Path::to_path_buf).unwrap_or_default()
-    }
-}
-
-/// Whether `from` is a row of `store` itself (the same object, not only the
-/// same path). A drag can cross to another vault's window (`App::retiring`
-/// keeps an old vault's window open), where the same path is another file.
-fn is_live(store: &TreeStore, from: &SidebarItem) -> bool {
-    store.item(&from.rel()).as_ref() == Some(from)
-}
-
-/// The drop highlight of one tree (NOTE-06). The rows and the list share
-/// it, so the pointer crossing from a row to the gap beside it moves one
-/// highlight rather than dropping one and raising another.
-#[derive(Clone)]
-struct DropMark {
-    store: TreeStore,
-    rows: Rows,
-    /// The list row wearing the highlight.
-    row: Rc<RefCell<Option<glib::WeakRef<gtk::Widget>>>>,
-}
-
-impl DropMark {
-    /// Light the folder `into` (empty: the vault root, on `list`), or
-    /// nothing.
-    fn show(&self, list: &gtk::Widget, into: Option<&Path>) {
-        let old = self.row.take().and_then(|o| o.upgrade());
-        if let Some(old) = old {
-            old.remove_css_class(DROP_ROW);
-        }
-        list.remove_css_class(DROP_ROOT);
-        let Some(into) = into else { return };
-        if into.as_os_str().is_empty() {
-            list.add_css_class(DROP_ROOT);
-            return;
-        }
-        // The list's own row (the expander's parent), so the whole width
-        // tints. A folder that isn't bound (scrolled away) isn't shown.
-        let row = self
-            .store
-            .item(into)
-            .and_then(|i| self.rows.widget(&i))
-            .and_then(|w| w.parent());
-        if let Some(row) = row {
-            row.add_css_class(DROP_ROW);
-            *self.row.borrow_mut() = Some(row.downgrade());
-        }
-    }
-}
-
-/// Where a drop on the row of `ex` goes; a placeholder row takes none.
-fn row_drop_into(ex: &gtk::TreeExpander) -> Option<PathBuf> {
-    ex.list_row()
-        .as_ref()
-        .and_then(row_item)
-        .filter(|i| !i.is_placeholder())
-        .map(|i| drop_into(&i.rel(), i.is_folder()))
-}
-
-/// How far from a row, in pixels, a drag still counts as over it: the gaps
-/// between rows are 2 px, and the list's edge padding is a little more.
-const DROP_REACH: f64 = 6.0;
-
-/// Which of the vertical `bands` (top, bottom) `y` is in or nearest to,
-/// within `DROP_REACH`. Ties go to the band above.
-fn nearest_band(bands: &[(f64, f64)], y: f64) -> Option<usize> {
-    let distance = |&(top, bottom): &(f64, f64)| (top - y).max(y - bottom).max(0.0);
-    let mut order: Vec<usize> = (0..bands.len()).collect();
-    order.sort_by(|&a, &b| bands[a].0.total_cmp(&bands[b].0));
-    order
-        .into_iter()
-        .filter(|&i| distance(&bands[i]) <= DROP_REACH)
-        .min_by(|&a, &b| distance(&bands[a]).total_cmp(&distance(&bands[b])))
-}
-
-/// The row a drag at `x`, `y` (in `list`'s coordinates) belongs to: the one
-/// under it, its padding included, or the nearest across a gap.
-fn drop_row_at(list: &gtk::ListView, rows: &Rows, x: f64, y: f64) -> Option<gtk::TreeExpander> {
-    if let Some(ex) = expander_at(list, x, y) {
-        return Some(ex);
-    }
-    let rows: Vec<(gtk::TreeExpander, (f64, f64))> = rows
-        .expanders()
-        .into_iter()
-        .filter_map(|ex| {
-            let ex = Some(ex).filter(|e| e.is_mapped())?;
-            let area = ex.parent()?.compute_bounds(list)?;
-            let top = f64::from(area.y());
-            Some((ex, (top, top + f64::from(area.height()))))
-        })
-        .collect();
-    let bands: Vec<(f64, f64)> = rows.iter().map(|(_, band)| *band).collect();
-    let at = nearest_band(&bands, y)?;
-    rows.into_iter().nth(at).map(|(ex, _)| ex)
-}
-
-/// NOTE-06: the row is a drag source (a note or a folder) and a drop target:
-/// a drop on a folder row moves into it, a drop on a note row into the note's
-/// folder. `on` hears of a drop.
-fn add_drag_and_drop(ex: &gtk::TreeExpander, on: Handler, store: TreeStore, marks: DropMark) {
-    let item_of = |w: &glib::WeakRef<gtk::TreeExpander>| {
-        w.upgrade()
-            .and_then(|e| e.list_row())
-            .as_ref()
-            .and_then(row_item)
-    };
-    let drag = gtk::DragSource::new();
-    drag.set_actions(gtk::gdk::DragAction::MOVE);
-    let weak = ex.downgrade();
-    drag.connect_prepare(move |_, _, _| {
-        let item = item_of(&weak).filter(|i| !i.is_placeholder())?;
-        Some(gtk::gdk::ContentProvider::for_value(&item.to_value()))
-    });
-    let weak = ex.downgrade();
-    drag.connect_drag_begin(move |src, _| {
-        let Some(ex) = weak.upgrade() else { return };
-        DRAGGED.with(|d| *d.borrow_mut() = item_of(&weak));
-        // A still picture: the row's widget may be recycled for another
-        // item mid-drag.
-        let icon = gtk::WidgetPaintable::new(Some(&ex)).current_image();
-        src.set_icon(Some(&icon), 0, 0);
-    });
-    drag.connect_drag_end(|_, _, _| DRAGGED.with(|d| *d.borrow_mut() = None));
-    ex.add_controller(drag);
-
-    // Where a drop on this row goes: a folder takes it, a note's folder does
-    // (empty: the vault root).
-    let target_of =
-        |w: &glib::WeakRef<gtk::TreeExpander>| w.upgrade().and_then(|e| row_drop_into(&e));
-    // The highlight: the folder's row, or the list for the root.
-    let mark = move |w: &glib::WeakRef<gtk::TreeExpander>, into: Option<&Path>| {
-        let list = w
-            .upgrade()
-            .and_then(|ex| ex.ancestor(gtk::ListView::static_type()));
-        if let Some(list) = list {
-            marks.show(&list, into);
-        }
-    };
-    let target = gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
-    let weak = ex.downgrade();
-    let st = store.clone();
-    let mark_over = mark.clone();
-    let over = move |_: &gtk::DropTarget, _: f64, _: f64| {
-        let into = target_of(&weak)
-            .zip(dragged().filter(|f| is_live(&st, f)))
-            .filter(|(into, from)| can_drop(&from.rel(), into))
-            .map(|(into, _)| into);
-        mark_over(&weak, into.as_deref());
-        if into.is_some() {
-            gtk::gdk::DragAction::MOVE
-        } else {
-            gtk::gdk::DragAction::empty()
-        }
-    };
-    let over = Rc::new(over);
-    let o = over.clone();
-    target.connect_enter(move |t, x, y| o(t, x, y));
-    target.connect_motion(move |t, x, y| over(t, x, y));
-    let (weak, m) = (ex.downgrade(), mark.clone());
-    target.connect_leave(move |_| m(&weak, None));
-    let weak = ex.downgrade();
-    target.connect_drop(move |_, value, _, _| {
-        mark(&weak, None);
-        let (Ok(from), Some(into)) = (value.get::<SidebarItem>(), target_of(&weak)) else {
-            return false;
-        };
-        if !is_live(&store, &from) {
-            return false;
-        }
-        let from = from.rel();
-        let ok = can_drop(&from, &into);
-        if ok {
-            on(SidebarEvent::MoveInto { from, into });
-        }
-        ok
-    });
-    ex.add_controller(target);
-}
 
 /// Folders the user opens or closes go into `expanded`; opening one also
 /// re-opens what was open under it. Closing a folder makes GTK close the
@@ -310,21 +104,6 @@ impl Expansion {
                 (this.on)(SidebarEvent::ExpandedChanged);
             }
         });
-    }
-}
-
-/// The tree's drag and drop (NOTE-06).
-#[derive(Clone)]
-struct Dnd {
-    store: TreeStore,
-    marks: DropMark,
-    on: Handler,
-}
-
-impl Dnd {
-    /// The row of `ex` is a drag source and a drop target.
-    fn attach_row(&self, ex: &gtk::TreeExpander) {
-        add_drag_and_drop(ex, self.on.clone(), self.store.clone(), self.marks.clone());
     }
 }
 
@@ -411,22 +190,20 @@ impl Sidebar {
         };
         let rows = Rows::default();
         let menus = Menus::default();
-        let marks = DropMark {
-            store: store.clone(),
-            rows: rows.clone(),
-            row: Rc::default(),
-        };
         let dnd = Dnd {
             store: store.clone(),
-            marks: marks.clone(),
+            model: model.clone(),
+            rows: rows.clone(),
+            tags: tags.clone(),
             on: on_event.clone(),
+            lit: Rc::default(),
         };
         let factory = RowFactory {
             rows: rows.clone(),
             tags: tags.clone(),
             menus: menus.clone(),
             expansion,
-            dnd,
+            dnd: dnd.clone(),
             on: on_event.clone(),
         }
         .build();
@@ -674,64 +451,13 @@ impl Sidebar {
         // row, so the highlight holds still across them.
         let root_drop =
             gtk::DropTarget::new(SidebarItem::static_type(), gtk::gdk::DragAction::MOVE);
-        let into_at = {
-            let (l, m, rows, tags) = (list.downgrade(), model.clone(), rows.clone(), tags.clone());
-            move |x: f64, y: f64| {
-                let l = l.upgrade()?;
-                if below_rows(&l, &m, &rows, &tags, y) {
-                    return Some(PathBuf::new());
-                }
-                row_drop_into(&drop_row_at(&l, &rows, x, y)?)
-            }
-        };
-        let over = {
-            let (l, st, marks, into_at) = (
-                list.downgrade(),
-                store.clone(),
-                marks.clone(),
-                into_at.clone(),
-            );
-            move |_: &gtk::DropTarget, x: f64, y: f64| {
-                let into = into_at(x, y).filter(|into| {
-                    dragged().is_some_and(|f| is_live(&st, &f) && can_drop(&f.rel(), into))
-                });
-                if let Some(l) = l.upgrade() {
-                    marks.show(l.upcast_ref(), into.as_deref());
-                }
-                if into.is_some() {
-                    gtk::gdk::DragAction::MOVE
-                } else {
-                    gtk::gdk::DragAction::empty()
-                }
-            }
-        };
-        let over = Rc::new(over);
-        let o = over.clone();
-        root_drop.connect_enter(move |t, x, y| o(t, x, y));
-        root_drop.connect_motion(move |t, x, y| over(t, x, y));
-        let (l, m) = (list.downgrade(), marks.clone());
-        root_drop.connect_leave(move |_| {
-            if let Some(l) = l.upgrade() {
-                m.show(l.upcast_ref(), None);
-            }
-        });
-        let (l, on, m) = (list.downgrade(), on_event.clone(), marks.clone());
-        let st = store.clone();
-        root_drop.connect_drop(move |_, value, x, y| {
-            if let Some(l) = l.upgrade() {
-                m.show(l.upcast_ref(), None);
-            }
-            let Ok(from) = value.get::<SidebarItem>() else {
-                return false;
-            };
-            let live = is_live(&st, &from);
-            let from = from.rel();
-            let Some(into) = into_at(x, y).filter(|into| live && can_drop(&from, into)) else {
-                return false;
-            };
-            on(SidebarEvent::MoveInto { from, into });
-            true
-        });
+        let d = dnd.clone();
+        root_drop.connect_enter(move |t, x, y| d.root_over(t, x, y));
+        let d = dnd.clone();
+        root_drop.connect_motion(move |t, x, y| d.root_over(t, x, y));
+        let d = dnd.clone();
+        root_drop.connect_leave(move |t| d.root_leave(t));
+        root_drop.connect_drop(move |t, value, x, y| dnd.root_drop(t, value, x, y));
         list.add_controller(root_drop);
 
         let overlay = gtk::Overlay::builder().child(&scroller).build();
@@ -1006,61 +732,6 @@ pub(crate) mod tests {
     use super::tags::tag_item;
     use super::tree::tests::sample;
     use super::*;
-
-    #[test]
-    fn a_gap_between_rows_belongs_to_the_nearest_row() {
-        let rows = [(40.0, 72.0), (0.0, 32.0), (34.0, 38.0)];
-        // Inside a row.
-        assert_eq!(nearest_band(&rows, 10.0), Some(1));
-        // In a gap: the nearer row, and the upper one on a tie.
-        assert_eq!(nearest_band(&rows, 32.5), Some(1));
-        assert_eq!(nearest_band(&rows, 33.0), Some(1));
-        assert_eq!(nearest_band(&rows, 33.5), Some(2));
-        // Too far from any row.
-        assert_eq!(nearest_band(&rows, 79.0), None);
-        assert_eq!(nearest_band(&[], 5.0), None);
-    }
-
-    #[test]
-    fn a_drop_must_move_something() {
-        let ok = |from: &str, into: &str| can_drop(Path::new(from), Path::new(into));
-        assert!(ok("a.md", "F"));
-        assert!(ok("F/a.md", ""));
-        assert!(ok("F", "G"));
-        assert!(ok("F/Sub", "G/H"));
-        // Into itself, below itself, where it is already.
-        assert!(!ok("F", "F"));
-        assert!(!ok("F", "F/Sub"));
-        assert!(!ok("a.md", ""));
-        assert!(!ok("F/a.md", "F"));
-        assert!(!ok("F/Sub", "F"));
-        // A name that only starts like it is another folder.
-        assert!(ok("F", "F2"));
-        assert!(!ok("", "F"));
-    }
-
-    #[test]
-    fn a_drop_on_a_note_goes_to_its_folder() {
-        assert_eq!(drop_into(Path::new("F/a.md"), false), Path::new("F"));
-        assert_eq!(drop_into(Path::new("a.md"), false), Path::new(""));
-        assert_eq!(drop_into(Path::new("F/Sub"), true), Path::new("F/Sub"));
-        // Onto a note in the folder the item is in: nothing to move.
-        let into = drop_into(Path::new("F/b.md"), false);
-        assert!(!can_drop(Path::new("F/a.md"), &into));
-        assert!(can_drop(Path::new("a.md"), &into));
-    }
-
-    #[test]
-    fn a_dragged_row_must_belong_to_this_tree() {
-        let (mine, other) = (sample(), sample());
-        let row = mine.item(Path::new("Zed.md")).unwrap();
-        assert!(is_live(&mine, &row));
-        // The same path in another vault's tree is another file.
-        assert!(!is_live(&other, &row));
-        // A row that left the tree isn't live either.
-        mine.remove(Path::new("Zed.md"));
-        assert!(!is_live(&mine, &row));
-    }
 
     /// `TreeListModel` needs GTK initialised: these run from the crate's one
     /// GTK test (`widgets_with_a_display` in `main.rs`).
