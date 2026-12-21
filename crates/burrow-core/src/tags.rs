@@ -165,13 +165,10 @@ pub fn tag_lines(text: &str, tag: &str) -> Vec<TagLine> {
     let model = markdown::parse(text);
     let src = Src::new(text);
     let mut out = front_matter_uses(&src, &model, text, &wanted);
-    let mut lines: Vec<i32> = (model.tags.iter())
+    let lines = (model.tags.iter())
         .filter(|t| tag_is_under(&t.name, &wanted))
-        .map(|t| t.range.start.line)
-        .collect();
-    lines.sort_unstable();
-    lines.dedup();
-    let hidden = Hidden::on_lines(&model, &src, &lines);
+        .map(|t| t.range.start.line);
+    let hidden = Hidden::on_lines(&model, &src, lines);
 
     for t in model.tags.iter().filter(|t| tag_is_under(&t.name, &wanted)) {
         let line = t.range.start.line;

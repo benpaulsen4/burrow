@@ -2930,7 +2930,9 @@ with rabbit ears, in `design/icon/`).
     is left.
   - Snippets are built when a row shows them: search and the index keep a
     window of the line (a few hundred bytes either side of the first
-    highlight) with what is hidden in it.
+    highlight) with what is hidden in it. In the rare line where hidden
+    markers or runs of whitespace fill most of that window, the snippet
+    shows less around the highlight than the whole line would.
   - Runs of whitespace become one space. The cut puts the highlight first,
     a third of the room left before it, with "…" at each cut; with no
     highlight (the tag filter) the line is cut from its start.

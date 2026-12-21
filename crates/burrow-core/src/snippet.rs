@@ -53,7 +53,8 @@ pub struct Snippet {
 
 /// Line `line` of `text` (parsed as `model`) with the search matches
 /// `marks`, leaving out `omit`; both are byte ranges in the line as
-/// written.
+/// written. A one-off: it reads the whole note's markers each call, so
+/// callers with many lines of a parsed note keep a `Hidden` and ask it.
 pub fn of_line(
     text: &str,
     model: &Model,
@@ -66,7 +67,7 @@ pub fn of_line(
 
 /// Line `line` of `text` for a backlink: `link` (bytes in the line as
 /// written, to the line's end if it goes on) is shown as the editor shows
-/// it, and highlighted.
+/// it, and highlighted. A one-off, as [`of_line`] is.
 pub fn of_link(text: &str, model: &Model, line: i32, link: Range<usize>) -> Snippet {
     let src = Src::new(text);
     let base = src.offset(Pos::new(line, 0));
@@ -97,7 +98,7 @@ pub struct Line {
 }
 
 impl Line {
-    /// [`of_line`], kept to be shown later.
+    /// [`of_line`], kept to be shown later (a one-off, as it is).
     pub fn of(
         text: &str,
         model: &Model,
@@ -189,9 +190,16 @@ impl Hidden {
         Hidden::build(model, src, |_| true, true)
     }
 
-    /// What the editor hides on `lines` (ascending), for the few lines a
-    /// note's links or tags are on.
-    pub(crate) fn on_lines(model: &Model, src: &Src, lines: &[i32]) -> Hidden {
+    /// What the editor hides on `lines` (in any order, repeats allowed), for
+    /// the few lines a note's links or tags are on.
+    pub(crate) fn on_lines(
+        model: &Model,
+        src: &Src,
+        lines: impl IntoIterator<Item = i32>,
+    ) -> Hidden {
+        let mut lines: Vec<i32> = lines.into_iter().collect();
+        lines.sort_unstable();
+        lines.dedup();
         Hidden::build(model, src, |l| lines.binary_search(&l).is_ok(), true)
     }
 
@@ -202,20 +210,17 @@ impl Hidden {
     }
 
     fn build(model: &Model, src: &Src, wanted: impl Fn(i32) -> bool, inline: bool) -> Hidden {
+        use ElementKind::*;
         let span = |l: i32| {
             let a = src.offset(Pos::new(l, 0));
             a as u32..(a + src.line(l).len()) as u32
         };
         let mut widgets: Vec<Range<u32>> = Vec::new();
-        let mut markers: Vec<Range<u32>> = Vec::new();
-        let front = model.front_matter.iter();
+        let front = model.front_matter.iter().copied();
         let blocks = (model.elements.iter())
-            .filter(|e| {
-                use ElementKind::*;
-                matches!(e.kind, Table | Image | Rule | FrontMatter)
-            })
+            .filter(|e| matches!(e.kind, Table | Image | Rule | FrontMatter))
             .map(|e| e.range);
-        for r in front.copied().chain(blocks) {
+        for r in front.chain(blocks) {
             // A block that ends at the next line's start doesn't hold it.
             let last = if r.end.col == 0 && r.end.line > r.start.line {
                 r.end.line - 1
@@ -225,55 +230,22 @@ impl Hidden {
             let lines = r.start.line..=last.min(src.line_count() - 1);
             widgets.extend(lines.filter(|l| wanted(*l)).map(span));
         }
-        for e in &model.elements {
-            match e.kind {
-                ElementKind::Callout if wanted(e.range.start.line) => {
-                    widgets.push(span(e.range.start.line));
-                }
-                ElementKind::Table
-                | ElementKind::Image
-                | ElementKind::Rule
-                | ElementKind::FrontMatter => continue,
-                ElementKind::Heading | ElementKind::Inline if !inline => continue,
-                _ => {}
-            }
-            for m in &e.markers {
-                let lines = m.start.line..=m.end.line.min(src.line_count() - 1);
-                for l in lines.filter(|l| wanted(*l)) {
-                    let from = if l == m.start.line {
-                        m.start
-                    } else {
-                        Pos::new(l, 0)
-                    };
-                    let to = if l == m.end.line {
-                        m.end
-                    } else {
-                        Pos::new(l, src.len(l))
-                    };
-                    let (a, b) = (src.offset(from), src.offset(to));
-                    if a < b {
-                        markers.push(a as u32..b as u32);
-                    }
-                }
-            }
-        }
-        // Sorted, touching and overlapping ones joined, kept tight: search
-        // keeps one per note.
-        let merge = |mut v: Vec<Range<u32>>| {
-            v.sort_unstable_by_key(|r| r.start);
-            v.dedup_by(|next, last| {
-                let join = next.start <= last.end;
-                if join {
-                    last.end = last.end.max(next.end);
-                }
-                join
-            });
+        let callouts = model.elements.iter().filter(|e| e.kind == Callout);
+        let headers = callouts.map(|e| e.range.start.line).filter(|l| wanted(*l));
+        widgets.extend(headers.map(span));
+        let shown_as_text = (model.elements.iter()).filter(|e| match e.kind {
+            Table | Image | Rule | FrontMatter => false,
+            Heading | Inline => inline,
+            _ => true,
+        });
+        // Kept tight: search keeps one per note.
+        let tight = |mut v: Vec<Range<u32>>| {
             v.shrink_to_fit();
             v
         };
         Hidden {
-            markers: merge(markers),
-            widgets: merge(widgets),
+            markers: tight(src.spans(shown_as_text.flat_map(|e| &e.markers), wanted)),
+            widgets: tight(merge_ranges(widgets, true)),
         }
     }
 

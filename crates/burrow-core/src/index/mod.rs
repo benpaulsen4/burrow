@@ -617,10 +617,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
     let hidden = if links.is_empty() {
         Hidden::default()
     } else {
-        let mut lines: Vec<i32> = links.iter().map(|l| l.range.start.line).collect();
-        lines.sort_unstable();
-        lines.dedup();
-        Hidden::on_lines(&model, &src, &lines)
+        Hidden::on_lines(&model, &src, links.iter().map(|l| l.range.start.line))
     };
     let snippets = links
         .iter()

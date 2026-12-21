@@ -20,7 +20,7 @@
 //!   shift: a mark never takes a line break with it.
 
 use super::body::{Front, Seg};
-use crate::markdown::{self, ElementKind, Model, Pos, Src};
+use crate::markdown::{self, ElementKind, Model, Src};
 use std::ops::Range;
 use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
@@ -110,36 +110,9 @@ pub(super) fn marks_of(model: &Model, text: &str) -> Vec<Range<u32>> {
 
 /// [`marks_of`] with the text's lines already split.
 pub(super) fn marks_in(model: &Model, src: &Src) -> Vec<Range<u32>> {
-    let mut out: Vec<Range<u32>> = Vec::new();
     let elements = (model.elements.iter())
         .filter(|e| matches!(e.kind, ElementKind::Heading | ElementKind::Inline));
-    for marker in elements.flat_map(|e| &e.markers) {
-        for l in marker.start.line..=marker.end.line {
-            let from = if l == marker.start.line {
-                marker.start
-            } else {
-                Pos::new(l, 0)
-            };
-            let to = if l == marker.end.line {
-                marker.end
-            } else {
-                Pos::new(l, src.len(l))
-            };
-            let (a, b) = (src.offset(from), src.offset(to));
-            if a < b {
-                out.push(a as u32..b as u32);
-            }
-        }
-    }
-    out.sort_unstable_by_key(|r| (r.start, r.end));
-    let mut merged: Vec<Range<u32>> = Vec::with_capacity(out.len());
-    for r in out {
-        match merged.last_mut() {
-            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
-            _ => merged.push(r),
-        }
-    }
-    merged
+    src.spans(elements.flat_map(|e| &e.markers), |_| true)
 }
 
 /// Whether folding `text` is only ASCII lowercasing, with `\n` or `\r\n` its

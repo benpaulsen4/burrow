@@ -183,6 +183,35 @@ impl<'a> Src<'a> {
         }
     }
 
+    /// `markers` as bytes of the text, cut at line ends, keeping the pieces
+    /// on lines `wanted` takes, ascending, with touching and overlapping
+    /// ones joined. Search's marks and the snippets' hidden markers are
+    /// both made this way.
+    pub(crate) fn spans<'m>(
+        &self,
+        markers: impl IntoIterator<Item = &'m Range>,
+        wanted: impl Fn(i32) -> bool,
+    ) -> Vec<std::ops::Range<u32>> {
+        let mut out = Vec::new();
+        for m in markers {
+            let lines = m.start.line..=m.end.line.min(self.line_count() - 1);
+            for l in lines.filter(|l| wanted(*l)) {
+                let from = if l == m.start.line {
+                    m.start
+                } else {
+                    Pos::new(l, 0)
+                };
+                let to = if l == m.end.line {
+                    m.end
+                } else {
+                    Pos::new(l, self.len(l))
+                };
+                out.push(self.offset(from) as u32..self.offset(to) as u32);
+            }
+        }
+        crate::ranges::merge_ranges(out, true)
+    }
+
     /// What comrak should parse: the text without a leading BOM.
     pub fn comrak_input(&self) -> &'a str {
         &self.text[self.bom..]
