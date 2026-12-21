@@ -7,7 +7,7 @@
 //! `editor::find::Finder`'s; this is the bar, and the property rows a match
 //! in hidden front matter belongs to (§20).
 
-use crate::app::search_view::key_mods;
+use crate::app::list_page::key_mods;
 use crate::editor::find::{Count, Finder};
 use crate::editor::{LiveEditor, WeakEditor};
 use crate::i18n::{gettext, gettext_f, ngettext_f};

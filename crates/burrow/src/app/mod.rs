@@ -9,6 +9,7 @@ pub mod dialogs;
 pub mod folder_popover;
 pub mod follow;
 pub mod launch;
+pub mod list_page;
 pub mod move_dialog;
 pub mod paths;
 pub mod preferences;

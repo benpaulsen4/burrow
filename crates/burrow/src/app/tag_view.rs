@@ -15,17 +15,16 @@
 //!   a middle click) in a new window. Esc anywhere on the page, and the back
 //!   button, close the filter (`TagOut::Close`).
 
-use crate::app::click::{OpenKind, open_kind};
-use crate::app::search_view::{Open, key_mods};
+use crate::app::list_page::{self, ListPage, Open, Page, PageRow, keep_selection};
 use crate::app::window::pane::Goto;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::markdown::Pos;
 use burrow_core::tags::TagLine;
 use burrow_core::title::of_path;
 use relm4::adw::prelude::*;
-use relm4::gtk::{gdk, gio, glib, pango};
+use relm4::gtk::{glib, pango};
 use relm4::prelude::*;
-use relm4::typed_view::list::{RelmListItem, TypedListView};
+use relm4::typed_view::list::RelmListItem;
 // `view!` by its own name, so xgettext sees the strings in it (§15).
 use relm4::{adw, gtk, view};
 use std::path::{Path, PathBuf};
@@ -164,14 +163,26 @@ pub fn rows(notes: &[(PathBuf, String, Vec<TagLine>)]) -> Vec<NoteRow> {
         .collect()
 }
 
-/// The row to select after the filter's notes changed: the same note's,
-/// else the first.
-pub fn keep_selection(rows: &[NoteRow], was: Option<&Path>) -> Option<usize> {
-    if rows.is_empty() {
-        return None;
+impl PageRow for NoteRow {
+    type Key = PathBuf;
+
+    fn key(&self) -> PathBuf {
+        self.path.clone()
     }
-    was.and_then(|p| rows.iter().position(|r| r.path == p))
-        .or(Some(0))
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn target(&self) -> Goto {
+        self.to.clone()
+    }
+
+    /// The row selected in a fresh list, and after the filter's notes
+    /// changed and the selected one went: the first.
+    fn first_choice(rows: &[NoteRow]) -> Option<usize> {
+        (!rows.is_empty()).then_some(0)
+    }
 }
 
 /// What a row says to a screen reader: the title, then the line.
@@ -202,8 +213,6 @@ impl RelmListItem for FilterRow {
     type Widgets = FilterRowWidgets;
 
     fn setup(item: &gtk::ListItem) -> (gtk::Box, FilterRowWidgets) {
-        // The row's own gesture opens it (below), as in the search's list.
-        item.set_activatable(false);
         view! {
             root = gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
@@ -232,35 +241,9 @@ impl RelmListItem for FilterRow {
                 },
             }
         }
-        // A plain click opens the note; Ctrl+click and a middle click open
-        // it in a new window (WIN-01), claimed at the press so the list
-        // doesn't toggle its selection.
-        let click = gtk::GestureClick::new();
-        click.set_button(0);
-        let weak = item.downgrade();
-        click.connect_pressed(move |g, _, _, _| {
-            let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-            if open_kind(g.current_button(), mods) != Some(OpenKind::NewWindow) {
-                return;
-            }
-            g.set_state(gtk::EventSequenceState::Claimed);
-            if let (Some(item), Some(w)) = (weak.upgrade(), g.widget()) {
-                w.activate_action("tagfilter.open-new", Some(&item.position().to_variant()))
-                    .ok();
-            }
-        });
-        let weak = item.downgrade();
-        click.connect_released(move |g, n_press, _, _| {
-            let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-            if n_press != 1 || g.current_button() != gdk::BUTTON_PRIMARY || !mods.is_empty() {
-                return;
-            }
-            if let (Some(item), Some(w)) = (weak.upgrade(), g.widget()) {
-                w.activate_action("tagfilter.open", Some(&item.position().to_variant()))
-                    .ok();
-            }
-        });
-        root.add_controller(click);
+        // The row's own gesture opens it, through the page's `tagfilter`
+        // actions, as in the search's list.
+        list_page::setup_row(item, &root, "tagfilter");
         let widgets = FilterRowWidgets {
             item: item.downgrade(),
             title,
@@ -278,32 +261,6 @@ impl RelmListItem for FilterRow {
         w.pill.set_label(&self.1);
         if let Some(item) = w.item.upgrade() {
             item.set_accessible_label(&row_spoken(row));
-        }
-    }
-}
-
-/// Which page of the filter shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
-    /// A new tag's answer hasn't come yet: nothing shows.
-    Waiting,
-    /// The index isn't built yet (VLT-07).
-    Indexing,
-    Notes,
-    /// No note uses the tag (it went, or isn't saved yet).
-    NoNotes,
-    /// The vault's text couldn't be read.
-    Unavailable,
-}
-
-impl Page {
-    fn name(self) -> &'static str {
-        match self {
-            Page::Waiting => "waiting",
-            Page::Indexing => "indexing",
-            Page::Notes => "notes",
-            Page::NoNotes => "none",
-            Page::Unavailable => "unavailable",
         }
     }
 }
@@ -338,14 +295,14 @@ pub enum TagOut {
 }
 
 pub struct TagView {
-    list: TypedListView<FilterRow, gtk::SingleSelection>,
+    /// The notes' list, and the rows it shows.
+    notes: ListPage<FilterRow, NoteRow>,
     back: gtk::Button,
     /// The tag as shown (no `#`), and its pill's text.
     tag: String,
     pill: String,
     count: String,
     no_notes: String,
-    rows: Vec<NoteRow>,
     page: Page,
     /// The list takes focus when the notes come in.
     want_focus: bool,
@@ -354,23 +311,10 @@ pub struct TagView {
 }
 
 impl TagView {
-    fn selected(&self) -> Option<u32> {
-        let s = self.list.selection_model.selected();
-        (s != gtk::INVALID_LIST_POSITION).then_some(s)
-    }
-
-    fn list_focused(&self) -> bool {
-        (self.list.view.state_flags()).contains(gtk::StateFlags::FOCUS_WITHIN)
-    }
-
     fn show_rows(&mut self, rows: Vec<NoteRow>, select: Option<usize>) {
-        self.list.clear();
         let pill = self.pill.clone();
-        self.list
-            .extend_from_iter(rows.iter().cloned().map(|r| FilterRow(r, pill.clone())));
-        self.rows = rows;
-        let at = select.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32);
-        self.list.selection_model.set_selected(at);
+        self.notes
+            .show_rows(rows, select, |r| FilterRow(r.clone(), pill.clone()));
     }
 
     fn found(&mut self, tag: String, notes: &[(PathBuf, String, Vec<TagLine>)]) {
@@ -379,51 +323,39 @@ impl TagView {
         }
         let rows = rows(notes);
         self.count = count_text(rows.len());
-        let again = self.page == Page::Notes;
-        if again && rows == self.rows {
+        let again = self.page == Page::Rows;
+        if again && rows == self.notes.rows {
             return;
         }
-        let was = if again {
-            self.selected()
-                .and_then(|i| self.rows.get(i as usize))
-                .map(|r| r.path.clone())
-        } else {
-            None
-        };
-        let select = keep_selection(&rows, was.as_deref());
+        // A new tag has no selection to keep.
+        let was = self.notes.selected_row().filter(|_| again);
+        let select = keep_selection(&rows, was);
         self.page = if rows.is_empty() {
-            Page::NoNotes
+            Page::NoRows
         } else {
-            Page::Notes
+            Page::Rows
         };
-        let focus = self.list_focused() || std::mem::take(&mut self.want_focus);
+        let focus = self.notes.list_focused() || std::mem::take(&mut self.want_focus);
         self.show_rows(rows, select);
         if let Some(i) = select {
             let flags = if focus {
                 // `scroll_to`'s FOCUS moves focus within the list only: the
                 // list takes it first.
-                self.list.view.grab_focus();
+                self.notes.list.view.grab_focus();
                 gtk::ListScrollFlags::FOCUS
             } else {
                 gtk::ListScrollFlags::NONE
             };
-            self.list.view.scroll_to(i as u32, flags, None);
+            self.notes.list.view.scroll_to(i as u32, flags, None);
         } else if focus {
             self.back.grab_focus();
         }
     }
 
     fn open(&self, pos: u32, new_window: bool, sender: &ComponentSender<Self>) {
-        let Some(row) = self.rows.get(pos as usize) else {
-            return;
-        };
-        sender
-            .output(TagOut::Open(Open {
-                path: row.path.clone(),
-                to: row.to.clone(),
-                new_window,
-            }))
-            .ok();
+        if let Some(open) = self.notes.open(pos, new_window) {
+            sender.output(TagOut::Open(open)).ok();
+        }
     }
 }
 
@@ -446,8 +378,7 @@ impl Component for TagView {
             add_controller = gtk::EventControllerKey {
                 set_propagation_phase: gtk::PropagationPhase::Capture,
                 connect_key_pressed[sender] => move |_, key, _, mods| {
-                    let mods = key_mods(mods);
-                    if key == gdk::Key::Escape && mods.is_empty() {
+                    if list_page::closes(key, mods) {
                         sender.output(TagOut::Close).ok();
                         return glib::Propagation::Stop;
                     }
@@ -482,7 +413,7 @@ impl Component for TagView {
                     #[watch]
                     set_label: &model.count,
                     #[watch]
-                    set_visible: model.page == Page::Notes,
+                    set_visible: model.page == Page::Rows,
                     set_hexpand: true,
                     set_xalign: 1.0,
                     add_css_class: "dim-label",
@@ -495,7 +426,7 @@ impl Component for TagView {
                 set_hhomogeneous: false,
                 set_vhomogeneous: false,
 
-                add_named[Some(Page::Waiting.name())] = &gtk::Box {},
+                add_named[Some(Page::Blank.name())] = &gtk::Box {},
 
                 // VLT-07: the index is still being built.
                 add_named[Some(Page::Indexing.name())] = &gtk::Box {
@@ -511,7 +442,7 @@ impl Component for TagView {
                     },
                 },
 
-                add_named[Some(Page::Notes.name())] = &gtk::ScrolledWindow {
+                add_named[Some(Page::Rows.name())] = &gtk::ScrolledWindow {
                     set_vexpand: true,
                     set_hscrollbar_policy: gtk::PolicyType::Never,
 
@@ -529,13 +460,8 @@ impl Component for TagView {
                         add_controller = gtk::EventControllerKey {
                             set_propagation_phase: gtk::PropagationPhase::Capture,
                             connect_key_pressed[sender] => move |_, key, _, mods| {
-                                let mods = key_mods(mods);
-                                let enter = matches!(
-                                    key,
-                                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-                                );
-                                if enter && (mods.is_empty() || mods == gdk::ModifierType::SHIFT_MASK) {
-                                    sender.input_sender().send(TagMsg::OpenSelected(!mods.is_empty())).ok();
+                                if let Some(new_window) = list_page::enter_opens(key, mods) {
+                                    sender.input_sender().send(TagMsg::OpenSelected(new_window)).ok();
                                     return glib::Propagation::Stop;
                                 }
                                 glib::Propagation::Proceed
@@ -545,7 +471,7 @@ impl Component for TagView {
                 },
 
                 // The tag isn't on any note (any more, or not saved yet).
-                add_named[Some(Page::NoNotes.name())] = &adw::StatusPage {
+                add_named[Some(Page::NoRows.name())] = &adw::StatusPage {
                     set_icon_name: Some("burrow-prop-tags-symbolic"),
                     set_title: &gettext("No Notes"),
                     #[watch]
@@ -570,38 +496,27 @@ impl Component for TagView {
     }
 
     fn init(_: (), root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
-        let list = TypedListView::<FilterRow, gtk::SingleSelection>::new();
-        list.selection_model.set_autoselect(false);
-        list.selection_model.set_can_unselect(true);
-        let list_view = list.view.clone();
+        let notes = ListPage::<FilterRow, NoteRow>::new();
+        let list_view = notes.list.view.clone();
         let back = gtk::Button::new();
         let sm = adw::StyleManager::default();
         let mut model = TagView {
-            list,
+            notes,
             back: back.clone(),
             tag: String::new(),
             pill: String::new(),
             count: String::new(),
             no_notes: String::new(),
-            rows: Vec::new(),
-            page: Page::Waiting,
+            page: Page::Blank,
             want_focus: false,
             dark: sm.is_dark(),
             style_id: None,
         };
         // The rows' clicks (`FilterRow::setup`) come back through these.
-        let actions = gio::SimpleActionGroup::new();
-        for (name, new_window) in [("open", false), ("open-new", true)] {
-            let act = gio::SimpleAction::new(name, Some(glib::VariantTy::UINT32));
-            let s = sender.input_sender().clone();
-            act.connect_activate(move |_, p| {
-                if let Some(pos) = p.and_then(|p| p.get::<u32>()) {
-                    s.send(TagMsg::OpenRow(pos, new_window)).ok();
-                }
-            });
-            actions.add_action(&act);
-        }
-        root.insert_action_group("tagfilter", Some(&actions));
+        let s = sender.input_sender().clone();
+        list_page::install_actions(&root, "tagfilter", move |pos, new_window| {
+            s.send(TagMsg::OpenRow(pos, new_window)).ok();
+        });
         let s = sender.input_sender().clone();
         model.style_id = Some(sm.connect_dark_notify(move |_| {
             s.send(TagMsg::Restyle).ok();
@@ -619,7 +534,7 @@ impl Component for TagView {
     fn update(&mut self, msg: TagMsg, sender: ComponentSender<Self>, _: &Self::Root) {
         match msg {
             TagMsg::Show { tag, focus } => {
-                let same = tag == self.tag && self.page == Page::Notes;
+                let same = tag == self.tag && self.page == Page::Rows;
                 self.pill = format!("#{tag}");
                 self.no_notes = gettext_f("No notes are tagged “{tag}”.", &[("tag", &self.pill)]);
                 if !same {
@@ -628,13 +543,14 @@ impl Component for TagView {
                     self.show_rows(Vec::new(), None);
                     // "Indexing" only when the window says so: the worker
                     // may just be busy with something else.
-                    self.page = Page::Waiting;
+                    self.page = Page::Blank;
                 }
                 self.want_focus = focus;
                 if focus {
-                    if same && let Some(i) = self.selected() {
-                        self.list.view.grab_focus();
-                        self.list
+                    if same && let Some(i) = self.notes.selected() {
+                        self.notes.list.view.grab_focus();
+                        self.notes
+                            .list
                             .view
                             .scroll_to(i, gtk::ListScrollFlags::FOCUS, None);
                         self.want_focus = false;
@@ -646,12 +562,12 @@ impl Component for TagView {
             TagMsg::Found { tag, notes } => self.found(tag, &notes),
             TagMsg::Indexing => {
                 // A re-run while notes show keeps them until the answer.
-                if self.page != Page::Notes {
+                if self.page != Page::Rows {
                     self.page = Page::Indexing;
                 }
             }
             TagMsg::Unavailable => {
-                let focus = self.list_focused() || std::mem::take(&mut self.want_focus);
+                let focus = self.notes.list_focused() || std::mem::take(&mut self.want_focus);
                 self.count.clear();
                 self.show_rows(Vec::new(), None);
                 self.page = Page::Unavailable;
@@ -661,8 +577,8 @@ impl Component for TagView {
             }
             TagMsg::OpenRow(pos, new_window) => self.open(pos, new_window, &sender),
             TagMsg::OpenSelected(new_window) => {
-                if let Some(pos) = self.selected() {
-                    self.open(pos, new_window, &sender);
+                if let Some(open) = self.notes.open_selected(new_window) {
+                    sender.output(TagOut::Open(open)).ok();
                 }
             }
             TagMsg::Restyle => self.dark = adw::StyleManager::default().is_dark(),
@@ -769,9 +685,11 @@ mod tests {
             to: Goto::Top,
         };
         let r = vec![row("A.md"), row("B.md"), row("C.md")];
-        assert_eq!(keep_selection(&r, Some(Path::new("B.md"))), Some(1));
-        assert_eq!(keep_selection(&r, Some(Path::new("Gone.md"))), Some(0));
+        assert_eq!(keep_selection(&r, Some(&row("B.md"))), Some(1));
+        // The note went: the first, not a fresh list's anything else.
+        assert_eq!(keep_selection(&r, Some(&row("Gone.md"))), Some(0));
         assert_eq!(keep_selection(&r, None), Some(0));
-        assert_eq!(keep_selection(&[], None), None);
+        assert_eq!(keep_selection::<NoteRow>(&[], None), None);
+        assert_eq!(keep_selection(&[], Some(&row("A.md"))), None);
     }
 }

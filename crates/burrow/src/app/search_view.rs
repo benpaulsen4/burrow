@@ -20,7 +20,7 @@
 //! - **Opening** is the window's (`SearchOut::Open`): the note opens at the
 //!   row's match, and keyboard focus stays on this page.
 
-use crate::app::click::{OpenKind, open_kind};
+use crate::app::list_page::{self, ListPage, Page, PageRow, keep_selection, key_mods};
 use crate::app::window::pane::Goto;
 use crate::editor::palette;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
@@ -30,14 +30,17 @@ use burrow_core::search::{Query, Results};
 use burrow_core::snippet;
 use burrow_core::title::of_path;
 use relm4::adw::prelude::*;
-use relm4::gtk::{gdk, gio, glib, pango};
+use relm4::gtk::{gdk, glib, pango};
 use relm4::prelude::*;
-use relm4::typed_view::list::{RelmListItem, TypedListView};
+use relm4::typed_view::list::RelmListItem;
 // `view!` by its own name, so xgettext sees the strings in it (§15).
 use relm4::{adw, gtk, view};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+// What the window opens, as the tag filter's: `list_page`'s.
+pub use crate::app::list_page::Open;
 
 /// NAV-05: searching waits this long after the last keystroke.
 pub const DEBOUNCE_MS: u32 = 150;
@@ -85,8 +88,10 @@ pub enum Key {
     More(PathBuf),
 }
 
-impl Row {
-    pub fn key(&self) -> Key {
+impl PageRow for Row {
+    type Key = Key;
+
+    fn key(&self) -> Key {
         let path = self.path.clone();
         match &self.item {
             Item::Note { .. } => Key::Note(path),
@@ -95,10 +100,14 @@ impl Row {
         }
     }
 
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Where the note opens for this row (NAV-05): a line at its first
     /// match, a front-matter line at the block (§20), "{n} more" at the
     /// sixth matching line, a title at the top.
-    pub fn target(&self) -> Goto {
+    fn target(&self) -> Goto {
         match &self.item {
             Item::Note { .. } => Goto::Top,
             Item::Line {
@@ -111,19 +120,16 @@ impl Row {
             Item::More { after, .. } => Goto::After(*after),
         }
     }
-}
 
-/// A key's modifiers that count: Caps Lock (and Num Lock) don't.
-pub(crate) fn key_mods(mods: gdk::ModifierType) -> gdk::ModifierType {
-    // GTK's default modifier mask (`accelerator_get_default_mod_mask`),
-    // spelled out so it needs no initialised GTK.
-    use gdk::ModifierType as M;
-    mods & (M::SHIFT_MASK
-        | M::CONTROL_MASK
-        | M::ALT_MASK
-        | M::SUPER_MASK
-        | M::HYPER_MASK
-        | M::META_MASK)
+    /// The row selected in a fresh list (NAV-05): the first note's first
+    /// line, or the first note when only its title matched.
+    fn first_choice(rows: &[Row]) -> Option<usize> {
+        let first = rows.first()?;
+        match rows.get(1) {
+            Some(r) if r.path == first.path && matches!(r.item, Item::Line { .. }) => Some(1),
+            _ => Some(0),
+        }
+    }
 }
 
 /// The folder a result names: its vault-relative folder, empty at the root.
@@ -172,33 +178,6 @@ pub fn rows(results: &Results) -> Vec<Row> {
         }
     }
     out
-}
-
-/// The row selected in a fresh list (NAV-05): the first note's first line,
-/// or the first note when only its title matched.
-pub fn first_choice(rows: &[Row]) -> Option<usize> {
-    let first = rows.first()?;
-    match rows.get(1) {
-        Some(r) if r.path == first.path && matches!(r.item, Item::Line { .. }) => Some(1),
-        _ => Some(0),
-    }
-}
-
-/// The row to select after a re-run of the same query: the one with the
-/// same key; else that note's first row; else the first choice.
-pub fn keep_selection(rows: &[Row], was: Option<&Key>) -> Option<usize> {
-    let Some(was) = was else {
-        return first_choice(rows);
-    };
-    if let Some(i) = rows.iter().position(|r| &r.key() == was) {
-        return Some(i);
-    }
-    let path = match was {
-        Key::Note(p) | Key::Line(p, _) | Key::More(p) => p,
-    };
-    rows.iter()
-        .position(|r| &r.path == path)
-        .or_else(|| first_choice(rows))
 }
 
 /// C2's caption, "4 results in 2 notes", each number with its own plural.
@@ -257,9 +236,6 @@ impl RelmListItem for ResultRow {
     type Widgets = RowWidgets;
 
     fn setup(item: &gtk::ListItem) -> (gtk::Box, RowWidgets) {
-        // The row's own gesture opens it (below): the list's Enter is the
-        // page's key controller's, and a double click opens it once.
-        item.set_activatable(false);
         view! {
             root = gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
@@ -306,36 +282,9 @@ impl RelmListItem for ResultRow {
                 },
             }
         }
-        // A plain click opens the row; Ctrl+click and a middle click open
-        // it in a new window, as backlinks and the tree do (WIN-01). A
-        // modifier click is claimed at the press, so the list doesn't
-        // toggle its selection. The page's `search.open` actions do it.
-        let click = gtk::GestureClick::new();
-        click.set_button(0);
-        let weak = item.downgrade();
-        click.connect_pressed(move |g, _, _, _| {
-            let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-            if open_kind(g.current_button(), mods) != Some(OpenKind::NewWindow) {
-                return;
-            }
-            g.set_state(gtk::EventSequenceState::Claimed);
-            if let (Some(item), Some(w)) = (weak.upgrade(), g.widget()) {
-                w.activate_action("search.open-new", Some(&item.position().to_variant()))
-                    .ok();
-            }
-        });
-        let weak = item.downgrade();
-        click.connect_released(move |g, n_press, _, _| {
-            let mods = g.current_event_state() & gtk::accelerator_get_default_mod_mask();
-            if n_press != 1 || g.current_button() != gdk::BUTTON_PRIMARY || !mods.is_empty() {
-                return;
-            }
-            if let (Some(item), Some(w)) = (weak.upgrade(), g.widget()) {
-                w.activate_action("search.open", Some(&item.position().to_variant()))
-                    .ok();
-            }
-        });
-        root.add_controller(click);
+        // The row's own gesture opens it, through the page's `search`
+        // actions.
+        list_page::setup_row(item, &root, "search");
         let widgets = RowWidgets {
             item: item.downgrade(),
             note,
@@ -400,40 +349,6 @@ impl RelmListItem for ResultRow {
     }
 }
 
-/// Which page of the search shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
-    /// No query: nothing.
-    Empty,
-    /// The vault's text isn't read yet (VLT-07).
-    Indexing,
-    Results,
-    /// C4.
-    NoResults,
-    /// The vault's text couldn't be read (C4's layout).
-    Unavailable,
-}
-
-impl Page {
-    fn name(self) -> &'static str {
-        match self {
-            Page::Empty => "empty",
-            Page::Indexing => "indexing",
-            Page::Results => "results",
-            Page::NoResults => "none",
-            Page::Unavailable => "unavailable",
-        }
-    }
-}
-
-/// The window opens `path` at `to`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Open {
-    pub path: PathBuf,
-    pub to: Goto,
-    pub new_window: bool,
-}
-
 #[derive(Debug)]
 pub enum SearchMsg {
     /// The entry's text changed (after its delay).
@@ -479,9 +394,8 @@ pub enum SearchOut {
 
 pub struct SearchView {
     entry: gtk::SearchEntry,
-    list: TypedListView<ResultRow, gtk::SingleSelection>,
-    /// What the list shows.
-    rows: Vec<Row>,
+    /// The results' list, and the rows it shows.
+    results: ListPage<ResultRow, Row>,
     page: Page,
     /// The query the list's rows answer.
     shown: String,
@@ -517,31 +431,17 @@ impl SearchView {
         self.pending = None;
         if q.is_empty() {
             self.show_rows(Vec::new(), None);
-            self.page = Page::Empty;
+            self.page = Page::Blank;
             self.shown.clear();
             self.pending = None;
         }
         sender.output(SearchOut::Query(q)).ok();
     }
 
-    fn selected(&self) -> Option<u32> {
-        let s = self.list.selection_model.selected();
-        (s != gtk::INVALID_LIST_POSITION).then_some(s)
-    }
-
-    /// Whether keyboard focus is in the list.
-    fn list_focused(&self) -> bool {
-        (self.list.view.state_flags()).contains(gtk::StateFlags::FOCUS_WITHIN)
-    }
-
     /// Put `rows` in the list and select `select`.
     fn show_rows(&mut self, rows: Vec<Row>, select: Option<usize>) {
-        self.list.clear();
-        self.list
-            .extend_from_iter(rows.iter().cloned().map(ResultRow));
-        self.rows = rows;
-        let at = select.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32);
-        self.list.selection_model.set_selected(at);
+        self.results
+            .show_rows(rows, select, |r| ResultRow(r.clone()));
     }
 
     /// The selected row in view: a fresh list from its top (the first
@@ -555,9 +455,10 @@ impl SearchView {
         } else {
             gtk::ListScrollFlags::NONE
         };
-        match self.selected() {
-            Some(i) if !fresh => self.list.view.scroll_to(i, flags, None),
-            _ if !self.rows.is_empty() => self.list.view.scroll_to(0, flags, None),
+        let view = &self.results.list.view;
+        match self.results.selected() {
+            Some(i) if !fresh => view.scroll_to(i, flags, None),
+            _ if !self.results.rows.is_empty() => view.scroll_to(0, flags, None),
             _ => {}
         }
     }
@@ -570,36 +471,30 @@ impl SearchView {
         }
         let t0 = std::time::Instant::now();
         let rows = rows(results);
-        let again = query == self.shown && self.page == Page::Results;
+        let again = query == self.shown && self.page == Page::Rows;
         // A re-run with the same rows (an unrelated note was saved): the
         // list, its selection, focus and scroll stay as they are.
-        if again && rows == self.rows {
+        if again && rows == self.results.rows {
             self.caption = caption(results.total, results.notes.len());
             if let Some(new_window) = self.pending.take() {
                 self.open_selected(new_window, sender);
             }
             return;
         }
-        let select = if again {
-            let was = self
-                .selected()
-                .and_then(|i| self.rows.get(i as usize))
-                .map(Row::key);
-            keep_selection(&rows, was.as_ref())
-        } else {
-            first_choice(&rows)
-        };
+        // A fresh query has no selection to keep.
+        let was = self.results.selected_row().filter(|_| again);
+        let select = keep_selection(&rows, was);
         self.caption = caption(results.total, results.notes.len());
         self.no_results = gettext_f("No notes contain “{query}”.", &[("query", query.trim())]);
         self.page = if rows.is_empty() {
-            Page::NoResults
+            Page::NoRows
         } else {
-            Page::Results
+            Page::Rows
         };
         self.shown = query;
         let count = rows.len();
         let built = t0.elapsed();
-        let focus = self.list_focused();
+        let focus = self.results.list_focused();
         self.show_rows(rows, select);
         self.reveal(!again, focus);
         if crate::app::vault::trace_index() {
@@ -615,21 +510,14 @@ impl SearchView {
     }
 
     fn open(&self, pos: u32, new_window: bool, sender: &ComponentSender<Self>) {
-        let Some(row) = self.rows.get(pos as usize) else {
-            return;
-        };
-        sender
-            .output(SearchOut::Open(Open {
-                path: row.path.clone(),
-                to: row.target(),
-                new_window,
-            }))
-            .ok();
+        if let Some(open) = self.results.open(pos, new_window) {
+            sender.output(SearchOut::Open(open)).ok();
+        }
     }
 
     fn open_selected(&self, new_window: bool, sender: &ComponentSender<Self>) {
-        if let Some(pos) = self.selected() {
-            self.open(pos, new_window, sender);
+        if let Some(open) = self.results.open_selected(new_window) {
+            sender.output(SearchOut::Open(open)).ok();
         }
     }
 }
@@ -652,8 +540,7 @@ impl Component for SearchView {
             add_controller = gtk::EventControllerKey {
                 set_propagation_phase: gtk::PropagationPhase::Capture,
                 connect_key_pressed[sender] => move |_, key, _, mods| {
-                    let mods = key_mods(mods);
-                    if key == gdk::Key::Escape && mods.is_empty() {
+                    if list_page::closes(key, mods) {
                         sender.output(SearchOut::Close).ok();
                         return glib::Propagation::Stop;
                     }
@@ -699,7 +586,7 @@ impl Component for SearchView {
                 set_hhomogeneous: false,
                 set_vhomogeneous: false,
 
-                add_named[Some(Page::Empty.name())] = &gtk::Box {},
+                add_named[Some(Page::Blank.name())] = &gtk::Box {},
 
                 // VLT-07: the vault's text is still being read.
                 add_named[Some(Page::Indexing.name())] = &gtk::Box {
@@ -715,7 +602,7 @@ impl Component for SearchView {
                     },
                 },
 
-                add_named[Some(Page::Results.name())] = &gtk::Box {
+                add_named[Some(Page::Rows.name())] = &gtk::Box {
                     set_orientation: gtk::Orientation::Vertical,
 
                     gtk::Label {
@@ -742,17 +629,12 @@ impl Component for SearchView {
                             add_controller = gtk::EventControllerKey {
                                 set_propagation_phase: gtk::PropagationPhase::Capture,
                                 connect_key_pressed[sender, selection] => move |_, key, _, mods| {
-                                    let mods = key_mods(mods);
-                                    let enter = matches!(
-                                        key,
-                                        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-                                    );
-                                    if enter && (mods.is_empty() || mods == gdk::ModifierType::SHIFT_MASK) {
-                                        sender.input_sender().send(SearchMsg::OpenSelected(!mods.is_empty())).ok();
+                                    if let Some(new_window) = list_page::enter_opens(key, mods) {
+                                        sender.input_sender().send(SearchMsg::OpenSelected(new_window)).ok();
                                         return glib::Propagation::Stop;
                                     }
                                     let up = matches!(key, gdk::Key::Up | gdk::Key::KP_Up);
-                                    if up && mods.is_empty() && selection.selected() == 0 {
+                                    if up && key_mods(mods).is_empty() && selection.selected() == 0 {
                                         sender.input_sender().send(SearchMsg::ToEntry).ok();
                                         return glib::Propagation::Stop;
                                     }
@@ -764,7 +646,7 @@ impl Component for SearchView {
                 },
 
                 // C4.
-                add_named[Some(Page::NoResults.name())] = &adw::StatusPage {
+                add_named[Some(Page::NoRows.name())] = &adw::StatusPage {
                     set_icon_name: Some("system-search-symbolic"),
                     set_title: &gettext("No Results"),
                     #[watch]
@@ -789,18 +671,15 @@ impl Component for SearchView {
     }
 
     fn init(_: (), root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
-        let list = TypedListView::<ResultRow, gtk::SingleSelection>::new();
-        // A fresh list selects its first row itself; `found` chooses.
-        list.selection_model.set_autoselect(false);
-        list.selection_model.set_can_unselect(true);
-        let selection = list.selection_model.clone();
+        // `found` chooses the row a fresh list selects.
+        let results = ListPage::<ResultRow, Row>::new();
+        let selection = results.list.selection_model.clone();
         let entry = gtk::SearchEntry::new();
-        let list_view = list.view.clone();
+        let list_view = results.list.view.clone();
         let mut model = SearchView {
             entry: entry.clone(),
-            list,
-            rows: Vec::new(),
-            page: Page::Empty,
+            results,
+            page: Page::Blank,
             shown: String::new(),
             asked: String::new(),
             caption: String::new(),
@@ -809,18 +688,10 @@ impl Component for SearchView {
             style_ids: Vec::new(),
         };
         // The rows' clicks (`ResultRow::setup`) come back through these.
-        let actions = gio::SimpleActionGroup::new();
-        for (name, new_window) in [("open", false), ("open-new", true)] {
-            let act = gio::SimpleAction::new(name, Some(glib::VariantTy::UINT32));
-            let s = sender.input_sender().clone();
-            act.connect_activate(move |_, p| {
-                if let Some(pos) = p.and_then(|p| p.get::<u32>()) {
-                    s.send(SearchMsg::OpenRow(pos, new_window)).ok();
-                }
-            });
-            actions.add_action(&act);
-        }
-        root.insert_action_group("search", Some(&actions));
+        let s = sender.input_sender().clone();
+        list_page::install_actions(&root, "search", move |pos, new_window| {
+            s.send(SearchMsg::OpenRow(pos, new_window)).ok();
+        });
         // THEME-01: the highlight's colours are read when a row is bound.
         let sm = adw::StyleManager::default();
         for prop in ["dark", "accent-color"] {
@@ -863,7 +734,7 @@ impl Component for SearchView {
             SearchMsg::Found { query, results } => self.found(query, &results, &sender),
             SearchMsg::Indexing(query) => {
                 // A re-run while results show keeps them until the answer.
-                if query == self.asked && !(query == self.shown && self.page == Page::Results) {
+                if query == self.asked && !(query == self.shown && self.page == Page::Rows) {
                     self.page = Page::Indexing;
                 }
             }
@@ -871,7 +742,7 @@ impl Component for SearchView {
                 if query == self.asked {
                     // Like no results: nothing to open, and an Enter made
                     // for this query has nothing to wait for.
-                    let focus = self.list_focused();
+                    let focus = self.results.list_focused();
                     self.show_rows(Vec::new(), None);
                     self.shown = query;
                     self.page = Page::Unavailable;
@@ -884,12 +755,12 @@ impl Component for SearchView {
             SearchMsg::OpenRow(pos, new_window) => self.open(pos, new_window, &sender),
             SearchMsg::OpenSelected(new_window) => self.open_selected(new_window, &sender),
             SearchMsg::IntoList => {
-                if self.page == Page::Results {
-                    let at = self.selected().unwrap_or(0);
+                if self.page == Page::Rows {
+                    let at = self.results.selected().unwrap_or(0);
                     // `scroll_to`'s FOCUS moves focus within the list only:
                     // the list takes it first.
-                    self.list.view.grab_focus();
-                    self.list.view.scroll_to(
+                    self.results.list.view.grab_focus();
+                    self.results.list.view.scroll_to(
                         at,
                         gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT,
                         None,
@@ -910,7 +781,7 @@ impl Component for SearchView {
                 self.shown.clear();
                 self.pending = None;
                 self.show_rows(Vec::new(), None);
-                self.page = Page::Empty;
+                self.page = Page::Blank;
             }
             SearchMsg::SetText(text) => {
                 self.entry.set_text(&text);
@@ -919,9 +790,9 @@ impl Component for SearchView {
             SearchMsg::Restyle => {
                 // The rows bind again with the new colours; the selection,
                 // and focus if the list had it, come back into view.
-                let select = self.selected().map(|i| i as usize);
-                let focus = self.list_focused();
-                let rows = std::mem::take(&mut self.rows);
+                let select = self.results.selected().map(|i| i as usize);
+                let focus = self.results.list_focused();
+                let rows = std::mem::take(&mut self.results.rows);
                 self.show_rows(rows, select);
                 self.reveal(false, focus);
             }
@@ -1029,32 +900,40 @@ mod tests {
     fn the_first_line_is_chosen_or_a_title_only_note() {
         let r = rows(&results());
         // The first note matched only its title.
-        assert_eq!(first_choice(&r), Some(0));
+        assert_eq!(Row::first_choice(&r), Some(0));
         // Without it, the first note's first line.
-        assert_eq!(first_choice(&r[1..]), Some(1));
-        assert_eq!(first_choice(&[]), None);
+        assert_eq!(Row::first_choice(&r[1..]), Some(1));
+        assert_eq!(Row::first_choice(&[]), None);
     }
 
     #[test]
     fn a_re_run_keeps_the_selected_row_by_note_and_line() {
         let before = rows(&results());
-        let was = before[4].key();
+        let was = &before[4];
         // A note added in front, and a line gone, in the next answer.
         let mut next = results();
         next.notes
             .insert(0, note("A.md", vec![hit(0, 0, "res")], 0));
         next.notes[2].lines.remove(1);
         let after = rows(&next);
-        let at = keep_selection(&after, Some(&was)).unwrap();
-        assert_eq!(after[at].key(), was);
+        let at = keep_selection(&after, Some(was)).unwrap();
+        assert_eq!(after[at].key(), was.key());
         // The line went: the same note's first row.
-        let gone = before[3].key();
-        let at = keep_selection(&after, Some(&gone)).unwrap();
+        let at = keep_selection(&after, Some(&before[3])).unwrap();
         assert_eq!(after[at].key(), Key::Note("Homelab/Home server.md".into()));
-        // The note went: the first choice.
-        let at = keep_selection(&rows(&next), Some(&Key::Note("Gone.md".into())));
-        assert_eq!(at, first_choice(&after));
-        assert_eq!(keep_selection(&after, None), first_choice(&after));
+        // The note went: the first choice, the first note's first line.
+        let gone = Row {
+            path: "Gone.md".into(),
+            item: Item::Note {
+                title: "Gone".into(),
+                ranges: Vec::new(),
+                folder: String::new(),
+            },
+        };
+        let at = keep_selection(&after, Some(&gone));
+        assert_eq!(at, Row::first_choice(&after));
+        assert_eq!(at, Some(1));
+        assert_eq!(keep_selection(&after, None), Row::first_choice(&after));
     }
 
     #[test]
@@ -1082,16 +961,6 @@ mod tests {
         assert_eq!(caption(1, 1), "1 result in 1 note");
         assert_eq!(caption(3, 1), "3 results in 1 note");
         assert_eq!(caption(198_157, 4970), "198157 results in 4970 notes");
-    }
-
-    #[test]
-    fn caps_lock_is_not_a_modifier() {
-        let lock = gdk::ModifierType::LOCK_MASK;
-        assert!(key_mods(lock).is_empty());
-        assert_eq!(
-            key_mods(lock | gdk::ModifierType::SHIFT_MASK),
-            gdk::ModifierType::SHIFT_MASK
-        );
     }
 
     #[test]
