@@ -12,16 +12,13 @@
 //! panics once the window has shut down.
 
 use super::dialogs::{UnsavedChoice, unsaved_changes};
-use super::search_service::{Found, Job, Reply, SearchService};
 use super::sidebar::{Sidebar, TreeStore};
-use super::vault_index::{self as vix, IndexOp, IndexState, MAIN_THREAD_READS, Status};
+use super::vault_index::IndexOp;
 use super::window::pane::{Pane, PaneSlot};
 use super::window::{NoteWindow, WinInit, WinMsg};
 use burrow_core::attach;
 use burrow_core::fs::{ContentHash, content_hash};
-use burrow_core::index::Index;
 use burrow_core::title::{self, RenameError};
-use burrow_core::trash::TrashQueue;
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
 use burrow_core::vault::watch::{Change, VaultWatcher};
 use burrow_core::vault::{self, Entry, EntryKind};
@@ -34,100 +31,31 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod effects;
+mod index_hub;
 mod moving;
 mod properties;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod trashing;
+mod windows;
 pub(crate) use effects::{Effects, GioEffects};
+use index_hub::IndexHub;
+use moving::MoveState;
 pub use moving::{
     MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
     updated_text,
 };
+use trashing::TrashState;
 pub use trashing::{TrashError, UndoError};
-
-/// The smallest window Burrow restores (WIN-04's minimum size). A stored
-/// size below it (an edited file, a bug) would give an unusable window.
-pub const MIN_WINDOW: i32 = 360;
-
-/// How long a burst of catalog changes is gathered before the windows are
-/// told to restyle their links (LINK-05).
-const RESTYLE_DEBOUNCE: Duration = Duration::from_millis(150);
-
-/// What the index's worker threads send back to the main loop.
-enum IndexMsg {
-    /// The build finished: the index, the auto-titled notes that are already
-    /// linked to (NOTE-03), and the build's own time. `None` is a panic.
-    Built {
-        build: u64,
-        result: Option<Box<(Index, Vec<PathBuf>, Duration)>>,
-    },
-    /// Notes re-read for an outside change too big for the main thread.
-    /// `stamp` is `Clock::stamp` when the batch was sent: what changed since
-    /// is newer than what the worker read.
-    Texts {
-        build: u64,
-        stamp: u64,
-        ops: Vec<IndexOp>,
-    },
-}
+pub use windows::{MIN_WINDOW, WinId, restored_size};
+use windows::{WindowRegistry, live_size};
 
 /// `BURROW_TRACE_INDEX=1` prints the index's build time (PERF-05).
 pub fn trace_index() -> bool {
     crate::hooks::trace(crate::hooks::Trace::Index)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct WinId(pub u32);
-
-/// Which window has which note (WIN-01): a note is open in one window only.
-#[derive(Default)]
-struct Claims(HashMap<WinId, PathBuf>);
-
-impl Claims {
-    fn owner(&self, note: &Path) -> Option<WinId> {
-        self.0
-            .iter()
-            .find(|(_, n)| n.as_path() == note)
-            .map(|(w, _)| *w)
-    }
-
-    fn claim(&mut self, win: WinId, note: &Path) -> Result<(), WinId> {
-        match self.owner(note) {
-            Some(other) if other != win => Err(other),
-            _ => {
-                self.0.insert(win, note.to_path_buf());
-                Ok(())
-            }
-        }
-    }
-
-    fn release(&mut self, win: WinId) {
-        self.0.remove(&win);
-    }
-
-    /// `from` (a note or a folder) is now `to`: claims at or under it follow.
-    fn renamed(&mut self, from: &Path, to: &Path) {
-        for n in self.0.values_mut() {
-            if let Some(p) = vault::reprefix(n, from, to) {
-                *n = p;
-            }
-        }
-    }
-
-    /// The note is gone: nobody has it.
-    fn removed(&mut self, note: &Path) {
-        self.0.retain(|_, n| n != note);
-    }
-
-    /// `path` (a note or a folder) is gone: nobody has it, or anything under
-    /// it.
-    fn removed_under(&mut self, path: &Path) {
-        self.0.retain(|_, n| !n.starts_with(path));
-    }
 }
 
 /// Why a rename was refused (NOTE-04).
@@ -213,21 +141,6 @@ fn stems_in(dir: &Path, except: Option<&OsStr>) -> io::Result<Vec<String>> {
     Ok(stems)
 }
 
-/// The pane has edits that a changed or deleted file keeps from being saved.
-fn pane_is_stuck(slot: &PaneSlot) -> bool {
-    slot.borrow().as_ref().is_some_and(Pane::is_stuck)
-}
-
-struct WinEntry {
-    ctl: Controller<NoteWindow>,
-    /// The window's note, shared so `confirm_leave` can save it (FILE-04).
-    slot: PaneSlot,
-    /// Kept up to date by the window (`set_window_geometry`): read when the
-    /// window has gone, and for the sidebar flag, which only the window knows.
-    size: (i32, i32),
-    sidebar_shown: bool,
-}
-
 struct Inner {
     root: PathBuf,
     /// App-wide settings (GSettings), for the windows to read.
@@ -238,93 +151,27 @@ struct Inner {
     entries: Vec<Entry>,
     /// The sidebar tree, shared by every window (NAV-01).
     tree: TreeStore,
-    windows: BTreeMap<WinId, WinEntry>,
-    claims: Claims,
-    next_id: u32,
-    /// Set by `close_all`: windows that go from now on are part of the
-    /// session `state.json` restores.
-    quitting: bool,
-    /// Windows that closed while quitting, or the last one to close: their
-    /// state goes into `state.json` with the windows still open.
-    departed: Vec<(WinId, WindowState)>,
+    /// The windows, their notes and sidebars (`windows`).
+    wins: WindowRegistry,
     /// What each note's file held when Burrow last wrote it (VLT-08: the
     /// watcher ignores events that match).
     written: HashMap<PathBuf, ContentHash>,
     /// A leave confirmation (`confirm_leave`) is running.
     confirming: bool,
-    /// Every window's sidebar, so one rename can reach them all.
-    sidebars: BTreeMap<WinId, Sidebar>,
     /// Dropping it stops the watch (VLT-08).
     watcher: Option<VaultWatcher>,
     /// The vault's stored property types (PROP-03).
     types: burrow_core::frontmatter::types::TypesFile,
     /// Follow the types file, in the dot-folders the watcher skips.
     type_monitors: Vec<gio::FileMonitor>,
-    /// The vault index (VLT-07): building until the worker is done.
-    index: IndexState,
-    /// How the workers reach the main loop; set by `start_indexing`.
-    index_tx: Option<relm4::Sender<IndexMsg>>,
-    /// When the build in flight began, for the trace.
-    index_started: Instant,
-    /// NAV-05, NAV-06: the vault's text on its worker; set by
-    /// `start_indexing`, dropped (the worker ends) when the vault closes.
-    search: Option<SearchService>,
-    /// Notes `apply` found new or changed, read at its end.
-    index_reads: BTreeSet<PathBuf>,
-    /// Orders changes against re-reads in flight on a worker.
-    clock: vix::Clock,
-    /// Re-read batches on a worker that haven't come back.
-    reads_in_flight: usize,
-    /// Bumped whenever what links resolve against changes (LINK-05).
-    catalog_gen: u64,
-    /// NAV-01: the Tags section's list (`Vault::tags`), and each note's
-    /// tags when it was made, to tell whether a change touched any.
-    tags_list: Option<Rc<Vec<(String, usize)>>>,
-    tags_seen: HashMap<PathBuf, Vec<String>>,
-    /// A restyle is already scheduled.
-    restyle_pending: bool,
-    /// An `IndexChanged` is already scheduled (LINK-03).
-    index_pending: bool,
-    /// The paths the index's changes named since the last `IndexChanged`.
-    index_touched: BTreeSet<PathBuf>,
-    /// A move runs on its worker: saves of the panes it affects are held
-    /// (`moving` module).
-    moving: Option<moving::MoveHold>,
-    /// Watcher batches that arrived during the move, replayed after it.
-    queued: Vec<Vec<Change>>,
-    /// NOTE-03 empty notes left during a move: deleted once it is done
-    /// (`delete_empty_note`), never while its renames run.
-    empty_later: Vec<PathBuf>,
-    /// Every path change `move_paths` made, newest last, with a number: a
-    /// move's Undo is void if a later one touched its paths.
-    rename_gen: u64,
-    renames: std::collections::VecDeque<(u64, PathBuf, PathBuf)>,
-    /// NOTE-07: items waiting to be trashed. Hidden everywhere (tree, index,
-    /// name checks, history) but still on disk (`trashing` module).
-    trash: TrashQueue,
-    /// What each pending item took out of `state.json`, for Undo.
-    trash_meta: Vec<trashing::Meta>,
-    /// Items on their way to the trash (or being deleted) on a worker: out
-    /// of the queue, still on disk, still hidden.
-    committing: Vec<(u64, PathBuf)>,
-    commit_seq: u64,
-    /// The window that asked for each commit (by key), for its question.
-    commit_win: HashMap<u64, WinId>,
-    /// The queue id of each commit that came from the queue (by key), so an
-    /// Undo can tell "on its way" from "done".
-    commit_ids: HashMap<u64, u64>,
-    /// Undos asked for during a move, run when it is over.
-    undo_requested: Vec<trashing::DeferredUndo>,
+    /// The index and the search worker (`index_hub`).
+    hub: IndexHub,
+    /// The running move and the path-change log (`moving` module).
+    moves: MoveState,
+    /// NOTE-07: the pending trash (`trashing` module).
+    trash: TrashState,
     /// What the vault does outside itself (`effects` module).
     fx: Rc<dyn Effects>,
-}
-
-impl Inner {
-    /// NOTE-07: the path is, or is under, an item waiting to be trashed or
-    /// on its way to the trash.
-    fn is_hidden(&self, rel: &Path) -> bool {
-        self.trash.hides(rel) || self.committing.iter().any(|(_, p)| rel.starts_with(p))
-    }
 }
 
 #[derive(Clone)]
@@ -339,17 +186,6 @@ impl WeakVault {
     pub fn upgrade(&self) -> Option<Vault> {
         self.0.upgrade().map(Vault)
     }
-}
-
-/// The size to open a stored window at (never below `MIN_WINDOW`).
-pub fn restored_size(ws: &WindowState) -> (i32, i32) {
-    (ws.width.max(MIN_WINDOW), ws.height.max(MIN_WINDOW))
-}
-
-/// A window's size as it is now. GTK keeps the default size current as the
-/// user resizes, which is the pattern libadwaita documents for saving it.
-fn live_size(w: &adw::ApplicationWindow) -> (i32, i32) {
-    w.default_size()
 }
 
 /// The text of `.obsidian/app.json`, if the vault has one.
@@ -382,42 +218,15 @@ impl Vault {
             app_settings: settings,
             entries,
             tree,
-            windows: BTreeMap::new(),
-            claims: Claims::default(),
-            next_id: 1,
-            quitting: false,
-            departed: Vec::new(),
+            wins: WindowRegistry::default(),
             written: HashMap::new(),
             confirming: false,
-            sidebars: BTreeMap::new(),
             watcher: None,
             types,
             type_monitors: Vec::new(),
-            index: IndexState::default(),
-            index_tx: None,
-            index_started: Instant::now(),
-            search: None,
-            index_reads: BTreeSet::new(),
-            clock: vix::Clock::default(),
-            reads_in_flight: 0,
-            catalog_gen: 0,
-            tags_list: None,
-            tags_seen: HashMap::new(),
-            restyle_pending: false,
-            index_pending: false,
-            index_touched: BTreeSet::new(),
-            moving: None,
-            queued: Vec::new(),
-            empty_later: Vec::new(),
-            rename_gen: 0,
-            renames: std::collections::VecDeque::new(),
-            trash: TrashQueue::new(),
-            trash_meta: Vec::new(),
-            committing: Vec::new(),
-            commit_seq: 0,
-            commit_win: HashMap::new(),
-            commit_ids: HashMap::new(),
-            undo_requested: Vec::new(),
+            hub: IndexHub::new(),
+            moves: MoveState::new(),
+            trash: TrashState::new(),
             fx,
         }))))
     }
@@ -541,7 +350,7 @@ impl Vault {
     /// (NOTE-07): what a window may open or go back to.
     pub fn visible(&self, rel: &Path) -> bool {
         let b = self.0.borrow();
-        !b.is_hidden(rel) && b.root.join(rel).exists()
+        !b.trash.hides(rel) && b.root.join(rel).exists()
     }
 
     /// The most recently viewed note that still exists and isn't open in a
@@ -550,7 +359,7 @@ impl Vault {
         let b = self.0.borrow();
         b.state
             .most_recent_except(&|p| {
-                b.claims.owner(p).is_some() || b.is_hidden(p) || !b.root.join(p).is_file()
+                b.wins.claims.owner(p).is_some() || b.trash.hides(p) || !b.root.join(p).is_file()
             })
             .map(Path::to_path_buf)
     }
@@ -561,7 +370,7 @@ impl Vault {
         // One borrow for the list, then the disk without it.
         let (root, listed): (PathBuf, Vec<PathBuf>) = {
             let b = self.0.borrow();
-            let shown = b.state.recent.iter().filter(|p| !b.is_hidden(p));
+            let shown = b.state.recent.iter().filter(|p| !b.trash.hides(p));
             (b.root.clone(), shown.cloned().collect())
         };
         listed
@@ -570,242 +379,13 @@ impl Vault {
             .collect()
     }
 
-    /// VLT-04: the windows of the last session, from `state.json`; or one
-    /// window on the most recent note. A vault never viewed has no recent
-    /// list, so its first note stands in.
-    pub fn restore_windows(&self) {
-        let saved = self.0.borrow().state.windows.clone();
-        if saved.is_empty() {
-            let note = self
-                .recent_unopened()
-                .or_else(|| self.notes().into_iter().next());
-            self.open_window(note, WindowState::default());
-            return;
-        }
-        for ws in saved {
-            // A note that's gone, or already restored in another window (a
-            // note is open in one window only), leaves the window empty.
-            let note = ws
-                .note
-                .clone()
-                .filter(|n| self.visible(n) && self.0.borrow().claims.owner(n).is_none());
-            self.open_window(note, ws);
-        }
-    }
-
-    /// WIN-01: a window on `note`, or on the empty state. A note already open
-    /// is presented instead of opened twice.
-    pub fn new_window(&self, note: Option<PathBuf>) -> WinId {
-        if let Some(id) = note
-            .as_deref()
-            .and_then(|n| self.0.borrow().claims.owner(n))
-        {
-            self.present(id);
-            return id;
-        }
-        self.open_window(note, WindowState::default())
-    }
-
-    /// New Window (Ctrl+Shift+N, WIN-01): on the most recently viewed note
-    /// that isn't open, or on the empty state.
-    pub fn new_window_on_recent(&self) -> WinId {
-        self.new_window(self.recent_unopened())
-    }
-
-    fn open_window(&self, note: Option<PathBuf>, ws: WindowState) -> WinId {
-        let id = {
-            let mut b = self.0.borrow_mut();
-            let id = WinId(b.next_id);
-            b.next_id += 1;
-            id
-        };
-        let state = WindowState { note, ..ws.clone() };
-        let slot: PaneSlot = Rc::default();
-        let init = WinInit {
-            vault: self.clone(),
-            id,
-            slot: slot.clone(),
-            note: state.note.clone(),
-            state,
-        };
-        // No borrow held: `init` runs now and calls back into the vault.
-        let ctl = NoteWindow::builder().launch(init).detach();
-        let window = ctl.widget().clone();
-        relm4::main_application().add_window(&window);
-        self.0.borrow_mut().windows.insert(
-            id,
-            WinEntry {
-                ctl,
-                slot,
-                size: restored_size(&ws),
-                sidebar_shown: ws.sidebar_shown,
-            },
-        );
-        window.present();
-        id
-    }
-
-    /// WIN-01: the window `win` takes `note`. `Err(owner)` if another window
-    /// has it; that window should be presented instead.
-    pub fn claim(&self, win: WinId, note: &Path) -> Result<(), WinId> {
-        self.0.borrow_mut().claims.claim(win, note)
-    }
-
-    /// The window that has `note` open, if any.
-    pub fn owner_of(&self, note: &Path) -> Option<WinId> {
-        self.0.borrow().claims.owner(note)
-    }
-
-    /// Whether a window other than `win` has `note` (WIN-01). Unlike `claim`,
-    /// it takes nothing.
-    pub fn open_elsewhere(&self, win: WinId, note: &Path) -> bool {
-        self.0
-            .borrow()
-            .claims
-            .owner(note)
-            .is_some_and(|owner| owner != win)
-    }
-
-    /// Whether a leave confirmation (FILE-04) is open.
-    pub fn is_confirming(&self) -> bool {
-        self.0.borrow().confirming
-    }
-
-    /// The window's note is no longer open there.
-    pub fn release(&self, win: WinId) {
-        self.0.borrow_mut().claims.release(win);
-    }
-
-    /// Bring a window to the front.
-    pub fn present(&self, win: WinId) {
-        let w = self
-            .0
-            .borrow()
-            .windows
-            .get(&win)
-            .map(|e| e.ctl.widget().clone());
-        if let Some(w) = w {
-            w.present(); // after the borrow is dropped
-        }
-    }
-
-    /// Message a window.
-    pub fn send(&self, win: WinId, msg: WinMsg) {
-        self.fx().sending(win, &msg);
-        if let Some(e) = self.0.borrow().windows.get(&win) {
-            e.ctl.sender().send(msg).ok();
-        }
-    }
-
-    /// A window tells the vault its size and sidebar flag, for `state.json`.
-    pub fn set_window_geometry(&self, win: WinId, size: (i32, i32), sidebar_shown: bool) {
-        if let Some(e) = self.0.borrow_mut().windows.get_mut(&win) {
-            e.size = size;
-            e.sidebar_shown = sidebar_shown;
-        }
-    }
-
-    /// The layout checks (`dev::layout`): window `win`'s widget, and the
-    /// sidebar flag it last stored for `state.json`.
-    #[cfg(feature = "dev")]
-    pub fn window_for_checks(&self, win: WinId) -> Option<(adw::ApplicationWindow, bool)> {
-        let b = self.0.borrow();
-        let e = b.windows.get(&win)?;
-        Some((e.ctl.widget().clone(), e.sidebar_shown))
-    }
-
-    /// The leak probe: how many search matches window `win`'s note holds
-    /// (NAV-05).
-    #[cfg(feature = "dev")]
-    pub fn shown_search_hits(&self, win: WinId) -> usize {
-        let slot = self.0.borrow().windows.get(&win).map(|w| w.slot.clone());
-        slot.and_then(|s| s.borrow().as_ref().map(Pane::search_hit_count))
-            .unwrap_or(0)
-    }
-
-    /// The window has been destroyed: forget it. Its controller is dropped
-    /// from an idle, because this runs inside that component's own `update`.
-    pub fn window_closed(&self, win: WinId) {
-        let (entry, sidebar, last) = {
-            let mut b = self.0.borrow_mut();
-            let note = b.claims.0.get(&win).cloned();
-            b.claims.release(win);
-            if let Some(s) = b.search.as_mut() {
-                s.forget(win);
-            }
-            let sidebar = b.sidebars.remove(&win);
-            let Some(e) = b.windows.remove(&win) else {
-                return;
-            };
-            let last = b.windows.is_empty();
-            if b.quitting || last {
-                let ws = WindowState {
-                    note,
-                    width: e.size.0,
-                    height: e.size.1,
-                    sidebar_shown: e.sidebar_shown,
-                };
-                b.departed.push((win, ws));
-            }
-            (e, sidebar, last)
-        };
-        // NOTE-07: the last window going ends the app; what waits in the
-        // queue is trashed now, not left behind.
-        if last {
-            self.commit_all_now();
-        }
-        // Quitting writes once, when the last window is gone. Closing one of
-        // several writes now, so a crash keeps the others.
-        if last || !self.0.borrow().quitting {
-            self.save_state();
-        }
-        glib::idle_add_local_once(move || drop((entry, sidebar)));
-    }
-
-    /// Whether any of this vault's windows is still open.
-    pub fn has_windows(&self) -> bool {
-        !self.0.borrow().windows.is_empty()
-    }
-
-    /// Quit or switch vault: every window saves and closes itself. Call
-    /// `confirm_leave(None)` first, so a failed save is asked about while
-    /// the window can still stay. The state of the whole session goes to
-    /// `state.json` when the last one has gone.
-    pub fn close_all(&self) {
-        // NOTE-07: quitting (or leaving the vault) commits the pending
-        // trash, before anything else can go wrong.
-        self.commit_all_now();
-        let ids: Vec<WinId> = {
-            let mut b = self.0.borrow_mut();
-            b.quitting = true;
-            // This instance is going away (quit, or another vault took
-            // over): stop indexing, so it can't write stale state.
-            b.index_tx = None;
-            b.index.retire();
-            // The search worker ends with its queue.
-            b.search = None;
-            b.windows.keys().copied().collect()
-        };
-        for id in ids {
-            self.send(id, WinMsg::Close);
-        }
-    }
-
-    /// Bring one of the vault's windows to the front, if it has any.
-    pub fn present_any(&self) {
-        let win = self.0.borrow().windows.keys().next().copied();
-        if let Some(win) = win {
-            self.present(win);
-        }
-    }
-
     /// Burrow wrote `rel` and the file now hashes to `hash` (VLT-08).
     pub fn note_written(&self, rel: &Path, hash: ContentHash) {
         let mut b = self.0.borrow_mut();
         // NOTE-07: a note waiting for the trash is out of the vault; a save
         // that raced the delete mustn't bring it back (the index, the
         // watcher's own-write record).
-        if b.is_hidden(rel) {
+        if b.trash.hides(rel) {
             return;
         }
         b.written.insert(rel.to_path_buf(), hash);
@@ -814,664 +394,6 @@ impl Vault {
     /// The hash of what Burrow last wrote to `rel`, if it has.
     pub fn last_written(&self, rel: &Path) -> Option<ContentHash> {
         self.0.borrow().written.get(rel).copied()
-    }
-
-    /// VLT-07: build the index on a worker thread, now. The windows work
-    /// meanwhile (links look resolved, the index isn't `Ready`); every change
-    /// that arrives is queued and replayed on the built index. Results come
-    /// back down a channel to a future on the main loop, which holds only a
-    /// `Weak`, like the watcher's.
-    pub fn start_indexing(&self) {
-        let (tx, rx) = relm4::channel::<IndexMsg>();
-        self.0.borrow_mut().index_tx = Some(tx);
-        let weak = Rc::downgrade(&self.0);
-        relm4::spawn_local(async move {
-            while let Some(msg) = rx.recv().await {
-                let Some(inner) = weak.upgrade() else { break };
-                Vault(inner).index_msg(msg);
-            }
-        });
-        let (tx, rx) = relm4::channel::<Reply>();
-        self.0.borrow_mut().search = SearchService::start(tx);
-        let weak = Rc::downgrade(&self.0);
-        relm4::spawn_local(async move {
-            while let Some(reply) = rx.recv().await {
-                let Some(inner) = weak.upgrade() else { break };
-                Vault(inner).search_reply(reply);
-            }
-        });
-        self.begin_fill();
-        self.begin_build();
-    }
-
-    /// NAV-05: the search worker reads the vault's notes afresh (at open,
-    /// and on a rescan, since events were lost). Changes after this queue
-    /// behind the read and apply on top of it.
-    fn begin_fill(&self) {
-        let mut b = self.0.borrow_mut();
-        let notes: Vec<PathBuf> = b
-            .entries
-            .iter()
-            .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
-            .map(|e| e.path.clone())
-            .collect();
-        let root = b.root.clone();
-        if let Some(s) = b.search.as_mut() {
-            s.fill(root, notes);
-        }
-    }
-
-    /// NAV-05: run `query` over the vault's text on the search worker
-    /// (PERF-05). The answer goes to `win` as `WinMsg::Found(Found::Search)`;
-    /// before the text is read, `Found::Indexing` goes at once and the
-    /// answer follows. A newer search from the same window makes older
-    /// answers stale: they are never sent. A window should use one counter
-    /// for `generation` across `search` and `tagged`, so `Indexing { generation }` names
-    /// the question it is about.
-    /// If the worker couldn't start, an empty answer goes at once; a closed
-    /// vault sends nothing.
-    pub fn search(&self, win: WinId, generation: u64, query: &str) {
-        let filled = {
-            let mut b = self.0.borrow_mut();
-            // A closed vault (`close_all`) answers nothing.
-            if b.quitting {
-                return;
-            }
-            b.search.as_mut().map(|s| {
-                s.ask(Job::Search {
-                    win,
-                    generation,
-                    query: query.to_string(),
-                })
-            })
-        };
-        let Some(filled) = filled else {
-            // No worker (it couldn't start): nothing is found, said at once
-            // so the window doesn't wait.
-            let results = Default::default();
-            let query = query.to_string();
-            let found = Found::Search {
-                generation,
-                query,
-                results,
-            };
-            self.send(win, WinMsg::Found(found));
-            return;
-        };
-        if !filled {
-            self.send(win, WinMsg::Found(Found::Indexing { generation }));
-        }
-    }
-
-    /// NAV-06: the notes using `tag` (or a tag nested under it), in path
-    /// order, with their titles and lines, as `WinMsg::Found(Found::Tagged)`.
-    /// Which notes is the index's answer (`Index::notes_with_tag`, here);
-    /// their lines are found on the search worker. While the index builds
-    /// or the text is being read, `Found::Indexing` goes at once and the
-    /// answer follows. Staleness is as `search`'s, per kind.
-    pub fn tagged(&self, win: WinId, generation: u64, tag: &str) {
-        let waits = {
-            let mut b = self.0.borrow_mut();
-            if b.quitting {
-                return;
-            }
-            let building = b.index.status() == Status::Building;
-            match b.search.as_mut() {
-                Some(s) if building => s.wait_for_index(win, generation, tag),
-                Some(_) => {}
-                None => {
-                    drop(b);
-                    // No worker (see `search`): no notes, at once.
-                    let found = Found::Tagged {
-                        generation,
-                        tag: tag.to_string(),
-                        notes: Vec::new().into(),
-                    };
-                    self.send(win, WinMsg::Found(found));
-                    return;
-                }
-            }
-            building
-        };
-        let filled = if waits {
-            false
-        } else {
-            self.ask_tagged(win, generation, tag)
-        };
-        if !filled {
-            self.send(win, WinMsg::Found(Found::Indexing { generation }));
-        }
-    }
-
-    /// Send a tag question to the worker, with the index's notes for it
-    /// (none if the index failed: the worker then reads every note). True if
-    /// the text is filled.
-    fn ask_tagged(&self, win: WinId, generation: u64, tag: &str) -> bool {
-        let mut b = self.0.borrow_mut();
-        let notes = b.index.index().map(|ix| {
-            ix.notes_with_tag(tag)
-                .into_iter()
-                .map(|p| {
-                    let title = ix.note(&p).map(|n| n.title.clone()).unwrap_or_default();
-                    (p, title)
-                })
-                .collect()
-        });
-        let Some(s) = b.search.as_mut() else {
-            return true;
-        };
-        s.ask(Job::Tagged {
-            win,
-            generation,
-            tag: tag.to_string(),
-            notes,
-        })
-    }
-
-    /// The index is built (or failed): the tag questions that waited for
-    /// it are asked now. Their `Indexing` was already sent.
-    fn ask_waiting_tags(&self) {
-        let waiting = match self.0.borrow_mut().search.as_mut() {
-            Some(s) => s.take_waiting(),
-            None => return,
-        };
-        for (win, generation, tag) in waiting {
-            self.ask_tagged(win, generation, &tag);
-        }
-    }
-
-    /// The search worker's reply, on the main loop. An answer goes to its
-    /// window only if it is the newest that window asked of its kind.
-    fn search_reply(&self, reply: Reply) {
-        if self.0.borrow().quitting {
-            return;
-        }
-        match reply {
-            Reply::Filled {
-                fill,
-                notes,
-                bytes,
-                took,
-                ok,
-            } => {
-                // A current fill also has the worker read again where
-                // renames put notes meanwhile (`SearchService::filled`).
-                let Some(since) = self
-                    .0
-                    .borrow_mut()
-                    .search
-                    .as_mut()
-                    .and_then(|s| s.filled(fill))
-                else {
-                    return;
-                };
-                if trace_index() {
-                    eprintln!(
-                        "burrow: search: {notes} notes read in {:.0} ms, {:.1} MB held (ready {:.0} ms after start{})",
-                        took.as_secs_f64() * 1000.0,
-                        bytes as f64 / 1e6,
-                        since.as_secs_f64() * 1000.0,
-                        if ok { "" } else { "; it panicked" },
-                    );
-                }
-            }
-            // Staleness is the window's call: it drops a generation that is
-            // not its newest.
-            Reply::Found(win, found) => self.send(win, WinMsg::Found(found)),
-        }
-    }
-
-    /// Start a build from the scan in `entries`. A worker that can't start
-    /// or panics leaves `Failed`: links stay unflagged, and the app lives.
-    fn begin_build(&self) {
-        let (build, tx, root, files, auto) = {
-            let mut b = self.0.borrow_mut();
-            let Some(tx) = b.index_tx.clone() else { return };
-            b.index_started = Instant::now();
-            let build = b.index.start();
-            let files: Vec<PathBuf> = b
-                .entries
-                .iter()
-                .filter(|e| e.kind != EntryKind::Folder)
-                .map(|e| e.path.clone())
-                .collect();
-            (
-                build,
-                tx,
-                b.root.clone(),
-                files,
-                b.state.auto_titled.clone(),
-            )
-        };
-        let job = {
-            let tx = tx.clone();
-            move || {
-                // Developer check: hold the build back so a test can change
-                // the vault while it waits (the file list is already taken).
-                crate::hooks::delay(crate::hooks::Delay::Index);
-                let t = Instant::now();
-                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let ix = Index::build(&root, &files);
-                    // NOTE-03 for the notes already linked, off the main thread.
-                    let fixes = vix::fixed_by_links(&ix, &auto);
-                    (ix, fixes, t.elapsed())
-                }));
-                tx.send(IndexMsg::Built {
-                    build,
-                    result: built.ok().map(Box::new),
-                })
-                .ok();
-            }
-        };
-        if let Err(e) = std::thread::Builder::new()
-            .name("burrow-index".into())
-            .spawn(job)
-        {
-            eprintln!("burrow: can't start the index worker: {e}");
-            tx.send(IndexMsg::Built {
-                build,
-                result: None,
-            })
-            .ok();
-        }
-    }
-
-    /// `Building`, `Ready`, or `Failed` (the worker panicked: nothing will be
-    /// built, so a window shows no spinner and flags no link).
-    pub fn index_status(&self) -> Status {
-        self.0.borrow().index.status()
-    }
-
-    /// Read the index, if it is ready. `f` runs with the vault borrowed: keep
-    /// it short and pure. It must not call GTK or any `Vault` method that
-    /// writes (that would panic), so collect what you need and return it.
-    /// A note waiting to be trashed (NOTE-07) is not in the index: hiding it
-    /// removes it, so no result names it and nobody needs to filter.
-    /// The index's updates parse on the main thread (see `note_saved`).
-    pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> Option<R> {
-        self.0.borrow().index.index().map(f)
-    }
-
-    /// NAV-01: the vault's tags with how many notes carry each
-    /// (`Index::tags`), or `None` while there is no index. The list is made
-    /// again only when a note's tags changed: `changed` names the notes an
-    /// index change touched (`None`: anything may have, after a build).
-    /// Every window shares it, so an autosave that touches no tag costs a
-    /// lookup per changed note, not a walk over the vault's tags.
-    pub fn tags(&self, changed: Option<&[PathBuf]>) -> Option<Rc<Vec<(String, usize)>>> {
-        let mut b = self.0.borrow_mut();
-        let b = &mut *b;
-        let Some(ix) = b.index.index() else {
-            b.tags_list = None;
-            b.tags_seen.clear();
-            return None;
-        };
-        let now = |p: &Path| ix.note(p).map_or(&[][..], |n| &n.tags[..]);
-        let stale = match (changed, &b.tags_list) {
-            (Some(paths), Some(_)) => paths
-                .iter()
-                .any(|p| b.tags_seen.get(p).map_or(&[][..], |v| &v[..]) != now(p)),
-            _ => true,
-        };
-        if stale {
-            b.tags_seen = ix
-                .catalog()
-                .notes()
-                .filter(|p| !now(p).is_empty())
-                .map(|p| (p.to_path_buf(), now(p).to_vec()))
-                .collect();
-            b.tags_list = Some(Rc::new(ix.tags()));
-        }
-        b.tags_list.clone()
-    }
-
-    /// Bumped whenever what links resolve against changes: a file came, went
-    /// or moved, a note's aliases or headings changed, or the index just
-    /// became ready (LINK-05).
-    pub fn catalog_generation(&self) -> u64 {
-        self.0.borrow().catalog_gen
-    }
-
-    /// A worker's result, on the main loop. A retired vault (`close_all`)
-    /// ignores it: an old instance must not write state any more.
-    fn index_msg(&self, msg: IndexMsg) {
-        let texts = matches!(msg, IndexMsg::Texts { .. });
-        if !self.0.borrow().quitting {
-            self.index_msg_inner(msg);
-        }
-        if texts {
-            // The history is only for batches in flight.
-            let mut b = self.0.borrow_mut();
-            b.reads_in_flight = b.reads_in_flight.saturating_sub(1);
-            if b.reads_in_flight == 0 {
-                b.clock.settle();
-            }
-        }
-    }
-
-    fn index_msg_inner(&self, msg: IndexMsg) {
-        match msg {
-            IndexMsg::Built { build, result } => {
-                let Some((ix, fixes, took)) = result.map(|r| *r) else {
-                    if self.0.borrow_mut().index.fail(build) {
-                        eprintln!("burrow: the index worker panicked; links won't be flagged");
-                        self.ask_waiting_tags();
-                        self.send_all(|| WinMsg::IndexReady);
-                    }
-                    return;
-                };
-                let n = ix.catalog().notes().count();
-                let (replayed, since) = {
-                    let mut b = self.0.borrow_mut();
-                    (b.index.finish(build, ix), b.index_started.elapsed())
-                };
-                let Some(replayed) = replayed else { return };
-                if trace_index() {
-                    eprintln!(
-                        "burrow: index: {n} notes built in {:.0} ms (ready {:.0} ms after start, {} queued changes replayed)",
-                        took.as_secs_f64() * 1000.0,
-                        since.as_secs_f64() * 1000.0,
-                        replayed.len(),
-                    );
-                }
-                self.fix_titles(&fixes);
-                let (updated, arrived) = vix::touched(&replayed);
-                self.check_fixes(&updated, &arrived);
-                // The worker may have read a note under its old name, before
-                // or after a replayed rename moved it: read those again.
-                self.queue_reads_under(&vix::renamed_to(&replayed));
-                if trace_index() && !self.0.borrow().index_reads.is_empty() {
-                    eprintln!(
-                        "burrow: index: {} notes moved during the build are read again",
-                        self.0.borrow().index_reads.len()
-                    );
-                }
-                self.flush_index_reads(&[]);
-                self.catalog_changed();
-                self.ask_waiting_tags();
-                self.send_all(|| WinMsg::IndexReady);
-            }
-            IndexMsg::Texts { build, stamp, ops } => {
-                if build != self.0.borrow().index.current() {
-                    return;
-                }
-                // Text for a note that changed since the batch was sent is
-                // older than what the index has. One that moved is read
-                // again at its new name.
-                let mut keep = Vec::new();
-                let mut again = Vec::new();
-                {
-                    let b = self.0.borrow();
-                    for op in ops {
-                        let IndexOp::Update(p, _) = &op else { continue };
-                        let now = b.clock.current_path(p, stamp);
-                        if now != *p {
-                            again.push(now);
-                        } else if b.entries.iter().any(|e| e.path == *p)
-                            && b.clock.is_fresh(p, stamp)
-                        {
-                            keep.push(op);
-                        }
-                    }
-                }
-                self.index_changed(keep);
-                self.queue_reads_under(&again);
-                self.flush_index_reads(&[]);
-            }
-        }
-    }
-
-    /// The notes at or under `paths` (as `entries` has them now) are read
-    /// at the next `flush_index_reads`.
-    fn queue_reads_under(&self, paths: &[PathBuf]) {
-        if paths.is_empty() {
-            return;
-        }
-        let mut b = self.0.borrow_mut();
-        let notes: Vec<PathBuf> = b
-            .entries
-            .iter()
-            .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
-            .filter(|e| paths.iter().any(|p| e.path.starts_with(p)))
-            .map(|e| e.path.clone())
-            .collect();
-        b.index_reads.extend(notes);
-    }
-
-    /// Apply `ops`: at once if the index is ready, queued if it is building.
-    /// Returns true if the catalog changed (the windows are told, debounced).
-    fn push_index_ops(&self, ops: &[IndexOp]) -> bool {
-        let mut changed = false;
-        {
-            let mut b = self.0.borrow_mut();
-            for op in ops {
-                match op {
-                    IndexOp::Update(p, _) => b.clock.updated(p),
-                    IndexOp::Rename(from, to) => b.clock.renamed(from, to),
-                    _ => {}
-                }
-                // NAV-05: the search worker gets every change too, queued
-                // before any later question, so a window that re-runs its
-                // query on `IndexChanged` (sent later) sees it.
-                if let Some(s) = b.search.as_mut() {
-                    s.op(op);
-                }
-                changed |= b.index.push(op.clone());
-            }
-        }
-        if changed {
-            self.catalog_changed();
-        }
-        if !ops.is_empty() {
-            self.index_touched(ops);
-        }
-        changed
-    }
-
-    /// LINK-03: the index took a change (any text, not only what links
-    /// resolve against): the backlinks may differ. Windows are told once the
-    /// burst is over.
-    fn index_touched(&self, ops: &[IndexOp]) {
-        let mut b = self.0.borrow_mut();
-        for op in ops {
-            match op {
-                IndexOp::Update(p, _) | IndexOp::AddFile(p) | IndexOp::Remove(p) => {
-                    b.index_touched.insert(p.clone());
-                }
-                IndexOp::Rename(from, to) => {
-                    b.index_touched.insert(from.clone());
-                    b.index_touched.insert(to.clone());
-                }
-            }
-        }
-        if std::mem::replace(&mut b.index_pending, true) {
-            return;
-        }
-        drop(b);
-        self.schedule_index_changed();
-    }
-
-    fn schedule_index_changed(&self) {
-        let weak = Rc::downgrade(&self.0);
-        self.fx().after(
-            RESTYLE_DEBOUNCE,
-            Box::new(move || {
-                let Some(inner) = weak.upgrade() else { return };
-                let v = Vault(inner);
-                let paths: std::sync::Arc<[PathBuf]> = {
-                    let mut b = v.0.borrow_mut();
-                    b.index_pending = false;
-                    std::mem::take(&mut b.index_touched).into_iter().collect()
-                };
-                v.send_all(|| WinMsg::IndexChanged(paths.clone()));
-            }),
-        );
-    }
-
-    /// `push_index_ops`, then NOTE-03 for what the ops touched.
-    fn index_changed(&self, ops: Vec<IndexOp>) {
-        self.push_index_ops(&ops);
-        let (updated, arrived) = vix::touched(&ops);
-        self.check_fixes(&updated, &arrived);
-    }
-
-    /// Burrow saved `rel` with this text: the index follows (VLT-08, LINK-05,
-    /// NOTE-03). Call it with `note_written`. `Index::update` parses the text
-    /// here, on the main thread, and has no panic guard of its own: it relies
-    /// on the core parser's depth guards (the same ones the build's workers
-    /// rely on), and a panic here would take the app down like any other.
-    pub fn note_saved(&self, rel: &Path, text: &str) {
-        // NOTE-07: see `note_written`.
-        if self.0.borrow().is_hidden(rel) {
-            return;
-        }
-        self.index_changed(vec![IndexOp::Update(rel.to_path_buf(), text.to_string())]);
-    }
-
-    /// NOTE-03: auto-titled notes that another note links to become fixed.
-    /// `updated` are notes with new text: the auto-titled notes they link to
-    /// (not themselves) are fixed, from `Index::link_targets`, which resolves
-    /// only those notes' links. `arrived` are notes that are new or moved:
-    /// an auto-titled one is checked with `has_backlinks`, since links
-    /// elsewhere may now resolve to it. A no-op until the index is ready;
-    /// the worker checks every auto-titled note once when it is, and the
-    /// queue replay covers the rest.
-    fn check_fixes(&self, updated: &[PathBuf], arrived: &[PathBuf]) {
-        let fixes = {
-            let b = self.0.borrow();
-            let Some(ix) = b.index.index() else { return };
-            let auto = &b.state.auto_titled;
-            let mut v = vix::fixed_by_saved(ix, auto, updated);
-            let arr: Vec<PathBuf> = arrived
-                .iter()
-                .filter(|a| auto.contains(*a) && !v.contains(a))
-                .cloned()
-                .collect();
-            v.extend(vix::linked_among(ix, &arr));
-            v
-        };
-        self.fix_titles(&fixes);
-    }
-
-    /// `fix_title` for several notes, with one write of `state.json`.
-    fn fix_titles(&self, rels: &[PathBuf]) {
-        let changed = {
-            let mut b = self.0.borrow_mut();
-            let mut changed = false;
-            for r in rels {
-                changed |= b.state.auto_titled.remove(r);
-            }
-            changed
-        };
-        if changed {
-            self.save_state();
-        }
-    }
-
-    /// LINK-05: what links resolve against changed. Windows are told once
-    /// the burst is over, so a folder of notes arriving restyles once.
-    fn catalog_changed(&self) {
-        {
-            let mut b = self.0.borrow_mut();
-            b.catalog_gen += 1;
-            if std::mem::replace(&mut b.restyle_pending, true) {
-                return;
-            }
-        }
-        self.schedule_restyle();
-    }
-
-    fn schedule_restyle(&self) {
-        let weak = Rc::downgrade(&self.0);
-        self.fx().after(
-            RESTYLE_DEBOUNCE,
-            Box::new(move || {
-                let Some(inner) = weak.upgrade() else { return };
-                let v = Vault(inner);
-                let generation = {
-                    let mut b = v.0.borrow_mut();
-                    b.restyle_pending = false;
-                    b.catalog_gen
-                };
-                if trace_index() {
-                    eprintln!("burrow: index: catalog generation {generation}, windows restyle");
-                }
-                v.send_all(|| WinMsg::CatalogChanged);
-            }),
-        );
-    }
-
-    /// The scan found these entries new and those gone (VLT-08): the index
-    /// follows. New notes are read at the end of `apply`.
-    fn index_synced(&self, added: &[Entry], removed: &[Entry]) {
-        let mut ops: Vec<IndexOp> = removed
-            .iter()
-            .map(|e| IndexOp::Remove(e.path.clone()))
-            .collect();
-        let mut reads = Vec::new();
-        for e in added.iter().filter(|e| e.kind != EntryKind::Folder) {
-            ops.push(IndexOp::AddFile(e.path.clone()));
-            if matches!(e.kind, EntryKind::Note { .. }) {
-                reads.push(e.path.clone());
-            }
-        }
-        self.push_index_ops(&ops);
-        self.0.borrow_mut().index_reads.extend(reads);
-    }
-
-    /// The end of `apply`: re-read the notes it found new or changed. A few
-    /// are read here; a folder's worth go to a worker (VLT-07), and their
-    /// texts come back as `IndexMsg::Texts`. Burrow's own saves are skipped
-    /// (`note_saved` did them).
-    fn flush_index_reads(&self, present: &[PathBuf]) {
-        let mut paths: BTreeSet<PathBuf> = std::mem::take(&mut self.0.borrow_mut().index_reads);
-        paths.extend(present.iter().filter(|p| vault::is_note_path(p)).cloned());
-        if paths.is_empty() {
-            return;
-        }
-        let (root, tx, build, stamp) = {
-            let b = self.0.borrow();
-            (
-                b.root.clone(),
-                b.index_tx.clone(),
-                b.index.current(),
-                b.clock.stamp(),
-            )
-        };
-        let paths: Vec<PathBuf> = paths.into_iter().collect();
-        match tx {
-            Some(tx) if paths.len() > MAIN_THREAD_READS => {
-                if trace_index() {
-                    eprintln!("burrow: index: {} notes re-read on a worker", paths.len());
-                }
-                let spawned = std::thread::Builder::new()
-                    .name("burrow-index-reads".into())
-                    .spawn(move || {
-                        let ops = vix::read_ops(&root, &paths);
-                        tx.send(IndexMsg::Texts { build, stamp, ops }).ok();
-                    });
-                match spawned {
-                    Ok(_) => self.0.borrow_mut().reads_in_flight += 1,
-                    Err(e) => eprintln!("burrow: can't start the index worker: {e}"),
-                }
-            }
-            _ => {
-                let ops: Vec<IndexOp> = paths
-                    .iter()
-                    .filter(|p| !self.is_own_write(p))
-                    .filter_map(|p| Some(IndexOp::Update(p.clone(), vix::read_text(&root, p)?)))
-                    .collect();
-                self.index_changed(ops);
-            }
-        }
-    }
-
-    /// The file holds what Burrow last wrote there.
-    fn is_own_write(&self, rel: &Path) -> bool {
-        let Some(last) = self.last_written(rel) else {
-            return false;
-        };
-        std::fs::read(self.root().join(rel)).is_ok_and(|b| content_hash(&b) == last)
     }
 
     /// VLT-08: watch the vault. The debouncer's thread sends each batch of
@@ -1540,7 +462,7 @@ impl Vault {
         // of the vault until it is restored or gone.
         {
             let b = self.0.borrow();
-            present_files.retain(|p| !b.is_hidden(p));
+            present_files.retain(|p| !b.trash.hides(p));
         }
         let mut changed = false;
         if rescan {
@@ -1564,7 +486,7 @@ impl Vault {
         // built again from the fresh scan; otherwise it re-reads the notes
         // that are new or changed.
         if rescan {
-            self.0.borrow_mut().index_reads.clear();
+            self.0.borrow_mut().hub.drop_reads();
             self.begin_fill();
             self.begin_build();
         } else {
@@ -1587,17 +509,6 @@ impl Vault {
     fn tree_changed(&self) {
         self.send_all(|| WinMsg::TreeChanged);
         self.save_state();
-    }
-
-    /// The notes the windows have, by window.
-    fn claimed(&self) -> Vec<(WinId, PathBuf)> {
-        self.0
-            .borrow()
-            .claims
-            .0
-            .iter()
-            .map(|(w, n)| (*w, n.clone()))
-            .collect()
     }
 
     /// Whether the vault has an entry at `rel`.
@@ -1630,7 +541,7 @@ impl Vault {
         let mut rescan = false;
         let mut live: Vec<(&PathBuf, &PathBuf)> = Vec::new();
         for (from, to) in renames {
-            if self.0.borrow().trash.hides(from) {
+            if self.0.borrow().trash.pending(from) {
                 // NOTE-07: an item waiting for the trash was renamed from
                 // outside: the pending trash follows it, and it stays hidden.
                 self.pending_renamed(from, to);
@@ -1707,7 +618,7 @@ impl Vault {
             let b = self.0.borrow();
             fresh
                 .into_iter()
-                .filter(|e| !b.is_hidden(&e.path))
+                .filter(|e| !b.trash.hides(&e.path))
                 .collect()
         };
         let is_folder = |e: &Entry| e.kind == EntryKind::Folder;
@@ -1757,7 +668,7 @@ impl Vault {
                 .state
                 .auto_titled
                 .iter()
-                .filter(|p| b.claims.owner(p).is_some())
+                .filter(|p| b.wins.claims.owner(p).is_some())
                 .filter(|p| gone.iter().any(|g| p.starts_with(g)))
                 .cloned()
                 .collect();
@@ -1787,7 +698,7 @@ impl Vault {
         for e in &added {
             tree.insert(&root, &e.path, is_folder(e));
         }
-        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        let ids: Vec<WinId> = self.0.borrow().wins.windows.keys().copied().collect();
         for e in removed
             .iter()
             .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
@@ -1800,118 +711,6 @@ impl Vault {
             self.reselect_all();
         }
         !removed.is_empty() || !added.is_empty()
-    }
-
-    /// FILE-04: save the notes of `wins` (every window if `None`) and, for any
-    /// that can't be saved, ask whether to leave anyway. `true` means go
-    /// ahead: everything is saved, or the user discarded what couldn't be.
-    /// `false` means stay: the user cancelled, or another confirmation is
-    /// already open. Nothing is discarded unless every question was answered
-    /// without a Cancel (a discard only marks the pane; whoever keeps it
-    /// reloads it). It repeats until a whole pass asks nothing new, so edits
-    /// made while a dialog was open are asked about too.
-    pub async fn confirm_leave(&self, wins: Option<&[WinId]>) -> bool {
-        // Quitting, switching vaults and closing the last window end the
-        // process or its work: never while a move's batch is running, even
-        // with nothing unsaved. (Closing another window is judged by its own
-        // pane, below.) Asked again after the dialogs: a move may have
-        // started in another window while one was open.
-        if self.move_blocks_leaving(wins) {
-            return false;
-        }
-        if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
-            return false;
-        }
-        let ok = self.confirm_leave_inner(wins).await;
-        self.0.borrow_mut().confirming = false;
-        ok && !self.move_blocks_leaving(wins)
-    }
-
-    /// A running move refuses leaving everything (quit, a vault switch, the
-    /// last window), with the busy toast in every window.
-    fn move_blocks_leaving(&self, wins: Option<&[WinId]>) -> bool {
-        if !self.move_running() {
-            return false;
-        }
-        let all: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
-        if wins.is_some() && all.len() > 1 {
-            return false;
-        }
-        for id in all {
-            self.send(id, WinMsg::MoveHeld);
-        }
-        true
-    }
-
-    async fn confirm_leave_inner(&self, wins: Option<&[WinId]>) -> bool {
-        let targets: Vec<(WinId, PaneSlot, adw::ApplicationWindow)> = self
-            .0
-            .borrow()
-            .windows
-            .iter()
-            .filter(|(id, _)| wins.is_none_or(|w| w.contains(id)))
-            .map(|(id, e)| (*id, e.slot.clone(), e.ctl.widget().clone()))
-            .collect();
-        let mut discards: Vec<PaneSlot> = Vec::new();
-        loop {
-            let mut asked = false;
-            for (win, slot, window) in &targets {
-                if discards.iter().any(|d| Rc::ptr_eq(d, slot)) {
-                    continue;
-                }
-                loop {
-                    // No borrow across the await.
-                    let name = {
-                        let mut s = slot.borrow_mut();
-                        let Some(pane) = s.as_mut() else { break };
-                        pane.save(self);
-                        // A move affects this note (renames it, or rewrites
-                        // its links in the buffer): its window can't close
-                        // until the move is done, saved or not (§20). Checked
-                        // on every pass, so a move that began while a dialog
-                        // was open counts too.
-                        if pane.is_held() || self.save_held(pane.rel()) {
-                            drop(s);
-                            self.send(*win, WinMsg::MoveHeld);
-                            return false;
-                        }
-                        if !pane.needs_decision() {
-                            break;
-                        }
-                        pane.name()
-                    };
-                    asked = true;
-                    self.present(*win);
-                    match unsaved_changes(window, &name).await {
-                        UnsavedChoice::Cancel => return false,
-                        UnsavedChoice::Discard => {
-                            discards.push(slot.clone());
-                            break;
-                        }
-                        // Edits stuck behind a disk banner (VLT-08) can't be
-                        // saved by trying again: the user has to choose
-                        // there, so the window stays, with the banner.
-                        UnsavedChoice::TryAgain if pane_is_stuck(slot) => return false,
-                        UnsavedChoice::TryAgain => {}
-                    }
-                }
-            }
-            if !asked {
-                break;
-            }
-        }
-        for slot in discards {
-            if let Some(pane) = slot.borrow_mut().as_mut() {
-                Pane::discard(pane);
-            }
-        }
-        true
-    }
-
-    /// A window's sidebar, for `path_renamed` and the deletion of empty
-    /// notes to reach. Dropped when the window closes.
-    pub fn register_sidebar(&self, win: WinId, sidebar: Sidebar) {
-        self.0.borrow_mut().sidebars.insert(win, sidebar);
     }
 
     /// The stems of the other notes in `rel`'s folder, read from disk
@@ -1927,7 +726,7 @@ impl Vault {
         let b = self.0.borrow();
         let mut stems = stems_in(&b.root.join(dir), except)?;
         // `stems_in` lists notes by stem: drop the ones whose file is pending.
-        stems.retain(|s| !b.trash.hides(&dir.join(title::file_name(s))));
+        stems.retain(|s| !b.trash.pending(&dir.join(title::file_name(s))));
         Ok(stems)
     }
 
@@ -1943,7 +742,7 @@ impl Vault {
         Ok(std::fs::read_dir(b.root.join(dir))?
             .filter_map(Result::ok)
             .map(|e| e.file_name())
-            .filter(|n| !b.trash.hides(&dir.join(n)))
+            .filter(|n| !b.trash.pending(&dir.join(n)))
             .map(|n| n.to_string_lossy().into_owned())
             .collect())
     }
@@ -2102,9 +901,9 @@ impl Vault {
     /// The empty notes left during a move, now that it is done: each is
     /// deleted if it is still empty and no window has it open again.
     pub(super) fn delete_empty_later(&self) {
-        let later = std::mem::take(&mut self.0.borrow_mut().empty_later);
+        let later = self.0.borrow_mut().moves.take_later();
         for rel in later {
-            let open = self.0.borrow().claims.owner(&rel).is_some();
+            let open = self.0.borrow().wins.claims.owner(&rel).is_some();
             if !open && self.is_auto_titled(&rel) {
                 self.delete_empty_note(&rel);
             }
@@ -2114,7 +913,7 @@ impl Vault {
     /// A refusal shown in the window that has `note` open: a move is
     /// running ("Still updating links").
     pub fn say_move_held(&self, note: &Path) {
-        let owner = self.0.borrow().claims.owner(note);
+        let owner = self.0.borrow().wins.claims.owner(note);
         if let Some(w) = owner {
             self.send(w, WinMsg::MoveHeld);
         }
@@ -2237,32 +1036,16 @@ impl Vault {
         self.save_state();
     }
 
-    fn send_all(&self, msg: impl Fn() -> WinMsg) {
-        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
-        for id in ids {
-            self.send(id, msg());
-        }
-    }
-
     /// `path_renamed` without telling the windows or writing `state.json`.
     fn move_paths(&self, from: &Path, to: &Path) {
         let (tree, sidebars) = {
             let b = self.0.borrow();
-            (
-                b.tree.clone(),
-                b.sidebars.values().cloned().collect::<Vec<_>>(),
-            )
+            (b.tree.clone(), b.wins.sidebars())
         };
-        {
-            let mut b = self.0.borrow_mut();
-            b.rename_gen += 1;
-            let gen_ = b.rename_gen;
-            b.renames
-                .push_back((gen_, from.to_path_buf(), to.to_path_buf()));
-            if b.renames.len() > 256 {
-                b.renames.pop_front();
-            }
-        }
+        self.0
+            .borrow_mut()
+            .moves
+            .log_path_change(from.to_path_buf(), to.to_path_buf());
         // Before the tree moves: collapsing rows must not forget these.
         for s in &sidebars {
             s.remap_expanded(from, to);
@@ -2278,17 +1061,10 @@ impl Vault {
                 }
             }
             vault::sort_entries(&mut b.entries);
-            b.claims.renamed(from, to);
+            b.wins.claims.renamed(from, to);
             // NOTE-07: a pending trash under a renamed folder follows it.
             b.trash.remap(from, to);
-            for p in &mut b.empty_later {
-                if let Some(n) = vault::reprefix(p, from, to) {
-                    *p = n;
-                }
-            }
-            for m in &mut b.trash_meta {
-                m.remap(from, to);
-            }
+            b.moves.remap_later(from, to);
             let written = std::mem::take(&mut b.written);
             b.written = written
                 .into_iter()
@@ -2301,20 +1077,6 @@ impl Vault {
         self.reselect_all();
     }
 
-    /// Every sidebar selects its window's note again (a row moved or went).
-    fn reselect_all(&self) {
-        let sel: Vec<(Sidebar, Option<PathBuf>)> = {
-            let b = self.0.borrow();
-            b.sidebars
-                .iter()
-                .map(|(id, s)| (s.clone(), b.claims.0.get(id).cloned()))
-                .collect()
-        };
-        for (s, note) in sel {
-            s.select(note.as_deref());
-        }
-    }
-
     /// NOTE-03 empty notes: delete `rel` outright (`remove_file`, never the
     /// trash) if the file holds nothing, and forget it: tree, scan, recent
     /// list, claims, every window's history. A file that holds anything (a
@@ -2324,7 +1086,7 @@ impl Vault {
         // §20: never while a move's renames run. It waits for the move
         // (`release_move`), and follows it if the move renames it.
         if self.move_running() {
-            self.0.borrow_mut().empty_later.push(rel.to_path_buf());
+            self.0.borrow_mut().moves.delete_later(rel);
             return false;
         }
         let root = self.root();
@@ -2352,14 +1114,14 @@ impl Vault {
             let mut b = self.0.borrow_mut();
             b.state.remove_path(rel);
             b.entries.retain(|e| e.path != rel);
-            b.claims.removed(rel);
+            b.wins.claims.removed(rel);
             b.written.remove(rel);
             b.tree.clone()
         };
         tree.remove(rel);
         self.push_index_ops(&[IndexOp::Remove(rel.to_path_buf())]);
         self.reselect_all();
-        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        let ids: Vec<WinId> = self.0.borrow().wins.windows.keys().copied().collect();
         for id in ids {
             self.send(id, WinMsg::PathRemoved(rel.to_path_buf()));
         }
@@ -2377,33 +1139,11 @@ impl Vault {
     /// closed during this quit.
     pub fn save_state(&self) {
         // Widgets first, with no borrow held.
-        let live: Vec<(WinId, adw::ApplicationWindow)> = self
-            .0
-            .borrow()
-            .windows
-            .iter()
-            .map(|(id, e)| (*id, e.ctl.widget().clone()))
-            .collect();
+        let live = self.0.borrow().wins.widgets();
         let sizes: HashMap<WinId, (i32, i32)> =
             live.iter().map(|(id, w)| (*id, live_size(w))).collect();
         let mut b = self.0.borrow_mut();
-        let mut windows: Vec<(WinId, WindowState)> = b
-            .windows
-            .iter()
-            .map(|(id, e)| {
-                let size = sizes.get(id).copied().unwrap_or(e.size);
-                let ws = WindowState {
-                    note: b.claims.0.get(id).cloned(),
-                    width: size.0,
-                    height: size.1,
-                    sidebar_shown: e.sidebar_shown,
-                };
-                (*id, ws)
-            })
-            .collect();
-        windows.extend(b.departed.iter().cloned());
-        windows.sort_by_key(|(id, _)| *id);
-        b.state.windows = windows.into_iter().map(|(_, ws)| ws).collect();
+        b.state.windows = b.wins.session(&sizes);
         if let Err(e) = state::save_state(&b.root, &b.state) {
             eprintln!(
                 "burrow: can't write {}/.burrow/state.json: {e}",
@@ -2415,8 +1155,12 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
+    use super::index_hub::{IndexMsg, RESTYLE_DEBOUNCE};
     use super::test_support::*;
+    use super::windows::Claims;
     use super::*;
+    use crate::app::vault_index::Status;
+    use burrow_core::index::Index;
 
     /// The tree's top-level names (the sidebar's first level).
     use burrow_core::frontmatter::PropType;
@@ -2613,8 +1357,8 @@ mod tests {
                 height: 500,
                 sidebar_shown: w != 700,
             };
-            b.departed.push((WinId(2), ws("b.md", 700)));
-            b.departed.push((WinId(1), ws("a.md", 900)));
+            b.wins.depart(WinId(2), ws("b.md", 700));
+            b.wins.depart(WinId(1), ws("a.md", 900));
         }
         v.save_state();
         let s = state::load_state(dir.path());
@@ -2737,7 +1481,7 @@ mod tests {
         assert!(!dir.path().join("a.md").exists());
         assert!(v.tree().contains(&to) && !v.tree().contains(Path::new("a.md")));
         assert!(v.notes().contains(&to));
-        assert_eq!(v.0.borrow().claims.owner(&to), Some(WinId(1)));
+        assert_eq!(v.0.borrow().wins.claims.owner(&to), Some(WinId(1)));
         let st = state::load_state(dir.path());
         assert_eq!(st.recent, [PathBuf::from("Fresh.md")]);
         assert!(st.auto_titled.contains(Path::new("Fresh.md")));
@@ -2769,7 +1513,7 @@ mod tests {
         assert!(!dir.path().join(&n).exists());
         assert!(!v.tree().contains(&n));
         assert!(!v.notes().contains(&n));
-        assert_eq!(v.0.borrow().claims.owner(&n), None);
+        assert_eq!(v.0.borrow().wins.claims.owner(&n), None);
         let st = state::load_state(dir.path());
         assert!(st.recent.is_empty() && st.auto_titled.is_empty());
         // Whitespace only counts as empty; anything else stays.
@@ -2798,7 +1542,7 @@ mod tests {
         assert_eq!(st.auto_titled, want(&["Z/m.md", "AB/k.md"]));
         assert_eq!(st.recent, [PathBuf::from("Z/B/n.md")]);
         assert_eq!(
-            v.0.borrow().claims.owner(Path::new("Z/B/n.md")),
+            v.0.borrow().wins.claims.owner(Path::new("Z/B/n.md")),
             Some(WinId(1))
         );
         assert!(v.tree().contains(Path::new("Z/B/n.md")));
@@ -2916,7 +1660,10 @@ mod tests {
             from: "a.md".into(),
             to: "b.md".into(),
         }]);
-        assert_eq!(v.0.borrow().claims.owner(Path::new("b.md")), Some(WinId(1)));
+        assert_eq!(
+            v.0.borrow().wins.claims.owner(Path::new("b.md")),
+            Some(WinId(1))
+        );
         assert!(v.tree().contains(Path::new("b.md")));
         assert!(!v.tree().contains(Path::new("a.md")));
         // A folder, with what is in it.
@@ -2936,7 +1683,10 @@ mod tests {
             to: "c.md".into(),
         }]);
         assert_eq!(note_paths(&v), ["G/n.md", "c.md"]);
-        assert_eq!(v.0.borrow().claims.owner(Path::new("c.md")), Some(WinId(1)));
+        assert_eq!(
+            v.0.borrow().wins.claims.owner(Path::new("c.md")),
+            Some(WinId(1))
+        );
     }
 
     #[test]
@@ -2964,8 +1714,8 @@ mod tests {
             },
         ]);
         let c = v.0.borrow();
-        assert_eq!(c.claims.owner(Path::new("b.md")), Some(WinId(1)));
-        assert_eq!(c.claims.owner(Path::new("a.md")), Some(WinId(2)));
+        assert_eq!(c.wins.claims.owner(Path::new("b.md")), Some(WinId(1)));
+        assert_eq!(c.wins.claims.owner(Path::new("a.md")), Some(WinId(2)));
         assert_eq!(c.state.recent, [PathBuf::from("b.md")]);
         drop(c);
         assert_eq!(note_paths(&v), ["a.md", "b.md"]);
@@ -3158,20 +1908,20 @@ mod tests {
         let gen_ = v.catalog_generation();
         {
             let b = v.0.borrow();
-            assert!(b.restyle_pending && b.index_pending);
-            let touched: Vec<&Path> = b.index_touched.iter().map(PathBuf::as_path).collect();
+            assert!(b.hub.restyle_pending && b.hub.index_pending);
+            let touched: Vec<&Path> = b.hub.index_touched.iter().map(PathBuf::as_path).collect();
             assert_eq!(touched, [Path::new("b.md"), Path::new("c.md")]);
         }
         assert_eq!(fx.timers_pending(), 2, "one restyle, one IndexChanged");
         fx.advance(RESTYLE_DEBOUNCE - Duration::from_millis(1));
-        assert!(v.0.borrow().restyle_pending, "not before the debounce");
+        assert!(v.0.borrow().hub.restyle_pending, "not before the debounce");
         fx.advance(Duration::from_millis(1));
         let b = v.0.borrow();
-        assert!(!b.restyle_pending && !b.index_pending);
-        assert!(b.index_touched.is_empty());
+        assert!(!b.hub.restyle_pending && !b.hub.index_pending);
+        assert!(b.hub.index_touched.is_empty());
         assert_eq!(fx.timers_pending(), 0);
         assert_eq!(
-            b.catalog_gen, gen_,
+            b.hub.catalog_gen, gen_,
             "the burst bumped it, the report didn't"
         );
     }
@@ -3199,7 +1949,7 @@ mod tests {
     #[test]
     fn a_panicked_worker_leaves_the_app_without_an_index() {
         let (_dir, v) = vault_of(&[]);
-        let build = v.0.borrow_mut().index.start();
+        let build = v.0.borrow_mut().hub.index.start();
         v.index_msg(IndexMsg::Built {
             build,
             result: None,
@@ -3214,8 +1964,8 @@ mod tests {
     #[test]
     fn a_stale_build_result_is_ignored() {
         let (_dir, v) = vault_of(&[]);
-        let first = v.0.borrow_mut().index.start();
-        let second = v.0.borrow_mut().index.start();
+        let first = v.0.borrow_mut().hub.index.start();
+        let second = v.0.borrow_mut().hub.index.start();
         v.index_msg(IndexMsg::Built {
             build: first,
             result: Some(Box::new((Index::default(), vec![], Duration::ZERO))),
@@ -3234,7 +1984,7 @@ mod tests {
         finish_build(&v);
         let (build, stamp) = {
             let b = v.0.borrow();
-            (b.index.current(), b.clock.stamp())
+            (b.hub.index.current(), b.hub.clock.stamp())
         };
         // Saved after the batch was sent, before its result came back.
         v.note_saved(Path::new("a.md"), "[[Newer]]");
@@ -3245,7 +1995,7 @@ mod tests {
         });
         assert_eq!(links_of(&v, "a.md"), ["Newer"]);
         // A batch sent after the save is the newest.
-        let stamp = v.0.borrow().clock.stamp();
+        let stamp = v.0.borrow().hub.clock.stamp();
         v.index_msg(IndexMsg::Texts {
             build,
             stamp,
@@ -3259,7 +2009,7 @@ mod tests {
         let (_dir, v) = vault_of(&[("a.md", "x")]);
         let (build, stamp) = {
             let b = v.0.borrow();
-            (b.index.current(), b.clock.stamp())
+            (b.hub.index.current(), b.hub.clock.stamp())
         };
         v.note_saved(Path::new("a.md"), "[[Newer]]");
         v.index_msg(IndexMsg::Texts {
@@ -3303,7 +2053,7 @@ mod tests {
         finish_build(&v);
         let (build, stamp) = {
             let b = v.0.borrow();
-            (b.index.current(), b.clock.stamp())
+            (b.hub.index.current(), b.hub.clock.stamp())
         };
         // Outside: the note gains a link and moves, while the batch is out.
         write(dir.path(), "a.md", "[[B]]");
@@ -3326,7 +2076,7 @@ mod tests {
         let (_dir, v) = vault_of(&[("a.md", "x")]);
         v.note_saved(Path::new("gone.md"), "[[a]]");
         // The rescan's build starts: what was queued for the old snapshot goes.
-        v.0.borrow_mut().index.start();
+        v.0.borrow_mut().hub.index.start();
         finish_build(&v);
         assert!(
             v.with_index(|ix| ix.note(Path::new("gone.md")).is_none())

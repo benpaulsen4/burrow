@@ -1,11 +1,16 @@
 //! Fixtures shared by the vault service's tests.
 
 use super::effects::{self, LocalBoxFuture};
+use super::index_hub::IndexMsg;
 use super::moving::MoveUndo;
 use super::trashing::TrashEnd;
 use super::*;
+use crate::app::search_service::{Found, Job, Reply, SearchService};
+use crate::app::vault_index::{self as vix, Status};
+use burrow_core::index::Index;
 use std::any::Any;
 use std::cell::Cell;
+use std::time::Instant;
 
 /// The one place a test vault is opened. It gets a `FakeEffects`
 /// (`Vault::fake_effects`), so no test touches the real trash or waits for
@@ -366,12 +371,15 @@ impl Vault {
 
     /// Pretend a move is (or isn't) running.
     pub(crate) fn hold_for_tests(&self, on: bool) {
-        self.0.borrow_mut().moving = on.then(|| moving::MoveHold {
-            from: PathBuf::new(),
-            to: PathBuf::new(),
-            open: BTreeSet::new(),
-            _app: None,
-        });
+        self.0
+            .borrow_mut()
+            .moves
+            .set_hold(on.then(|| moving::MoveHold {
+                from: PathBuf::new(),
+                to: PathBuf::new(),
+                open: BTreeSet::new(),
+                _app: None,
+            }));
     }
 }
 
@@ -414,7 +422,7 @@ pub(crate) fn finish_build(v: &Vault) {
 
 /// `finish_build` for a file list taken earlier than the disk is now.
 pub(crate) fn finish_build_of(v: &Vault, files: &[PathBuf]) {
-    let build = v.0.borrow().index.current();
+    let build = v.0.borrow().hub.index.current();
     let ix = Index::build(&v.root(), files);
     let auto = v.0.borrow().state.auto_titled.clone();
     let fixes = vix::fixed_by_links(&ix, &auto);
@@ -492,7 +500,7 @@ impl Searcher {
 /// `start_indexing`'s search half, with no thread: the fill is queued.
 pub(crate) fn start_search(v: &Vault) -> Searcher {
     let (s, jobs) = SearchService::detached();
-    v.0.borrow_mut().search = Some(s);
+    v.0.borrow_mut().hub.search = Some(s);
     v.begin_fill();
     Searcher {
         jobs,
