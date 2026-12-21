@@ -29,10 +29,10 @@
 
 use super::attach::Spot;
 use super::callout::kind_label;
-use super::complete::highlight;
 use super::view::callout_icon;
 use super::{Inner, LiveEditor, to_pos};
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::suggest::highlight;
 use burrow_core::callout::KINDS;
 use burrow_core::insert::{self, Group, Item};
 use burrow_core::markdown::Pos;

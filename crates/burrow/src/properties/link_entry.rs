@@ -11,9 +11,10 @@
 
 use super::Host;
 use crate::editor::complete::{
-    Context, Entry, Fill, LinkPopover, Stage, chosen_text, context, splice_choice, splice_hash,
+    Context, Fill, LinkPopover, Stage, chosen_text, context, splice_choice, splice_hash,
     splice_pipe, splice_tab, vault_entries,
 };
+use crate::ui::suggest::Entry;
 use relm4::gtk::{self, gdk, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

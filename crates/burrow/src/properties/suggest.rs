@@ -4,8 +4,8 @@
 //! (board B3). Focus stays in the entry: it sends the keys here.
 
 use super::chips::same_item;
-use crate::editor::complete::highlight;
 use crate::i18n::gettext;
+use crate::ui::suggest::highlight;
 use burrow_core::fuzzy::fuzzy_match;
 use relm4::gtk::{self, pango, prelude::*};
 use relm4::view;
