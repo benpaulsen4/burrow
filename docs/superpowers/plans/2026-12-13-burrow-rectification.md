@@ -131,6 +131,8 @@ Plan: `2026-12-17-burrow-r4-note-pipeline.md`. Ben's decisions are in it (NUL no
 
 ### R5 · App structure and Relm4
 
+Plan: `2026-12-21-burrow-r5-app-components.md`. Ben's decisions are in it (R4's as-written rows confirmed, the tag cut around its tag, one Show in Files failure toast). R3's parked chips-row test moves to R6, with the properties split.
+
 - [ ] **F02** (high) vault.rs is a god service: ~2,440 non-test lines around a ~50-field Inner
 - [ ] **F07** (high) NoteWindow is a 3,645-line god component that owns every window feature
 - [ ] **F08** (high) Sidebar::new is a ~600-line constructor of nested closures and Rc<RefCell> webs
