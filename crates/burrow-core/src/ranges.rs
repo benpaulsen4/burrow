@@ -4,13 +4,13 @@ use std::ops::Range;
 
 /// `ranges` sorted, with overlapping ones joined and empty ones dropped.
 /// Ranges that only touch (`0..3` and `3..5`) join when `join_touching`.
-pub(crate) fn merge_ranges(
-    mut ranges: Vec<Range<usize>>,
+pub(crate) fn merge_ranges<T: Ord + Copy>(
+    mut ranges: Vec<Range<T>>,
     join_touching: bool,
-) -> Vec<Range<usize>> {
+) -> Vec<Range<T>> {
     ranges.retain(|r| r.start < r.end);
     ranges.sort_unstable_by_key(|r| (r.start, r.end));
-    let mut out: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    let mut out: Vec<Range<T>> = Vec::with_capacity(ranges.len());
     for r in ranges {
         match out.last_mut() {
             Some(last) if r.start < last.end || (join_touching && r.start == last.end) => {

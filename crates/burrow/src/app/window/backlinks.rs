@@ -36,9 +36,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// A snippet is cut to about this many characters around its link.
-const SNIPPET_CHARS: usize = 140;
-
 /// One snippet of the popover: a link in a note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -52,9 +49,9 @@ pub struct Entry {
     pub first: bool,
     /// Where the link starts, for opening the note scrolled to it.
     pub at: Pos,
-    /// The line, tidied and cut (`snippet`).
+    /// The line as it shows (`Backlink::snippet`).
     pub text: String,
-    /// The link, in `text` (byte offsets).
+    /// The link, in `text` (byte offsets); empty when none of it shows.
     pub link: Range<usize>,
 }
 
@@ -76,7 +73,7 @@ pub fn entries(links: Vec<Backlink>) -> (Vec<Entry>, usize) {
     for b in links {
         let first = out.last().is_none_or(|e| e.from != b.from);
         notes += usize::from(first);
-        let (text, link) = snippet(&b.snippet, b.snippet_range.clone());
+        let link = b.snippet.marks.first().cloned().unwrap_or(0..0);
         out.push(Entry {
             name: name_of(&b.from),
             folder: b
@@ -87,7 +84,7 @@ pub fn entries(links: Vec<Backlink>) -> (Vec<Entry>, usize) {
             from: b.from,
             first,
             at: b.range.start,
-            text,
+            text: b.snippet.text,
             link,
         });
     }
@@ -112,72 +109,6 @@ pub fn affects(
             .iter()
             .any(|t| current.iter().any(|e| e.from.starts_with(t)))
         || touched.iter().any(|t| t != note && links_here(t))
-}
-
-/// The snippet as the popover shows it (B4): a wikilink without its
-/// brackets (an alias instead of the target), a Markdown link as its text,
-/// and a long line cut to the part around the link, with `…` where it was
-/// cut. `range` is the link in `text` (byte offsets); the result's is in the
-/// returned text.
-pub fn snippet(text: &str, range: Range<usize>) -> (String, Range<usize>) {
-    let (text, range) = unwrap_link(text, range);
-    clip(&text, range, SNIPPET_CHARS)
-}
-
-/// `[[Note|alias]]` shows as `alias`, `[[Note]]` as `Note`, `[text](url)`
-/// and `![alt](url)` as the text. Anything else is left alone.
-fn unwrap_link(text: &str, range: Range<usize>) -> (String, Range<usize>) {
-    let same = || (text.to_string(), range.clone());
-    let Some(link) = text.get(range.clone()) else {
-        return same();
-    };
-    let body = link.strip_prefix('!').unwrap_or(link);
-    let shown = if let Some(inner) = body.strip_prefix("[[").and_then(|b| b.strip_suffix("]]")) {
-        inner.rsplit('|').next().unwrap_or(inner)
-    } else if let Some(inner) = body.strip_prefix('[').and_then(|b| b.strip_suffix(')'))
-        && let Some(close) = inner.rfind("](")
-    {
-        &inner[..close]
-    } else {
-        return same();
-    };
-    let mut out = String::with_capacity(text.len());
-    out.push_str(&text[..range.start]);
-    out.push_str(shown);
-    out.push_str(&text[range.end..]);
-    (out, range.start..range.start + shown.len())
-}
-
-/// `text` cut to about `max` characters around `range`, with `…` at a cut.
-fn clip(text: &str, range: Range<usize>, max: usize) -> (String, Range<usize>) {
-    let chars: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    let total = chars.len();
-    if total <= max || !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
-        return (text.to_string(), range);
-    }
-    let at = |byte: usize| chars.partition_point(|c| *c < byte);
-    let (s, e) = (at(range.start), at(range.end).min(total));
-    // The link first, then a third of what is left before it, the rest after.
-    let link = (e - s).min(max);
-    let spare = max - link;
-    let mut from = s.saturating_sub(spare / 3);
-    let mut to = (from + max).min(total);
-    from = from.min(to.saturating_sub(max));
-    to = to.max(s + link);
-    let byte = |c: usize| chars.get(c).copied().unwrap_or(text.len());
-    let (lo, hi) = (byte(from), byte(to));
-    let mut out = String::new();
-    if from > 0 {
-        out.push('…');
-    }
-    let shift = out.len();
-    out.push_str(&text[lo..hi]);
-    if to < total {
-        out.push('…');
-    }
-    let start = shift + range.start.saturating_sub(lo);
-    let end = (shift + range.end.min(hi) - lo).max(start);
-    (out, start..end)
 }
 
 /// The chip's padding: a narrow no-break space either side of the link,
@@ -800,15 +731,18 @@ impl Backlinks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burrow_core::markdown::Range as MdRange;
+    use burrow_core::markdown::{self, Range as MdRange};
+    use burrow_core::snippet::{Snippet, of_link};
 
     fn link(from: &str, line: i32, col: i32, snippet: &str, link: Range<usize>) -> Backlink {
         Backlink {
             from: PathBuf::from(from),
             line,
             range: MdRange::new(Pos::new(line, col), Pos::new(line, col + 1)),
-            snippet: snippet.to_string(),
-            snippet_range: link,
+            snippet: Snippet {
+                text: snippet.to_string(),
+                marks: vec![link],
+            },
         }
     }
 
@@ -865,72 +799,26 @@ mod tests {
     }
 
     #[test]
-    fn a_wikilink_shows_without_its_brackets() {
-        let t = "Nightly restic target for [[Home server setup]].";
-        let (s, r) = snippet(t, 26..47);
-        assert_eq!(s, "Nightly restic target for Home server setup.");
-        assert_eq!(&s[r], "Home server setup");
-        let (s, r) = snippet("see [[Home server setup|the server]] now", 4..36);
-        assert_eq!(&s[r.clone()], "the server");
-        assert_eq!(s, "see the server now");
-        let (s, r) = snippet("![[Pic.png]]", 0..12);
-        assert_eq!((s.as_str(), r), ("Pic.png", 0..7));
-    }
-
-    #[test]
-    fn a_markdown_link_shows_its_text() {
-        let (s, r) = snippet("Read [the plan](Plan.md) soon", 5..24);
-        assert_eq!(s, "Read the plan soon");
-        assert_eq!(&s[r], "the plan");
-        // Not a link shape: untouched.
-        let (s, r) = snippet("a b c", 2..3);
-        assert_eq!((s.as_str(), r), ("a b c", 2..3));
-    }
-
-    #[test]
-    fn a_long_line_is_cut_around_the_link() {
-        let line = format!(
-            "{} [[Target]] {}",
-            "before ".repeat(40),
-            "after ".repeat(40)
-        );
-        let start = line.find("[[").unwrap();
-        let (s, r) = snippet(&line, start..start + 10);
-        assert_eq!(&s[r], "Target");
-        assert!(s.starts_with('…') && s.ends_with('…'), "{s}");
-        assert!(
-            s.chars().count() <= SNIPPET_CHARS + 2,
-            "{}",
-            s.chars().count()
-        );
-    }
-
-    #[test]
-    fn a_link_near_either_end_keeps_the_room() {
-        let line = format!("[[Target]] {}", "tail ".repeat(60));
-        let (s, r) = snippet(&line, 0..10);
-        assert!(!s.starts_with('…') && s.ends_with('…'));
-        assert_eq!(&s[r], "Target");
-        assert!(s.chars().count() > SNIPPET_CHARS - 5);
-        let line = format!("{}[[Target]]", "head ".repeat(60));
-        let start = line.find("[[").unwrap();
-        let (s, r) = snippet(&line, start..start + 10);
-        assert!(s.starts_with('…') && !s.ends_with('…'));
-        assert_eq!(&s[r], "Target");
-    }
-
-    #[test]
-    fn cutting_keeps_multibyte_characters_whole() {
-        let line = format!("{} [[Ünï]] {}", "é".repeat(150), "ü".repeat(150));
-        let start = line.find("[[").unwrap();
-        let (s, r) = snippet(&line, start..start + "[[Ünï]]".len());
-        assert_eq!(&s[r], "Ünï");
-    }
-
-    #[test]
-    fn a_range_outside_the_line_is_left_alone() {
-        let (s, r) = snippet("short", 9..12);
-        assert_eq!((s.as_str(), r), ("short", 9..12));
+    fn an_entry_shows_the_core_snippet_with_its_link_chipped() {
+        // The core shows the line (`burrow_core::snippet`); the row pads the
+        // link inside its chip.
+        let text = "Nightly restic target for [[Home server setup]].";
+        let snippet = of_link(text, &markdown::parse(text), 0, 26..47);
+        let (list, _) = entries(vec![Backlink {
+            snippet,
+            ..link("a.md", 0, 26, "", 0..0)
+        }]);
+        let e = &list[0];
+        assert_eq!(e.text, "Nightly restic target for Home server setup.");
+        assert_eq!(&e.text[e.link.clone()], "Home server setup");
+        let (s, chip) = chipped(&e.text, &e.link);
+        assert_eq!(&s[chip.unwrap()], "\u{202f}Home server setup\u{202f}");
+        // A link none of which shows has no chip.
+        let (list, _) = entries(vec![Backlink {
+            snippet: Snippet::default(),
+            ..link("a.md", 0, 0, "", 0..0)
+        }]);
+        assert_eq!(chipped(&list[0].text, &list[0].link), (String::new(), None));
     }
 
     #[test]
@@ -987,13 +875,12 @@ mod tests {
 
     #[test]
     fn row_speech_names_the_note_then_the_line() {
-        let (list, _) = entries(vec![link(
-            "a/NAS.md",
-            0,
-            0,
-            "Backups go to [[NAS]].",
-            14..21,
-        )]);
+        // The line as the core shows it (`burrow_core::snippet`).
+        let text = "Backups go to [[NAS]].";
+        let (list, _) = entries(vec![Backlink {
+            snippet: of_link(text, &markdown::parse(text), 0, 14..21),
+            ..link("a/NAS.md", 0, 0, "", 0..0)
+        }]);
         assert_eq!(spoken(&list[0]), "NAS: Backups go to NAS.");
     }
 }

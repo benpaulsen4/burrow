@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 96047dd7d19174931764e7d4f4818ce4092cb22184e2e5f4975ce3e94102d5ce # shrinks to words = ["**", "**", "**", "**", "aéaa ", "**", "**", "aéaéaé ", "**", "**", "éééaéa ", "**", "a ", "**", "aa ", "aaaééé ", "**", "aa ", "**", "aéaaéaéaéaaé ", "aééaéa ", "**", "ééaé ", "éaaééaaaaa ", "aaé ", "aaaéaaééééa ", "aaa ", "**", "**", "aaaéé ", "**", "**", "**", "**", "a ", "**", "**", "**", "**", "**", "**", "**", "aaéaaaaéaéaa ", "aééaéééé ", "**", "éaéééaa ", "**", "**", "**", "**", "**", "**", "ééaa ", "aaaéééaaaéa ", "**", "**", "**", "aaééaa ", "**", "**", "**", "**", "é ", "a ", "**", "**", "aaaaéaéaaaéa ", "aaaaéaaéaaéa ", "aééaéééééaa ", "**", "**", "**", "**", "[[", "]]", "]]", "[[", "]]", "**", "**", "**", "]]", "]]", "]]", "**", "**", "éédmtlséqééé ", "]]", "éésééé "], mark = 412, size = 28

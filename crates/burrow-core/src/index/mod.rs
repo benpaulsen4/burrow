@@ -25,8 +25,8 @@
 //! - **Headings** keep inline markup as written (`## **Bold**`).
 //! - **Tags:** a note's list is the `tags` property first, then inline tags,
 //!   deduplicated case-insensitively, a trailing `/` trimmed.
-//! - **Snippets** longer than 300 bytes are cut to a window around the link,
-//!   with `…` at the cut ends.
+//! - **Snippets:** each link keeps its line (`snippet::Line`) when the note
+//!   is analysed, and [`Index::backlinks`] builds the shown snippet.
 
 pub mod front;
 pub mod moves;
@@ -34,7 +34,8 @@ pub mod moves;
 use crate::frontmatter::{self, PropType};
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
-use crate::markdown::{self, LinkKind, Range, Src, Style};
+use crate::markdown::{self, LinkKind, Pos, Range, Src, Style};
+use crate::snippet::{Hidden, Kept, Snippet};
 use crate::title::{fold, of_path};
 use crate::vault::{is_note_path, move_under, natural_cmp, read_all, under};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -101,17 +102,17 @@ pub struct Backlink {
     pub from: PathBuf,
     pub line: i32,
     pub range: Range,
-    /// The linking line, trimmed.
-    pub snippet: String,
-    /// The link, inside `snippet` (byte offsets).
-    pub snippet_range: std::ops::Range<usize>,
+    /// The linking line as it shows, its one mark the link.
+    pub snippet: Snippet,
 }
 
 /// A note's info plus what backlinks need, one entry per `info.links`.
 #[derive(Clone, Debug, Default)]
 struct Stored {
     info: NoteInfo,
-    snippets: Vec<(String, std::ops::Range<usize>)>,
+    /// Each linking line, once, by line number (ascending), kept for the
+    /// snippets of the links on it.
+    lines: Box<[(i32, Kept)]>,
     /// The folded, decoded target of each link (see [`link_key`]), so a query
     /// skips most links without resolving them.
     keys: Vec<String>,
@@ -338,13 +339,7 @@ impl Index {
             if from == target {
                 continue;
             }
-            for ((link, (snippet, snippet_range)), key) in stored
-                .info
-                .links
-                .iter()
-                .zip(&stored.snippets)
-                .zip(&stored.keys)
-            {
+            for (link, key) in stored.info.links.iter().zip(&stored.keys) {
                 if names.may_match(key)
                     && matches!(self.resolve(from, link), Res::To(t) if t == target)
                 {
@@ -352,8 +347,7 @@ impl Index {
                         from: from.clone(),
                         line: link.line,
                         range: link.range,
-                        snippet: snippet.clone(),
-                        snippet_range: snippet_range.clone(),
+                        snippet: stored.snippet(link.range),
                     });
                 }
             }
@@ -616,7 +610,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
         .map(|s| link_of(text, &src, s))
         .collect();
 
-    let snippets = links.iter().map(|l| snippet(&src, l.range)).collect();
+    let lines = keep_lines(&model, &src, &links);
     let keys = links.iter().map(link_key).collect();
 
     let mut tags: Vec<String> = Vec::new();
@@ -637,7 +631,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
             tags,
             aliases: front.aliases,
         },
-        snippets,
+        lines,
         keys,
         props,
     }
@@ -685,39 +679,51 @@ fn heading(src: &Src, level: u8, r: Range) -> Option<Heading> {
     })
 }
 
-pub(crate) const SNIPPET_MAX: usize = 300;
-pub(crate) const SNIPPET_CONTEXT: usize = 100;
-
-/// The linking line, trimmed, and the link inside it. A long line is cut to a
-/// window around the link.
-fn snippet(src: &Src, r: Range) -> (String, std::ops::Range<usize>) {
-    let line = src.line(r.start.line);
-    let lead = line.len() - line.trim_start().len();
-    let text = line.trim();
-    let clamp = |n: usize| n.min(text.len());
-    let a = clamp((r.start.col.max(0) as usize).saturating_sub(lead));
-    let b = if r.end.line == r.start.line {
-        clamp((r.end.col.max(0) as usize).saturating_sub(lead))
+/// A link's bytes in its line: to the line's end (`usize::MAX`) when it
+/// goes on.
+fn link_span(r: Range) -> std::ops::Range<usize> {
+    let start = r.start.col.max(0) as usize;
+    let end = if r.end.line == r.start.line {
+        r.end.col.max(0) as usize
     } else {
-        text.len()
+        usize::MAX
+    };
+    start..end
+}
+
+/// Each line `links` are on, kept once for all of them.
+fn keep_lines(model: &markdown::Model, src: &Src, links: &[Link]) -> Box<[(i32, Kept)]> {
+    if links.is_empty() {
+        return Box::default();
     }
-    .max(a);
-    if text.len() <= SNIPPET_MAX {
-        return (text.to_string(), a..b);
+    let hidden = Hidden::on_lines(model, src, links.iter().map(|l| l.range.start.line));
+    let mut spans: Vec<(i32, std::ops::Range<usize>)> = (links.iter())
+        .map(|l| (l.range.start.line, link_span(l.range)))
+        .collect();
+    spans.sort_by_key(|(l, _)| *l);
+    spans
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|on| {
+            let l = on[0].0;
+            let line = src.line(l);
+            let links: Vec<_> = on
+                .iter()
+                .map(|(_, r)| r.start..r.end.min(line.len()))
+                .collect();
+            (l, hidden.keep(line, src.offset(Pos::new(l, 0)), &links))
+        })
+        .collect()
+}
+
+impl Stored {
+    /// The snippet of the link at `r`, one of this note's (LINK-03).
+    fn snippet(&self, r: Range) -> Snippet {
+        let l = r.start.line;
+        match self.lines.binary_search_by_key(&l, |(n, _)| *n) {
+            Ok(at) => self.lines[at].1.link(link_span(r)),
+            Err(_) => Snippet::default(),
+        }
     }
-    let mut from = a.saturating_sub(SNIPPET_CONTEXT);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-    let mut to = (b + SNIPPET_CONTEXT).min(text.len());
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    let lead_dots = if from > 0 { "…" } else { "" };
-    let trail_dots = if to < text.len() { "…" } else { "" };
-    let s = format!("{lead_dots}{}{trail_dots}", &text[from..to]);
-    let shift = lead_dots.len();
-    (s, a - from + shift..b - from + shift)
 }
 
 #[cfg(test)]

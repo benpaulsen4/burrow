@@ -16,7 +16,7 @@
 //!   button, close the filter (`TagOut::Close`).
 
 use crate::app::click::{OpenKind, open_kind};
-use crate::app::search_view::{self, Open, key_mods};
+use crate::app::search_view::{Open, key_mods};
 use crate::app::window::pane::Goto;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::markdown::Pos;
@@ -150,7 +150,7 @@ pub fn rows(notes: &[(PathBuf, String, Vec<TagLine>)]) -> Vec<NoteRow> {
             } else {
                 title.clone()
             };
-            let snippet = body.map_or_else(String::new, |l| search_view::shown(&l.snippet, &[]).0);
+            let snippet = body.map_or_else(String::new, |l| l.snippet.text.clone());
             let to = body.map_or(Goto::Top, |l| {
                 Goto::Pos(Pos::new(l.line, l.range.start as i32))
             });
@@ -673,12 +673,16 @@ impl Component for TagView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burrow_core::snippet::Snippet;
 
     fn line(line: i32, start: usize, snippet: &str, front: bool) -> TagLine {
         TagLine {
             line,
             range: start..start + 5,
-            snippet: snippet.to_string(),
+            snippet: Snippet {
+                text: snippet.to_string(),
+                marks: Vec::new(),
+            },
             in_front_matter: front,
         }
     }
@@ -718,7 +722,7 @@ mod tests {
                 "Home server setup".to_string(),
                 vec![
                     line(2, 0, "", true),
-                    line(9, 26, "Configure **restic** backups", false),
+                    line(9, 26, "Configure restic backups", false),
                     line(12, 0, "Later", false),
                 ],
             ),
@@ -736,7 +740,7 @@ mod tests {
         ];
         let r = rows(&notes);
         assert_eq!(r[0].title, "Home server setup");
-        // The body use, not the front matter's; markers dropped.
+        // The body use, not the front matter's, as the core shows it.
         assert_eq!(r[0].snippet, "Configure restic backups");
         assert_eq!(r[0].to, Goto::Pos(Pos::new(9, 26)));
         // Front matter only: no snippet, the top; an empty title is the

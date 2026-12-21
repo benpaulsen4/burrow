@@ -18,8 +18,8 @@
 //!
 //! The work is split by concern: [`query`] parses the input, [`corpus`] keeps
 //! the notes, [`body`] holds one note's text and finds hits in it, [`fold`]
-//! folds text and finds its formatting marks, and [`snippet`] cuts a line
-//! for display.
+//! folds text and finds its formatting marks. A result's line is shown by
+//! `crate::snippet`.
 
 #[cfg(test)]
 mod tests;
@@ -28,7 +28,6 @@ mod body;
 mod corpus;
 mod fold;
 mod query;
-mod snippet;
 
 use crate::markdown::Model;
 use std::borrow::Cow;
@@ -36,10 +35,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::ranges::merge_ranges;
+use crate::snippet;
 use body::{Body, map_line};
 use corpus::Note;
 use fold::marks_of;
-use snippet::snippet;
 
 #[cfg(test)]
 use body::Front;
@@ -59,11 +58,9 @@ pub struct LineHit {
     pub line: i32,
     /// Byte ranges of the matches in that line, ascending, not overlapping.
     pub ranges: Vec<Range<usize>>,
-    /// The line trimmed and cut around the first match (as `index::Backlink`
-    /// cuts its snippet, with "…" where cut), plain text.
-    pub snippet: String,
-    /// The matches' byte ranges in `snippet` (those that survive the cut).
-    pub snippet_ranges: Vec<Range<usize>>,
+    /// The line kept to be shown with its matches: `shown.snippet()` is
+    /// what the row shows.
+    pub shown: snippet::Line,
     /// The property key when the line is a front-matter value's line.
     pub property: Option<String>,
 }
@@ -195,12 +192,13 @@ fn note_result(
         .map(|l| {
             let ranges: Vec<Range<usize>> = l.matches.concat();
             let property = body.property(l.base, &ranges);
-            let (snippet, snippet_ranges) = snippet(l.text, &ranges);
             LineHit {
                 line: l.line as i32,
+                shown: {
+                    let marks = body.marks_in(l.base, l.text.len());
+                    (note.hidden).line(l.text, l.base, &ranges, &[], &marks)
+                },
                 ranges,
-                snippet,
-                snippet_ranges,
                 property,
             }
         })
