@@ -19,15 +19,14 @@ mod rows;
 mod tags;
 mod tree;
 
-use super::context_menu::{self, menu_anchor};
 use super::tag_view::TagEntry;
 use crate::i18n::gettext;
 use dnd::Dnd;
 pub use dnd::can_drop;
-use menus::Menus;
+use menus::{ContextMenus, Menus};
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gio, glib};
-use rows::{RowFactory, Rows, below_rows, expander_at};
+use rows::{RowFactory, Rows};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -130,15 +129,6 @@ pub struct Sidebar {
     cleared: Rc<std::cell::Cell<bool>>,
     /// The Tags section under the tree.
     tags: Tags,
-}
-
-/// The menu for a row: a folder's (D2) or a note's (D1).
-fn menu_for(item: &SidebarItem) -> gio::Menu {
-    if item.is_folder() {
-        context_menu::folder_menu(&item.rel())
-    } else {
-        context_menu::note_menu(&item.rel())
-    }
 }
 
 /// Whether the tree itself has keyboard focus: the list or one of its rows,
@@ -250,7 +240,13 @@ impl Sidebar {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (m, sel, on) = (model.clone(), selection.clone(), on_event.clone());
-        let (list_weak, rows_k, menus_k) = (list.downgrade(), rows.clone(), menus.clone());
+        let context = ContextMenus {
+            menus: menus.clone(),
+            model: model.clone(),
+            rows: rows.clone(),
+            tags: tags.clone(),
+        };
+        let (list_weak, context_k) = (list.downgrade(), context.clone());
         let (f, o) = (flat.clone(), open.clone());
         keys.connect_key_pressed(move |_, key, _, mods| {
             use gtk::gdk::{Key, ModifierType};
@@ -310,21 +306,7 @@ impl Sidebar {
                 };
             }
             if menu_key {
-                let item = item.filter(|i| !i.is_placeholder());
-                match item.as_ref().and_then(|i| rows_k.widget(i)) {
-                    Some(w) => {
-                        let item = item.expect("a bound row has an item");
-                        menus_k.show(&w, None, menu_for(&item), Some(&item));
-                    }
-                    // Nothing selected: the vault's own menu (D5), near the
-                    // top of the tree.
-                    None => menus_k.show(
-                        list.upcast_ref(),
-                        Some(menu_anchor(12, 12, 1)),
-                        context_menu::root_menu(),
-                        None,
-                    ),
-                }
+                context_k.key_menu(&list, item);
                 return glib::Propagation::Stop;
             }
             let Some(item) = item.filter(|i| !i.is_placeholder()) else {
@@ -387,53 +369,8 @@ impl Sidebar {
         });
         list.add_controller(focus);
 
-        // NAV-02: a right click opens the context menu of the row under the
-        // pointer (D1, D2), or of the vault root on the empty space (D5).
-        // The row is selected first, as Files does.
-        let menu_click = gtk::GestureClick::new();
-        menu_click.set_button(gtk::gdk::BUTTON_SECONDARY);
-        let (list_weak, menus_c) = (list.downgrade(), menus.clone());
-        let (model_c, rows_c, tags_c) = (model.clone(), rows.clone(), tags.clone());
-        menu_click.connect_pressed(move |g, _, x, y| {
-            let Some(list) = list_weak.upgrade() else {
-                return;
-            };
-            g.set_state(gtk::EventSequenceState::Claimed);
-            let Some(ex) = expander_at(&list, x, y) else {
-                // A gap between rows is no row's, and not the empty space.
-                if !below_rows(&list, &model_c, &rows_c, &tags_c, y) {
-                    return;
-                }
-                menus_c.show(
-                    list.upcast_ref(),
-                    Some(menu_anchor(x as i32, y as i32, 1)),
-                    context_menu::root_menu(),
-                    None,
-                );
-                return;
-            };
-            let Some(tree_row) = ex.list_row() else {
-                return;
-            };
-            let Some(item) = row_item(&tree_row).filter(|i| !i.is_placeholder()) else {
-                return;
-            };
-            ex.activate_action(
-                "list.select-item",
-                Some(&(tree_row.position(), false, false).to_variant()),
-            )
-            .ok();
-            list.grab_focus();
-            // The menu hangs from the row's bottom edge under the pointer,
-            // as the keyboard's does from the whole row (D1, D2): pointing
-            // at the pointer's own spot put the arrow inside the row and the
-            // menu over its lower half and the rows around it.
-            let at = list
-                .compute_point(&ex, &gtk::graphene::Point::new(x as f32, y as f32))
-                .map(|p| menu_anchor(p.x() as i32, 0, ex.height()));
-            menus_c.show(ex.upcast_ref(), at, menu_for(&item), Some(&item));
-        });
-        list.add_controller(menu_click);
+        // NAV-02: a right click opens a context menu.
+        list.add_controller(context.gesture(&list));
 
         // E5: an empty tree says so.
         let empty = gtk::Label::builder()

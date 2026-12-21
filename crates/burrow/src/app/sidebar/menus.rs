@@ -1,11 +1,14 @@
 //! The popovers over the tree's rows (NAV-02): its context menus (D1, D2,
 //! D5) and the folder name popovers (`Sidebar::popup_over`), one at a time.
 
-use super::tree::{SidebarItem, find_row_of};
-use crate::app::context_menu::popup_menu;
+use super::rows::{Rows, below_rows, expander_at};
+use super::tags::Tags;
+use super::tree::{SidebarItem, find_row_of, row_item};
+use crate::app::context_menu::{self, menu_anchor, popup_menu};
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gio};
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// A popover over the row showing `item`.
@@ -99,5 +102,198 @@ impl Menus {
         if let Some(item) = item {
             self.claim(item, popover.upcast_ref());
         }
+    }
+}
+
+/// Which menu a row offers: a note's (D1) or a folder's (D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowMenu {
+    Note(PathBuf),
+    Folder(PathBuf),
+}
+
+impl RowMenu {
+    fn of(item: &SidebarItem) -> RowMenu {
+        if item.is_folder() {
+            RowMenu::Folder(item.rel())
+        } else {
+            RowMenu::Note(item.rel())
+        }
+    }
+
+    fn menu(&self) -> gio::Menu {
+        match self {
+            RowMenu::Note(rel) => context_menu::note_menu(rel),
+            RowMenu::Folder(rel) => context_menu::folder_menu(rel),
+        }
+    }
+}
+
+/// Where a right click landed in the list.
+enum Spot {
+    /// On a row (its padding included).
+    Row(SidebarItem),
+    /// On the empty space: the vault root's (`below_rows`).
+    Empty,
+    /// On a gap between rows: no row's, and not the empty space.
+    Gap,
+}
+
+/// What a context menu is for: a row (D1, D2), or the vault root (D5).
+#[derive(Debug, PartialEq)]
+enum MenuFor {
+    Row(SidebarItem),
+    Root,
+}
+
+/// What a right click on `spot` offers: a New Folder row offers nothing,
+/// nor does a gap.
+fn clicked(spot: Spot) -> Option<MenuFor> {
+    match spot {
+        Spot::Row(item) if item.is_placeholder() => None,
+        Spot::Row(item) => Some(MenuFor::Row(item)),
+        Spot::Empty => Some(MenuFor::Root),
+        Spot::Gap => None,
+    }
+}
+
+/// What the Menu key (or Shift+F10) offers with `selected` the selected
+/// row, `bound` whether its widget is on show: its menu, else (nothing
+/// selected, a New Folder row, a row scrolled away) the vault's own.
+fn keyed(selected: Option<SidebarItem>, bound: impl Fn(&SidebarItem) -> bool) -> MenuFor {
+    match selected.filter(|i| !i.is_placeholder()) {
+        Some(item) if bound(&item) => MenuFor::Row(item),
+        _ => MenuFor::Root,
+    }
+}
+
+/// The tree's context menus (NAV-02): by right click, and by the Menu key
+/// and Shift+F10 (the key controller asks, `key_menu`).
+#[derive(Clone)]
+pub(super) struct ContextMenus {
+    pub(super) menus: Menus,
+    pub(super) model: gtk::TreeListModel,
+    pub(super) rows: Rows,
+    pub(super) tags: Tags,
+}
+
+impl ContextMenus {
+    /// The right click gesture for `list`: the context menu of the row under
+    /// the pointer (D1, D2), or of the vault root on the empty space (D5).
+    /// The row is selected first, as Files does.
+    pub(super) fn gesture(self, list: &gtk::ListView) -> gtk::GestureClick {
+        let click = gtk::GestureClick::new();
+        click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let list = list.downgrade();
+        click.connect_pressed(move |g, _, x, y| {
+            let Some(list) = list.upgrade() else { return };
+            g.set_state(gtk::EventSequenceState::Claimed);
+            self.right_click(&list, x, y);
+        });
+        click
+    }
+
+    fn right_click(&self, list: &gtk::ListView, x: f64, y: f64) {
+        let ex = expander_at(list, x, y);
+        let spot = match &ex {
+            Some(ex) => {
+                let Some(item) = ex.list_row().as_ref().and_then(row_item) else {
+                    return;
+                };
+                Spot::Row(item)
+            }
+            None if below_rows(list, &self.model, &self.rows, &self.tags, y) => Spot::Empty,
+            None => Spot::Gap,
+        };
+        match (clicked(spot), ex) {
+            (Some(MenuFor::Root), _) => self.menus.show(
+                list.upcast_ref(),
+                Some(menu_anchor(x as i32, y as i32, 1)),
+                context_menu::root_menu(),
+                None,
+            ),
+            (Some(MenuFor::Row(item)), Some(ex)) => {
+                let Some(tree_row) = ex.list_row() else {
+                    return;
+                };
+                ex.activate_action(
+                    "list.select-item",
+                    Some(&(tree_row.position(), false, false).to_variant()),
+                )
+                .ok();
+                list.grab_focus();
+                // The menu hangs from the row's bottom edge under the
+                // pointer, as the keyboard's does from the whole row (D1,
+                // D2): pointing at the pointer's own spot put the arrow
+                // inside the row and the menu over its lower half and the
+                // rows around it.
+                let at = list
+                    .compute_point(&ex, &gtk::graphene::Point::new(x as f32, y as f32))
+                    .map(|p| menu_anchor(p.x() as i32, 0, ex.height()));
+                self.menus
+                    .show(ex.upcast_ref(), at, RowMenu::of(&item).menu(), Some(&item));
+            }
+            _ => {}
+        }
+    }
+
+    /// The Menu key or Shift+F10 in `list`, with `selected` the selected
+    /// row: its menu, from the whole row; else the vault's own (D5), near
+    /// the top of the tree.
+    pub(super) fn key_menu(&self, list: &gtk::ListView, selected: Option<SidebarItem>) {
+        match keyed(selected, |i| self.rows.widget(i).is_some()) {
+            MenuFor::Row(item) => {
+                let w = self.rows.widget(&item).expect("a bound row");
+                self.menus
+                    .show(&w, None, RowMenu::of(&item).menu(), Some(&item));
+            }
+            MenuFor::Root => self.menus.show(
+                list.upcast_ref(),
+                Some(menu_anchor(12, 12, 1)),
+                context_menu::root_menu(),
+                None,
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tree::tests::sample;
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_row_offers_its_kinds_menu() {
+        let t = sample();
+        let note = t.item(Path::new("Journal/Day 2.md")).unwrap();
+        let folder = t.item(Path::new("Journal")).unwrap();
+        assert_eq!(RowMenu::of(&note), RowMenu::Note("Journal/Day 2.md".into()));
+        assert_eq!(RowMenu::of(&folder), RowMenu::Folder("Journal".into()));
+    }
+
+    #[test]
+    fn a_right_click_offers_the_rows_menu_or_the_roots() {
+        let t = sample();
+        let note = t.item(Path::new("Zed.md")).unwrap();
+        let ph = t.add_placeholder(Path::new(""), 1).unwrap();
+        assert_eq!(clicked(Spot::Row(note.clone())), Some(MenuFor::Row(note)));
+        assert_eq!(clicked(Spot::Empty), Some(MenuFor::Root));
+        // A New Folder row and a gap between rows offer nothing.
+        assert_eq!(clicked(Spot::Row(ph.item.clone())), None);
+        assert_eq!(clicked(Spot::Gap), None);
+    }
+
+    #[test]
+    fn the_menu_key_offers_the_selected_rows_menu_else_the_roots() {
+        let t = sample();
+        let note = t.item(Path::new("Zed.md")).unwrap();
+        let ph = t.add_placeholder(Path::new(""), 1).unwrap();
+        let shown = |_: &SidebarItem| true;
+        assert_eq!(keyed(Some(note.clone()), shown), MenuFor::Row(note.clone()));
+        assert_eq!(keyed(None, shown), MenuFor::Root);
+        assert_eq!(keyed(Some(ph.item.clone()), shown), MenuFor::Root);
+        // Its row scrolled away: the root's.
+        assert_eq!(keyed(Some(note), |_| false), MenuFor::Root);
     }
 }
