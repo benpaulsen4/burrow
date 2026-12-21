@@ -2948,6 +2948,16 @@ with rabbit ears, in `design/icon/`).
     room before it. A line cut from its start was R4's first reading; Ben
     chose this on 2026-12-21.
 
+**Decided for the rectification sweep (R5, 2026-12-21):**
+- **Show in Files fails the same way everywhere.** The vault switcher's
+  and Preferences' Show in Files (the app-level action) used to only log a
+  failure. They now say "Couldn’t open Files" in a toast, the same words as
+  the sidebar menus' Show in Files, on the window the action came from
+  (over Preferences, in its own toast, since that dialog covers the
+  window's). A dismissed portal dialog stays silent in all of them. The
+  welcome window has no Show in Files, so it has nothing to say. Ben
+  decided this on 2026-12-21.
+
 ## 21. Revision history
 
 - **Rev 1** (2026-11-08): first complete draft.

@@ -58,30 +58,28 @@ pub fn trace_index() -> bool {
     crate::hooks::trace(crate::hooks::Trace::Index)
 }
 
-/// Why a rename was refused (NOTE-04).
+/// Why a title rename was refused or failed (NOTE-04): the title was
+/// refused before anything ran, or the rename (and its link rewrite) failed
+/// as a move can.
 #[derive(Debug)]
 pub enum RenameFailure {
-    /// `validate_title` said no. The field only reverts, so there is no
-    /// reason to carry.
-    Invalid,
-    /// A note with that name (any case) is in the folder.
-    Taken,
-    Io(io::Error),
-    /// The index is still building, so the links to rewrite aren't known.
-    Indexing,
-    /// A linking note couldn't be updated; the rename was reverted.
-    Links {
-        name: String,
-        unrestored: bool,
-    },
-    /// Another move is running.
-    Busy,
-    /// The index couldn't be read, so no rename without rewriting.
-    NoIndex,
-    /// The rename failed and its rollback did too.
-    Partly {
-        name: String,
-    },
+    /// `check_rename` said no: the title is invalid (the field only
+    /// reverts, so there is no reason to carry) or a note with that name
+    /// (any case) is in the folder.
+    Title(RenameError),
+    /// The rename or its link rewrite didn't happen. `MoveError::Busy` is
+    /// "another move is running".
+    Move(MoveError),
+}
+
+impl RenameFailure {
+    /// A name that is taken, found before the move or by it.
+    pub fn is_taken(&self) -> bool {
+        matches!(
+            self,
+            RenameFailure::Title(RenameError::Taken) | RenameFailure::Move(MoveError::Taken)
+        )
+    }
 }
 
 /// Why a New Folder was refused.
@@ -98,26 +96,19 @@ pub enum FolderError {
 
 impl From<MoveError> for RenameFailure {
     fn from(e: MoveError) -> Self {
-        match e {
-            MoveError::Taken => RenameFailure::Taken,
-            MoveError::Invalid => RenameFailure::Io(io::ErrorKind::InvalidInput.into()),
-            MoveError::Indexing => RenameFailure::Indexing,
-            MoveError::Rename(e) => RenameFailure::Io(e),
-            MoveError::Links { name, unrestored } => RenameFailure::Links { name, unrestored },
-            MoveError::Busy => RenameFailure::Busy,
-            MoveError::NoIndex => RenameFailure::NoIndex,
-            MoveError::PartlyMoved { name } => RenameFailure::Partly { name },
-            MoveError::Changed => RenameFailure::Io(io::ErrorKind::InvalidInput.into()),
-        }
+        RenameFailure::Move(e)
     }
 }
 
 impl From<RenameError> for RenameFailure {
     fn from(e: RenameError) -> Self {
-        match e {
-            RenameError::Invalid(_) => RenameFailure::Invalid,
-            RenameError::Taken => RenameFailure::Taken,
-        }
+        RenameFailure::Title(e)
+    }
+}
+
+impl From<io::Error> for RenameFailure {
+    fn from(e: io::Error) -> Self {
+        RenameFailure::Move(MoveError::Rename(e))
     }
 }
 
@@ -949,22 +940,22 @@ impl Vault {
     pub fn rename_note(&self, from: &Path, new_title: &str) -> Result<PathBuf, RenameFailure> {
         // §20: every mutating operation checks the running move.
         if self.move_running() {
-            return Err(RenameFailure::Busy);
+            return Err(MoveError::Busy.into());
         }
-        title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
+        title::check_rename(new_title, &self.siblings(from)?)?;
         let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
         let to = from.with_file_name(format!("{new_title}.{ext}"));
         if to == from {
             return Ok(to);
         }
-        self.commit_conflicting(&to).map_err(RenameFailure::Io)?;
+        self.commit_conflicting(&to)?;
         let root = self.root();
         // Never replaces: a note made since the sibling check is refused.
         burrow_core::fs::rename_no_replace(&root.join(from), &root.join(&to)).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
-                RenameFailure::Taken
+                RenameFailure::Move(MoveError::Taken)
             } else {
-                RenameFailure::Io(e)
+                e.into()
             }
         })?;
         self.path_renamed(from, &to);
@@ -982,7 +973,7 @@ impl Vault {
         new_title: &str,
         done: impl FnOnce(Result<(PathBuf, MoveOutcome), RenameFailure>) + 'static,
     ) -> Result<(), RenameFailure> {
-        title::check_rename(new_title, &self.siblings(from).map_err(RenameFailure::Io)?)?;
+        title::check_rename(new_title, &self.siblings(from)?)?;
         let ext = from.extension().map_or("md".into(), OsStr::to_string_lossy);
         let to = from.with_file_name(format!("{new_title}.{ext}"));
         if to == from {
@@ -1467,11 +1458,11 @@ mod tests {
         // Refused: invalid, taken (any case), and nothing moved.
         assert!(matches!(
             v.rename_note(Path::new("a.md"), "a/b"),
-            Err(RenameFailure::Invalid)
+            Err(RenameFailure::Title(RenameError::Invalid(_)))
         ));
         assert!(matches!(
             v.rename_note(Path::new("a.md"), "plan"),
-            Err(RenameFailure::Taken)
+            Err(RenameFailure::Title(RenameError::Taken))
         ));
         assert!(dir.path().join("a.md").exists());
         // Renamed.
@@ -1556,7 +1547,7 @@ mod tests {
         assert!(v.siblings(Path::new("Gone/x.md")).is_err());
         assert!(matches!(
             v.rename_note(Path::new("Gone/x.md"), "y"),
-            Err(RenameFailure::Io(_))
+            Err(RenameFailure::Move(MoveError::Rename(_)))
         ));
     }
 

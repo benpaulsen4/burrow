@@ -14,6 +14,7 @@ pub mod pane;
 use super::dialogs;
 use super::folder_popover;
 use super::follow::{self, Plan};
+use super::launch::launch_done;
 use super::move_dialog;
 use super::paths::{ident, tilde};
 use super::quick_switcher::{self, Choice, QuickSwitcher};
@@ -560,36 +561,6 @@ enum Page {
     NoneOpen,
 }
 
-/// `gtk::UriLauncher` and `gtk::FileLauncher` take the same arguments to
-/// launch, with different result types.
-trait LaunchWith {
-    fn launch_with(
-        self,
-        parent: &adw::ApplicationWindow,
-        done: impl FnOnce(Result<(), glib::Error>) + 'static,
-    );
-}
-
-impl LaunchWith for gtk::UriLauncher {
-    fn launch_with(
-        self,
-        parent: &adw::ApplicationWindow,
-        done: impl FnOnce(Result<(), glib::Error>) + 'static,
-    ) {
-        self.launch(Some(parent), gio::Cancellable::NONE, done);
-    }
-}
-
-impl LaunchWith for gtk::FileLauncher {
-    fn launch_with(
-        self,
-        parent: &adw::ApplicationWindow,
-        done: impl FnOnce(Result<(), glib::Error>) + 'static,
-    ) {
-        self.launch(Some(parent), gio::Cancellable::NONE, done);
-    }
-}
-
 impl Page {
     fn name(self) -> &'static str {
         match self {
@@ -628,6 +599,100 @@ fn folder_error_text(e: &FolderError) -> String {
         FolderError::Io(e) => {
             eprintln!("burrow: can't create the folder: {e}");
             gettext("Couldn’t create the folder")
+        }
+    }
+}
+
+/// Where opening a note goes (WIN-01): a note is open in one window only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// It is the note shown here.
+    Here,
+    /// Another window has it: that one comes forward.
+    Owner(WinId),
+    /// A new window opens it (or comes forward, if one has it).
+    NewWindow,
+    /// No window has it: it opens here.
+    Open,
+}
+
+/// The rule behind `NoteWindow::route`, over what it reads: the note shown
+/// here, the window that has `path` and this window's id (`me`). A note this
+/// window has is never "another window's".
+fn route_for(
+    shown: Option<&Path>,
+    owner: Option<WinId>,
+    me: WinId,
+    path: &Path,
+    new_window: bool,
+) -> Route {
+    if new_window {
+        Route::NewWindow
+    } else if shown == Some(path) {
+        Route::Here
+    } else if let Some(owner) = owner.filter(|o| *o != me) {
+        Route::Owner(owner)
+    } else {
+        Route::Open
+    }
+}
+
+/// What showing a history entry comes to: a note that is gone isn't tried,
+/// nor is one another window has; `show` runs for the rest.
+fn step_for(visible: bool, open_elsewhere: bool, show: impl FnOnce() -> bool) -> Step {
+    if !visible {
+        Step::Gone
+    } else if open_elsewhere || !show() {
+        Step::Skip
+    } else {
+        Step::Shown
+    }
+}
+
+/// A plain toast on `toasts`.
+pub(super) fn add_toast(toasts: &adw::ToastOverlay, title: String) {
+    toasts.add_toast(adw::Toast::builder().title(title).use_markup(false).build());
+}
+
+/// The toast overlay of a note window, for what has no `NoteWindow` in hand
+/// (the application's Show in Files). `None` for any other window.
+pub(super) fn toast_overlay(window: &gtk::Window) -> Option<adw::ToastOverlay> {
+    window
+        .downcast_ref::<adw::ApplicationWindow>()?
+        .content()?
+        .downcast()
+        .ok()
+}
+
+/// Whether a failed move says the vault may be partly changed.
+fn may_have_changed_vault(e: &MoveError) -> bool {
+    matches!(
+        e,
+        MoveError::Links {
+            unrestored: true,
+            ..
+        } | MoveError::PartlyMoved { .. }
+    )
+}
+
+/// The toast for a refused or failed title rename, if it needs one: a title
+/// that is invalid or taken only reverts the field.
+fn rename_failure_text(e: &RenameFailure, rel: &Path) -> Option<String> {
+    let name = of_path(rel);
+    match e {
+        RenameFailure::Title(_) | RenameFailure::Move(MoveError::Taken) => None,
+        RenameFailure::Move(m) => {
+            if let MoveError::Rename(io) = m {
+                eprintln!("burrow: can't rename {}: {io}", rel.display());
+            }
+            Some(match m {
+                // The note changed under the rename, not a move gone wrong:
+                // `failure_text`'s words for these are about moves.
+                MoveError::Invalid | MoveError::Changed => {
+                    gettext_f("Couldn’t rename “{name}”", &[("name", &name)])
+                }
+                m => failure_text(m, &name, true),
+            })
         }
     }
 }
@@ -1291,12 +1356,12 @@ impl Component for NoteWindow {
             }
             WinMsg::Toast(text) => self.toast(text),
             WinMsg::NewNoteIn(folder) => self.new_note(&sender, Some(folder)),
-            WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root, &sender),
+            WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root),
             WinMsg::RenameNote => self.focus_title(),
             // ED-21: not behind a dialog (the quick switcher, Move To…,
             // Unsaved Changes), as `quick_switcher`.
-            WinMsg::Find | WinMsg::FindFor(_) | WinMsg::FindStep(_)
-                if self.quick.is_some() || root.visible_dialog().is_some() => {}
+            WinMsg::Find | WinMsg::FindFor(_) | WinMsg::FindStep(_) if self.behind_dialog(root) => {
+            }
             // Ctrl+F is about the note: a narrow window shows its page
             // first (§20), so the find bar opens where it can be seen.
             WinMsg::Find => {
@@ -1317,7 +1382,7 @@ impl Component for NoteWindow {
                 }
             }
             // ED-13: not behind a dialog, as find.
-            WinMsg::Insert if self.quick.is_some() || root.visible_dialog().is_some() => {}
+            WinMsg::Insert if self.behind_dialog(root) => {}
             WinMsg::Insert => {
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.open_insert_menu();
@@ -1392,7 +1457,7 @@ impl Component for NoteWindow {
             // NAV-05: not behind a dialog either, as Find (the toggle goes
             // back off: it follows `side`).
             WinMsg::Search | WinMsg::SearchToggled(true) | WinMsg::SearchFor(_)
-                if self.quick.is_some() || root.visible_dialog().is_some() => {}
+                if self.behind_dialog(root) => {}
             WinMsg::Search => self.open_search(root),
             WinMsg::SearchToggled(true) => self.open_search(root),
             WinMsg::SearchToggled(false) => self.close_search(),
@@ -1482,7 +1547,7 @@ impl Component for NoteWindow {
                 result,
             } => self.title_moved(from, explicit, *result),
             WinMsg::MoveSlow => self.move_is_slow(),
-            WinMsg::MoveHeld => self.toast(gettext("Still updating links. Try again in a moment.")),
+            WinMsg::MoveHeld => self.toast_busy(),
             WinMsg::Title(..) => {}
             WinMsg::Back => self.step_history(true, &sender),
             WinMsg::Forward => self.step_history(false, &sender),
@@ -1519,7 +1584,7 @@ impl Component for NoteWindow {
                 // A move that began after the close was settled: the window
                 // stays until it is done (§20), and closes when asked again.
                 if self.move_holds_shown() {
-                    self.toast(gettext("Still updating links. Try again in a moment."));
+                    self.toast_busy();
                     return;
                 }
                 if !unsaved {
@@ -1853,32 +1918,52 @@ impl NoteWindow {
                 },
             );
         };
-        if new_window {
-            let id = self.vault.new_window(Some(path));
-            reveal(&self.vault, id);
-            self.revealed.extend(query.is_some().then_some(id));
-        } else if self.shown_rel().as_ref() == Some(&path) {
-            // Shown here: the matches again (an edit may have cleared them).
-            self.show_note_page();
-            if let Some(p) = self.shown.borrow().as_ref() {
-                if let Some(q) = &query {
-                    p.set_search(Some(&Query::parse(q)));
-                }
-                p.go_to(to);
+        match self.route(&path, new_window) {
+            Route::NewWindow => {
+                let id = self.vault.new_window(Some(path));
+                reveal(&self.vault, id);
+                self.revealed.extend(query.is_some().then_some(id));
             }
-        } else if let Some(owner) = self.vault.owner_of(&path) {
-            self.vault.present(owner);
-            reveal(&self.vault, owner);
-            self.revealed.extend(query.is_some().then_some(owner));
-        } else if self.open_at(path, Some(to), sender) {
-            // `show` gave the note its matches; focus stays in the list.
-            self.focus = PendingFocus::None;
+            Route::Here => {
+                // Shown here: the matches again (an edit may have cleared
+                // them).
+                self.show_note_page();
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    if let Some(q) = &query {
+                        p.set_search(Some(&Query::parse(q)));
+                    }
+                    p.go_to(to);
+                }
+            }
+            Route::Owner(owner) => {
+                self.vault.present(owner);
+                reveal(&self.vault, owner);
+                self.revealed.extend(query.is_some().then_some(owner));
+            }
+            Route::Open => {
+                if self.open_at(path, Some(to), sender) {
+                    // `show` gave the note its matches; focus stays in the
+                    // list.
+                    self.focus = PendingFocus::None;
+                }
+            }
         }
     }
 
     fn toast(&self, title: String) {
-        self.toasts
-            .add_toast(adw::Toast::builder().title(title).use_markup(false).build());
+        add_toast(&self.toasts, title);
+    }
+
+    /// "Still updating links": what every mutating operation says while a
+    /// move runs (§20).
+    fn toast_busy(&self) {
+        self.toast(failure_text(&MoveError::Busy, "", false));
+    }
+
+    /// Whether the quick switcher or a dialog (Unsaved Changes, Move To…) is
+    /// up over this window: what the window's own shortcuts leave alone.
+    fn behind_dialog(&self, root: &adw::ApplicationWindow) -> bool {
+        self.quick.is_some() || root.visible_dialog().is_some()
     }
 
     /// ED-10: the user followed a link in the shown note.
@@ -1906,13 +1991,21 @@ impl NoteWindow {
             },
         };
         match plan {
-            Plan::Web(url) => self.launch(gtk::UriLauncher::new(&url), root, url),
+            Plan::Web(url) => {
+                let done = self.open_done(&url);
+                gtk::UriLauncher::new(&url).launch(Some(root), gio::Cancellable::NONE, done);
+            }
             Plan::File(rel) => {
                 let file = gio::File::for_path(self.vault.root().join(&rel));
                 let name = rel
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.launch(gtk::FileLauncher::new(Some(&file)), root, name);
+                let done = self.open_done(&name);
+                gtk::FileLauncher::new(Some(&file)).launch(
+                    Some(root),
+                    gio::Cancellable::NONE,
+                    done,
+                );
             }
             Plan::Missing(url) => {
                 self.toast(gettext_f("Couldn’t find “{name}”", &[("name", &url)]));
@@ -1933,28 +2026,12 @@ impl NoteWindow {
         }
     }
 
-    /// Hand a URL or file to the default app (ED-10); a failure is a toast.
-    fn launch(
-        &self,
-        launcher: impl LaunchWith + 'static,
-        root: &adw::ApplicationWindow,
-        name: String,
-    ) {
+    /// The callback for handing a URL or file to the default app (ED-10):
+    /// a failure is a toast.
+    fn open_done(&self, name: &str) -> impl FnOnce(Result<(), glib::Error>) + 'static {
         let toasts = self.toasts.clone();
-        launcher.launch_with(root, move |res| {
-            // Dismissing the app chooser is not an error.
-            if let Err(e) = res
-                && !e.matches(gtk::DialogError::Dismissed)
-            {
-                eprintln!("burrow: can't open {name}: {e}");
-                toasts.add_toast(
-                    adw::Toast::builder()
-                        .title(gettext_f("Couldn’t open “{name}”", &[("name", &name)]))
-                        .use_markup(false)
-                        .build(),
-                );
-            }
-        });
+        let text = gettext_f("Couldn’t open “{name}”", &[("name", name)]);
+        launch_done(format!("open {name}"), move || add_toast(&toasts, text))
     }
 
     /// A link to a note (ED-10, WIN-01, LINK-01).
@@ -1970,19 +2047,22 @@ impl NoteWindow {
                 vault.send(id, WinMsg::GoToHeading(h));
             }
         };
-        if new_window {
-            // `new_window` presents the window that has the note already.
-            let id = self.vault.new_window(Some(path));
-            go(&self.vault, id, heading);
-        } else if self.shown_rel().as_ref() == Some(&path) {
-            go(&self.vault, self.id, heading);
-        } else if let Some(owner) = self.vault.owner_of(&path) {
-            // WIN-01: a note is open in one window only: that one comes
-            // forward.
-            self.vault.present(owner);
-            go(&self.vault, owner, heading);
-        } else {
-            self.open_at(path, heading.map(Goto::Heading), sender);
+        match self.route(&path, new_window) {
+            Route::NewWindow => {
+                // `new_window` presents the window that has the note already.
+                let id = self.vault.new_window(Some(path));
+                go(&self.vault, id, heading);
+            }
+            Route::Here => go(&self.vault, self.id, heading),
+            Route::Owner(owner) => {
+                // WIN-01: a note is open in one window only: that one comes
+                // forward.
+                self.vault.present(owner);
+                go(&self.vault, owner, heading);
+            }
+            Route::Open => {
+                self.open_at(path, heading.map(Goto::Heading), sender);
+            }
         }
     }
 
@@ -1996,17 +2076,32 @@ impl NoteWindow {
             new_window,
         } = o;
         let go = |vault: &Vault, id: WinId| vault.send(id, WinMsg::GoTo(at));
-        if new_window {
-            let id = self.vault.new_window(Some(path));
-            go(&self.vault, id);
-        } else if self.shown_rel().as_ref() == Some(&path) {
-            go(&self.vault, self.id);
-        } else if let Some(owner) = self.vault.owner_of(&path) {
-            self.vault.present(owner);
-            go(&self.vault, owner);
-        } else {
-            self.open_at(path, Some(Goto::Pos(at)), sender);
+        match self.route(&path, new_window) {
+            Route::NewWindow => {
+                let id = self.vault.new_window(Some(path));
+                go(&self.vault, id);
+            }
+            Route::Here => go(&self.vault, self.id),
+            Route::Owner(owner) => {
+                self.vault.present(owner);
+                go(&self.vault, owner);
+            }
+            Route::Open => {
+                self.open_at(path, Some(Goto::Pos(at)), sender);
+            }
         }
+    }
+
+    /// WIN-01: where opening `path` goes, for a result, a link, a backlink
+    /// or a rename: the caller sends its own follow-up.
+    fn route(&self, path: &Path, new_window: bool) -> Route {
+        route_for(
+            self.shown_rel().as_deref(),
+            self.vault.owner_of(path),
+            self.id,
+            path,
+            new_window,
+        )
     }
 
     /// An unresolved wikilink makes its note, fixed, and opens it (ED-10,
@@ -2031,7 +2126,7 @@ impl NoteWindow {
         }
         // §20: no note is made while a move runs.
         if self.vault.move_running() {
-            self.toast(gettext("Still updating links. Try again in a moment."));
+            self.toast_busy();
             return;
         }
         if !new_window {
@@ -2049,7 +2144,7 @@ impl NoteWindow {
                 folder.join(title::file_name(&title))
             }
             Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {
-                self.toast(gettext("Still updating links. Try again in a moment."));
+                self.toast_busy();
                 return;
             }
             Err(e) => {
@@ -2068,7 +2163,7 @@ impl NoteWindow {
     /// NAV-04: the quick switcher, over this window. Not over another
     /// dialog (Unsaved Changes, Move To…), and not twice.
     fn quick_switcher(&mut self, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
-        if self.quick.is_some() || root.visible_dialog().is_some() {
+        if self.behind_dialog(root) {
             return;
         }
         let (weak, here) = (self.vault.downgrade(), self.shown_rel());
@@ -2184,17 +2279,7 @@ impl NoteWindow {
         }
         let cur = self.shown_rel();
         let mut history = std::mem::take(&mut self.history);
-        let try_show = |rel: &Path| {
-            if !self.vault.visible(rel) {
-                Step::Gone
-            } else if self.vault.open_elsewhere(self.id, rel)
-                || !self.show(rel.to_path_buf(), sender)
-            {
-                Step::Skip
-            } else {
-                Step::Shown
-            }
-        };
+        let try_show = |rel: &Path| self.try_show_step(rel, sender);
         if back {
             history.back(cur.as_deref(), try_show);
         } else {
@@ -2215,7 +2300,7 @@ impl NoteWindow {
         // its links in the buffer): it can't be left until the move is done,
         // saved or not, or the move's edits to it would be lost (§20).
         if self.move_holds_shown() {
-            self.toast(gettext("Still updating links. Try again in a moment."));
+            self.toast_busy();
             return false;
         }
         let stuck = self
@@ -2354,17 +2439,7 @@ impl NoteWindow {
             id.remove();
         }
         self.clear_save_toast();
-        if let Some(next) = self.vault.recent_unopened()
-            && self.show(next, sender)
-        {
-            return;
-        }
-        self.show_empty();
-        // WIN-04: with no note left, a narrow window shows its sidebar page,
-        // where another is chosen (§20).
-        if self.narrow() {
-            self.want_content = Some(false);
-        }
+        self.show_next_or_empty(sender);
     }
 
     /// NOTE-03: the note was written, so an auto-titled note's name follows
@@ -2443,7 +2518,7 @@ impl NoteWindow {
     fn new_note(&mut self, sender: &ComponentSender<Self>, folder: Option<PathBuf>) {
         // §20: not while a move runs.
         if self.vault.move_running() {
-            self.toast(gettext("Still updating links. Try again in a moment."));
+            self.toast_busy();
             return;
         }
         let again = folder.clone();
@@ -2545,19 +2620,19 @@ impl NoteWindow {
                     Ok(()) => self.watch_for_slow_move(sender),
                     // Enter on a taken name stays in the field to be fixed;
                     // leaving it reverts.
-                    Err(RenameFailure::Taken) if explicit => header.set_error(Some(&taken)),
+                    Err(e) if explicit && e.is_taken() => header.set_error(Some(&taken)),
                     // Enter while the vault is busy keeps what was typed and
                     // says why, so it can be tried again.
-                    Err(e @ (RenameFailure::Indexing | RenameFailure::Busy)) if explicit => {
-                        if let Some(msg) = self.rename_failure_text(&e, &rel) {
+                    Err(e @ RenameFailure::Move(MoveError::Indexing | MoveError::Busy))
+                        if explicit =>
+                    {
+                        if let Some(msg) = rename_failure_text(&e, &rel) {
                             header.set_error(Some(&msg));
                         }
                     }
                     Err(e) => {
                         header.revert();
-                        if let Some(msg) = self.rename_failure_text(&e, &rel) {
-                            self.toast_for(msg, &e);
-                        }
+                        self.toast_rename_failure(&e, &rel);
                         if explicit {
                             body(self);
                         }
@@ -2579,7 +2654,7 @@ impl NoteWindow {
             return;
         };
         if self.vault.move_running() {
-            self.toast(failure_text(&MoveError::Busy, "", true));
+            self.toast_busy();
             return;
         }
         let old = item.name();
@@ -2630,7 +2705,7 @@ impl NoteWindow {
     /// `parent`.
     fn new_folder(&mut self, parent: PathBuf) {
         if self.vault.move_running() {
-            self.toast(failure_text(&MoveError::Busy, "", false));
+            self.toast_busy();
             return;
         }
         let Some(placeholder) = self.sidebar.begin_new_folder(&parent) else {
@@ -2683,7 +2758,7 @@ impl NoteWindow {
         }
         // As rename and New Folder: not while a move runs.
         if self.vault.move_running() {
-            self.toast(failure_text(&MoveError::Busy, "", false));
+            self.toast_busy();
             return;
         }
         let file = rel
@@ -2770,16 +2845,15 @@ impl NoteWindow {
         if let MoveError::Rename(io) = e {
             eprintln!("burrow: can't move {what}: {io}");
         }
-        let long = matches!(
-            e,
-            MoveError::Links {
-                unrestored: true,
-                ..
-            } | MoveError::PartlyMoved { .. }
-        );
+        self.toast_failure(failure_text(e, what, rename), may_have_changed_vault(e));
+    }
+
+    /// A failure toast; `long` for the ones that say the vault may be partly
+    /// changed, which stay up longer.
+    fn toast_failure(&self, msg: String, long: bool) {
         self.toasts.add_toast(
             adw::Toast::builder()
-                .title(failure_text(e, what, rename))
+                .title(msg)
                 .timeout(if long { 10 } else { 5 })
                 .use_markup(false)
                 .build(),
@@ -2824,9 +2898,7 @@ impl NoteWindow {
                 if let Some(h) = &header {
                     h.revert();
                 }
-                if let Some(msg) = self.rename_failure_text(&e, &from) {
-                    self.toast_for(msg, &e);
-                }
+                self.toast_rename_failure(&e, &from);
             }
         }
         // Through `after_update`, which never focuses a note page that is
@@ -2836,52 +2908,12 @@ impl NoteWindow {
         }
     }
 
-    /// The toast for a refused or failed title rename, if it needs one (a
-    /// taken name only reverts the field).
-    fn rename_failure_text(&self, e: &RenameFailure, rel: &Path) -> Option<String> {
-        let name = of_path(rel);
-        match e {
-            RenameFailure::Invalid | RenameFailure::Taken => None,
-            RenameFailure::Io(e) => {
-                eprintln!("burrow: can't rename {}: {e}", rel.display());
-                Some(gettext_f("Couldn’t rename “{name}”", &[("name", &name)]))
-            }
-            RenameFailure::Indexing => Some(failure_text(&MoveError::Indexing, &name, true)),
-            RenameFailure::Busy => Some(failure_text(&MoveError::Busy, &name, true)),
-            RenameFailure::NoIndex => Some(failure_text(&MoveError::NoIndex, &name, true)),
-            RenameFailure::Partly { name } => Some(failure_text(
-                &MoveError::PartlyMoved { name: name.clone() },
-                name,
-                true,
-            )),
-            RenameFailure::Links { name, unrestored } => Some(failure_text(
-                &MoveError::Links {
-                    name: name.clone(),
-                    unrestored: *unrestored,
-                },
-                name,
-                true,
-            )),
+    /// The toast for a refused or failed title rename, if it needs one.
+    fn toast_rename_failure(&self, e: &RenameFailure, rel: &Path) {
+        if let Some(msg) = rename_failure_text(e, rel) {
+            let long = matches!(e, RenameFailure::Move(m) if may_have_changed_vault(m));
+            self.toast_failure(msg, long);
         }
-    }
-
-    /// A failure toast. The one that says the vault may be partly changed
-    /// stays up longer.
-    fn toast_for(&self, msg: String, e: &RenameFailure) {
-        let long = matches!(
-            e,
-            RenameFailure::Links {
-                unrestored: true,
-                ..
-            } | RenameFailure::Partly { .. }
-        );
-        self.toasts.add_toast(
-            adw::Toast::builder()
-                .title(msg)
-                .timeout(if long { 10 } else { 5 })
-                .use_markup(false)
-                .build(),
-        );
     }
 
     /// E2 (NOTE-05): "Updated links in N notes" with Undo, after a rename or
@@ -2936,15 +2968,19 @@ impl NoteWindow {
     /// F2 on a note row, and Rename… in its menu (D1): open the note (unless
     /// it is open) and focus its title.
     fn rename_note_row(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
-        if self.shown_rel().as_ref() == Some(&rel) {
-            self.focus_title();
-        } else if let Some(owner) = self.vault.owner_of(&rel).filter(|o| *o != self.id) {
-            // Another window has it: bring it forward, title first.
-            self.vault.present(owner);
-            self.vault.send(owner, WinMsg::RenameNote);
-            self.sidebar.select(self.shown_rel().as_deref());
-        } else if self.open(rel, sender) {
-            self.focus_title();
+        match self.route(&rel, false) {
+            Route::Here => self.focus_title(),
+            Route::Owner(owner) => {
+                // Another window has it: bring it forward, title first.
+                self.vault.present(owner);
+                self.vault.send(owner, WinMsg::RenameNote);
+                self.sidebar.select(self.shown_rel().as_deref());
+            }
+            Route::Open | Route::NewWindow => {
+                if self.open(rel, sender) {
+                    self.focus_title();
+                }
+            }
         }
     }
 
@@ -3028,7 +3064,7 @@ impl NoteWindow {
                 self.trash_toast(id, name, before, expect, sender);
             }
             Err(TrashError::NoTrash) => self.ask_delete_permanently(rel, name, sender),
-            Err(TrashError::Busy) => self.toast(failure_text(&MoveError::Busy, "", false)),
+            Err(TrashError::Busy) => self.toast_busy(),
             Err(TrashError::Missing) => {}
         }
     }
@@ -3066,7 +3102,7 @@ impl NoteWindow {
                 self.leave_trashed(&rel, sender);
                 self.sidebar.clear_selection();
             }
-            Err(TrashError::Busy) => self.toast(failure_text(&MoveError::Busy, "", false)),
+            Err(TrashError::Busy) => self.toast_busy(),
             Err(TrashError::Missing | TrashError::NoTrash) => {}
         }
     }
@@ -3141,21 +3177,27 @@ impl NoteWindow {
             p.discard();
         }
         let mut history = std::mem::take(&mut self.history);
-        let shown = history.back(None, |rel| {
-            if !self.vault.visible(rel) {
-                Step::Gone
-            } else if self.vault.open_elsewhere(self.id, rel)
-                || !self.show(rel.to_path_buf(), sender)
-            {
-                Step::Skip
-            } else {
-                Step::Shown
-            }
-        });
+        let shown = history.back(None, |rel| self.try_show_step(rel, sender));
         self.history = history;
-        if shown {
-            return;
+        if !shown {
+            self.show_next_or_empty(sender);
         }
+    }
+
+    /// One entry of the history, for `History::back` and `forward`: gone
+    /// from the vault, or another window has it (it is skipped, not asked
+    /// for), or shown here.
+    fn try_show_step(&mut self, rel: &Path, sender: &ComponentSender<Self>) -> Step {
+        let (visible, elsewhere) = (
+            self.vault.visible(rel),
+            self.vault.open_elsewhere(self.id, rel),
+        );
+        step_for(visible, elsewhere, || self.show(rel.to_path_buf(), sender))
+    }
+
+    /// The note went (closed, trashed): the most recent one that isn't open
+    /// elsewhere, or the empty state.
+    fn show_next_or_empty(&mut self, sender: &ComponentSender<Self>) {
         if let Some(next) = self.vault.recent_unopened()
             && self.show(next, sender)
         {
@@ -3172,23 +3214,13 @@ impl NoteWindow {
     /// NAV-02: Show in Files. A note or folder is shown in its folder, the
     /// vault root (empty path) is opened itself, over the file manager's
     /// `ShowItems` (through the portal).
-    fn show_in_files(
-        &self,
-        rel: PathBuf,
-        root: &adw::ApplicationWindow,
-        sender: &ComponentSender<Self>,
-    ) {
+    fn show_in_files(&self, rel: PathBuf, root: &adw::ApplicationWindow) {
         let file = gio::File::for_path(self.vault.root().join(&rel));
         let launcher = gtk::FileLauncher::new(Some(&file));
-        let tx = sender.input_sender().clone();
-        let done = move |r: Result<(), glib::Error>| {
-            if let Err(e) = r
-                && !e.matches(gtk::DialogError::Dismissed)
-            {
-                eprintln!("burrow: can't show the item in Files: {e}");
-                tx.send(WinMsg::Toast(gettext("Couldn’t open Files"))).ok();
-            }
-        };
+        let toasts = self.toasts.clone();
+        let done = launch_done("show the item in Files".into(), move || {
+            add_toast(&toasts, gettext("Couldn’t open Files"));
+        });
         if rel.as_os_str().is_empty() {
             launcher.launch(Some(root), gio::Cancellable::NONE, done);
         } else {
@@ -3679,6 +3711,121 @@ mod tests {
         assert!(answer_is_current(&unavailable(5), Side::Tag, 2, 5));
         assert!(!answer_is_current(&unavailable(2), Side::Tag, 2, 5));
         assert!(!answer_is_current(&unavailable(2), Side::Tree, 2, 2));
+    }
+
+    // The words a refused or failed title rename says, one per case: what the
+    // separate `RenameFailure` mirror said before it was folded into
+    // `MoveError`'s path (NOTE-04).
+    #[test]
+    fn a_failed_title_rename_says_what_it_said_before() {
+        let say = |e: RenameFailure| rename_failure_text(&e, Path::new("Plan.md"));
+        let io = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        // Only the field reverts: no toast.
+        assert_eq!(say(RenameFailure::Title(title::RenameError::Taken)), None);
+        assert_eq!(say(MoveError::Taken.into()), None);
+        assert_eq!(
+            say(title::RenameError::Invalid(title::TitleError::Empty).into()),
+            None
+        );
+        let rename = Some("Couldn’t rename “Plan”".to_owned());
+        assert_eq!(say(io().into()), rename);
+        // A move refused as Invalid or Changed is the note changing under
+        // the rename: the same words, not the move's.
+        assert_eq!(say(MoveError::Invalid.into()), rename);
+        assert_eq!(say(MoveError::Changed.into()), rename);
+        assert_eq!(
+            say(MoveError::Indexing.into()).as_deref(),
+            Some("Burrow is still reading the vault. Try again in a moment.")
+        );
+        assert_eq!(
+            say(MoveError::Busy.into()).as_deref(),
+            Some("Still updating links. Try again in a moment.")
+        );
+        assert_eq!(
+            say(MoveError::NoIndex.into()).as_deref(),
+            Some("Couldn’t read the vault’s links, so “Plan” wasn’t renamed")
+        );
+        // These name the note they say, which isn't always the renamed one.
+        let partly = MoveError::PartlyMoved { name: "B".into() };
+        assert_eq!(
+            say(partly.into()).as_deref(),
+            Some("Couldn’t move “B”. The vault may be partly changed.")
+        );
+        let links = |unrestored| MoveError::Links {
+            name: "B".into(),
+            unrestored,
+        };
+        assert_eq!(
+            say(links(false).into()).as_deref(),
+            Some("Couldn’t update links in “B”")
+        );
+        assert_eq!(
+            say(links(true).into()).as_deref(),
+            Some("Couldn’t update links in “B”. The vault may be partly changed.")
+        );
+    }
+
+    #[test]
+    fn a_failure_that_may_have_changed_the_vault_stays_up_longer() {
+        assert!(may_have_changed_vault(&MoveError::PartlyMoved {
+            name: "B".into()
+        }));
+        let links = |unrestored| MoveError::Links {
+            name: "B".into(),
+            unrestored,
+        };
+        assert!(may_have_changed_vault(&links(true)));
+        assert!(!may_have_changed_vault(&links(false)));
+        assert!(!may_have_changed_vault(&MoveError::Busy));
+    }
+
+    // WIN-01: one rule for results, links, backlinks and renames; each row
+    // is a case the four copies were checked against.
+    #[test]
+    fn opening_a_note_goes_where_the_one_rule_says() {
+        let (me, other) = (WinId(1), WinId(2));
+        let (a, b) = (Path::new("a.md"), Path::new("b.md"));
+        let route = |shown, owner, new_window| route_for(shown, owner, me, a, new_window);
+        // The note shown here: stay.
+        assert_eq!(route(Some(a), Some(me), false), Route::Here);
+        // Another window has it: that one comes forward.
+        assert_eq!(route(Some(b), Some(other), false), Route::Owner(other));
+        assert_eq!(route(None, Some(other), false), Route::Owner(other));
+        // Nobody has it: it opens here, from a note or from none.
+        assert_eq!(route(Some(b), None, false), Route::Open);
+        assert_eq!(route(None, None, false), Route::Open);
+        // A new window is asked for first, whatever the rest says (the vault
+        // presents the window that has the note already).
+        assert_eq!(route(Some(a), Some(me), true), Route::NewWindow);
+        assert_eq!(route(Some(b), Some(other), true), Route::NewWindow);
+        assert_eq!(route(Some(b), None, true), Route::NewWindow);
+        // Of the four callers only the rename one used to leave out this
+        // window's own claim from "another window has it"; here all do. The
+        // vault keeps a window's claim and its shown note the same, so the
+        // case below is not reached.
+        assert_eq!(route(Some(b), Some(me), false), Route::Open);
+    }
+
+    // NAV-07: what stepping through the history does with each entry.
+    #[test]
+    fn a_history_entry_is_gone_skipped_or_shown() {
+        let tried = Cell::new(false);
+        let step = |visible, elsewhere, shows| {
+            tried.set(false);
+            let step = step_for(visible, elsewhere, || {
+                tried.set(true);
+                shows
+            });
+            (step, tried.get())
+        };
+        // Gone from the vault: dropped, and never opened.
+        assert_eq!(step(false, false, true), (Step::Gone, false));
+        assert_eq!(step(false, true, true), (Step::Gone, false));
+        // Another window has it: kept, and never opened.
+        assert_eq!(step(true, true, true), (Step::Skip, false));
+        // It can't be read: kept, after trying.
+        assert_eq!(step(true, false, false), (Step::Skip, true));
+        assert_eq!(step(true, false, true), (Step::Shown, true));
     }
 
     #[test]

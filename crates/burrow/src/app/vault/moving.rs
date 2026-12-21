@@ -1322,7 +1322,7 @@ mod tests {
         assert!(!v.root().join("F").exists());
         assert!(matches!(
             v.rename_note(Path::new("A.md"), "B"),
-            Err(RenameFailure::Busy)
+            Err(RenameFailure::Move(MoveError::Busy))
         ));
         assert!(v.root().join("A.md").is_file());
         // An empty note left meanwhile waits for the move, then goes.
