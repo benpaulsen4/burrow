@@ -11,7 +11,7 @@
 #   OTHER-VAULT-DIR  more folders, copied the same way and listed after it in
 #              the recent vaults (the vault switcher, VLT-05).
 # Actions (as drive.sh, plus several windows):
-#   click X,Y | ctrlclick X,Y | rclick X,Y | mclick X,Y | move X,Y | key KEYS... | type TEXT | wait SECONDS
+#   click X,Y | dclick X,Y | ctrlclick X,Y | rclick X,Y | mclick X,Y | move X,Y | key KEYS... | type TEXT | wait SECONDS
 #   down X,Y | up  press and release button 1 (with move: a drag)
 #   drag X,Y X2,Y2  press at X,Y, move to X2,Y2 in steps, release
 #   act NAME [STRING]  activate the current window's action (win.NAME with a
@@ -69,6 +69,7 @@ W=$(wins | head -1)
 echo "$ACTIONS" | tr ";" "\n" | while read -r verb rest; do
   case "$verb" in
     click) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 1 ;;
+    dclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click --repeat 2 --delay 80 1 ;;
     ctrlclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" keydown ctrl click 1 keyup ctrl ;;
     rclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 3 ;;
     mclick) xdotool mousemove --window "$W" "${rest%,*}" "${rest#*,}" click 2 ;;
