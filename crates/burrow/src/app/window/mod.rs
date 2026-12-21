@@ -8,6 +8,7 @@
 pub mod backlinks;
 pub mod breadcrumb;
 pub mod find_bar;
+mod history;
 pub mod notice;
 pub mod pane;
 
@@ -33,7 +34,7 @@ use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
 use crate::i18n::{gettext, gettext_f};
 use crate::note_header::TitleEvent;
-use burrow_core::history::{History, Step};
+use burrow_core::history::History;
 use burrow_core::index::Index;
 use burrow_core::markdown::Pos;
 use burrow_core::search::Query;
@@ -42,6 +43,7 @@ use burrow_core::title::{self, of_path};
 use burrow_core::trash::count_files;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
+pub use history::HistoryMsg;
 use notice::{NoticeAction, NoticeKind};
 use pane::{DiskOutcome, Goto, Pane, PaneHooks, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
@@ -217,8 +219,6 @@ pub enum WinMsg {
     },
     /// Several renames at once (VLT-08), applied simultaneously.
     PathsRenamed(Vec<(PathBuf, PathBuf)>),
-    /// The vault deleted an empty note: it leaves this window's history.
-    PathRemoved(PathBuf),
     /// The title field of the pane with this serial (a message from a pane
     /// that has since been replaced is ignored).
     Title(u32, TitleEvent),
@@ -232,9 +232,8 @@ pub enum WinMsg {
     /// A button of the pane with this serial's disk banner (VLT-08).
     Notice(u32, NoticeAction),
     Sidebar(SidebarEvent),
-    /// NAV-07: Alt+Left and Alt+Right.
-    Back,
-    Forward,
+    /// NAV-07: Back and Forward (`history`).
+    History(HistoryMsg),
     /// F9.
     ToggleSidebar,
     /// Ctrl+M (ED-06), for this window only.
@@ -445,6 +444,8 @@ fn reveal_forgotten(by: Option<(WinId, u64)>, from: WinId, before: u64) -> bool 
 
 pub struct NoteWindow {
     id: WinId,
+    /// This window's own input, for workers, timers and dialogs to answer.
+    tx: relm4::Sender<WinMsg>,
     vault: Vault,
     shown: PaneSlot,
     /// The toast overlay is declared in `view!`; the model holds it to add
@@ -642,18 +643,6 @@ fn route_for(
         Route::Owner(owner)
     } else {
         Route::Open
-    }
-}
-
-/// What showing a history entry comes to: a note that is gone isn't tried,
-/// nor is one another window has; `show` runs for the rest.
-fn step_for(visible: bool, open_elsewhere: bool, show: impl FnOnce() -> bool) -> Step {
-    if !visible {
-        Step::Gone
-    } else if open_elsewhere || !show() {
-        Step::Skip
-    } else {
-        Step::Shown
     }
 }
 
@@ -1082,8 +1071,8 @@ impl Component for NoteWindow {
             act
         };
         action("toggle-sidebar", || WinMsg::ToggleSidebar);
-        action("back", || WinMsg::Back);
-        action("forward", || WinMsg::Forward);
+        action("back", || WinMsg::History(HistoryMsg::Back));
+        action("forward", || WinMsg::History(HistoryMsg::Forward));
         action("new-note", || WinMsg::NewNote);
         // Ctrl+O (NAV-04, §14): an application accelerator; GtkTextView
         // has no Ctrl+O binding (§6.1 G16).
@@ -1246,6 +1235,7 @@ impl Component for NoteWindow {
         let (sheet, split) = (&sheet, &split);
         let mut model = NoteWindow {
             id: init.id,
+            tx: sender.input_sender().clone(),
             empty_text: empty_description(&init.vault.root()),
             vault: init.vault,
             shown: init.slot,
@@ -1296,13 +1286,13 @@ impl Component for NoteWindow {
         // NAV-01: the Tags section, if the index is there already.
         model.refresh_tags(None);
         match init.note {
-            Some(rel) if model.show(rel.clone(), &sender) => {}
+            Some(rel) if model.show(rel.clone()) => {}
             _ => model.show_empty(),
         }
         // The first show happened after the widgets were built: apply it.
         model.update_view(&mut widgets, sender.clone());
         split.set_show_content(true);
-        model.after_update(&root, &sender);
+        model.after_update(&root);
         ComponentParts { model, widgets }
     }
 
@@ -1323,60 +1313,60 @@ impl Component for NoteWindow {
         if let Some(content) = self.want_content.take() {
             self.split.set_show_content(content);
         }
-        self.after_update(root, &sender);
+        self.after_update(root);
     }
 
-    fn update(&mut self, msg: WinMsg, sender: ComponentSender<Self>, root: &Self::Root) {
+    fn update(&mut self, msg: WinMsg, _sender: ComponentSender<Self>, root: &Self::Root) {
         if self.closed {
             return;
         }
         match msg {
             WinMsg::Open(rel) | WinMsg::Sidebar(SidebarEvent::Open(rel)) => {
-                self.open(rel, &sender);
+                self.open(rel);
             }
             WinMsg::Sidebar(SidebarEvent::Tag(tag)) | WinMsg::ShowTag(tag) => {
                 self.show_tag(tag, root);
             }
-            WinMsg::TagEvent(TagOut::Open(o)) => self.open_result(o, &sender),
+            WinMsg::TagEvent(TagOut::Open(o)) => self.open_result(o),
             WinMsg::TagEvent(TagOut::Close) => self.close_tag(),
             // F2 on a note in the tree: open it (unless it is open), then
             // the title.
-            WinMsg::Sidebar(SidebarEvent::Rename(rel)) => self.rename_note_row(rel, &sender),
+            WinMsg::Sidebar(SidebarEvent::Rename(rel)) => self.rename_note_row(rel),
             WinMsg::RenameItem(rel) => {
                 if self.sidebar.folder_item(&rel).is_some() {
-                    self.rename_folder(rel, &sender);
+                    self.rename_folder(rel);
                 } else {
-                    self.rename_note_row(rel, &sender);
+                    self.rename_note_row(rel);
                 }
             }
             WinMsg::Trash(rel) | WinMsg::Sidebar(SidebarEvent::Trash(rel)) => {
-                self.trash_request(rel, &sender);
+                self.trash_request(rel);
             }
             WinMsg::FolderCounted(rel, asked, counted) => {
                 self.counting = false;
-                self.folder_counted(rel, asked, counted, &sender);
+                self.folder_counted(rel, asked, counted);
             }
             WinMsg::TrashConfirmed(rel, asked) => {
                 if self.still_the_item(&rel, asked) {
-                    self.trash_now(rel, &sender);
+                    self.trash_now(rel);
                 }
             }
             WinMsg::DeleteConfirmed(rel, asked) => {
                 if self.still_the_item(&rel, asked) {
-                    self.delete_now(rel, &sender);
+                    self.delete_now(rel);
                 }
             }
-            WinMsg::Trashed(gone) => self.leave_trashed(&gone, &sender),
+            WinMsg::Trashed(gone) => history::leave(&gone, self),
             WinMsg::TrashUndone { reopen, expect } => {
                 if let Some(note) = reopen
                     && self.shown_rel() == expect
                     && self.vault.visible(&note)
                 {
-                    self.open(note, &sender);
+                    self.open(note);
                 }
             }
             WinMsg::Toast(text) => self.toast(text),
-            WinMsg::NewNoteIn(folder) => self.new_note(&sender, Some(folder)),
+            WinMsg::NewNoteIn(folder) => self.new_note(Some(folder)),
             WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root),
             WinMsg::RenameNote => self.focus_title(),
             // ED-21: not behind a dialog (the quick switcher, Move To…,
@@ -1410,15 +1400,15 @@ impl Component for NoteWindow {
                 }
             }
             WinMsg::Sidebar(SidebarEvent::RenameFolder(rel)) => {
-                sender.input_sender().send(WinMsg::RenameFolder(rel)).ok();
+                self.tx.send(WinMsg::RenameFolder(rel)).ok();
             }
-            WinMsg::RenameFolder(rel) => self.rename_folder(rel, &sender),
+            WinMsg::RenameFolder(rel) => self.rename_folder(rel),
             WinMsg::NewFolder(parent) => self.new_folder(parent),
-            WinMsg::MoveTo(rel) => self.move_to(rel, root, &sender),
+            WinMsg::MoveTo(rel) => self.move_to(rel, root),
             WinMsg::MoveToClosed => self.move_to_dialog = None,
             WinMsg::MoveInto { from, into }
             | WinMsg::Sidebar(SidebarEvent::MoveInto { from, into }) => {
-                self.start_move(from, into, &sender);
+                self.start_move(from, into);
             }
             WinMsg::MoveDone {
                 what,
@@ -1485,7 +1475,7 @@ impl Component for NoteWindow {
             WinMsg::SearchToggled(false) => self.close_search(),
             WinMsg::SearchEvent(SearchOut::Query(q)) => self.ask_search(q),
             WinMsg::SearchEvent(SearchOut::Open(o)) | WinMsg::OpenResult(o) => {
-                self.open_result(o, &sender);
+                self.open_result(o);
             }
             WinMsg::SearchEvent(SearchOut::Close) => self.close_search(),
             WinMsg::SearchFor(text) => {
@@ -1523,9 +1513,9 @@ impl Component for NoteWindow {
                 self.backlinks.sender().send(backlinks::Msg::Popup).ok();
             }
             WinMsg::OpenAt(rel, heading) => {
-                self.open_at(rel, heading.map(Goto::Heading), &sender);
+                self.open_at(rel, heading.map(Goto::Heading));
             }
-            WinMsg::OpenBacklink(o) => self.open_backlink(o, &sender),
+            WinMsg::OpenBacklink(o) => self.open_backlink(o),
             WinMsg::GoToHeading(heading) => {
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.go_to(Goto::Heading(heading));
@@ -1536,7 +1526,7 @@ impl Component for NoteWindow {
                     p.go_to(Goto::Pos(at));
                 }
             }
-            WinMsg::Follow(serial, f) if serial == self.serial => self.follow(f, &sender, root),
+            WinMsg::Follow(serial, f) if serial == self.serial => self.follow(f, root),
             WinMsg::Follow(..) => {}
             WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
                 self.vault.new_window(Some(rel));
@@ -1548,12 +1538,9 @@ impl Component for NoteWindow {
             }
             WinMsg::PathRenamed { from, to } => self.apply_renamed(&[(from, to)]),
             WinMsg::PathsRenamed(pairs) => self.apply_renamed(&pairs),
-            WinMsg::PathRemoved(gone) => {
-                self.history.remove(&gone);
-            }
-            WinMsg::NewNote => self.new_note(&sender, None),
-            WinMsg::QuickSwitcher => self.quick_switcher(root, &sender),
-            WinMsg::QuickChoice(choice) => self.quick_choice(choice, &sender),
+            WinMsg::NewNote => self.new_note(None),
+            WinMsg::QuickSwitcher => self.quick_switcher(root),
+            WinMsg::QuickChoice(choice) => self.quick_choice(choice),
             WinMsg::QuickClosed => {
                 self.quick = None;
                 // Focus goes back to the note (a choice that opened one
@@ -1562,7 +1549,7 @@ impl Component for NoteWindow {
                     self.focus = PendingFocus::Body;
                 }
             }
-            WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev, &sender),
+            WinMsg::Title(serial, ev) if serial == self.serial => self.title_event(ev),
             WinMsg::TitleMoved {
                 from,
                 explicit,
@@ -1571,8 +1558,7 @@ impl Component for NoteWindow {
             WinMsg::MoveSlow => self.move_is_slow(),
             WinMsg::MoveHeld => self.toast_busy(),
             WinMsg::Title(..) => {}
-            WinMsg::Back => self.step_history(true, &sender),
-            WinMsg::Forward => self.step_history(false, &sender),
+            WinMsg::History(msg) => history::update(msg, self),
             // F9: a narrow window switches pages; a wide one shows or hides
             // its sidebar (§20).
             WinMsg::ToggleSidebar if self.narrow() => {
@@ -1581,7 +1567,7 @@ impl Component for NoteWindow {
             WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown, root),
             WinMsg::Layout => self.layout_changed(),
             WinMsg::FocusFallback => self.focus_fallback(root),
-            WinMsg::Edited => self.restart_autosave(&sender),
+            WinMsg::Edited => self.restart_autosave(),
             WinMsg::Autosave => self.save_shown(Pane::autosave),
             WinMsg::RetrySave => {
                 // The toast is being dismissed by its own button: drop it
@@ -1618,7 +1604,7 @@ impl Component for NoteWindow {
                     // asked): never close silently. Ask again; the window
                     // closes when that is settled.
                     let (vault, id) = (self.vault.clone(), self.id);
-                    let s = sender.input_sender().clone();
+                    let s = self.tx.clone();
                     glib::spawn_future_local(async move {
                         // `false` is Cancel, or another confirmation is open.
                         if vault.confirm_leave(Some(&[id])).await {
@@ -1644,11 +1630,11 @@ impl Component for NoteWindow {
                 root.destroy();
                 self.vault.window_closed(self.id);
             }
-            WinMsg::ChangedOnDisk(rel) => self.disk_changed(rel, 0, &sender),
-            WinMsg::DiskRetry(rel, tries) => self.disk_changed(rel, tries, &sender),
+            WinMsg::ChangedOnDisk(rel) => self.disk_changed(rel, 0),
+            WinMsg::DiskRetry(rel, tries) => self.disk_changed(rel, tries),
             WinMsg::DeletedOnDisk(rel) => self.disk_deleted(rel),
             WinMsg::Notice(serial, action) if serial == self.serial => {
-                self.notice_action(action, &sender);
+                self.notice_action(action);
             }
             WinMsg::Notice(..) => {}
         }
@@ -1662,14 +1648,14 @@ impl NoteWindow {
 
     /// Open `rel` in this window, as a step in its history (NAV-07). False if
     /// it didn't open (already shown, blocked, or open in another window).
-    fn open(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) -> bool {
-        self.open_at(rel, None, sender)
+    fn open(&mut self, rel: PathBuf) -> bool {
+        self.open_at(rel, None)
     }
 
     /// `open`, then scroll to `heading` (LINK-01) once the note has loaded.
     /// A followed link takes the same path as a sidebar click (FILE-04: the
     /// note being left is saved first).
-    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>, sender: &ComponentSender<Self>) -> bool {
+    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>) -> bool {
         let cur = self.shown_rel();
         if cur.as_ref() == Some(&rel) {
             // Picked again from the sidebar page: its page (WIN-04).
@@ -1677,7 +1663,7 @@ impl NoteWindow {
             return false;
         }
         let (again, goto) = (rel.clone(), to.clone());
-        if !self.leave_ok(sender, move || match goto {
+        if !self.leave_ok(move || match goto {
             Some(Goto::Pos(at)) => WinMsg::OpenBacklink(backlinks::Open {
                 path: again,
                 at,
@@ -1697,7 +1683,7 @@ impl NoteWindow {
             self.sidebar.select(cur.as_deref());
             return false;
         }
-        if self.show(rel, sender) {
+        if self.show(rel) {
             self.history.visit(cur.as_deref());
             self.show_note_page();
             if let (Some(to), Some(p)) = (to, self.shown.borrow().as_ref()) {
@@ -1920,7 +1906,7 @@ impl NoteWindow {
     /// new window opens it; it scrolls to the match, and every match of the
     /// query in it is highlighted. Keyboard focus stays on the search page,
     /// so the next result is a key away.
-    fn open_result(&mut self, o: search_view::Open, sender: &ComponentSender<Self>) {
+    fn open_result(&mut self, o: search_view::Open) {
         let search_view::Open {
             path,
             to,
@@ -1963,7 +1949,7 @@ impl NoteWindow {
                 self.revealed.extend(query.is_some().then_some(owner));
             }
             Route::Open => {
-                if self.open_at(path, Some(to), sender) {
+                if self.open_at(path, Some(to)) {
                     // `show` gave the note its matches; focus stays in the
                     // list.
                     self.focus = PendingFocus::None;
@@ -1989,12 +1975,7 @@ impl NoteWindow {
     }
 
     /// ED-10: the user followed a link in the shown note.
-    fn follow(
-        &mut self,
-        f: Followed,
-        sender: &ComponentSender<Self>,
-        root: &adw::ApplicationWindow,
-    ) {
+    fn follow(&mut self, f: Followed, root: &adw::ApplicationWindow) {
         let Some(from) = self.shown_rel() else { return };
         let plan = match self.vault.with_index(|ix| follow::plan(ix, &from, &f.link)) {
             Some(plan) => plan,
@@ -2032,12 +2013,10 @@ impl NoteWindow {
             Plan::Missing(url) => {
                 self.toast(gettext_f("Couldn’t find “{name}”", &[("name", &url)]));
             }
-            Plan::Note { path, heading } => self.follow_note(path, heading, f.new_window, sender),
+            Plan::Note { path, heading } => self.follow_note(path, heading, f.new_window),
             Plan::Create { folder, title } => {
                 let (serial, new_window) = (self.serial, f.new_window);
-                self.follow_create(folder, title, new_window, sender, move || {
-                    WinMsg::Follow(serial, f)
-                });
+                self.follow_create(folder, title, new_window, move || WinMsg::Follow(serial, f));
             }
             Plan::Outside(target) => {
                 self.toast(gettext_f(
@@ -2057,13 +2036,7 @@ impl NoteWindow {
     }
 
     /// A link to a note (ED-10, WIN-01, LINK-01).
-    fn follow_note(
-        &mut self,
-        path: PathBuf,
-        heading: Option<String>,
-        new_window: bool,
-        sender: &ComponentSender<Self>,
-    ) {
+    fn follow_note(&mut self, path: PathBuf, heading: Option<String>, new_window: bool) {
         let go = |vault: &Vault, id: WinId, heading: Option<String>| {
             if let Some(h) = heading {
                 vault.send(id, WinMsg::GoToHeading(h));
@@ -2083,7 +2056,7 @@ impl NoteWindow {
                 go(&self.vault, owner, heading);
             }
             Route::Open => {
-                self.open_at(path, heading.map(Goto::Heading), sender);
+                self.open_at(path, heading.map(Goto::Heading));
             }
         }
     }
@@ -2091,7 +2064,7 @@ impl NoteWindow {
     /// LINK-03: a backlink was chosen: the linking note opens here (or in a
     /// new window for Ctrl+click), scrolled to the link. As a followed link
     /// does (WIN-01): a note open in another window brings that one forward.
-    fn open_backlink(&mut self, o: backlinks::Open, sender: &ComponentSender<Self>) {
+    fn open_backlink(&mut self, o: backlinks::Open) {
         let backlinks::Open {
             path,
             at,
@@ -2109,7 +2082,7 @@ impl NoteWindow {
                 go(&self.vault, owner);
             }
             Route::Open => {
-                self.open_at(path, Some(Goto::Pos(at)), sender);
+                self.open_at(path, Some(Goto::Pos(at)));
             }
         }
     }
@@ -2135,7 +2108,6 @@ impl NoteWindow {
         folder: Option<PathBuf>,
         title: String,
         new_window: bool,
-        sender: &ComponentSender<Self>,
         redo: impl FnOnce() -> WinMsg,
     ) {
         if !follow::can_name_a_note(&title)
@@ -2154,7 +2126,7 @@ impl NoteWindow {
         if !new_window {
             // FILE-04: the note being left is saved first, and if it can't
             // be, the question comes before anything is made.
-            if !self.leave_ok(sender, redo) {
+            if !self.leave_ok(redo) {
                 return;
             }
         }
@@ -2178,13 +2150,13 @@ impl NoteWindow {
         if new_window {
             self.vault.new_window(Some(rel));
         } else {
-            self.open_at(rel, None, sender);
+            self.open_at(rel, None);
         }
     }
 
     /// NAV-04: the quick switcher, over this window. Not over another
     /// dialog (Unsaved Changes, Move To…), and not twice.
-    fn quick_switcher(&mut self, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
+    fn quick_switcher(&mut self, root: &adw::ApplicationWindow) {
         if self.behind_dialog(root) {
             return;
         }
@@ -2214,7 +2186,7 @@ impl NoteWindow {
                         })
                 }),
             },
-            sender.input_sender(),
+            &self.tx,
             |out| match out {
                 quick_switcher::Output::Chosen(c) => WinMsg::QuickChoice(c),
                 quick_switcher::Output::Closed => WinMsg::QuickClosed,
@@ -2226,10 +2198,10 @@ impl NoteWindow {
     /// window that has it comes forward), or make the typed one as an
     /// unresolved link does (NOTE-02's folder, fixed title); a name that
     /// turns out to exist opens.
-    fn quick_choice(&mut self, choice: Choice, sender: &ComponentSender<Self>) {
+    fn quick_choice(&mut self, choice: Choice) {
         match choice {
             Choice::Open { path, new_window } => {
-                self.follow_note(path, None, new_window, sender);
+                self.follow_note(path, None, new_window);
             }
             Choice::Create { name, new_window } => {
                 let from = self.shown_rel().unwrap_or_default();
@@ -2252,13 +2224,13 @@ impl NoteWindow {
                         }
                     });
                 match plan {
-                    Plan::Note { path, .. } => self.follow_note(path, None, new_window, sender),
+                    Plan::Note { path, .. } => self.follow_note(path, None, new_window),
                     Plan::Create { folder, title } => {
                         // After an Unsaved Changes question, the same choice
                         // again (not a followed link, which would need the
                         // index).
                         let again = Choice::Create { name, new_window };
-                        self.follow_create(folder, title, new_window, sender, move || {
+                        self.follow_create(folder, title, new_window, move || {
                             WinMsg::QuickChoice(again)
                         });
                     }
@@ -2273,48 +2245,12 @@ impl NoteWindow {
         new_note_folder(&self.vault, &self.sidebar)
     }
 
-    /// NAV-07: Back (`back`) or Forward to the nearest note that can show.
-    /// Notes that are gone are dropped from the history; notes another
-    /// window has are skipped and stay in it, without bringing that window
-    /// forward (§20). The note that shows is popped only once it does.
-    fn step_history(&mut self, back: bool, sender: &ComponentSender<Self>) {
-        // Not behind an open Unsaved Changes dialog, and not for nothing:
-        // with no note to go to, the note isn't saved or asked about.
-        let reachable =
-            |rel: &Path| self.vault.visible(rel) && !self.vault.open_elsewhere(self.id, rel);
-        if self.vault.is_confirming() {
-            return;
-        }
-        if !self.history.target(back, reachable) {
-            // WIN-04: Alt+Left at the top of history, on a narrow window's
-            // note page, goes back to the sidebar page (§20).
-            if back && self.narrow() && self.split.shows_content() {
-                self.want_content = Some(false);
-            }
-            return;
-        }
-        let redo = if back { WinMsg::Back } else { WinMsg::Forward };
-        if !self.leave_ok(sender, || redo) {
-            return;
-        }
-        let cur = self.shown_rel();
-        let mut history = std::mem::take(&mut self.history);
-        let try_show = |rel: &Path| self.try_show_step(rel, sender);
-        if back {
-            history.back(cur.as_deref(), try_show);
-        } else {
-            history.forward(cur.as_deref(), try_show);
-        }
-        self.history = history;
-        self.show_note_page();
-    }
-
     /// FILE-02: opening another note saves this one first. True when the
     /// pane can be replaced: it's saved, clean, or absent. False when it has
     /// changes that couldn't be written (a failed save, FILE-04): the
     /// Unsaved Changes dialog is then up, and `redo()` is sent when the user
     /// has settled it with Discard or a successful Try Again.
-    fn leave_ok(&mut self, sender: &ComponentSender<Self>, redo: impl FnOnce() -> WinMsg) -> bool {
+    fn leave_ok(&mut self, redo: impl FnOnce() -> WinMsg) -> bool {
         self.save_current();
         // A running move affects this note (it is renaming it, or rewriting
         // its links in the buffer): it can't be left until the move is done,
@@ -2332,7 +2268,7 @@ impl NoteWindow {
             return true;
         }
         let (vault, id, msg) = (self.vault.clone(), self.id, redo());
-        let s = sender.input_sender().clone();
+        let s = self.tx.clone();
         glib::spawn_future_local(async move {
             // `false` is Cancel, or another confirmation is already open.
             if vault.confirm_leave(Some(&[id])).await {
@@ -2381,14 +2317,14 @@ impl NoteWindow {
 
     /// VLT-08: the shown note's file changed. With no unsaved edits the
     /// pane reloads silently; with edits it puts up the conflict banner.
-    fn disk_changed(&mut self, rel: PathBuf, tries: u32, sender: &ComponentSender<Self>) {
+    fn disk_changed(&mut self, rel: PathBuf, tries: u32) {
         if self.shown_rel().as_ref() != Some(&rel) {
             return;
         }
         let outcome = self.shown.borrow_mut().as_mut().map(Pane::disk_changed);
         // At most 50 tries (5 s): a pane that never loads isn't chased for ever.
         if outcome == Some(DiskOutcome::NotReady) && tries < 50 {
-            let s = sender.input_sender().clone();
+            let s = self.tx.clone();
             glib::timeout_add_local_once(Duration::from_millis(100), move || {
                 s.send(WinMsg::DiskRetry(rel, tries + 1)).ok();
             });
@@ -2408,7 +2344,7 @@ impl NoteWindow {
     }
 
     /// VLT-08: a button of the disk banner.
-    fn notice_action(&mut self, action: NoticeAction, sender: &ComponentSender<Self>) {
+    fn notice_action(&mut self, action: NoticeAction) {
         match action {
             NoticeAction::KeepMine => self.keep_mine(),
             NoticeAction::Reload => {
@@ -2422,7 +2358,7 @@ impl NoteWindow {
                     self.focus = PendingFocus::Body;
                 }
             }
-            NoticeAction::CloseNote => self.close_note(sender),
+            NoticeAction::CloseNote => self.close_note(),
         }
     }
 
@@ -2454,12 +2390,12 @@ impl NoteWindow {
 
     /// Close Note on the deleted banner: the most recent note that isn't open
     /// elsewhere, or the empty state. The buffer's text is given up.
-    fn close_note(&mut self, sender: &ComponentSender<Self>) {
+    fn close_note(&mut self) {
         if let Some(id) = self.autosave.take() {
             id.remove();
         }
         self.clear_save_toast();
-        self.show_next_or_empty(sender);
+        history::show_next_or_empty(self);
     }
 
     /// NOTE-03: the note was written, so an auto-titled note's name follows
@@ -2535,14 +2471,14 @@ impl NoteWindow {
 
     /// NOTE-02: a new note here, in `folder` (the context menus, D2 and D5)
     /// or, with none, in the sidebar's folder.
-    fn new_note(&mut self, sender: &ComponentSender<Self>, folder: Option<PathBuf>) {
+    fn new_note(&mut self, folder: Option<PathBuf>) {
         // §20: not while a move runs.
         if self.vault.move_running() {
             self.toast_busy();
             return;
         }
         let again = folder.clone();
-        if !self.leave_ok(sender, move || match again {
+        if !self.leave_ok(move || match again {
             Some(f) => WinMsg::NewNoteIn(f),
             None => WinMsg::NewNote,
         }) {
@@ -2552,7 +2488,7 @@ impl NoteWindow {
         let cur = self.shown_rel();
         match self.vault.new_note(&folder) {
             Ok(rel) => {
-                if self.show(rel.clone(), sender) {
+                if self.show(rel.clone()) {
                     self.history.visit(cur.as_deref());
                     self.show_note_page();
                 } else {
@@ -2572,7 +2508,7 @@ impl NoteWindow {
     }
 
     /// NOTE-01, NOTE-04: what the title field asks for.
-    fn title_event(&mut self, ev: TitleEvent, sender: &ComponentSender<Self>) {
+    fn title_event(&mut self, ev: TitleEvent) {
         let Some(rel) = self.shown_rel() else { return };
         let header = match self.shown.borrow().as_ref() {
             Some(p) => p.header().clone(),
@@ -2624,7 +2560,7 @@ impl NoteWindow {
                 // NOTE-04, NOTE-05: a title the user commits rewrites the
                 // links to the note (an auto-title rename never does). The
                 // work runs on a worker: `TitleMoved` finishes it.
-                let tx = sender.input_sender().clone();
+                let tx = self.tx.clone();
                 let from = rel.clone();
                 let started = self
                     .vault
@@ -2637,7 +2573,7 @@ impl NoteWindow {
                         .ok();
                     });
                 match started {
-                    Ok(()) => self.watch_for_slow_move(sender),
+                    Ok(()) => self.watch_for_slow_move(),
                     // Enter on a taken name stays in the field to be fixed;
                     // leaving it reverts.
                     Err(e) if explicit && e.is_taken() => header.set_error(Some(&taken)),
@@ -2663,13 +2599,13 @@ impl NoteWindow {
     }
 
     /// If the move is still running after half a second, say so.
-    pub(super) fn watch_for_slow_move(&self, sender: &ComponentSender<Self>) {
-        watch_slow(sender.input_sender().clone());
+    pub(super) fn watch_for_slow_move(&self) {
+        watch_slow(self.tx.clone());
     }
 
     /// NAV-03, NAV-02: the rename popover over a folder's row. The rename is
     /// a move (`Vault::move_item`), so links to what is in the folder follow.
-    fn rename_folder(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+    fn rename_folder(&mut self, rel: PathBuf) {
         let Some(item) = self.sidebar.folder_item(&rel) else {
             return;
         };
@@ -2684,7 +2620,7 @@ impl NoteWindow {
         if let Some(at) = siblings.iter().position(|n| *n == old) {
             siblings.remove(at);
         }
-        let (vault, tx) = (self.vault.downgrade(), sender.input_sender().clone());
+        let (vault, tx) = (self.vault.downgrade(), self.tx.clone());
         let (row, name) = (item.clone(), old.clone());
         let side = self.sidebar.clone();
         let popover = folder_popover::build(folder_popover::Init {
@@ -2770,12 +2706,7 @@ impl NoteWindow {
     }
 
     /// NAV-02, NOTE-06: the Move To… dialog for a note or folder.
-    fn move_to(
-        &mut self,
-        rel: PathBuf,
-        root: &adw::ApplicationWindow,
-        sender: &ComponentSender<Self>,
-    ) {
+    fn move_to(&mut self, rel: PathBuf, root: &adw::ApplicationWindow) {
         if rel.as_os_str().is_empty()
             || std::fs::symlink_metadata(self.vault.root().join(&rel)).is_err()
         {
@@ -2804,7 +2735,7 @@ impl NoteWindow {
                         .is_some_and(|names| burrow_core::title::is_taken(&file, names))
                 }),
             },
-            sender.input_sender(),
+            &self.tx,
             move |out| match out {
                 move_dialog::Output::Chosen(into) => WinMsg::MoveInto {
                     from: from.clone(),
@@ -2817,14 +2748,14 @@ impl NoteWindow {
 
     /// NOTE-06: move `from` into the folder `into` (Move To…, a drop). The
     /// worker's result comes back as `MoveDone`.
-    fn start_move(&mut self, from: PathBuf, into: PathBuf, sender: &ComponentSender<Self>) {
+    fn start_move(&mut self, from: PathBuf, into: PathBuf) {
         let Some(file) = from.file_name() else { return };
         if !can_drop(&from, &into) {
             return;
         }
         let to = into.join(file);
         let what = item_name(&from);
-        let (tx, w, dir) = (sender.input_sender().clone(), what.clone(), into.clone());
+        let (tx, w, dir) = (self.tx.clone(), what.clone(), into.clone());
         let started = self.vault.move_item(&from, &to, move |result| {
             tx.send(WinMsg::MoveDone {
                 what: w,
@@ -2835,7 +2766,7 @@ impl NoteWindow {
             .ok();
         });
         match started {
-            Ok(()) => self.watch_for_slow_move(sender),
+            Ok(()) => self.watch_for_slow_move(),
             Err(e) => self.move_failed(&e, &what, false),
         }
     }
@@ -2989,7 +2920,7 @@ impl NoteWindow {
 
     /// F2 on a note row, and Rename… in its menu (D1): open the note (unless
     /// it is open) and focus its title.
-    fn rename_note_row(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+    fn rename_note_row(&mut self, rel: PathBuf) {
         match self.route(&rel, false) {
             Route::Here => self.focus_title(),
             Route::Owner(owner) => {
@@ -2999,7 +2930,7 @@ impl NoteWindow {
                 self.sidebar.select(self.shown_rel().as_deref());
             }
             Route::Open | Route::NewWindow => {
-                if self.open(rel, sender) {
+                if self.open(rel) {
                     self.focus_title();
                 }
             }
@@ -3008,7 +2939,7 @@ impl NoteWindow {
 
     /// NOTE-07: Move to Trash on a note or a folder. A folder with files in
     /// it asks first (E4).
-    fn trash_request(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+    fn trash_request(&mut self, rel: PathBuf) {
         let abs = self.vault.root().join(&rel);
         if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_dir()) {
             // Counting reads the whole folder: a worker does it, and the
@@ -3019,7 +2950,7 @@ impl NoteWindow {
             }
             self.counting = true;
             let asked = ident(&abs);
-            let sender = sender.input_sender().clone();
+            let sender = self.tx.clone();
             glib::spawn_future_local(async move {
                 let counted = gio::spawn_blocking(move || {
                     count_files(&abs).map_err(|e| format!("{}: {e}", abs.display()))
@@ -3030,7 +2961,7 @@ impl NoteWindow {
             });
             return;
         }
-        self.trash_now(rel, sender);
+        self.trash_now(rel);
     }
 
     /// A folder's count came back: nothing in it trashes at once, files ask
@@ -3040,7 +2971,6 @@ impl NoteWindow {
         rel: PathBuf,
         asked: Option<(u64, u64)>,
         counted: Result<u64, String>,
-        sender: &ComponentSender<Self>,
     ) {
         let name = item_name(&rel);
         match counted {
@@ -3048,11 +2978,11 @@ impl NoteWindow {
             // replaced meanwhile, what is at the path now is counted afresh
             // (and nothing happens if nothing is).
             Ok(0) if asked.is_some() && ident(&self.vault.root().join(&rel)) == asked => {
-                self.trash_now(rel, sender)
+                self.trash_now(rel)
             }
-            Ok(0) => self.trash_request(rel, sender),
+            Ok(0) => self.trash_request(rel),
             Ok(files) => {
-                let (s, parent) = (sender.input_sender().clone(), self.sidebar.widget().clone());
+                let (s, parent) = (self.tx.clone(), self.sidebar.widget().clone());
                 glib::spawn_future_local(async move {
                     if dialogs::trash_folder(&parent, &name, files).await {
                         s.send(WinMsg::TrashConfirmed(rel, asked)).ok();
@@ -3073,19 +3003,19 @@ impl NoteWindow {
 
     /// NOTE-07: hide `rel`, move this window off it, and offer Undo (E3). The
     /// vault trashes it six seconds later.
-    fn trash_now(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+    fn trash_now(&mut self, rel: PathBuf) {
         let name = item_name(&rel);
         let before = self.shown_rel().filter(|n| n.starts_with(&rel));
         match self.vault.trash_item(self.id, &rel) {
             Ok(id) => {
-                self.leave_trashed(&rel, sender);
+                history::leave(&rel, self);
                 // The next note shows, but nothing in the tree is selected:
                 // a second Delete (or key repeat) must not trash it too.
                 self.sidebar.clear_selection();
                 let expect = self.shown_rel();
-                self.trash_toast(id, name, before, expect, sender);
+                self.trash_toast(id, name, before, expect);
             }
-            Err(TrashError::NoTrash) => self.ask_delete_permanently(rel, name, sender),
+            Err(TrashError::NoTrash) => self.ask_delete_permanently(rel, name),
             Err(TrashError::Busy) => self.toast_busy(),
             Err(TrashError::Missing) => {}
         }
@@ -3107,8 +3037,8 @@ impl NoteWindow {
 
     /// NOTE-07: this location has no trash. Burrow asks; it never deletes
     /// for good without the answer.
-    fn ask_delete_permanently(&self, rel: PathBuf, name: String, sender: &ComponentSender<Self>) {
-        let (s, parent) = (sender.input_sender().clone(), self.sidebar.widget().clone());
+    fn ask_delete_permanently(&self, rel: PathBuf, name: String) {
+        let (s, parent) = (self.tx.clone(), self.sidebar.widget().clone());
         let asked = ident(&self.vault.root().join(&rel));
         glib::spawn_future_local(async move {
             if dialogs::delete_permanently(&parent, &name).await {
@@ -3118,10 +3048,10 @@ impl NoteWindow {
     }
 
     /// The user agreed to delete `rel` for good.
-    fn delete_now(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
+    fn delete_now(&mut self, rel: PathBuf) {
         match self.vault.delete_permanently(self.id, &rel) {
             Ok(()) => {
-                self.leave_trashed(&rel, sender);
+                history::leave(&rel, self);
                 self.sidebar.clear_selection();
             }
             Err(TrashError::Busy) => self.toast_busy(),
@@ -3131,14 +3061,7 @@ impl NoteWindow {
 
     /// E3: "“Name” moved to trash", Undo, at high priority so a new deletion
     /// replaces the one before (whose trash the vault has just committed).
-    fn trash_toast(
-        &self,
-        id: u64,
-        name: String,
-        before: Option<PathBuf>,
-        expect: Option<PathBuf>,
-        sender: &ComponentSender<Self>,
-    ) {
+    fn trash_toast(&self, id: u64, name: String, before: Option<PathBuf>, expect: Option<PathBuf>) {
         let toast = adw::Toast::builder()
             .title(gettext_f("“{name}” moved to trash", &[("name", &name)]))
             .button_label(gettext("Undo"))
@@ -3147,7 +3070,7 @@ impl NoteWindow {
             .timeout(burrow_core::trash::TrashQueue::DELAY.as_secs() as u32)
             .use_markup(false)
             .build();
-        let (vault, tx) = (self.vault.downgrade(), sender.input_sender().clone());
+        let (vault, tx) = (self.vault.downgrade(), self.tx.clone());
         toast.connect_button_clicked(move |_| {
             let Some(vault) = vault.upgrade() else { return };
             let (before, expect, name, tx) =
@@ -3177,60 +3100,6 @@ impl NoteWindow {
             });
         });
         self.toasts.add_toast(toast);
-    }
-
-    /// NOTE-07: `gone` (a note or a folder) was trashed: a window showing a
-    /// note in it moves on to the most recently viewed other note (this
-    /// window's history, then the vault's recent list), or the empty state.
-    /// Edits in the deleted note are given up silently: the user chose to
-    /// delete it.
-    fn leave_trashed(&mut self, gone: &Path, sender: &ComponentSender<Self>) {
-        let Some(cur) = self.shown_rel() else { return };
-        if !cur.starts_with(gone) {
-            return;
-        }
-        if let Some(id) = self.autosave.take() {
-            id.remove();
-        }
-        self.clear_save_toast();
-        // A discarded pane never saves, and isn't "blank" either, so showing
-        // the next note can't delete the file out from under the trash.
-        if let Some(p) = self.shown.borrow_mut().as_mut() {
-            p.discard();
-        }
-        let mut history = std::mem::take(&mut self.history);
-        let shown = history.back(None, |rel| self.try_show_step(rel, sender));
-        self.history = history;
-        if !shown {
-            self.show_next_or_empty(sender);
-        }
-    }
-
-    /// One entry of the history, for `History::back` and `forward`: gone
-    /// from the vault, or another window has it (it is skipped, not asked
-    /// for), or shown here.
-    fn try_show_step(&mut self, rel: &Path, sender: &ComponentSender<Self>) -> Step {
-        let (visible, elsewhere) = (
-            self.vault.visible(rel),
-            self.vault.open_elsewhere(self.id, rel),
-        );
-        step_for(visible, elsewhere, || self.show(rel.to_path_buf(), sender))
-    }
-
-    /// The note went (closed, trashed): the most recent one that isn't open
-    /// elsewhere, or the empty state.
-    fn show_next_or_empty(&mut self, sender: &ComponentSender<Self>) {
-        if let Some(next) = self.vault.recent_unopened()
-            && self.show(next, sender)
-        {
-            return;
-        }
-        self.show_empty();
-        // WIN-04: with no note left, a narrow window shows its sidebar page,
-        // where another is chosen (§20).
-        if self.narrow() {
-            self.want_content = Some(false);
-        }
     }
 
     /// NAV-02: Show in Files. A note or folder is shown in its folder, the
@@ -3287,11 +3156,11 @@ impl NoteWindow {
     }
 
     /// FILE-02: one second after the last edit.
-    fn restart_autosave(&mut self, sender: &ComponentSender<Self>) {
+    fn restart_autosave(&mut self) {
         if let Some(id) = self.autosave.take() {
             id.remove();
         }
-        let (slot, s) = (self.autosave.clone(), sender.input_sender().clone());
+        let (slot, s) = (self.autosave.clone(), self.tx.clone());
         let id = glib::timeout_add_local_once(Duration::from_secs(1), move || {
             // Gone from the slot before the message is handled, so no later
             // restart removes a source that has already run.
@@ -3314,8 +3183,8 @@ impl NoteWindow {
 
     /// What a pane calls back on: this window's messages, tagged with the
     /// pane's `serial` where a stale pane's must be ignored.
-    fn pane_hooks(&self, sender: &ComponentSender<Self>, serial: u32) -> PaneHooks {
-        let tx = sender.input_sender();
+    fn pane_hooks(&self, serial: u32) -> PaneHooks {
+        let tx = &self.tx;
         let edited = tx.clone();
         // NOTE-02: a note made from the link autocomplete goes where a new
         // note does. The vault is held weakly: it owns this window.
@@ -3348,7 +3217,7 @@ impl NoteWindow {
     /// Show `rel` in a fresh pane (the caller saved the old one). False if
     /// another window has the note (WIN-01), or the file can't be read: the
     /// window then stays as it was.
-    fn show(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) -> bool {
+    fn show(&mut self, rel: PathBuf) -> bool {
         let before = self.shown_rel();
         if let Err(owner) = self.vault.claim(self.id, &rel) {
             self.vault.present(owner);
@@ -3362,7 +3231,7 @@ impl NoteWindow {
             .and_then(|v| v.get::<bool>())
             .unwrap_or(false);
         let serial = self.serial.wrapping_add(1);
-        let pane = match Pane::open(&self.vault, &rel, on, self.pane_hooks(sender, serial)) {
+        let pane = match Pane::open(&self.vault, &rel, on, self.pane_hooks(serial)) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("burrow: can't read {}: {e}", rel.display());
@@ -3464,7 +3333,7 @@ impl NoteWindow {
     }
 
     /// Runs once the widgets have caught up with the model.
-    fn after_update(&mut self, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
+    fn after_update(&mut self, root: &adw::ApplicationWindow) {
         // Only when it differs: set_title notifies even for the same text.
         if root.title().as_deref() != Some(self.title.as_str()) {
             root.set_title(Some(&self.title));
@@ -3475,7 +3344,7 @@ impl NoteWindow {
         if let Some(w) = self.refocus.take()
             && focus == PendingFocus::None
         {
-            let s = sender.input_sender().clone();
+            let s = self.tx.clone();
             give_back_focus(root, &w, move || {
                 s.send(WinMsg::FocusFallback).ok();
             });
@@ -3622,6 +3491,66 @@ impl NoteWindow {
     /// The window is below 600 sp: separate pages.
     fn narrow(&self) -> bool {
         self.layout.get().paged()
+    }
+}
+
+impl history::Nav for NoteWindow {
+    fn history(&mut self) -> &mut History {
+        &mut self.history
+    }
+
+    fn shown_rel(&self) -> Option<PathBuf> {
+        NoteWindow::shown_rel(self)
+    }
+
+    fn confirming(&self) -> bool {
+        self.vault.is_confirming()
+    }
+
+    fn visible(&self, rel: &Path) -> bool {
+        self.vault.visible(rel)
+    }
+
+    fn open_elsewhere(&self, rel: &Path) -> bool {
+        self.vault.open_elsewhere(self.id, rel)
+    }
+
+    fn show(&mut self, rel: &Path) -> bool {
+        NoteWindow::show(self, rel.to_path_buf())
+    }
+
+    fn leave_ok(&mut self, redo: WinMsg) -> bool {
+        NoteWindow::leave_ok(self, || redo)
+    }
+
+    fn narrow(&self) -> bool {
+        NoteWindow::narrow(self)
+    }
+
+    fn note_page_shows(&self) -> bool {
+        self.split.shows_content()
+    }
+
+    fn want_content(&mut self, content: bool) {
+        self.want_content = Some(content);
+    }
+
+    fn discard_shown(&mut self) {
+        if let Some(id) = self.autosave.take() {
+            id.remove();
+        }
+        self.clear_save_toast();
+        if let Some(p) = self.shown.borrow_mut().as_mut() {
+            p.discard();
+        }
+    }
+
+    fn recent_unopened(&self) -> Option<PathBuf> {
+        self.vault.recent_unopened()
+    }
+
+    fn show_empty(&mut self) {
+        NoteWindow::show_empty(self);
     }
 }
 
@@ -3851,28 +3780,6 @@ mod tests {
         // vault keeps a window's claim and its shown note the same, so the
         // case below is not reached.
         assert_eq!(route(Some(b), Some(me), false), Route::Open);
-    }
-
-    // NAV-07: what stepping through the history does with each entry.
-    #[test]
-    fn a_history_entry_is_gone_skipped_or_shown() {
-        let tried = Cell::new(false);
-        let step = |visible, elsewhere, shows| {
-            tried.set(false);
-            let step = step_for(visible, elsewhere, || {
-                tried.set(true);
-                shows
-            });
-            (step, tried.get())
-        };
-        // Gone from the vault: dropped, and never opened.
-        assert_eq!(step(false, false, true), (Step::Gone, false));
-        assert_eq!(step(false, true, true), (Step::Gone, false));
-        // Another window has it: kept, and never opened.
-        assert_eq!(step(true, true, true), (Step::Skip, false));
-        // It can't be read: kept, after trying.
-        assert_eq!(step(true, false, false), (Step::Skip, true));
-        assert_eq!(step(true, false, true), (Step::Shown, true));
     }
 
     #[test]

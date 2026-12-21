@@ -15,7 +15,7 @@ use super::dialogs::{UnsavedChoice, unsaved_changes};
 use super::sidebar::{Sidebar, TreeStore};
 use super::vault_index::IndexOp;
 use super::window::pane::{Pane, PaneSlot};
-use super::window::{NoteWindow, WinInit, WinMsg};
+use super::window::{HistoryMsg, NoteWindow, WinInit, WinMsg};
 use burrow_core::attach;
 use burrow_core::fs::{ContentHash, content_hash};
 use burrow_core::title::{self, RenameError};
@@ -695,7 +695,7 @@ impl Vault {
             .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
         {
             for id in &ids {
-                self.send(*id, WinMsg::PathRemoved(e.path.clone()));
+                self.send(*id, WinMsg::History(HistoryMsg::Removed(e.path.clone())));
             }
         }
         if !removed.is_empty() || !added.is_empty() {
@@ -1114,7 +1114,7 @@ impl Vault {
         self.reselect_all();
         let ids: Vec<WinId> = self.0.borrow().wins.windows.keys().copied().collect();
         for id in ids {
-            self.send(id, WinMsg::PathRemoved(rel.to_path_buf()));
+            self.send(id, WinMsg::History(HistoryMsg::Removed(rel.to_path_buf())));
         }
         self.save_state();
         true

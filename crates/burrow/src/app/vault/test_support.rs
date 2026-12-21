@@ -192,13 +192,11 @@ impl Sent {
             | WinMsg::QuickClosed
             | WinMsg::PathRenamed { .. }
             | WinMsg::PathsRenamed { .. }
-            | WinMsg::PathRemoved { .. }
             | WinMsg::Title { .. }
             | WinMsg::DiskRetry { .. }
             | WinMsg::Notice { .. }
             | WinMsg::Sidebar { .. }
-            | WinMsg::Back
-            | WinMsg::Forward
+            | WinMsg::History(_)
             | WinMsg::ToggleSidebar
             | WinMsg::SetRaw { .. }
             | WinMsg::PropertyTypesChanged

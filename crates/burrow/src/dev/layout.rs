@@ -21,8 +21,8 @@ use crate::app::search_view::{self, SearchOut};
 use crate::app::sidebar::SidebarEvent;
 use crate::app::tag_view::TagOut;
 use crate::app::vault::{Vault, WinId};
-use crate::app::window::WinMsg;
 use crate::app::window::pane::Goto;
+use crate::app::window::{HistoryMsg, WinMsg};
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
@@ -397,7 +397,7 @@ fn steps() -> Vec<Step> {
             || c.pages().into(),
         );
         // Alt+Left with history: the previous note, on the note page.
-        c.send(WinMsg::Back);
+        c.send(WinMsg::History(HistoryMsg::Back));
     }));
     step(Box::new(|c, r| {
         r.check(
@@ -406,7 +406,7 @@ fn steps() -> Vec<Step> {
             || c.pages().into(),
         );
         // Now at the top of history: Alt+Left shows the sidebar page.
-        c.send(WinMsg::Back);
+        c.send(WinMsg::History(HistoryMsg::Back));
     }));
     step(Box::new(|c, r| {
         r.check(
