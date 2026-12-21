@@ -1374,8 +1374,8 @@ impl Component for NoteWindow {
             WinMsg::RenameNote => self.focus_title(),
             // ED-21: not behind a dialog (the quick switcher, Move To…,
             // Unsaved Changes), as `quick_switcher`.
-            WinMsg::Find | WinMsg::FindFor(_) | WinMsg::FindStep(_)
-                if self.quick.is_some() || root.visible_dialog().is_some() => {}
+            WinMsg::Find | WinMsg::FindFor(_) | WinMsg::FindStep(_) if self.behind_dialog(root) => {
+            }
             // Ctrl+F is about the note: a narrow window shows its page
             // first (§20), so the find bar opens where it can be seen.
             WinMsg::Find => {
@@ -1396,7 +1396,7 @@ impl Component for NoteWindow {
                 }
             }
             // ED-13: not behind a dialog, as find.
-            WinMsg::Insert if self.quick.is_some() || root.visible_dialog().is_some() => {}
+            WinMsg::Insert if self.behind_dialog(root) => {}
             WinMsg::Insert => {
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.open_insert_menu();
@@ -1471,7 +1471,7 @@ impl Component for NoteWindow {
             // NAV-05: not behind a dialog either, as Find (the toggle goes
             // back off: it follows `side`).
             WinMsg::Search | WinMsg::SearchToggled(true) | WinMsg::SearchFor(_)
-                if self.quick.is_some() || root.visible_dialog().is_some() => {}
+                if self.behind_dialog(root) => {}
             WinMsg::Search => self.open_search(root),
             WinMsg::SearchToggled(true) => self.open_search(root),
             WinMsg::SearchToggled(false) => self.close_search(),
@@ -1561,7 +1561,7 @@ impl Component for NoteWindow {
                 result,
             } => self.title_moved(from, explicit, *result),
             WinMsg::MoveSlow => self.move_is_slow(),
-            WinMsg::MoveHeld => self.toast(gettext("Still updating links. Try again in a moment.")),
+            WinMsg::MoveHeld => self.toast_busy(),
             WinMsg::Title(..) => {}
             WinMsg::Back => self.step_history(true, &sender),
             WinMsg::Forward => self.step_history(false, &sender),
@@ -1598,7 +1598,7 @@ impl Component for NoteWindow {
                 // A move that began after the close was settled: the window
                 // stays until it is done (§20), and closes when asked again.
                 if self.move_holds_shown() {
-                    self.toast(gettext("Still updating links. Try again in a moment."));
+                    self.toast_busy();
                     return;
                 }
                 if !unsaved {
@@ -1969,6 +1969,18 @@ impl NoteWindow {
             .add_toast(adw::Toast::builder().title(title).use_markup(false).build());
     }
 
+    /// "Still updating links": what every mutating operation says while a
+    /// move runs (§20).
+    fn toast_busy(&self) {
+        self.toast(failure_text(&MoveError::Busy, "", false));
+    }
+
+    /// Whether the quick switcher or a dialog (Unsaved Changes, Move To…) is
+    /// up over this window: what the window's own shortcuts leave alone.
+    fn behind_dialog(&self, root: &adw::ApplicationWindow) -> bool {
+        self.quick.is_some() || root.visible_dialog().is_some()
+    }
+
     /// ED-10: the user followed a link in the shown note.
     fn follow(
         &mut self,
@@ -2137,7 +2149,7 @@ impl NoteWindow {
         }
         // §20: no note is made while a move runs.
         if self.vault.move_running() {
-            self.toast(gettext("Still updating links. Try again in a moment."));
+            self.toast_busy();
             return;
         }
         if !new_window {
@@ -2155,7 +2167,7 @@ impl NoteWindow {
                 folder.join(title::file_name(&title))
             }
             Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {
-                self.toast(gettext("Still updating links. Try again in a moment."));
+                self.toast_busy();
                 return;
             }
             Err(e) => {
@@ -2174,7 +2186,7 @@ impl NoteWindow {
     /// NAV-04: the quick switcher, over this window. Not over another
     /// dialog (Unsaved Changes, Move To…), and not twice.
     fn quick_switcher(&mut self, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
-        if self.quick.is_some() || root.visible_dialog().is_some() {
+        if self.behind_dialog(root) {
             return;
         }
         let (weak, here) = (self.vault.downgrade(), self.shown_rel());
@@ -2311,7 +2323,7 @@ impl NoteWindow {
         // its links in the buffer): it can't be left until the move is done,
         // saved or not, or the move's edits to it would be lost (§20).
         if self.move_holds_shown() {
-            self.toast(gettext("Still updating links. Try again in a moment."));
+            self.toast_busy();
             return false;
         }
         let stuck = self
@@ -2529,7 +2541,7 @@ impl NoteWindow {
     fn new_note(&mut self, sender: &ComponentSender<Self>, folder: Option<PathBuf>) {
         // §20: not while a move runs.
         if self.vault.move_running() {
-            self.toast(gettext("Still updating links. Try again in a moment."));
+            self.toast_busy();
             return;
         }
         let again = folder.clone();
@@ -2665,7 +2677,7 @@ impl NoteWindow {
             return;
         };
         if self.vault.move_running() {
-            self.toast(failure_text(&MoveError::Busy, "", true));
+            self.toast_busy();
             return;
         }
         let old = item.name();
@@ -2716,7 +2728,7 @@ impl NoteWindow {
     /// `parent`.
     fn new_folder(&mut self, parent: PathBuf) {
         if self.vault.move_running() {
-            self.toast(failure_text(&MoveError::Busy, "", false));
+            self.toast_busy();
             return;
         }
         let Some(placeholder) = self.sidebar.begin_new_folder(&parent) else {
@@ -2769,7 +2781,7 @@ impl NoteWindow {
         }
         // As rename and New Folder: not while a move runs.
         if self.vault.move_running() {
-            self.toast(failure_text(&MoveError::Busy, "", false));
+            self.toast_busy();
             return;
         }
         let file = rel
@@ -3075,7 +3087,7 @@ impl NoteWindow {
                 self.trash_toast(id, name, before, expect, sender);
             }
             Err(TrashError::NoTrash) => self.ask_delete_permanently(rel, name, sender),
-            Err(TrashError::Busy) => self.toast(failure_text(&MoveError::Busy, "", false)),
+            Err(TrashError::Busy) => self.toast_busy(),
             Err(TrashError::Missing) => {}
         }
     }
@@ -3113,7 +3125,7 @@ impl NoteWindow {
                 self.leave_trashed(&rel, sender);
                 self.sidebar.clear_selection();
             }
-            Err(TrashError::Busy) => self.toast(failure_text(&MoveError::Busy, "", false)),
+            Err(TrashError::Busy) => self.toast_busy(),
             Err(TrashError::Missing | TrashError::NoTrash) => {}
         }
     }
