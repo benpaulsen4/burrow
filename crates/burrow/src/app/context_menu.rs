@@ -1,12 +1,12 @@
 //! The sidebar's context menus (NAV-02): a note (D1), a folder (D2) and the
 //! empty space below the tree, the vault root (D5).
 //!
-//! They are `gio::Menu`s built per row, because every item acts on that row:
-//! each item's action takes the row's vault-relative path as its string
-//! target (empty for the vault root). The actions are the window's, declared
-//! once in `NoteWindow::init`; the menu only names them. The accelerator
-//! labels are menu-item `accel` attributes: GTK shows them, but they don't
-//! bind keys (the keys are the tree's own, NAV-03).
+//! They are `gio::Menu`s declared with `menu!` per row, because every item
+//! acts on that row: each item's action takes the row's vault-relative path
+//! as its string target (empty for the vault root). The actions are the
+//! window's, declared once in `NoteWindow::init`; the menu only names them.
+//! The accelerator labels are menu-item `accel` attributes: GTK shows them,
+//! but they don't bind keys (the keys are the tree's own, NAV-03).
 
 use crate::i18n::gettext;
 use relm4::gtk::prelude::*;
@@ -63,131 +63,128 @@ pub fn popup_menu(
     popover
 }
 
-/// One item: `label` runs `action` on `target`. `accel` is the key shown at
-/// the right, in GTK's accelerator syntax.
-fn item(label: &str, action: &str, target: &Path, accel: Option<&str>) -> gio::MenuItem {
-    let it = gio::MenuItem::new(Some(label), None);
-    it.set_action_and_target_value(
-        Some(action),
-        Some(&target.to_string_lossy().into_owned().to_variant()),
-    );
-    if let Some(accel) = accel {
-        it.set_attribute_value("accel", Some(&accel.to_variant()));
-    }
-    it
-}
+relm4::new_action_group!(pub WinGroup, "win");
+// The row actions, each taking the item's vault-relative path as its string
+// target.
+relm4::new_stateful_action!(OpenInNewWindow, WinGroup, "open-in-new-window", String, ());
+relm4::new_stateful_action!(CopyLink, WinGroup, "copy-link", String, ());
+relm4::new_stateful_action!(RenameItem, WinGroup, "rename-item", String, ());
+relm4::new_stateful_action!(MoveTo, WinGroup, "move-to", String, ());
+relm4::new_stateful_action!(ShowInFiles, WinGroup, "show-in-files", String, ());
+relm4::new_stateful_action!(Trash, WinGroup, "trash", String, ());
+relm4::new_stateful_action!(NewNoteIn, WinGroup, "new-note-in", String, ());
+relm4::new_stateful_action!(NewFolder, WinGroup, "new-folder", String, ());
 
-fn section(items: Vec<gio::MenuItem>) -> gio::Menu {
-    let s = gio::Menu::new();
-    for i in &items {
-        s.append_item(i);
+/// Show a key at the right of each item that runs one of `accels`' actions
+/// (name, key in GTK's accelerator syntax). `menu!` can't set an item's
+/// `accel` attribute, so this adds it to the finished menu, to the items of
+/// its sections.
+pub fn with_accels(menu: gio::Menu, accels: &[(&str, &str)]) -> gio::Menu {
+    for s in 0..menu.n_items() {
+        let Some(section) = menu
+            .item_link(s, "section")
+            .and_then(|m| m.downcast::<gio::Menu>().ok())
+        else {
+            continue;
+        };
+        for i in 0..section.n_items() {
+            let action = section
+                .item_attribute_value(i, "action", None)
+                .and_then(|v| v.str().map(str::to_owned));
+            let Some((_, accel)) = accels.iter().find(|(a, _)| Some(*a) == action.as_deref())
+            else {
+                continue;
+            };
+            let item = gio::MenuItem::from_model(&section, i);
+            item.set_attribute_value("accel", Some(&accel.to_variant()));
+            section.remove(i);
+            section.insert_item(i, &item);
+        }
     }
-    s
+    menu
 }
 
 /// D1: Open in New Window, Copy Link | Rename…, Move To…, Show in Files |
 /// Move to Trash.
 pub fn note_menu(rel: &Path) -> gio::Menu {
-    let menu = gio::Menu::new();
-    menu.append_section(
-        None,
-        &section(vec![
-            item(
-                &gettext("Open in New Window"),
-                "win.open-in-new-window",
-                rel,
-                Some("<Shift>Return"),
-            ),
-            item(&gettext("Copy Link"), "win.copy-link", rel, None),
-        ]),
-    );
-    menu.append_section(
-        None,
-        &section(vec![
-            item(&gettext("Rename…"), "win.rename-item", rel, Some("F2")),
-            item(&gettext("Move To…"), "win.move-to", rel, None),
-            item(&gettext("Show in Files"), "win.show-in-files", rel, None),
-        ]),
-    );
-    menu.append_section(
-        None,
-        &section(vec![item(
-            &gettext("Move to Trash"),
-            "win.trash",
-            rel,
-            Some("Delete"),
-        )]),
-    );
-    menu
+    let target = rel.to_string_lossy().into_owned();
+    relm4::menu! {
+        menu: {
+            section! {
+                &gettext("Open in New Window") => OpenInNewWindow(target.clone()),
+                &gettext("Copy Link") => CopyLink(target.clone()),
+            },
+            section! {
+                &gettext("Rename…") => RenameItem(target.clone()),
+                &gettext("Move To…") => MoveTo(target.clone()),
+                &gettext("Show in Files") => ShowInFiles(target.clone()),
+            },
+            section! {
+                &gettext("Move to Trash") => Trash(target.clone()),
+            }
+        }
+    }
+    with_accels(
+        menu,
+        &[
+            ("win.open-in-new-window", "<Shift>Return"),
+            ("win.rename-item", "F2"),
+            ("win.trash", "Delete"),
+        ],
+    )
 }
 
 /// D2: New Note, New Folder | Rename…, Move To…, Show in Files | Move to
 /// Trash. New Note and New Folder go inside the folder.
 pub fn folder_menu(rel: &Path) -> gio::Menu {
-    let menu = gio::Menu::new();
-    menu.append_section(
-        None,
-        &section(vec![
-            item(&gettext("New Note"), "win.new-note-in", rel, None),
-            item(&gettext("New Folder"), "win.new-folder", rel, None),
-        ]),
-    );
-    menu.append_section(
-        None,
-        &section(vec![
-            item(&gettext("Rename…"), "win.rename-item", rel, Some("F2")),
-            item(&gettext("Move To…"), "win.move-to", rel, None),
-            item(&gettext("Show in Files"), "win.show-in-files", rel, None),
-        ]),
-    );
-    menu.append_section(
-        None,
-        &section(vec![item(
-            &gettext("Move to Trash"),
-            "win.trash",
-            rel,
-            Some("Delete"),
-        )]),
-    );
-    menu
+    let target = rel.to_string_lossy().into_owned();
+    relm4::menu! {
+        menu: {
+            section! {
+                &gettext("New Note") => NewNoteIn(target.clone()),
+                &gettext("New Folder") => NewFolder(target.clone()),
+            },
+            section! {
+                &gettext("Rename…") => RenameItem(target.clone()),
+                &gettext("Move To…") => MoveTo(target.clone()),
+                &gettext("Show in Files") => ShowInFiles(target.clone()),
+            },
+            section! {
+                &gettext("Move to Trash") => Trash(target.clone()),
+            }
+        }
+    }
+    with_accels(menu, &[("win.rename-item", "F2"), ("win.trash", "Delete")])
 }
 
 /// D5: New Note (Ctrl+N), New Folder | Show in Files, on the vault root.
 pub fn root_menu() -> gio::Menu {
-    let root = Path::new("");
-    let menu = gio::Menu::new();
-    menu.append_section(
-        None,
-        &section(vec![
-            item(
-                &gettext("New Note"),
-                "win.new-note-in",
-                root,
-                Some("<Control>n"),
-            ),
-            item(&gettext("New Folder"), "win.new-folder", root, None),
-        ]),
-    );
-    menu.append_section(
-        None,
-        &section(vec![item(
-            &gettext("Show in Files"),
-            "win.show-in-files",
-            root,
-            None,
-        )]),
-    );
-    menu
+    let target = String::new();
+    relm4::menu! {
+        menu: {
+            section! {
+                &gettext("New Note") => NewNoteIn(target.clone()),
+                &gettext("New Folder") => NewFolder(target.clone()),
+            },
+            section! {
+                &gettext("Show in Files") => ShowInFiles(target.clone()),
+            }
+        }
+    }
+    with_accels(menu, &[("win.new-note-in", "<Control>n")])
 }
 
+/// What the tests pin: every menu item's label, action, target and accel,
+/// section by section.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod pin {
+    use relm4::gtk::gio;
+    use relm4::gtk::prelude::*;
 
-    type Row = (String, String, String, Option<String>);
+    /// (label, action, target, accel).
+    pub type Row = (String, String, Option<String>, Option<String>);
 
-    /// (label, action, target, accel) of every item, section by section.
-    fn flat(menu: &gio::Menu) -> Vec<Vec<Row>> {
+    pub fn flat(menu: &gio::Menu) -> Vec<Vec<Row>> {
         (0..menu.n_items())
             .map(|s| {
                 let sec = menu.item_link(s, "section").expect("a section");
@@ -201,8 +198,7 @@ mod tests {
                             get("label").unwrap(),
                             get("action").unwrap(),
                             sec.item_attribute_value(i, "target", None)
-                                .and_then(|v| v.get::<String>())
-                                .unwrap(),
+                                .map(|v| v.get::<String>().expect("a string target")),
                             get("accel"),
                         )
                     })
@@ -211,9 +207,21 @@ mod tests {
             .collect()
     }
 
-    fn row(l: &str, a: &str, t: &str, k: Option<&str>) -> Row {
-        (l.into(), a.into(), t.into(), k.map(Into::into))
+    /// An item with a string target.
+    pub fn row(l: &str, a: &str, t: &str, k: Option<&str>) -> Row {
+        (l.into(), a.into(), Some(t.into()), k.map(Into::into))
     }
+
+    /// An item with no target.
+    pub fn plain(l: &str, a: &str, k: Option<&str>) -> Row {
+        (l.into(), a.into(), None, k.map(Into::into))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pin::{flat, row};
+    use super::*;
 
     #[test]
     fn a_note_menu_is_d1() {

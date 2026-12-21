@@ -11,6 +11,7 @@ pub mod find_bar;
 pub mod notice;
 pub mod pane;
 
+use super::context_menu::{self, WinGroup};
 use super::dialogs;
 use super::folder_popover;
 use super::follow::{self, Plan};
@@ -722,33 +723,41 @@ fn empty_description(root: &Path) -> String {
     )
 }
 
+relm4::new_action_group!(AppGroup, "app");
+relm4::new_stateless_action!(NewWindowAction, WinGroup, "new-window");
+relm4::new_stateless_action!(ShowSyntaxAction, WinGroup, "show-syntax");
+relm4::new_stateless_action!(InsertAction, WinGroup, "insert");
+relm4::new_stateless_action!(RenameNoteAction, WinGroup, "rename-note");
+relm4::new_stateless_action!(PreferencesAction, AppGroup, "preferences");
+relm4::new_stateless_action!(ShortcutsAction, WinGroup, "shortcuts");
+relm4::new_stateless_action!(AboutAction, AppGroup, "about");
+
 /// WIN-03, board D4.
 fn main_menu() -> gio::Menu {
-    let menu = gio::Menu::new();
-    let windows = gio::Menu::new();
-    windows.append(Some(&gettext("New Window")), Some("win.new-window"));
-    windows.append(
-        Some(&gettext("Show Markdown Syntax")),
-        Some("win.show-syntax"),
-    );
-    menu.append_section(None, &windows);
-    let note = gio::Menu::new();
+    relm4::menu! {
+        menu: {
+            section! {
+                &gettext("New Window") => NewWindowAction,
+                &gettext("Show Markdown Syntax") => ShowSyntaxAction,
+            },
+            section! {
+                &gettext("Insert…") => InsertAction,
+                &gettext("Rename Note…") => RenameNoteAction,
+            },
+            section! {
+                &gettext("Preferences") => PreferencesAction,
+                &gettext("Keyboard Shortcuts") => ShortcutsAction,
+                &gettext("About Burrow") => AboutAction,
+            }
+        }
+    }
     // ED-13: Ctrl+/ is the editor's own key (it overrides GtkTextView's
     // `select-all` there, §14), so it is shown, not an accelerator: in an
     // entry it still selects all.
-    let insert = gio::MenuItem::new(Some(&gettext("Insert…")), Some("win.insert"));
-    insert.set_attribute_value("accel", Some(&"<Control>slash".to_variant()));
-    note.append_item(&insert);
-    let rename = gio::MenuItem::new(Some(&gettext("Rename Note…")), Some("win.rename-note"));
-    rename.set_attribute_value("accel", Some(&"F2".to_variant()));
-    note.append_item(&rename);
-    menu.append_section(None, &note);
-    let app = gio::Menu::new();
-    app.append(Some(&gettext("Preferences")), Some("app.preferences"));
-    app.append(Some(&gettext("Keyboard Shortcuts")), Some("win.shortcuts"));
-    app.append(Some(&gettext("About Burrow")), Some("app.about"));
-    menu.append_section(None, &app);
-    menu
+    context_menu::with_accels(
+        menu,
+        &[("win.insert", "<Control>slash"), ("win.rename-note", "F2")],
+    )
 }
 
 #[relm4::component(pub)]
@@ -3677,6 +3686,29 @@ fn say<T: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_menu_is_d4() {
+        use crate::app::context_menu::pin::{flat, plain};
+        assert_eq!(
+            flat(&main_menu()),
+            vec![
+                vec![
+                    plain("New Window", "win.new-window", None),
+                    plain("Show Markdown Syntax", "win.show-syntax", None),
+                ],
+                vec![
+                    plain("Insert…", "win.insert", Some("<Control>slash")),
+                    plain("Rename Note…", "win.rename-note", Some("F2")),
+                ],
+                vec![
+                    plain("Preferences", "app.preferences", None),
+                    plain("Keyboard Shortcuts", "win.shortcuts", None),
+                    plain("About Burrow", "app.about", None),
+                ],
+            ]
+        );
+    }
 
     #[test]
     fn a_stale_answer_is_never_shown() {
