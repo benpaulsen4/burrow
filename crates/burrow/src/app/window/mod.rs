@@ -1570,7 +1570,7 @@ impl Component for NoteWindow {
 
 impl NoteWindow {
     fn shown_rel(&self) -> Option<PathBuf> {
-        self.shown.borrow().as_ref().map(|p| p.rel().to_path_buf())
+        self.shown.borrow().as_ref().map(|p| p.rel())
     }
 
     /// Open `rel` in this window, as a step in its history (NAV-07). False if
@@ -2331,7 +2331,7 @@ impl NoteWindow {
             .shown
             .borrow_mut()
             .as_mut()
-            .map(|p| (p.name(), p.rel().to_path_buf(), p.save_forced(&self.vault)));
+            .map(|p| (p.name(), p.rel(), p.save_forced(&self.vault)));
         match outcome {
             Some((_, rel, SaveOutcome::Saved)) => {
                 self.clear_save_toast();
@@ -2382,7 +2382,7 @@ impl NoteWindow {
             let mut shown = self.shown.borrow_mut();
             let Some(p) = shown.as_mut() else { return };
             let Some(text) = p.take_retitle() else { return };
-            (p.rel().to_path_buf(), text)
+            (p.rel(), text)
         };
         if !self.vault.is_auto_titled(&rel) {
             return;
@@ -2411,7 +2411,7 @@ impl NoteWindow {
     fn blank_current(&self) -> Option<PathBuf> {
         let shown = self.shown.borrow();
         let p = shown.as_ref()?;
-        (p.is_blank() && self.vault.is_auto_titled(p.rel())).then(|| p.rel().to_path_buf())
+        (p.is_blank() && self.vault.is_auto_titled(&p.rel())).then(|| p.rel())
     }
 
     /// `from` is now `to` (the vault has moved everything else): this

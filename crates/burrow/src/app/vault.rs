@@ -1870,7 +1870,7 @@ impl Vault {
                         // until the move is done, saved or not (§20). Checked
                         // on every pass, so a move that began while a dialog
                         // was open counts too.
-                        if pane.is_held() || self.save_held(pane.rel()) {
+                        if pane.is_held() || self.save_held(&pane.rel()) {
                             drop(s);
                             self.send(*win, WinMsg::MoveHeld);
                             return false;

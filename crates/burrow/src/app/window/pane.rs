@@ -326,18 +326,49 @@ fn plain_go(v: &gtk::TextView, to: &Goto) {
     b.delete_mark(&mark);
 }
 
+/// Where the note is: its path from the vault's root, the one copy there is.
+/// The editor's and the properties block's resolvers share it and read it at
+/// every question, so a rename (`set`) reaches them.
+struct NotePath {
+    root: PathBuf,
+    rel: Rc<RefCell<PathBuf>>,
+}
+
+impl NotePath {
+    fn new(root: PathBuf, rel: &Path) -> Self {
+        NotePath {
+            root,
+            rel: Rc::new(RefCell::new(rel.to_path_buf())),
+        }
+    }
+
+    /// The path the resolvers share.
+    fn shared(&self) -> &Rc<RefCell<PathBuf>> {
+        &self.rel
+    }
+
+    fn rel(&self) -> PathBuf {
+        self.rel.borrow().clone()
+    }
+
+    fn full(&self) -> PathBuf {
+        self.root.join(&*self.rel.borrow())
+    }
+
+    /// Relative wikilinks resolve from the note's folder (LINK-01).
+    fn set(&self, rel: &Path) {
+        *self.rel.borrow_mut() = rel.to_path_buf();
+    }
+}
+
 pub struct Pane {
-    rel: PathBuf,
-    /// The note's path as the editor's resolvers see it: they outlive a
-    /// rename (`set_rel` updates it).
-    link_from: Rc<RefCell<PathBuf>>,
+    path: NotePath,
     /// Where to scroll to once the note has loaded (LINK-01, LINK-03).
     heading: Rc<RefCell<Option<Goto>>>,
     /// NAV-05: the search matches shown in the note.
     search: Rc<RefCell<SearchHits>>,
     /// ED-21: the find bar; none for a plain, too-large note (§20).
     find: Option<FindBar>,
-    full: PathBuf,
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
     header: NoteHeader,
@@ -653,12 +684,11 @@ impl Pane {
         on_toast: impl Fn(String) + 'static,
     ) -> io::Result<Pane> {
         let t0 = Instant::now();
-        let full = vault.root().join(rel);
-        let opened = open_note(&full)?;
-        let doc = Rc::new(RefCell::new(NoteDoc::new(full.clone(), &opened)));
+        let path = NotePath::new(vault.root(), rel);
+        let opened = open_note(&path.full())?;
+        let doc = Rc::new(RefCell::new(NoteDoc::new(path.full(), &opened)));
         let loaded = Rc::new(Cell::new(false));
         let raw = Rc::new(Cell::new(raw));
-        let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
         let note_folder = NoteFolder::default();
         let follow = FollowSlot::default();
         let tag = TagSlot::default();
@@ -679,9 +709,10 @@ impl Pane {
                 (Body::Plain(view.clone()), view)
             }
             read_only => {
-                let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
-                install_resolvers(&editor, vault, &link_from);
-                editor.set_completion(completion_source(vault, &link_from, &note_folder));
+                let editor =
+                    LiveEditor::new(path.full().parent().map(PathBuf::from).unwrap_or_default());
+                install_resolvers(&editor, vault, path.shared());
+                editor.set_completion(completion_source(vault, path.shared(), &note_folder));
                 // ED-22, §12: the app's settings (borrowed, then released).
                 let settings = vault.app_settings();
                 editor.enable_spell_check(&settings);
@@ -726,8 +757,15 @@ impl Pane {
                 margin.sync_top_margin_for(parsed);
             });
             let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
-            install_attach(editor, vault, &link_from, &on_toast);
-            install_property_lookup(&properties, vault, &link_from, &follow, &tag, &note_folder);
+            install_attach(editor, vault, path.shared(), &on_toast);
+            install_property_lookup(
+                &properties,
+                vault,
+                path.shared(),
+                &follow,
+                &tag,
+                &note_folder,
+            );
             properties.set_title_widget(header.title());
             // Weak: the header holds this handler, and the block lives in it.
             let block = properties.downgrade();
@@ -807,12 +845,10 @@ impl Pane {
         root.append(header.widget());
 
         let pane = Pane {
-            rel: rel.to_path_buf(),
-            link_from,
+            path,
             heading: Rc::default(),
             search,
             find,
-            full,
             doc,
             body,
             header,
@@ -852,7 +888,7 @@ impl Pane {
             heading: self.heading.clone(),
             search: self.search.clone(),
             block: self.properties.downgrade(),
-            rel: self.rel.clone(),
+            rel: self.path.shared().clone(),
             header: self.header.widget().downgrade(),
             t0,
         })));
@@ -892,8 +928,8 @@ impl Pane {
         self.root.upcast_ref()
     }
 
-    pub fn rel(&self) -> &Path {
-        &self.rel
+    pub fn rel(&self) -> PathBuf {
+        self.path.rel()
     }
 
     /// ED-10: `f` runs when the user follows a link in the note, in its
@@ -1028,7 +1064,7 @@ impl Pane {
 
     /// The note's name: its file name without `.md`.
     pub fn name(&self) -> String {
-        of_path(&self.rel)
+        of_path(&self.path.rel.borrow())
     }
 
     pub fn header(&self) -> &NoteHeader {
@@ -1073,16 +1109,14 @@ impl Pane {
 
     /// The note was renamed or moved, here or outside Burrow.
     pub fn set_rel(&mut self, vault: &Vault, rel: &Path) {
-        self.rel = rel.to_path_buf();
-        // Relative wikilinks resolve from the note's folder (LINK-01).
-        *self.link_from.borrow_mut() = rel.to_path_buf();
-        self.full = vault.root().join(rel);
+        self.path.set(rel);
+        let full = self.path.full();
         if let Body::Live(e) = &self.body {
             // Images found without the index are looked for next to the note.
-            e.set_base_dir(self.full.parent().map(PathBuf::from).unwrap_or_default());
+            e.set_base_dir(full.parent().map(PathBuf::from).unwrap_or_default());
             e.links_changed();
         }
-        self.doc.borrow_mut().set_path(self.full.clone());
+        self.doc.borrow_mut().set_path(full);
         self.header
             .set_title(&of_path(rel), vault.is_auto_titled(rel));
     }
@@ -1172,13 +1206,13 @@ impl Pane {
     /// after a Discard. If the file can't be read the discard is withdrawn,
     /// so the unsaved changes are asked about again.
     pub fn reload_from_disk(&mut self) {
-        match open_note(&self.full) {
+        match open_note(&self.path.full()) {
             Ok(opened) => {
                 self.reload(opened);
                 self.notice.hide();
             }
             Err(e) => {
-                eprintln!("burrow: can't reload {}: {e}", self.full.display());
+                eprintln!("burrow: can't reload {}: {e}", self.path.full().display());
                 self.discarded = false;
             }
         }
@@ -1230,14 +1264,14 @@ impl Pane {
             // load is stale. The caller asks again shortly.
             return DiskOutcome::NotReady;
         }
-        let opened = match open_note(&self.full) {
+        let opened = match open_note(&self.path.full()) {
             Ok(o) => o,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.disk_deleted();
                 return DiskOutcome::Gone;
             }
             Err(e) => {
-                eprintln!("burrow: can't read {}: {e}", self.full.display());
+                eprintln!("burrow: can't read {}: {e}", self.path.full().display());
                 return DiskOutcome::Failed;
             }
         };
@@ -1295,7 +1329,7 @@ impl Pane {
     pub fn reload_undoable(&mut self) -> bool {
         // A value still being typed goes into the step Ctrl+Z brings back.
         self.properties.commit_pending();
-        match open_note(&self.full) {
+        match open_note(&self.path.full()) {
             Ok(opened) => {
                 self.reload_with(opened, Reload::Undoable);
                 self.notice.hide();
@@ -1306,7 +1340,7 @@ impl Pane {
                 false
             }
             Err(e) => {
-                eprintln!("burrow: can't reload {}: {e}", self.full.display());
+                eprintln!("burrow: can't reload {}: {e}", self.path.full().display());
                 false
             }
         }
@@ -1349,10 +1383,10 @@ impl Pane {
         let Some(text) = self.text_to_save() else {
             return SaveOutcome::Clean;
         };
-        let disk = match disk_hash(&self.full) {
+        let disk = match disk_hash(&self.path.full()) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("burrow: can't read {}: {e}", self.full.display());
+                eprintln!("burrow: can't read {}: {e}", self.path.full().display());
                 self.doc.borrow_mut().write_failed();
                 return SaveOutcome::Failed;
             }
@@ -1418,7 +1452,7 @@ impl Pane {
     /// clears `held`.
     fn hold(&mut self, vault: &Vault) -> Option<SaveOutcome> {
         self.held = false;
-        if !vault.save_held(&self.rel) {
+        if !vault.save_held(&self.path.rel.borrow()) {
             return None;
         }
         if self.doc.borrow().is_dirty() {
@@ -1452,19 +1486,19 @@ impl Pane {
     }
 
     fn write(&mut self, vault: &Vault, text: &str, hash: ContentHash) -> SaveOutcome {
-        match write_note(&self.full, text) {
+        match write_note(&self.path.full(), text) {
             Ok(()) => {
                 self.doc.borrow_mut().wrote(hash);
                 // Before the watcher can see the write (VLT-08).
-                vault.note_written(&self.rel, hash);
+                vault.note_written(&self.path.rel.borrow(), hash);
                 // The index follows the saved text (VLT-08, LINK-05, NOTE-03).
-                vault.note_saved(&self.rel, text);
+                vault.note_saved(&self.path.rel.borrow(), text);
                 self.stuck = false;
                 self.retitle = Some(text.to_string());
                 SaveOutcome::Saved
             }
             Err(e) => {
-                eprintln!("burrow: can't save {}: {e}", self.full.display());
+                eprintln!("burrow: can't save {}: {e}", self.path.full().display());
                 self.doc.borrow_mut().write_failed();
                 SaveOutcome::Failed
             }
@@ -1487,7 +1521,7 @@ struct LoadJob {
     heading: Rc<RefCell<Option<Goto>>>,
     search: Rc<RefCell<SearchHits>>,
     block: properties::WeakBlock,
-    rel: PathBuf,
+    rel: Rc<RefCell<PathBuf>>,
     /// The header's overlay, for the trace's clearance check.
     header: glib::WeakRef<gtk::Overlay>,
     t0: Instant,
@@ -1524,7 +1558,7 @@ impl LoadJob {
     fn run(self, clock: &gdk::FrameClock) {
         let t_load = Instant::now();
         if trace_open() {
-            trace_clearance(&self.rel, FIRST_FRAME, &self.header);
+            trace_clearance(&self.rel.borrow(), FIRST_FRAME, &self.header);
         }
         match &self.body {
             WeakBody::Live(e) => {
@@ -1585,7 +1619,7 @@ impl LoadJob {
         self.loaded.set(true);
         if trace_open() {
             // PERF-03: the text is on screen at the next frame's paint.
-            let (t0, rel, header) = (self.t0, self.rel, self.header);
+            let (t0, rel, header) = (self.t0, self.rel.borrow().clone(), self.header);
             let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
             let id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
             let id2 = id.clone();
@@ -1613,6 +1647,7 @@ impl LoadJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::vault::test_support::built_vault_of;
 
     #[test]
     fn disk_hash_tells_changed_from_gone() {
@@ -1640,5 +1675,25 @@ mod tests {
         assert_eq!(first_after(&hits, 9), Pos::new(14, 1));
         // None after it (the note changed): the next line.
         assert_eq!(first_after(&hits, 14), Pos::new(15, 0));
+    }
+
+    #[test]
+    fn a_renamed_note_resolves_its_links_from_the_new_folder() {
+        let (dir, vault) = built_vault_of(&[
+            ("a/n.md", ""),
+            ("a/near-a.md", ""),
+            ("b/m.md", ""),
+            ("b/near-b.md", ""),
+        ]);
+        let at = NotePath::new(vault.root(), Path::new("a/n.md"));
+        // Made before the rename, as the editor's are.
+        let source = completion_source(&vault, at.shared(), &NoteFolder::default());
+        assert!((source.resolves)("./near-a"));
+        assert!(!(source.resolves)("./near-b"));
+        at.set(Path::new("b/m.md"));
+        assert!((source.resolves)("./near-b"));
+        assert!(!(source.resolves)("./near-a"));
+        assert_eq!(at.rel(), Path::new("b/m.md"));
+        assert_eq!(at.full(), dir.path().join("b/m.md"));
     }
 }
