@@ -27,6 +27,7 @@
 //!   else, including comments and unquoted values, is not.
 
 use crate::markdown::{ElementKind, Model, Src, Style};
+use crate::ranges::merge_ranges;
 use std::ops::Range;
 
 /// What kind of link a [`LinkSpan`] is.
@@ -156,7 +157,7 @@ pub fn excluded(text: &str, model: &Model) -> Vec<Range<usize>> {
     }
     let ex = Excl::new(out.clone());
     html_ranges(text, &ex, &mut out);
-    merge(out)
+    merge_ranges(out, true)
 }
 
 /// The front matter's byte range, if the note has any.
@@ -167,26 +168,12 @@ pub(crate) fn front_matter_range(text: &str, model: &Model) -> Option<Range<usiz
         .map(|r| src.offset(r.start)..src.offset(r.end))
 }
 
-/// Sorted ranges, overlapping or touching ones joined.
-fn merge(mut v: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    v.retain(|r| r.start < r.end);
-    v.sort_by_key(|r| (r.start, r.end));
-    let mut out: Vec<Range<usize>> = Vec::with_capacity(v.len());
-    for r in v {
-        match out.last_mut() {
-            Some(l) if r.start <= l.end => l.end = l.end.max(r.end),
-            _ => out.push(r),
-        }
-    }
-    out
-}
-
 /// Merged excluded ranges with a lookup.
 struct Excl(Vec<Range<usize>>);
 
 impl Excl {
     fn new(v: Vec<Range<usize>>) -> Self {
-        Self(merge(v))
+        Self(merge_ranges(v, true))
     }
 
     /// The range holding `pos`.

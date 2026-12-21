@@ -117,15 +117,17 @@ message names the ID (`SA-F09`); IDs never go into code.
 
 ### R4 · One note pipeline
 
-- [ ] **F04** (high) Five separate snippet-windowing implementations, plus a second pass in the app
-- [ ] **F05** (high) 'Read a note as text' implemented five times, and the copies have drifted on NUL and size rules
-- [ ] **F06** (high) Index and search Corpus are parallel copies: build, rename, under, title_of, snippet
-- [ ] **F13** (high) The app re-strips Markdown markers heuristically from snippets that core already parsed
-- [ ] **F21** (medium) vault::reprefix exists but is reimplemented in five places, and Moves::map duplicates watch::remap
-- [ ] **F50** (medium) search.rs is a 1212-line module with six concerns
-- [ ] **F51** (medium) Corpus::build parses on default-stack threads; Index::build gives the same parser 8 MiB 'because it recurses'
-- [ ] **F77** (low) A panicked search fill silently becomes 'No notes contain …'
-- [ ] **F80** (low) Small helpers re-implemented: lexical path normalising x3, hidden-name check, range merge
+Plan: `2026-12-17-burrow-r4-note-pipeline.md`. Ben's decisions are in it (NUL notes title-only, one snippet look, a search failure page).
+
+- [x] **F04** (high) Five separate snippet-windowing implementations, plus a second pass in the app
+- [x] **F05** (high) 'Read a note as text' implemented five times, and the copies have drifted on NUL and size rules
+- [x] **F06** (high) Index and search Corpus are parallel copies: build, rename, under, title_of, snippet
+- [x] **F13** (high) The app re-strips Markdown markers heuristically from snippets that core already parsed
+- [x] **F21** (medium) vault::reprefix exists but is reimplemented in five places, and Moves::map duplicates watch::remap
+- [x] **F50** (medium) search.rs is a 1212-line module with six concerns
+- [x] **F51** (medium) Corpus::build parses on default-stack threads; Index::build gives the same parser 8 MiB 'because it recurses'
+- [x] **F77** (low) A panicked search fill silently becomes 'No notes contain …'
+- [x] **F80** (low) Small helpers re-implemented: lexical path normalising x3, hidden-name check, range merge
 
 ### R5 · App structure and Relm4
 

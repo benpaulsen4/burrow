@@ -510,6 +510,7 @@ pub(crate) fn found(v: &Vault) -> Vec<(u32, String)> {
         .map(|(w, f)| {
             let what = match f {
                 Found::Indexing { generation } => format!("indexing {generation}"),
+                Found::Unavailable { generation } => format!("unavailable {generation}"),
                 Found::Search {
                     generation,
                     results,

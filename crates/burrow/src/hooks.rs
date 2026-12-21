@@ -16,6 +16,9 @@ pub enum Trace {
     Move,
     /// `BURROW_TRACE_NO_TRASH`: every location looks like one without a trash.
     NoTrash,
+    /// `BURROW_TRACE_SEARCH_FILL_FAILS`: every read of the vault's text for
+    /// search panics, to see "Search Unavailable".
+    SearchFillFails,
 }
 
 /// A developer delay, in milliseconds, from `BURROW_TRACE_<WHAT>_DELAY_MS`.
@@ -68,6 +71,7 @@ pub fn trace(what: Trace) -> bool {
             Trace::Index => "BURROW_TRACE_INDEX",
             Trace::Move => "BURROW_TRACE_MOVE",
             Trace::NoTrash => "BURROW_TRACE_NO_TRASH",
+            Trace::SearchFillFails => "BURROW_TRACE_SEARCH_FILL_FAILS",
         };
         std::env::var_os(name).is_some()
     }

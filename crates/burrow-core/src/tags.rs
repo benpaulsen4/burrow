@@ -2,10 +2,10 @@
 //! filter. Which notes carry a tag is `Index::notes_with_tag`; this finds
 //! the uses inside one note's text.
 
-use crate::edit::{Prefix, prefix};
 use crate::frontmatter::Value;
-use crate::index::{SNIPPET_CONTEXT, SNIPPET_MAX, front};
-use crate::markdown::{self, Src};
+use crate::index::front;
+use crate::markdown::{self, Pos, Src};
+use crate::snippet::{Hidden, Snippet};
 use crate::title::fold;
 use std::ops::Range;
 
@@ -17,11 +17,10 @@ pub struct TagLine {
     /// The tag's byte range in that line (with its `#` for a body tag; the
     /// item for a front-matter `tags` entry).
     pub range: Range<usize>,
-    /// The line as plain text for the filter's snippet: trimmed, list and
-    /// task markers and heading `#`s dropped, every tag occurrence of the
-    /// filtered tag removed, runs of spaces collapsed; cut like
-    /// `index::Backlink` snippets. Empty for a front-matter `tags` entry.
-    pub snippet: String,
+    /// The line as the filter shows it, without the filtered tag (or one
+    /// nested under it) wherever it is on the line, and with no marks.
+    /// Empty for a front-matter `tags` entry.
+    pub snippet: Snippet,
     /// True for a front-matter `tags` entry.
     pub in_front_matter: bool,
 }
@@ -166,6 +165,10 @@ pub fn tag_lines(text: &str, tag: &str) -> Vec<TagLine> {
     let model = markdown::parse(text);
     let src = Src::new(text);
     let mut out = front_matter_uses(&src, &model, text, &wanted);
+    let lines = (model.tags.iter())
+        .filter(|t| tag_is_under(&t.name, &wanted))
+        .map(|t| t.range.start.line);
+    let hidden = Hidden::on_lines(&model, &src, lines);
 
     for t in model.tags.iter().filter(|t| tag_is_under(&t.name, &wanted)) {
         let line = t.range.start.line;
@@ -179,7 +182,15 @@ pub fn tag_lines(text: &str, tag: &str) -> Vec<TagLine> {
         out.push(TagLine {
             line,
             range,
-            snippet: snippet(src.line(line), &same_line),
+            snippet: (hidden)
+                .line(
+                    src.line(line),
+                    src.offset(Pos::new(line, 0)),
+                    &[],
+                    &same_line,
+                    &[],
+                )
+                .snippet(),
             in_front_matter: false,
         });
     }
@@ -219,7 +230,7 @@ fn front_matter_uses(src: &Src, model: &markdown::Model, text: &str, wanted: &st
         out.push(TagLine {
             line,
             range: start..col,
-            snippet: String::new(),
+            snippet: Snippet::default(),
             in_front_matter: true,
         });
     }
@@ -242,87 +253,6 @@ fn find_item(line: &str, from: usize, item: &str) -> Option<usize> {
         at = start + line[start..].chars().next().map_or(1, char::len_utf8);
     }
     None
-}
-
-/// The line without its list, task and heading markers, with `remove` (byte
-/// ranges in `line`) taken out, spaces collapsed, cut around the first
-/// removal.
-fn snippet(line: &str, remove: &[Range<usize>]) -> String {
-    let mut start = line.len() - line.trim_start().len();
-    loop {
-        let rest = &line[start..];
-        let skip = match prefix(rest) {
-            Prefix {
-                quote: 0,
-                item: Some(item),
-                ..
-            } => item.content,
-            _ => heading_len(rest),
-        };
-        if skip == 0 {
-            break;
-        }
-        start += skip;
-        start += line[start..].len() - line[start..].trim_start().len();
-    }
-    let end = line.trim_end().len().max(start);
-
-    let mut out = String::new();
-    let mut anchor = None;
-    let push = |out: &mut String, s: &str| {
-        for c in s.chars() {
-            if c.is_whitespace() {
-                if !out.is_empty() && !out.ends_with(' ') {
-                    out.push(' ');
-                }
-            } else {
-                out.push(c);
-            }
-        }
-    };
-    let mut at = start;
-    let mut removals: Vec<&Range<usize>> = remove.iter().filter(|r| r.start >= start).collect();
-    removals.sort_by_key(|r| r.start);
-    for r in removals {
-        if r.start < at {
-            continue;
-        }
-        push(&mut out, &line[at..r.start.min(end)]);
-        anchor.get_or_insert(out.len());
-        at = r.end;
-    }
-    if at < end {
-        push(&mut out, &line[at..end]);
-    }
-    let text = out.trim_end();
-    let anchor = anchor.unwrap_or(0).min(text.len());
-    if text.len() <= SNIPPET_MAX {
-        return text.to_string();
-    }
-    let mut from = anchor.saturating_sub(SNIPPET_CONTEXT);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-    let mut to = (anchor + SNIPPET_CONTEXT).min(text.len());
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    let lead = if from > 0 { "…" } else { "" };
-    let trail = if to < text.len() { "…" } else { "" };
-    format!("{lead}{}{trail}", &text[from..to])
-}
-
-/// The length of a heading's `#`s at the start of `s` (0 when there is
-/// none), not counting the space after them. List and task markers are
-/// `edit::prefix`'s.
-fn heading_len(s: &str) -> usize {
-    let b = s.as_bytes();
-    let hashes = b.iter().take_while(|&&c| c == b'#').count();
-    if (1..=6).contains(&hashes) && b.get(hashes) == Some(&b' ') {
-        hashes
-    } else {
-        0
-    }
 }
 
 #[cfg(test)]
@@ -424,7 +354,7 @@ mod tests {
     fn lines(text: &str, tag: &str) -> Vec<(i32, String, bool)> {
         tag_lines(text, tag)
             .into_iter()
-            .map(|t| (t.line, t.snippet, t.in_front_matter))
+            .map(|t| (t.line, t.snippet.text, t.in_front_matter))
             .collect()
     }
 
@@ -454,7 +384,7 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].line, 3);
         assert_eq!(&"  - Home"[got[0].range.clone()], "Home");
-        assert_eq!(got[0].snippet, "");
+        assert_eq!(got[0].snippet, Snippet::default());
         assert!(got[0].in_front_matter);
     }
 
@@ -496,7 +426,8 @@ mod tests {
         assert_eq!(got[0].range, 4..6);
         assert_eq!(got[1].range, 12..16);
         for t in &got {
-            assert_eq!(t.snippet, "buy milk and #c eggs");
+            assert_eq!(t.snippet.text, "buy milk and #c eggs");
+            assert!(t.snippet.marks.is_empty());
         }
     }
 
@@ -505,7 +436,8 @@ mod tests {
         for (line, want) in [
             ("- item #a here", "item here"),
             ("  * item #a", "item"),
-            ("12. item #a", "item"),
+            // An ordered list's number shows, as in the editor (§20, R4).
+            ("12. item #a", "12. item"),
             ("- [ ] todo #a", "todo"),
             ("- [x] done #a", "done"),
             ("## Heading #a", "Heading"),
@@ -514,24 +446,26 @@ mod tests {
             // The editor's list rule: a tab after the marker, an empty
             // item's box; but an over-long number or a bare box is text.
             ("-\titem #a", "item"),
-            ("1.\titem #a", "item"),
+            ("1.\titem #a", "1. item"),
             ("-  item #a", "item"),
             ("1234567890. item #a", "1234567890. item"),
             ("[ ] item #a", "[ ] item"),
+            // Every marker the editor hides is hidden (§20, R4).
+            ("> quoted **bold** #a", "quoted bold"),
+            ("see [[Note|the note]] and *em* #a", "see the note and em"),
         ] {
             assert_eq!(lines(line, "a"), [(0, want.to_string(), false)], "{line}");
         }
     }
 
     #[test]
-    fn a_long_line_is_cut_around_the_tag() {
+    fn a_long_line_is_cut_from_its_start() {
         let text = format!("{} #a {}", "x".repeat(400), "y".repeat(400));
-        let s = &tag_lines(&text, "a")[0].snippet;
-        assert!(s.starts_with('…') && s.ends_with('…'));
-        assert!(s.contains("x x") || s.contains("x y") || s.contains("x"));
-        assert!(s.len() < SNIPPET_MAX);
+        // No mark: cut from the start, to `snippet::CHARS` characters.
+        let s = &tag_lines(&text, "a")[0].snippet.text;
+        assert_eq!(*s, format!("{}…", "x".repeat(crate::snippet::CHARS)));
         let short = format!("{} #a", "é".repeat(350));
-        let s = &tag_lines(&short, "a")[0].snippet;
-        assert!(s.starts_with('…') && !s.ends_with('…'));
+        let s = &tag_lines(&short, "a")[0].snippet.text;
+        assert!(!s.starts_with('…') && s.ends_with('…'));
     }
 }

@@ -1,14 +1,16 @@
 //! The vault on disk: scanning, classification and natural sort (VLT-01, NAV-01).
 
 pub mod state;
+mod tree;
 pub mod watch;
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+pub use tree::{PARSER_STACK, move_under, read_all, under};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
@@ -50,6 +52,39 @@ pub fn reprefix(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     } else {
         to.join(rest)
     })
+}
+
+/// Where `p` goes under the move `pairs` (each `(from, to)`, applied to the
+/// paths as they were, never one after another): the pair with the deepest
+/// `from` that `p` is at or under, so a note listed on its own beats its
+/// folder's move. `None` when no pair covers `p`. Of two equal `from`s the
+/// later wins.
+pub fn remap_longest(p: &Path, pairs: &[(PathBuf, PathBuf)]) -> Option<PathBuf> {
+    pairs
+        .iter()
+        .filter(|(from, _)| p.starts_with(from))
+        .max_by_key(|(from, _)| from.components().count())
+        .and_then(|(from, to)| reprefix(p, from, to))
+}
+
+/// `p` with `.` and `..` worked out, without touching the disk. A `..` with
+/// nothing to cancel is kept, so a path that climbs out of where it started
+/// begins with `..`.
+pub(crate) fn lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                _ => out.push(".."),
+            },
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Extension exactly `md`, in any case (`.MD` counts, `.markdown` doesn't).
@@ -223,5 +258,110 @@ pub fn sort_entries(entries: &mut [Entry]) {
     });
     for (slot, (_, e)) in entries.iter_mut().zip(keyed) {
         *slot = e;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(a: &str, b: &str) -> (PathBuf, PathBuf) {
+        (PathBuf::from(a), PathBuf::from(b))
+    }
+
+    #[test]
+    fn reprefix_is_component_wise_and_leaves_no_trailing_slash() {
+        let p = |p, f, t| reprefix(Path::new(p), Path::new(f), Path::new(t));
+        assert_eq!(p("a", "a", "b/c"), Some("b/c".into()));
+        assert_eq!(p("a/x/y.md", "a", "b"), Some("b/x/y.md".into()));
+        assert_eq!(p("ab/x.md", "a", "b"), None);
+        assert_eq!(p("x.md", "a", "b"), None);
+        // The item itself, onto a path with no parent: no stray separator.
+        assert_eq!(
+            p("a.md", "a.md", "Z/b.md").unwrap().to_str(),
+            Some("Z/b.md")
+        );
+    }
+
+    #[test]
+    fn remap_longest_picks_the_deepest_from_in_either_order() {
+        let folder_then_file = [pair("f", "g"), pair("f/a.md", "f/b.md")];
+        let file_then_folder = [pair("f/a.md", "f/b.md"), pair("f", "g")];
+        for pairs in [&folder_then_file, &file_then_folder] {
+            let m = |p| remap_longest(Path::new(p), pairs);
+            assert_eq!(m("f/a.md"), Some("f/b.md".into()));
+            assert_eq!(m("f/c.md"), Some("g/c.md".into()));
+            assert_eq!(m("f"), Some("g".into()));
+            assert_eq!(m("f/deep/c.md"), Some("g/deep/c.md".into()));
+        }
+    }
+
+    #[test]
+    fn remap_longest_is_none_when_no_pair_covers_the_path() {
+        let pairs = [pair("f1", "g1")];
+        assert_eq!(remap_longest(Path::new("x.md"), &pairs), None);
+        // A sibling that merely shares the string prefix is not beneath it.
+        assert_eq!(remap_longest(Path::new("f10/a.md"), &pairs), None);
+        assert_eq!(remap_longest(Path::new("f1/a.md"), &[]), None);
+    }
+
+    #[test]
+    fn remap_longest_moves_the_item_itself_without_a_trailing_slash() {
+        let pairs = [pair("a.md", "Z/b.md")];
+        let got = remap_longest(Path::new("a.md"), &pairs).unwrap();
+        assert_eq!(got.to_str(), Some("Z/b.md"));
+    }
+
+    #[test]
+    fn remap_longest_applies_every_pair_to_the_paths_as_they_were() {
+        let swap = [pair("a.md", "b.md"), pair("b.md", "a.md")];
+        assert_eq!(remap_longest(Path::new("a.md"), &swap), Some("b.md".into()));
+        assert_eq!(remap_longest(Path::new("b.md"), &swap), Some("a.md".into()));
+        let chain = [pair("a.md", "b.md"), pair("b.md", "c.md")];
+        assert_eq!(
+            remap_longest(Path::new("a.md"), &chain),
+            Some("b.md".into())
+        );
+        assert_eq!(
+            remap_longest(Path::new("b.md"), &chain),
+            Some("c.md".into())
+        );
+        assert_eq!(remap_longest(Path::new("c.md"), &chain), None);
+    }
+
+    #[test]
+    fn remap_longest_gives_the_later_of_two_equal_froms() {
+        let pairs = [pair("a.md", "x.md"), pair("a.md", "y.md")];
+        assert_eq!(
+            remap_longest(Path::new("a.md"), &pairs),
+            Some("y.md".into())
+        );
+    }
+
+    #[test]
+    fn lexical_resolves_dots_without_touching_the_disk() {
+        let l = |p: &str| lexical(Path::new(p));
+        assert_eq!(l(""), Path::new(""));
+        assert_eq!(l("a/./b"), Path::new("a/b"));
+        assert_eq!(l("a/../b"), Path::new("b"));
+        assert_eq!(l("a/b/../../c"), Path::new("c"));
+        assert_eq!(l("a/b/"), Path::new("a/b"));
+        assert_eq!(l("/v/n/../m.md"), Path::new("/v/m.md"));
+    }
+
+    #[test]
+    fn lexical_keeps_every_leading_parent() {
+        let l = |p: &str| lexical(Path::new(p));
+        assert_eq!(l("../x"), Path::new("../x"));
+        assert_eq!(l("a/../../x"), Path::new("../x"));
+        assert_eq!(l("../../x"), Path::new("../../x"));
+        assert_eq!(l("../x/.."), Path::new(".."));
+        assert_eq!(l("../x/../.."), Path::new("../.."));
+        assert_eq!(l("../.."), Path::new("../.."));
+    }
+
+    #[test]
+    fn lexical_does_not_climb_above_the_root() {
+        assert_eq!(lexical(Path::new("/..")), Path::new("/.."));
     }
 }

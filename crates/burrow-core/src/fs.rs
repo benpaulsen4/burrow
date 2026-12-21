@@ -1,6 +1,7 @@
 //! Reading and writing notes safely (spec FILE-01, FILE-02).
 
 use crate::title;
+use crate::vault::LARGE_NOTE_BYTES;
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File, OpenOptions};
@@ -76,28 +77,60 @@ pub fn normalize_line_endings(text: &str, ending: LineEnding) -> Cow<'_, str> {
     }
 }
 
-#[derive(Debug)]
-pub enum ReadError {
-    Io(io::Error),
-    /// Not valid UTF-8; Burrow never opens (and so never rewrites) such files.
+/// Why Burrow won't edit a file (spec FILE-01): it opens read-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// Not valid UTF-8, or it holds a NUL byte.
     NotUtf8,
+    /// Over `LARGE_NOTE_BYTES`.
+    TooLarge,
 }
 
-impl From<io::Error> for ReadError {
-    fn from(e: io::Error) -> Self {
-        Self::Io(e)
+/// A file `note_text` refused, with the bytes it was given.
+#[derive(Debug)]
+pub struct Refused {
+    pub why: ReadOnly,
+    pub bytes: Vec<u8>,
+}
+
+/// The text Burrow edits for a note's bytes, or why not (spec FILE-01). This
+/// is the one place the rule is written: the editor, the index, search and
+/// link rewrites all ask it.
+///
+/// A file over `LARGE_NOTE_BYTES` is `TooLarge`. Invalid UTF-8 or a NUL byte
+/// is `NotUtf8`, and wins if the file is also large.
+pub fn note_text(bytes: Vec<u8>) -> Result<String, Refused> {
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => {
+            return Err(Refused {
+                why: ReadOnly::NotUtf8,
+                bytes: e.into_bytes(),
+            });
+        }
+    };
+    if text.as_bytes().contains(&0) {
+        return Err(Refused {
+            why: ReadOnly::NotUtf8,
+            bytes: text.into_bytes(),
+        });
     }
-}
-
-/// Read a note as text. Anything that is not valid UTF-8, or contains a NUL
-/// byte, is `NotUtf8` (spec FILE-01: such notes open read-only).
-pub fn read_note(path: &Path) -> Result<String, ReadError> {
-    let bytes = fs::read(path)?;
-    let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8)?;
-    if text.contains('\0') {
-        return Err(ReadError::NotUtf8);
+    if text.len() as u64 > LARGE_NOTE_BYTES {
+        return Err(Refused {
+            why: ReadOnly::TooLarge,
+            bytes: text.into_bytes(),
+        });
     }
     Ok(text)
+}
+
+/// Read a note as the text Burrow edits: `None` for a file `note_text`
+/// refuses. A file over `LARGE_NOTE_BYTES` is not read at all.
+pub fn read_note(path: &Path) -> io::Result<Option<String>> {
+    if fs::metadata(path)?.len() > LARGE_NOTE_BYTES {
+        return Ok(None);
+    }
+    Ok(note_text(fs::read(path)?).ok())
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -640,12 +673,8 @@ fn resolve_parent(path: &Path) -> PathBuf {
 fn follow_renames(path: &Path, moved: &[(PathBuf, PathBuf)]) -> PathBuf {
     let mut path = path.to_path_buf();
     for (from, to) in moved {
-        if let Ok(rest) = path.strip_prefix(from) {
-            path = if rest.as_os_str().is_empty() {
-                to.clone()
-            } else {
-                to.join(rest)
-            };
+        if let Some(moved) = crate::vault::reprefix(&path, from, to) {
+            path = moved;
         }
     }
     path
@@ -654,6 +683,44 @@ fn follow_renames(path: &Path, moved: &[(PathBuf, PathBuf)]) -> PathBuf {
 enum Step2 {
     Io(io::Error),
     Conflict,
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    fn moved(pairs: &[(&str, &str)]) -> Vec<(PathBuf, PathBuf)> {
+        pairs
+            .iter()
+            .map(|(a, b)| (PathBuf::from(a), PathBuf::from(b)))
+            .collect()
+    }
+
+    #[test]
+    fn a_path_follows_each_rename_in_the_order_they_ran() {
+        let m = moved(&[("a", "b"), ("b", "c")]);
+        assert_eq!(follow_renames(Path::new("a/n.md"), &m), Path::new("c/n.md"));
+        assert_eq!(follow_renames(Path::new("a"), &m), Path::new("c"));
+        let reversed = moved(&[("b", "c"), ("a", "b")]);
+        assert_eq!(follow_renames(Path::new("a"), &reversed), Path::new("b"));
+    }
+
+    #[test]
+    fn a_path_no_rename_covers_stays_and_a_sibling_prefix_is_not_under() {
+        let m = moved(&[("f1", "g1")]);
+        assert_eq!(follow_renames(Path::new("x.md"), &m), Path::new("x.md"));
+        assert_eq!(
+            follow_renames(Path::new("f10/a.md"), &m),
+            Path::new("f10/a.md")
+        );
+    }
+
+    #[test]
+    fn the_renamed_item_itself_gets_no_trailing_slash() {
+        let m = moved(&[("a.md", "Z/b.md")]);
+        let got = follow_renames(Path::new("a.md"), &m);
+        assert_eq!(got.to_str(), Some("Z/b.md"));
+    }
 }
 
 #[cfg(test)]

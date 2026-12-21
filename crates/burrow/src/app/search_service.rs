@@ -14,6 +14,10 @@
 //!   question of each kind per window, after applying every change in the
 //!   batch; the asking window drops any answer that isn't the newest it
 //!   asked.
+//! - **A fill that panics** leaves the corpus empty. The next question reads
+//!   the vault once more before it is answered; if that panics too, it and
+//!   every later question is answered `Found::Unavailable` until the next
+//!   fill (spec §20, R4). A question that panics is `Unavailable` too.
 //! - **Before the fill ends** a question gets `Found::Indexing` at once (the
 //!   vault sends it) and its answer once the fill is done.
 //!
@@ -23,7 +27,8 @@ use super::vault::WinId;
 use super::vault_index::{self as vix, IndexOp};
 use burrow_core::search::{Corpus, Query, Results};
 use burrow_core::tags::{self, TagLine};
-use std::collections::BTreeMap;
+use burrow_core::vault::reprefix;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,6 +55,10 @@ pub enum Found {
     /// The vault's text (or, for a tag, the index) isn't ready yet; the
     /// answer for `generation` follows once it is.
     Indexing { generation: u64 },
+    /// The vault's text couldn't be read (the fill panicked, and so did the
+    /// one more try), or the question itself panicked: neither search nor a
+    /// tag filter can say what the notes hold. For `generation`.
+    Unavailable { generation: u64 },
 }
 
 /// The two kinds of question. A newer question makes older ones of the same
@@ -115,16 +124,71 @@ pub enum Reply {
     Found(WinId, Found),
 }
 
+/// What the worker reads and asks with. These are `Corpus`'s own; a test
+/// swaps one for a function that panics, to see what the worker does then.
+struct Tools {
+    build: Build,
+    search: Search,
+}
+
+type Build = Box<dyn Fn(&Path, &[PathBuf]) -> Corpus>;
+type Search = Box<dyn Fn(&Corpus, &Query) -> Results>;
+
+impl Default for Tools {
+    fn default() -> Self {
+        Tools {
+            build: Box::new(|root, notes| {
+                // Developer check: the vault can't be read.
+                if crate::hooks::trace(crate::hooks::Trace::SearchFillFails) {
+                    panic!("BURROW_TRACE_SEARCH_FILL_FAILS is set");
+                }
+                Corpus::build(root, notes)
+            }),
+            search: Box::new(Corpus::search),
+        }
+    }
+}
+
+/// Whether the corpus is there.
+#[derive(Default)]
+enum Health {
+    #[default]
+    Ready,
+    /// The last fill panicked, so the corpus is empty. The notes it was given
+    /// (kept current by the changes since) wait for the one more try that
+    /// the next question makes.
+    Failed(BTreeSet<PathBuf>),
+    /// That try panicked too: every question is unavailable until the next
+    /// `Job::Fill`.
+    Unavailable,
+}
+
 /// The worker's state: the corpus. `run` is the whole of its work, so the
 /// tests drive it without a thread.
-#[derive(Default)]
 pub struct Worker {
     corpus: Corpus,
-    /// The vault the last fill read, for `Reread`.
+    /// The vault the last fill read, for `Reread` and the one more try.
     root: PathBuf,
+    health: Health,
+    tools: Tools,
+}
+
+impl Default for Worker {
+    fn default() -> Self {
+        Worker::new(Tools::default())
+    }
 }
 
 impl Worker {
+    fn new(tools: Tools) -> Worker {
+        Worker {
+            corpus: Corpus::default(),
+            root: PathBuf::new(),
+            health: Health::default(),
+            tools,
+        }
+    }
+
     /// One batch: every fill and change in order, then the newest question
     /// of each kind per window.
     pub fn run(&mut self, batch: Vec<Job>) -> Vec<Reply> {
@@ -143,6 +207,9 @@ impl Worker {
                     }
                 }
                 Job::Op(op) => {
+                    if let Health::Failed(notes) = &mut self.health {
+                        follow(notes, &op);
+                    }
                     let applied = catch_unwind(AssertUnwindSafe(|| self.apply(&op)));
                     if applied.is_err() {
                         eprintln!("burrow: search: a change panicked and was skipped");
@@ -160,22 +227,48 @@ impl Worker {
     }
 
     fn fill(&mut self, fill: u64, root: &Path, notes: &[PathBuf]) -> Reply {
-        // Developer check, as the index's: hold the read back so a test can
-        // search (and change the vault) while it waits.
-        crate::hooks::delay(crate::hooks::Delay::Index);
         let t = Instant::now();
-        let built = catch_unwind(|| Corpus::build(root, notes));
-        let ok = built.is_ok();
-        if !ok {
-            eprintln!("burrow: search: reading the vault panicked; search finds nothing");
-        }
-        self.corpus = built.unwrap_or_default();
+        let ok = self.read(root, notes);
+        self.health = if ok {
+            Health::Ready
+        } else {
+            Health::Failed(notes.iter().cloned().collect())
+        };
         Reply::Filled {
             fill,
             notes: self.corpus.texts().count(),
             bytes: self.corpus.heap_size(),
             took: t.elapsed(),
             ok,
+        }
+    }
+
+    /// Read `notes` into a new corpus. False if that panicked (the corpus is
+    /// then empty).
+    fn read(&mut self, root: &Path, notes: &[PathBuf]) -> bool {
+        // Developer check, as the index's: hold the read back so a test can
+        // search (and change the vault) while it waits.
+        crate::hooks::delay(crate::hooks::Delay::Index);
+        let built = catch_unwind(AssertUnwindSafe(|| (self.tools.build)(root, notes)));
+        let ok = built.is_ok();
+        if !ok {
+            eprintln!("burrow: search: reading the vault panicked; search is unavailable");
+        }
+        self.corpus = built.unwrap_or_default();
+        ok
+    }
+
+    /// After a failed fill, the first question reads the vault once more.
+    fn try_again(&mut self) {
+        let Health::Failed(notes) = &mut self.health else {
+            return;
+        };
+        let notes: Vec<PathBuf> = std::mem::take(notes).into_iter().collect();
+        // Unavailable unless this read works.
+        self.health = Health::Unavailable;
+        let root = self.root.clone();
+        if self.read(&root, &notes) {
+            self.health = Health::Ready;
         }
     }
 
@@ -205,56 +298,59 @@ impl Worker {
         }
     }
 
-    /// The answer to a question. A panic answers with nothing found rather
-    /// than leave the window waiting.
-    fn answer(&self, ask: Job) -> Option<Reply> {
+    /// The answer to a question: `Unavailable` where the corpus isn't there
+    /// (after a failed fill, the first question reads once more before it
+    /// is answered), and where the question itself panicked.
+    fn answer(&mut self, ask: Job) -> Option<Reply> {
         let (win, _) = ask.asker()?;
+        self.try_again();
         let found = match ask {
             Job::Search {
                 generation, query, ..
-            } => {
-                let results = catch_unwind(AssertUnwindSafe(|| {
-                    self.corpus.search(&Query::parse(&query))
-                }))
-                .unwrap_or_else(|_| {
-                    eprintln!("burrow: search: a query panicked");
-                    Results::default()
-                });
-                Found::Search {
+            } => match self.guarded("a query", |w| {
+                (w.tools.search)(&w.corpus, &Query::parse(&query))
+            }) {
+                Some(results) => Found::Search {
                     generation,
                     query,
                     results: Arc::new(results),
-                }
-            }
+                },
+                None => Found::Unavailable { generation },
+            },
             Job::Tagged {
                 generation,
                 tag,
                 notes,
                 ..
-            } => {
-                let found = catch_unwind(AssertUnwindSafe(|| self.tag_lines(&tag, notes)))
-                    .unwrap_or_else(|_| {
-                        eprintln!("burrow: search: a tag lookup panicked");
-                        Vec::new()
-                    });
-                Found::Tagged {
+            } => match self.guarded("a tag lookup", |w| w.tag_lines(&tag, notes)) {
+                Some(found) => Found::Tagged {
                     generation,
                     tag,
                     notes: found.into(),
-                }
-            }
+                },
+                None => Found::Unavailable { generation },
+            },
             Job::Fill { .. } | Job::Op(_) | Job::Reread(_) => return None,
         };
         Some(Reply::Found(win, found))
     }
 
+    /// What `ask` makes of the corpus, or `None` if it isn't there or `ask`
+    /// panicked (logged, so the window isn't left waiting).
+    fn guarded<T>(&self, what: &str, ask: impl FnOnce(&Worker) -> T) -> Option<T> {
+        if matches!(self.health, Health::Unavailable) {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| ask(self)))
+            .inspect_err(|_| eprintln!("burrow: search: {what} panicked"))
+            .ok()
+    }
+
     /// NAV-06: each note's uses of `tag`. With the index's list every note
     /// on it that the corpus holds is kept, even one whose uses can't be
     /// placed; a path the corpus doesn't hold is gone (removed, trashed or
-    /// renamed by a change in the same batch) and is dropped. After a failed
-    /// fill the corpus is empty, so the answer is empty, as search's is.
-    /// Without the index's list, the notes with a use are found by reading
-    /// every note.
+    /// renamed by a change in the same batch) and is dropped. Without the
+    /// index's list, the notes with a use are found by reading every note.
     fn tag_lines(
         &self,
         tag: &str,
@@ -277,6 +373,23 @@ impl Worker {
                     (!lines.is_empty()).then(|| (path.to_path_buf(), title, lines))
                 })
                 .collect(),
+        }
+    }
+}
+
+/// A change the index got, applied to the notes a failed fill was given, so
+/// the one more try reads the notes as they are now (the disk has the text).
+fn follow(notes: &mut BTreeSet<PathBuf>, op: &IndexOp) {
+    match op {
+        IndexOp::Update(p, _) | IndexOp::AddFile(p) => {
+            notes.insert(p.clone());
+        }
+        IndexOp::Remove(p) => notes.retain(|n| !n.starts_with(p)),
+        IndexOp::Rename(from, to) => {
+            *notes = std::mem::take(notes)
+                .into_iter()
+                .map(|n| reprefix(&n, from, to).unwrap_or(n))
+                .collect();
         }
     }
 }
@@ -415,6 +528,8 @@ impl SearchService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
@@ -568,6 +683,168 @@ mod tests {
             (scanned[0].0.as_path(), scanned[0].1.as_str()),
             (Path::new("a.md"), "a")
         );
+    }
+
+    /// A worker whose first `bad` fills (and one more tries) panic, and a
+    /// count of every read it was asked for.
+    fn reading(bad: usize) -> (Worker, Rc<Cell<usize>>) {
+        let reads = Rc::new(Cell::new(0));
+        let count = Rc::clone(&reads);
+        let tools = Tools {
+            build: Box::new(move |root, notes| {
+                count.set(count.get() + 1);
+                if count.get() <= bad {
+                    panic!("the read panicked");
+                }
+                Corpus::build(root, notes)
+            }),
+            ..Tools::default()
+        };
+        (Worker::new(tools), reads)
+    }
+
+    fn fill(dir: &Path, notes: &[&str]) -> Job {
+        Job::Fill {
+            fill: 1,
+            root: dir.into(),
+            notes: notes.iter().map(|n| p(n)).collect(),
+        }
+    }
+
+    fn tagged(win: u32, generation: u64, tag: &str, notes: Option<Vec<(PathBuf, String)>>) -> Job {
+        Job::Tagged {
+            win: WinId(win),
+            generation,
+            tag: tag.into(),
+            notes,
+        }
+    }
+
+    /// What each question was told: `search a.md b.md`, `tagged a.md` or
+    /// `unavailable`, with its generation.
+    fn told(replies: &[Reply]) -> Vec<String> {
+        replies
+            .iter()
+            .filter_map(|r| match r {
+                Reply::Found(
+                    _,
+                    Found::Search {
+                        generation,
+                        results,
+                        ..
+                    },
+                ) => {
+                    let paths: Vec<_> = results
+                        .notes
+                        .iter()
+                        .map(|n| n.path.display().to_string())
+                        .collect();
+                    Some(format!("{generation} search {}", paths.join(" ")))
+                }
+                Reply::Found(
+                    _,
+                    Found::Tagged {
+                        generation, notes, ..
+                    },
+                ) => {
+                    let paths: Vec<_> = notes
+                        .iter()
+                        .map(|(p, ..)| p.display().to_string())
+                        .collect();
+                    Some(format!("{generation} tagged {}", paths.join(" ")))
+                }
+                Reply::Found(_, Found::Unavailable { generation }) => {
+                    Some(format!("{generation} unavailable"))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn vault_with_apple() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), "apple #fruit").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_search_after_a_failed_fill_reads_once_more_and_answers() {
+        let dir = vault_with_apple();
+        let (mut w, reads) = reading(1);
+        let replies = w.run(vec![fill(dir.path(), &["a.md"]), search(1, 1, "apple")]);
+        assert!(matches!(replies[0], Reply::Filled { ok: false, .. }));
+        assert_eq!(told(&replies), ["1 search a.md"]);
+        assert_eq!(reads.get(), 2, "the fill, and one more try");
+        // The try worked: nothing reads again.
+        let replies = w.run(vec![search(1, 2, "apple"), tagged(2, 1, "fruit", None)]);
+        assert_eq!(told(&replies), ["2 search a.md", "1 tagged a.md"]);
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn a_failed_second_read_makes_every_question_unavailable_until_the_next_fill() {
+        let dir = vault_with_apple();
+        let (mut w, reads) = reading(2);
+        let replies = w.run(vec![fill(dir.path(), &["a.md"]), search(1, 1, "apple")]);
+        assert_eq!(told(&replies), ["1 unavailable"]);
+        assert_eq!(reads.get(), 2);
+        // No third read for the questions that follow, of either kind.
+        let replies = w.run(vec![search(1, 2, "apple"), tagged(1, 3, "fruit", None)]);
+        assert_eq!(told(&replies), ["2 unavailable", "3 unavailable"]);
+        assert_eq!(reads.get(), 2);
+        // A fill that works clears it.
+        let replies = w.run(vec![fill(dir.path(), &["a.md"]), search(1, 4, "apple")]);
+        assert_eq!(told(&replies), ["4 search a.md"]);
+        assert_eq!(reads.get(), 3);
+    }
+
+    #[test]
+    fn a_tag_filter_after_a_failed_fill_is_unavailable_or_answered_by_the_second_read() {
+        let dir = vault_with_apple();
+        let notes = || Some(vec![(p("a.md"), "A".to_string())]);
+        let (mut w, _) = reading(2);
+        let replies = w.run(vec![
+            fill(dir.path(), &["a.md"]),
+            tagged(1, 1, "fruit", notes()),
+        ]);
+        assert_eq!(told(&replies), ["1 unavailable"]);
+        let (mut w, reads) = reading(1);
+        let replies = w.run(vec![
+            fill(dir.path(), &["a.md"]),
+            tagged(1, 1, "fruit", notes()),
+        ]);
+        assert_eq!(told(&replies), ["1 tagged a.md"]);
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn the_second_read_has_the_notes_as_changes_since_left_them() {
+        let dir = vault_with_apple();
+        let (mut w, _) = reading(1);
+        w.run(vec![fill(dir.path(), &["a.md", "gone.md"])]);
+        std::fs::rename(dir.path().join("a.md"), dir.path().join("b.md")).unwrap();
+        std::fs::write(dir.path().join("c.md"), "apple pie").unwrap();
+        let replies = w.run(vec![
+            Job::Op(IndexOp::Rename(p("a.md"), p("b.md"))),
+            Job::Op(IndexOp::AddFile(p("c.md"))),
+            Job::Op(IndexOp::Remove(p("gone.md"))),
+            search(1, 1, "apple"),
+        ]);
+        assert_eq!(told(&replies), ["1 search b.md c.md"]);
+    }
+
+    #[test]
+    fn a_query_that_panics_is_unavailable_not_empty() {
+        let tools = Tools {
+            search: Box::new(|_, _| panic!("the query panicked")),
+            ..Tools::default()
+        };
+        let mut w = Worker::new(tools);
+        let replies = w.run(vec![update("a.md", "apple"), search(1, 7, "apple")]);
+        assert_eq!(told(&replies), ["7 unavailable"]);
+        // The corpus is still there for what doesn't panic.
+        let replies = w.run(vec![tagged(1, 8, "x", Some(Vec::new()))]);
+        assert_eq!(told(&replies), ["8 tagged "]);
     }
 
     #[test]

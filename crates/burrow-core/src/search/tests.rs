@@ -155,9 +155,9 @@ fn front_matter_keys_are_not_searched() {
     assert!(search(&c, "status").notes.is_empty());
     let r = search(&c, "draft");
     assert_eq!(lines_of(&r), vec![(1, vec![8..13], Some("status".into()))]);
-    let hit = &r.notes[0].lines[0];
-    assert_eq!(hit.snippet, "status: draft");
-    assert_eq!(hit.snippet_ranges, vec![8..13]);
+    let s = r.notes[0].lines[0].shown.snippet();
+    assert_eq!(s.text, "status: draft");
+    assert_eq!(s.marks, vec![8..13]);
 }
 
 #[test]
@@ -223,18 +223,21 @@ fn snippets_are_trimmed_and_cut_around_the_first_match() {
     let r = search(&c, "world");
     let hit = &r.notes[0].lines[0];
     assert_eq!(hit.ranges, vec![9..14]);
-    assert_eq!(hit.snippet, "hello world");
-    assert_eq!(hit.snippet_ranges, vec![6..11]);
+    let s = hit.shown.snippet();
+    assert_eq!(s.text, "hello world");
+    assert_eq!(s.marks, vec![6..11]);
 
     let long = format!("{}needle{} needle", "a ".repeat(200), " b".repeat(200));
     let c = corpus(&[("n.md", &long)]);
     let r = search(&c, "needle");
     let hit = &r.notes[0].lines[0];
     assert_eq!(hit.ranges, vec![400..406, long.len() - 6..long.len()]);
-    assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
+    let s = &hit.shown.snippet();
+    assert!(s.text.starts_with('…') && s.text.ends_with('…'));
+    assert_eq!(s.text.chars().count(), crate::snippet::CHARS + 2);
     // The second match is outside the window.
-    assert_eq!(hit.snippet_ranges.len(), 1);
-    assert_eq!(&hit.snippet[hit.snippet_ranges[0].clone()], "needle");
+    assert_eq!(s.marks.len(), 1);
+    assert_eq!(&s.text[s.marks[0].clone()], "needle");
 }
 
 #[test]
@@ -343,6 +346,32 @@ fn update_remove_and_rename() {
 }
 
 #[test]
+fn rename_onto_a_folder_or_into_one_replaces_only_what_it_lands_on() {
+    let mut c = corpus(&[
+        ("a.md", "from a"),
+        ("b/x.md", "was in b"),
+        ("b/sub/y.md", "was in b"),
+        ("bc/keep.md", "keeper"),
+    ]);
+    // A note renamed onto a folder takes its place; the folder's notes go.
+    c.rename(Path::new("a.md"), Path::new("b"));
+    assert!(search(&c, "was").notes.is_empty());
+    assert_eq!(paths(&search(&c, "keeper")), vec!["bc/keep.md"]);
+    // Not a note any more, as the new name has no `.md`.
+    assert!(search(&c, "from").notes.is_empty());
+
+    let mut c = corpus(&[
+        ("a/x.md", "from a"),
+        ("b/x.md", "was in b"),
+        ("b/keep.md", "keeper"),
+    ]);
+    c.rename(Path::new("a"), Path::new("b"));
+    assert_eq!(paths(&search(&c, "from")), vec!["b/x.md"]);
+    assert!(search(&c, "was").notes.is_empty());
+    assert_eq!(paths(&search(&c, "keeper")), vec!["b/keep.md"]);
+}
+
+#[test]
 fn add_file_is_title_only_until_updated() {
     let mut c = Corpus::default();
     c.add_file(Path::new("New note.md"));
@@ -378,6 +407,18 @@ fn build_reads_files_and_survives_bad_ones() {
         vec!["Bad text.md", "Gone text.md", "A.md", "sub/B.md"]
     );
     assert_eq!(paths(&search(&c, "beta")), vec!["sub/B.md"]);
+}
+
+#[test]
+fn build_finds_a_nul_note_by_title_only() {
+    // FILE-01: a note with a NUL byte is treated like invalid UTF-8.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Plum jam.md"), "plum in the body\0\n").unwrap();
+    let c = Corpus::build(dir.path(), &[p("Plum jam.md")]);
+    let r = search(&c, "plum");
+    assert_eq!(paths(&r), vec!["Plum jam.md"]);
+    assert!(r.notes[0].lines.is_empty());
+    assert!(search(&c, "body").notes.is_empty());
 }
 
 #[test]
@@ -491,9 +532,10 @@ mod props {
                     .collect();
                 prop_assert_eq!(&found[..shown.len()], &shown[..]);
                 for l in &n.lines {
-                    for sr in &l.snippet_ranges {
-                        prop_assert!(l.snippet.is_char_boundary(sr.start));
-                        prop_assert!(l.snippet.is_char_boundary(sr.end));
+                    let s = l.shown.snippet();
+                    for sr in &s.marks {
+                        prop_assert!(s.text.is_char_boundary(sr.start));
+                        prop_assert!(s.text.is_char_boundary(sr.end));
                     }
                 }
             }

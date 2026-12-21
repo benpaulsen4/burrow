@@ -8,13 +8,15 @@
 //! - **The tag filter** (C3) replaces the tree: a back button, the tag as a
 //!   pill and "N notes", then one row per note using the tag (its title, the
 //!   line the tag is on, the pill). [`TagView`] is that page. The window
-//!   asks `Vault::tagged` and hands the answer back (`TagMsg::Found`).
+//!   asks `Vault::tagged` and hands the answer back (`TagMsg::Found`), or
+//!   says the notes couldn't be read (`TagMsg::Unavailable`: the page shows
+//!   search's "Search Unavailable").
 //! - **Keys.** Enter opens the selected note, Shift+Enter (or Ctrl+click, or
 //!   a middle click) in a new window. Esc anywhere on the page, and the back
 //!   button, close the filter (`TagOut::Close`).
 
 use crate::app::click::{OpenKind, open_kind};
-use crate::app::search_view::{self, Open, key_mods};
+use crate::app::search_view::{Open, key_mods};
 use crate::app::window::pane::Goto;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::markdown::Pos;
@@ -148,7 +150,7 @@ pub fn rows(notes: &[(PathBuf, String, Vec<TagLine>)]) -> Vec<NoteRow> {
             } else {
                 title.clone()
             };
-            let snippet = body.map_or_else(String::new, |l| search_view::shown(&l.snippet, &[]).0);
+            let snippet = body.map_or_else(String::new, |l| l.snippet.text.clone());
             let to = body.map_or(Goto::Top, |l| {
                 Goto::Pos(Pos::new(l.line, l.range.start as i32))
             });
@@ -290,6 +292,8 @@ enum Page {
     Notes,
     /// No note uses the tag (it went, or isn't saved yet).
     NoNotes,
+    /// The vault's text couldn't be read.
+    Unavailable,
 }
 
 impl Page {
@@ -299,6 +303,7 @@ impl Page {
             Page::Indexing => "indexing",
             Page::Notes => "notes",
             Page::NoNotes => "none",
+            Page::Unavailable => "unavailable",
         }
     }
 }
@@ -315,6 +320,8 @@ pub enum TagMsg {
     },
     /// The index isn't built yet; the answer follows.
     Indexing,
+    /// The vault's text couldn't be read: the notes can't be told.
+    Unavailable,
     /// Open row `pos` (a click), in a new window or not.
     OpenRow(u32, bool),
     /// Enter or Shift+Enter in the list: the selected row.
@@ -547,6 +554,15 @@ impl Component for TagView {
                     set_valign: gtk::Align::Start,
                 },
 
+                // The notes couldn't be read (as search's page).
+                add_named[Some(Page::Unavailable.name())] = &adw::StatusPage {
+                    set_icon_name: Some("dialog-warning-symbolic"),
+                    set_title: &gettext("Search Unavailable"),
+                    set_description: Some(&gettext("Burrow couldn’t read the notes for search.")),
+                    add_css_class: "compact",
+                    set_valign: gtk::Align::Start,
+                },
+
                 #[watch]
                 set_visible_child_name: model.page.name(),
             },
@@ -634,6 +650,15 @@ impl Component for TagView {
                     self.page = Page::Indexing;
                 }
             }
+            TagMsg::Unavailable => {
+                let focus = self.list_focused() || std::mem::take(&mut self.want_focus);
+                self.count.clear();
+                self.show_rows(Vec::new(), None);
+                self.page = Page::Unavailable;
+                if focus {
+                    self.back.grab_focus();
+                }
+            }
             TagMsg::OpenRow(pos, new_window) => self.open(pos, new_window, &sender),
             TagMsg::OpenSelected(new_window) => {
                 if let Some(pos) = self.selected() {
@@ -648,12 +673,16 @@ impl Component for TagView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burrow_core::snippet::Snippet;
 
     fn line(line: i32, start: usize, snippet: &str, front: bool) -> TagLine {
         TagLine {
             line,
             range: start..start + 5,
-            snippet: snippet.to_string(),
+            snippet: Snippet {
+                text: snippet.to_string(),
+                marks: Vec::new(),
+            },
             in_front_matter: front,
         }
     }
@@ -693,7 +722,7 @@ mod tests {
                 "Home server setup".to_string(),
                 vec![
                     line(2, 0, "", true),
-                    line(9, 26, "Configure **restic** backups", false),
+                    line(9, 26, "Configure restic backups", false),
                     line(12, 0, "Later", false),
                 ],
             ),
@@ -711,7 +740,7 @@ mod tests {
         ];
         let r = rows(&notes);
         assert_eq!(r[0].title, "Home server setup");
-        // The body use, not the front matter's; markers dropped.
+        // The body use, not the front matter's, as the core shows it.
         assert_eq!(r[0].snippet, "Configure restic backups");
         assert_eq!(r[0].to, Goto::Pos(Pos::new(9, 26)));
         // Front matter only: no snippet, the top; an empty title is the

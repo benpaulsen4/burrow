@@ -31,11 +31,10 @@
 use super::*;
 use crate::app::paths::ident;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
-use burrow_core::fs::{BatchError, BatchRename, BatchWrite, apply_batch};
+use burrow_core::fs::{BatchError, BatchRename, BatchWrite, apply_batch, note_text};
 use burrow_core::links::Catalog;
 use burrow_core::links::rewrite::{Edit, Moves, apply, revert, rewrite};
 use burrow_core::title;
-use burrow_core::vault::LARGE_NOTE_BYTES;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -474,21 +473,15 @@ impl Task {
 }
 
 /// A closed note's text and the hash of its bytes. `Ok(None)`: gone, or not
-/// text Burrow edits (too large, not UTF-8, FILE-01).
+/// text Burrow edits (FILE-01).
 fn read_closed(full: &Path) -> io::Result<Option<(String, ContentHash)>> {
     let bytes = match std::fs::read(full) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    if bytes.len() as u64 > LARGE_NOTE_BYTES {
-        return Ok(None);
-    }
     let hash = content_hash(&bytes);
-    Ok(String::from_utf8(bytes)
-        .ok()
-        .filter(|t| !t.contains('\0'))
-        .map(|t| (t, hash)))
+    Ok(note_text(bytes).ok().map(|t| (t, hash)))
 }
 
 /// A planned operation: the worker's `task`, and what `finish` needs.
@@ -1051,10 +1044,34 @@ enum OpenState {
 mod tests {
     use super::super::test_support::*;
     use super::*;
+    use burrow_core::vault::LARGE_NOTE_BYTES;
     use std::os::unix::fs::PermissionsExt;
 
     fn read(v: &Vault, rel: &str) -> String {
         std::fs::read_to_string(v.root().join(rel)).unwrap()
+    }
+
+    #[test]
+    fn read_closed_gives_what_burrow_edits_and_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str, bytes: &[u8]| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let (text, hash) = read_closed(&path("ok.md", b"[[A]]\r\n")).unwrap().unwrap();
+        assert_eq!(text, "[[A]]\r\n");
+        assert_eq!(hash, burrow_core::fs::content_hash(b"[[A]]\r\n"));
+        // FILE-01: invalid UTF-8, a NUL byte and a large note are left alone.
+        assert!(
+            read_closed(&path("bad.md", &[0xff, 0xfe]))
+                .unwrap()
+                .is_none()
+        );
+        assert!(read_closed(&path("nul.md", b"[[A]]\0")).unwrap().is_none());
+        let big = vec![b'a'; LARGE_NOTE_BYTES as usize + 1];
+        assert!(read_closed(&path("big.md", &big)).unwrap().is_none());
+        assert!(read_closed(&dir.path().join("gone.md")).unwrap().is_none());
     }
 
     #[test]

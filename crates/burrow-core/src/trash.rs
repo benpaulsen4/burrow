@@ -2,6 +2,7 @@
 //! drives it with timestamps and does the actual trashing itself.
 
 use crate::title;
+use crate::vault::reprefix;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -84,13 +85,8 @@ impl TrashQueue {
     /// Remap pending paths after a rename or move of `from` to `to`.
     pub fn remap(&mut self, from: &Path, to: &Path) {
         for p in &mut self.items {
-            if let Ok(rest) = p.path.strip_prefix(from) {
-                // `join("")` would leave a trailing slash on the item itself.
-                p.path = if rest.as_os_str().is_empty() {
-                    to.to_path_buf()
-                } else {
-                    to.join(rest)
-                };
+            if let Some(moved) = reprefix(&p.path, from, to) {
+                p.path = moved;
             }
         }
     }

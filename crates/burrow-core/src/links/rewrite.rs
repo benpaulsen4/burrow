@@ -34,6 +34,7 @@
 use super::scan::{LinkSpan, SpanKind, excluded, front_matter_range, scan};
 use super::{Catalog, ImageTarget, MdTarget, markdown_url};
 use crate::markdown::{self, ImageSource};
+use crate::vault::remap_longest;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -52,14 +53,7 @@ impl Moves {
     /// Where `path` (a file) ends up, if it moves. The most specific entry
     /// wins, so a file listed on its own beats its folder's move.
     pub fn map(&self, path: &Path) -> Option<PathBuf> {
-        self.pairs
-            .iter()
-            .filter(|(from, _)| path.starts_with(from))
-            .max_by_key(|(from, _)| from.components().count())
-            .map(|(from, to)| match path.strip_prefix(from) {
-                Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
-                _ => to.clone(),
-            })
+        remap_longest(path, &self.pairs)
     }
 
     /// The (from, to) pairs, as given.

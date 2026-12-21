@@ -53,6 +53,27 @@ fn build_reads_files_and_survives_bad_ones() {
 }
 
 #[test]
+fn build_knows_a_nul_note_by_title_only() {
+    // FILE-01: a note with a NUL byte is treated like invalid UTF-8.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("B.md"), "# B\n").unwrap();
+    fs::write(
+        dir.path().join("Nul.md"),
+        "---\ntags: [t]\nk: 1\n---\n# Head\n\n#tag [[B]]\0\n",
+    )
+    .unwrap();
+    let ix = Index::build(dir.path(), &[p("B.md"), p("Nul.md")]);
+    let nul = ix.note(Path::new("Nul.md")).unwrap();
+    assert_eq!(nul.title, "Nul");
+    assert!(nul.links.is_empty() && nul.headings.is_empty() && nul.tags.is_empty());
+    assert!(nul.aliases.is_empty());
+    assert!(ix.backlinks(Path::new("B.md")).is_empty());
+    assert!(ix.notes_with_tag("tag").is_empty());
+    assert!(ix.notes_with_tag("t").is_empty());
+    assert!(ix.property_names().is_empty());
+}
+
+#[test]
 fn title_is_the_file_stem_and_headings_are_listed() {
     let ix = index(&[(
         "f/My note.md",
@@ -112,6 +133,12 @@ fn links_carry_kind_target_heading_range_and_embed() {
     assert_eq!(links[0].range.end, Pos::new(0, 20));
 }
 
+/// A backlink's snippet and the text of its one mark.
+fn marked(b: &Backlink) -> (&str, &str) {
+    assert_eq!(b.snippet.marks.len(), 1, "{:?}", b.snippet);
+    (&b.snippet.text, &b.snippet.text[b.snippet.marks[0].clone()])
+}
+
 #[test]
 fn backlinks_resolve_and_carry_a_snippet() {
     let ix = index(&[
@@ -129,10 +156,9 @@ fn backlinks_resolve_and_carry_a_snippet() {
     assert_eq!(paths, [p("Md.md"), p("Other.md"), p("x/From.md")]);
     let b = &got[2];
     assert_eq!(b.line, 1);
-    assert_eq!(b.snippet, "Go to [[T|the target]] now");
-    assert_eq!(&b.snippet[b.snippet_range.clone()], "[[T|the target]]");
-    let m = &got[0];
-    assert_eq!(&m.snippet[m.snippet_range.clone()], "[link](T.md)");
+    // The line as it shows, the link marked (§20, R4).
+    assert_eq!(marked(b), ("Go to the target now", "the target"));
+    assert_eq!(marked(&got[0]), ("A link here.", "link"));
     assert!(ix.has_backlinks(Path::new("T.md")));
     assert!(!ix.has_backlinks(Path::new("x/From.md")));
     // A note's link to itself isn't a backlink.
@@ -144,8 +170,9 @@ fn long_lines_give_a_bounded_snippet() {
     let line = format!("{} [[T]] {}", "word ".repeat(200), "tail ".repeat(200));
     let ix = index(&[("T.md", ""), ("L.md", &line)]);
     let b = &ix.backlinks(Path::new("T.md"))[0];
-    assert!(b.snippet.len() < 400, "{}", b.snippet.len());
-    assert_eq!(&b.snippet[b.snippet_range.clone()], "[[T]]");
+    let n = b.snippet.text.chars().count();
+    assert!(n <= crate::snippet::CHARS + 2, "{n}");
+    assert_eq!(marked(b).1, "T");
 }
 
 #[test]
@@ -173,7 +200,8 @@ fn embeds_of_files_and_notes_count_and_missing_ones_are_unresolved() {
     // Note embeds are links.
     let n = ix.backlinks(Path::new("Note.md"));
     assert_eq!(n.len(), 1);
-    assert_eq!(&n[0].snippet[n[0].snippet_range.clone()], "![[Note]]");
+    // A note embed shows as written, as the editor shows it.
+    assert_eq!(marked(&n[0]), ("![[Note]]", "![[Note]]"));
     assert!(ix.has_backlinks(Path::new("Note.md")));
     assert_eq!(ix.unresolved(), [(p("a.md"), "missing.png".into())]);
     assert_eq!(ix.note(Path::new("a.md")).unwrap().links.len(), 3);
@@ -205,13 +233,12 @@ fn reference_definitions_inline_images_and_front_matter_links_count() {
     let t = ix.backlinks(Path::new("T.md"));
     assert_eq!(t.len(), 2, "front matter string and the definition");
     assert_eq!(t[0].line, 1);
-    assert_eq!(&t[0].snippet[t[0].snippet_range.clone()], "[[T]]");
-    assert_eq!(&t[1].snippet[t[1].snippet_range.clone()], "[r]: T.md");
+    // Front matter shows as search showed it; a definition and an image in
+    // a line of text show as written, as the editor shows them.
+    assert_eq!(marked(&t[0]), ("related: \"T\"", "T"));
+    assert_eq!(marked(&t[1]), ("[r]: T.md \"title\"", "[r]: T.md"));
     let pic = ix.backlinks(Path::new("pic.png"));
-    assert_eq!(
-        &pic[0].snippet[pic[0].snippet_range.clone()],
-        "![i](pic.png)"
-    );
+    assert_eq!(marked(&pic[0]).1, "![i](pic.png)");
     assert!(ix.unresolved().is_empty(), "{:?}", ix.unresolved());
 }
 
@@ -389,7 +416,7 @@ fn update_replaces_a_note_and_its_aliases() {
     ix.update(Path::new("T.md"), "---\naliases: [New]\n---\n# H\n");
     let got = ix.backlinks(Path::new("T.md"));
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].snippet_range, 8..15);
+    assert_eq!(got[0].snippet.marks, vec![4..7]);
     assert_eq!(ix.note(Path::new("T.md")).unwrap().headings.len(), 1);
     assert_eq!(ix.unresolved(), [(p("a.md"), "Old".into())]);
 }
@@ -514,6 +541,85 @@ fn rename_across_note_and_other_extensions() {
     ix.rename(Path::new("b.txt"), Path::new("b.md"));
     assert_eq!(ix.note(Path::new("b.md")).unwrap().title, "b");
     assert_eq!(ix.titles().collect::<Vec<_>>(), [(Path::new("b.md"), "b")]);
+}
+
+#[test]
+fn rename_onto_an_existing_note_replaces_it_and_its_aliases() {
+    let mut ix = index(&[
+        ("a.md", "---\naliases: [Al]\n---\n# A\n"),
+        ("b.md", "---\naliases: [Bee]\n---\n# B\n"),
+    ]);
+    ix.rename(Path::new("a.md"), Path::new("b.md"));
+    assert_eq!(ix.titles().collect::<Vec<_>>(), [(Path::new("b.md"), "b")]);
+    assert_eq!(ix.note(Path::new("b.md")).unwrap().headings[0].text, "A");
+    let c = ix.catalog();
+    assert!(!c.contains(Path::new("a.md")));
+    assert_eq!(
+        c.resolve_wiki(Path::new("b.md"), "Al").unwrap().path,
+        p("b.md")
+    );
+    assert!(c.resolve_wiki(Path::new("b.md"), "Bee").is_none());
+}
+
+#[test]
+fn rename_a_file_onto_a_folder_replaces_what_is_in_it() {
+    let mut ix = index(&[
+        ("a.md", "# A\n"),
+        ("b/x.md", "# X\n"),
+        ("b/pic.png", ""),
+        ("bc/keep.md", ""),
+    ]);
+    ix.rename(Path::new("a.md"), Path::new("b"));
+    let c = ix.catalog();
+    assert!(c.contains(Path::new("b")));
+    assert!(!c.contains(Path::new("b/x.md")) && !c.contains(Path::new("b/pic.png")));
+    assert!(ix.note(Path::new("b/x.md")).is_none());
+    assert_eq!(
+        ix.titles().map(|(p, _)| p).collect::<Vec<_>>(),
+        [Path::new("bc/keep.md")]
+    );
+}
+
+#[test]
+fn rename_a_plain_file_onto_notes_replaces_them() {
+    let mut ix = index(&[
+        ("a.txt", ""),
+        ("b/x.md", "# X\n"),
+        ("c.txt", ""),
+        ("d.md", "# D\n[[b/x]]\n"),
+    ]);
+    ix.rename(Path::new("a.txt"), Path::new("b"));
+    assert!(ix.note(Path::new("b/x.md")).is_none());
+    assert!(!ix.catalog().contains(Path::new("b/x.md")));
+    // A plain file renamed to `.md` onto a note is a note not read yet.
+    ix.rename(Path::new("c.txt"), Path::new("d.md"));
+    let d = ix.note(Path::new("d.md")).unwrap();
+    assert!(d.headings.is_empty() && d.links.is_empty());
+}
+
+#[test]
+fn rename_a_folder_onto_a_folder_replaces_only_the_files_it_lands_on() {
+    let mut ix = index(&[
+        ("a/x.md", "# From a\n"),
+        ("b/x.md", "# Was in b\n"),
+        ("b/keep.md", ""),
+    ]);
+    ix.rename(Path::new("a"), Path::new("b"));
+    assert_eq!(
+        ix.note(Path::new("b/x.md")).unwrap().headings[0].text,
+        "From a"
+    );
+    assert!(ix.note(Path::new("b/keep.md")).is_some());
+    assert!(!ix.catalog().contains(Path::new("a/x.md")));
+    assert_eq!(ix.catalog().files().count(), 2);
+}
+
+#[test]
+fn renaming_what_the_index_does_not_know_changes_nothing() {
+    let mut ix = index(&[("a.md", "# A\n")]);
+    ix.rename(Path::new("gone.md"), Path::new("new.md"));
+    assert!(!ix.catalog().contains(Path::new("new.md")));
+    assert_eq!(ix.titles().count(), 1);
 }
 
 #[test]

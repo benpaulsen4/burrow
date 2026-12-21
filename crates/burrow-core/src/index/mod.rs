@@ -8,9 +8,11 @@
 //! can never leave a stale answer.
 //!
 //! Choices the spec leaves open:
-//! - **Large notes** (over `vault::LARGE_NOTE_BYTES`) are not read: they open
-//!   read-only or not at all, and a 10 MB parse would stall the whole build.
-//!   They count as notes with no info, like unreadable ones.
+//! - **Notes Burrow won't edit** (`fs::note_text`'s rule, FILE-01: over
+//!   `vault::LARGE_NOTE_BYTES`, not UTF-8, or holding a NUL byte) are not
+//!   read: they open read-only or not at all, and a 10 MB parse would stall
+//!   the whole build. They count as notes with no info, like unreadable
+//!   ones: their links aren't backlinks and don't move with renames.
 //! - **What a link is** is decided by `links::scan` (the parser's model
 //!   only supplies where code is): wikilinks, Markdown links, reference
 //!   definitions, block references (`[[A#^id]]`, no heading) and quoted
@@ -23,8 +25,9 @@
 //! - **Headings** keep inline markup as written (`## **Bold**`).
 //! - **Tags:** a note's list is the `tags` property first, then inline tags,
 //!   deduplicated case-insensitively, a trailing `/` trimmed.
-//! - **Snippets** longer than 300 bytes are cut to a window around the link,
-//!   with `…` at the cut ends.
+//! - **Snippets:** each linking line is kept once per note (`snippet::Kept`)
+//!   when the note is analysed, and [`Index::backlinks`] builds each link's
+//!   shown snippet from it.
 
 pub mod front;
 pub mod moves;
@@ -32,12 +35,13 @@ pub mod moves;
 use crate::frontmatter::{self, PropType};
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
-use crate::markdown::{self, LinkKind, Range, Src, Style};
+use crate::markdown::{self, LinkKind, Pos, Range, Src, Style};
+use crate::snippet::{Hidden, Kept, Snippet};
 use crate::title::{fold, of_path};
-use crate::vault::{LARGE_NOTE_BYTES, is_note_path, natural_cmp, reprefix};
+use crate::vault::{is_note_path, move_under, natural_cmp, read_all, under};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::{fs, thread};
+use std::thread;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heading {
@@ -99,17 +103,17 @@ pub struct Backlink {
     pub from: PathBuf,
     pub line: i32,
     pub range: Range,
-    /// The linking line, trimmed.
-    pub snippet: String,
-    /// The link, inside `snippet` (byte offsets).
-    pub snippet_range: std::ops::Range<usize>,
+    /// The linking line as it shows, its one mark the link.
+    pub snippet: Snippet,
 }
 
 /// A note's info plus what backlinks need, one entry per `info.links`.
 #[derive(Clone, Debug, Default)]
 struct Stored {
     info: NoteInfo,
-    snippets: Vec<(String, std::ops::Range<usize>)>,
+    /// Each linking line, once, by line number (ascending), kept for the
+    /// snippets of the links on it.
+    lines: Box<[(i32, Kept)]>,
     /// The folded, decoded target of each link (see [`link_key`]), so a query
     /// skips most links without resolving them.
     keys: Vec<String>,
@@ -205,7 +209,7 @@ enum Res {
 pub struct Index {
     catalog: Catalog,
     /// Every file, for folder operations.
-    files: BTreeSet<PathBuf>,
+    files: BTreeMap<PathBuf, ()>,
     notes: BTreeMap<PathBuf, Stored>,
 }
 
@@ -222,36 +226,13 @@ impl Index {
     /// [`Index::build`] on exactly `threads` threads (at least one).
     pub fn build_with_threads(root: &Path, files: &[PathBuf], threads: usize) -> Index {
         let note_paths: Vec<&PathBuf> = files.iter().filter(|f| is_note_path(f)).collect();
-        let threads = threads.clamp(1, note_paths.len().max(1));
-        let chunk = note_paths.len().div_ceil(threads).max(1);
-        let parsed: Vec<Vec<(PathBuf, Stored)>> = thread::scope(|s| {
-            let handles: Vec<_> = note_paths
-                .chunks(chunk)
-                .map(|paths| {
-                    // Generous stacks: the Markdown parser recurses with
-                    // the document's nesting.
-                    thread::Builder::new()
-                        .stack_size(8 << 20)
-                        .spawn_scoped(s, move || {
-                            paths
-                                .iter()
-                                .map(|p| ((*p).clone(), read_note(root, p)))
-                                .collect::<Vec<_>>()
-                        })
-                        .expect("spawn index worker")
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("index worker panicked"))
-                .collect()
-        });
+        let parsed = read_all(&note_paths, threads, |p| read_note(root, p));
         let mut ix = Index {
             catalog: Catalog::new(files.iter().cloned()),
-            files: files.iter().cloned().collect(),
+            files: files.iter().map(|f| (f.clone(), ())).collect(),
             notes: BTreeMap::new(),
         };
-        for (path, stored) in parsed.into_iter().flatten() {
+        for (path, stored) in parsed {
             ix.catalog.set_aliases(&path, stored.info.aliases.clone());
             ix.notes.insert(path, stored);
         }
@@ -274,7 +255,7 @@ impl Index {
             return;
         }
         self.catalog.insert(path.to_path_buf());
-        self.files.insert(path.to_path_buf());
+        self.files.insert(path.to_path_buf(), ());
         let stored = analyze(path, text);
         self.catalog.set_aliases(path, stored.info.aliases.clone());
         self.notes.insert(path.to_path_buf(), stored);
@@ -284,7 +265,7 @@ impl Index {
     /// becomes a note with no info, until `update`).
     pub fn add_file(&mut self, path: PathBuf) {
         self.catalog.insert(path.clone());
-        self.files.insert(path.clone());
+        self.files.insert(path.clone(), ());
         if is_note_path(&path) && !self.notes.contains_key(&path) {
             let stored = Stored {
                 info: NoteInfo {
@@ -313,28 +294,29 @@ impl Index {
         if from == to {
             return;
         }
-        let moving: Vec<(PathBuf, Option<Stored>)> = self
-            .files_under(from)
-            .into_iter()
-            .map(|f| {
-                self.catalog.remove(&f);
-                self.files.remove(&f);
-                let stored = self.notes.remove(&f);
-                (f, stored)
-            })
-            .collect();
-        let moved: Vec<(PathBuf, Option<Stored>)> = moving
-            .into_iter()
-            .filter_map(|(old, stored)| Some((reprefix(&old, from, to)?, stored)))
-            .collect();
-        // Whatever was at the destination is overwritten.
-        for (new, _) in &moved {
-            self.remove(new);
+        let leaving = self.files_under(from);
+        let at_destination = self.files_under(to);
+        let moved = move_under(&mut self.files, from, to);
+        let mut stored: BTreeMap<PathBuf, Stored> =
+            move_under(&mut self.notes, from, to).into_iter().collect();
+        // The catalog forgets what moved and whatever the move overwrote.
+        for f in leaving.iter().chain(&at_destination) {
+            if !self.files.contains_key(f) {
+                self.catalog.remove(f);
+            }
         }
-        for (new, stored) in moved {
+        // A moved file that isn't a note overwrites notes too: `notes`
+        // only cleared what its own moved notes landed on.
+        for (new, ()) in &moved {
+            let overwritten: Vec<PathBuf> = under(&self.notes, new).cloned().collect();
+            for p in overwritten {
+                self.notes.remove(&p);
+            }
+        }
+        for (new, ()) in moved {
             self.catalog.insert(new.clone());
-            self.files.insert(new.clone());
-            match (stored, is_note_path(&new)) {
+            self.files.insert(new.clone(), ());
+            match (stored.remove(&new), is_note_path(&new)) {
                 (Some(mut stored), true) => {
                     stored.info.title = of_path(&new);
                     self.catalog.set_aliases(&new, stored.info.aliases.clone());
@@ -358,13 +340,7 @@ impl Index {
             if from == target {
                 continue;
             }
-            for ((link, (snippet, snippet_range)), key) in stored
-                .info
-                .links
-                .iter()
-                .zip(&stored.snippets)
-                .zip(&stored.keys)
-            {
+            for (link, key) in stored.info.links.iter().zip(&stored.keys) {
                 if names.may_match(key)
                     && matches!(self.resolve(from, link), Res::To(t) if t == target)
                 {
@@ -372,8 +348,7 @@ impl Index {
                         from: from.clone(),
                         line: link.line,
                         range: link.range,
-                        snippet: snippet.clone(),
-                        snippet_range: snippet_range.clone(),
+                        snippet: stored.snippet(link.range),
                     });
                 }
             }
@@ -583,11 +558,7 @@ impl Index {
 
     /// `path` itself and every file under it.
     fn files_under(&self, path: &Path) -> Vec<PathBuf> {
-        self.files
-            .range(path.to_path_buf()..)
-            .take_while(|f| f.starts_with(path))
-            .cloned()
-            .collect()
+        under(&self.files, path).cloned().collect()
     }
 
     fn resolve(&self, from: &Path, link: &Link) -> Res {
@@ -609,13 +580,7 @@ impl Index {
 
 /// A note read from disk; no info when it can't be read.
 fn read_note(root: &Path, rel: &Path) -> Stored {
-    let abs = root.join(rel);
-    let text = fs::metadata(&abs)
-        .ok()
-        .filter(|m| m.len() <= LARGE_NOTE_BYTES)
-        .and_then(|_| fs::read(&abs).ok())
-        .and_then(|b| String::from_utf8(b).ok());
-    match text {
+    match crate::fs::read_note(&root.join(rel)).ok().flatten() {
         Some(text) => analyze(rel, &text),
         None => Stored {
             info: NoteInfo {
@@ -646,7 +611,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
         .map(|s| link_of(text, &src, s))
         .collect();
 
-    let snippets = links.iter().map(|l| snippet(&src, l.range)).collect();
+    let lines = keep_lines(&model, &src, &links);
     let keys = links.iter().map(link_key).collect();
 
     let mut tags: Vec<String> = Vec::new();
@@ -667,7 +632,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
             tags,
             aliases: front.aliases,
         },
-        snippets,
+        lines,
         keys,
         props,
     }
@@ -715,39 +680,51 @@ fn heading(src: &Src, level: u8, r: Range) -> Option<Heading> {
     })
 }
 
-pub(crate) const SNIPPET_MAX: usize = 300;
-pub(crate) const SNIPPET_CONTEXT: usize = 100;
-
-/// The linking line, trimmed, and the link inside it. A long line is cut to a
-/// window around the link.
-fn snippet(src: &Src, r: Range) -> (String, std::ops::Range<usize>) {
-    let line = src.line(r.start.line);
-    let lead = line.len() - line.trim_start().len();
-    let text = line.trim();
-    let clamp = |n: usize| n.min(text.len());
-    let a = clamp((r.start.col.max(0) as usize).saturating_sub(lead));
-    let b = if r.end.line == r.start.line {
-        clamp((r.end.col.max(0) as usize).saturating_sub(lead))
+/// A link's bytes in its line: to the line's end (`usize::MAX`) when it
+/// goes on.
+fn link_span(r: Range) -> std::ops::Range<usize> {
+    let start = r.start.col.max(0) as usize;
+    let end = if r.end.line == r.start.line {
+        r.end.col.max(0) as usize
     } else {
-        text.len()
+        usize::MAX
+    };
+    start..end
+}
+
+/// Each line `links` are on, kept once for all of them.
+fn keep_lines(model: &markdown::Model, src: &Src, links: &[Link]) -> Box<[(i32, Kept)]> {
+    if links.is_empty() {
+        return Box::default();
     }
-    .max(a);
-    if text.len() <= SNIPPET_MAX {
-        return (text.to_string(), a..b);
+    let hidden = Hidden::on_lines(model, src, links.iter().map(|l| l.range.start.line));
+    let mut spans: Vec<(i32, std::ops::Range<usize>)> = (links.iter())
+        .map(|l| (l.range.start.line, link_span(l.range)))
+        .collect();
+    spans.sort_by_key(|(l, _)| *l);
+    spans
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|on| {
+            let l = on[0].0;
+            let line = src.line(l);
+            let links: Vec<_> = on
+                .iter()
+                .map(|(_, r)| r.start..r.end.min(line.len()))
+                .collect();
+            (l, hidden.keep(line, src.offset(Pos::new(l, 0)), &links))
+        })
+        .collect()
+}
+
+impl Stored {
+    /// The snippet of the link at `r`, one of this note's (LINK-03).
+    fn snippet(&self, r: Range) -> Snippet {
+        let l = r.start.line;
+        match self.lines.binary_search_by_key(&l, |(n, _)| *n) {
+            Ok(at) => self.lines[at].1.link(link_span(r)),
+            Err(_) => Snippet::default(),
+        }
     }
-    let mut from = a.saturating_sub(SNIPPET_CONTEXT);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-    let mut to = (b + SNIPPET_CONTEXT).min(text.len());
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    let lead_dots = if from > 0 { "…" } else { "" };
-    let trail_dots = if to < text.len() { "…" } else { "" };
-    let s = format!("{lead_dots}{}{trail_dots}", &text[from..to]);
-    let shift = lead_dots.len();
-    (s, a - from + shift..b - from + shift)
 }
 
 #[cfg(test)]
