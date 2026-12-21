@@ -7,7 +7,10 @@ crates/burrow/src/app/dialogs.rs
 crates/burrow/src/app/window/backlinks.rs
 crates/burrow/src/app/window/mod.rs
 crates/burrow/src/app/window/pane.rs
-crates/burrow/src/app/sidebar.rs
+crates/burrow/src/app/sidebar/mod.rs
+crates/burrow/src/app/sidebar/rows.rs
+crates/burrow/src/app/sidebar/tags.rs
+crates/burrow/src/app/sidebar/tree.rs
 crates/burrow/src/app/switcher.rs
 crates/burrow/src/editor/overlays.rs
 crates/burrow/src/editor/complete.rs

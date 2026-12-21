@@ -1,7 +1,7 @@
 //! Tags in the sidebar (NAV-01, NAV-06, boards A1 and C3).
 //!
 //! - **The Tags section** (A1) sits under the tree, in the tree's own list
-//!   (`sidebar.rs` flattens the two), so it scrolls with the tree: a "Tags"
+//!   (`sidebar/` flattens the two), so it scrolls with the tree: a "Tags"
 //!   heading, then one row per tag with its note count. This module makes
 //!   the rows' widgets ([`tag_row`], [`bind_tag_row`]) and the heading
 //!   ([`tags_heading`]); [`TagEntry`] is what a row shows.
