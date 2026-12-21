@@ -14,6 +14,7 @@ pub mod pane;
 use super::dialogs;
 use super::folder_popover;
 use super::follow::{self, Plan};
+use super::launch::launch_done;
 use super::move_dialog;
 use super::paths::{ident, tilde};
 use super::quick_switcher::{self, Choice, QuickSwitcher};
@@ -560,36 +561,6 @@ enum Page {
     NoneOpen,
 }
 
-/// `gtk::UriLauncher` and `gtk::FileLauncher` take the same arguments to
-/// launch, with different result types.
-trait LaunchWith {
-    fn launch_with(
-        self,
-        parent: &adw::ApplicationWindow,
-        done: impl FnOnce(Result<(), glib::Error>) + 'static,
-    );
-}
-
-impl LaunchWith for gtk::UriLauncher {
-    fn launch_with(
-        self,
-        parent: &adw::ApplicationWindow,
-        done: impl FnOnce(Result<(), glib::Error>) + 'static,
-    ) {
-        self.launch(Some(parent), gio::Cancellable::NONE, done);
-    }
-}
-
-impl LaunchWith for gtk::FileLauncher {
-    fn launch_with(
-        self,
-        parent: &adw::ApplicationWindow,
-        done: impl FnOnce(Result<(), glib::Error>) + 'static,
-    ) {
-        self.launch(Some(parent), gio::Cancellable::NONE, done);
-    }
-}
-
 impl Page {
     fn name(self) -> &'static str {
         match self {
@@ -676,6 +647,21 @@ fn step_for(visible: bool, open_elsewhere: bool, show: impl FnOnce() -> bool) ->
     } else {
         Step::Shown
     }
+}
+
+/// A plain toast on `toasts`.
+pub(super) fn add_toast(toasts: &adw::ToastOverlay, title: String) {
+    toasts.add_toast(adw::Toast::builder().title(title).use_markup(false).build());
+}
+
+/// The toast overlay of a note window, for what has no `NoteWindow` in hand
+/// (the application's Show in Files). `None` for any other window.
+pub(super) fn toast_overlay(window: &gtk::Window) -> Option<adw::ToastOverlay> {
+    window
+        .downcast_ref::<adw::ApplicationWindow>()?
+        .content()?
+        .downcast()
+        .ok()
 }
 
 /// Whether a failed move says the vault may be partly changed.
@@ -1370,7 +1356,7 @@ impl Component for NoteWindow {
             }
             WinMsg::Toast(text) => self.toast(text),
             WinMsg::NewNoteIn(folder) => self.new_note(&sender, Some(folder)),
-            WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root, &sender),
+            WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root),
             WinMsg::RenameNote => self.focus_title(),
             // ED-21: not behind a dialog (the quick switcher, Move To…,
             // Unsaved Changes), as `quick_switcher`.
@@ -1965,8 +1951,7 @@ impl NoteWindow {
     }
 
     fn toast(&self, title: String) {
-        self.toasts
-            .add_toast(adw::Toast::builder().title(title).use_markup(false).build());
+        add_toast(&self.toasts, title);
     }
 
     /// "Still updating links": what every mutating operation says while a
@@ -2006,13 +1991,21 @@ impl NoteWindow {
             },
         };
         match plan {
-            Plan::Web(url) => self.launch(gtk::UriLauncher::new(&url), root, url),
+            Plan::Web(url) => {
+                let done = self.open_done(&url);
+                gtk::UriLauncher::new(&url).launch(Some(root), gio::Cancellable::NONE, done);
+            }
             Plan::File(rel) => {
                 let file = gio::File::for_path(self.vault.root().join(&rel));
                 let name = rel
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.launch(gtk::FileLauncher::new(Some(&file)), root, name);
+                let done = self.open_done(&name);
+                gtk::FileLauncher::new(Some(&file)).launch(
+                    Some(root),
+                    gio::Cancellable::NONE,
+                    done,
+                );
             }
             Plan::Missing(url) => {
                 self.toast(gettext_f("Couldn’t find “{name}”", &[("name", &url)]));
@@ -2033,28 +2026,12 @@ impl NoteWindow {
         }
     }
 
-    /// Hand a URL or file to the default app (ED-10); a failure is a toast.
-    fn launch(
-        &self,
-        launcher: impl LaunchWith + 'static,
-        root: &adw::ApplicationWindow,
-        name: String,
-    ) {
+    /// The callback for handing a URL or file to the default app (ED-10):
+    /// a failure is a toast.
+    fn open_done(&self, name: &str) -> impl FnOnce(Result<(), glib::Error>) + 'static {
         let toasts = self.toasts.clone();
-        launcher.launch_with(root, move |res| {
-            // Dismissing the app chooser is not an error.
-            if let Err(e) = res
-                && !e.matches(gtk::DialogError::Dismissed)
-            {
-                eprintln!("burrow: can't open {name}: {e}");
-                toasts.add_toast(
-                    adw::Toast::builder()
-                        .title(gettext_f("Couldn’t open “{name}”", &[("name", &name)]))
-                        .use_markup(false)
-                        .build(),
-                );
-            }
-        });
+        let text = gettext_f("Couldn’t open “{name}”", &[("name", name)]);
+        launch_done(format!("open {name}"), move || add_toast(&toasts, text))
     }
 
     /// A link to a note (ED-10, WIN-01, LINK-01).
@@ -3237,23 +3214,13 @@ impl NoteWindow {
     /// NAV-02: Show in Files. A note or folder is shown in its folder, the
     /// vault root (empty path) is opened itself, over the file manager's
     /// `ShowItems` (through the portal).
-    fn show_in_files(
-        &self,
-        rel: PathBuf,
-        root: &adw::ApplicationWindow,
-        sender: &ComponentSender<Self>,
-    ) {
+    fn show_in_files(&self, rel: PathBuf, root: &adw::ApplicationWindow) {
         let file = gio::File::for_path(self.vault.root().join(&rel));
         let launcher = gtk::FileLauncher::new(Some(&file));
-        let tx = sender.input_sender().clone();
-        let done = move |r: Result<(), glib::Error>| {
-            if let Err(e) = r
-                && !e.matches(gtk::DialogError::Dismissed)
-            {
-                eprintln!("burrow: can't show the item in Files: {e}");
-                tx.send(WinMsg::Toast(gettext("Couldn’t open Files"))).ok();
-            }
-        };
+        let toasts = self.toasts.clone();
+        let done = launch_done("show the item in Files".into(), move || {
+            add_toast(&toasts, gettext("Couldn’t open Files"));
+        });
         if rel.as_os_str().is_empty() {
             launcher.launch(Some(root), gio::Cancellable::NONE, done);
         } else {
