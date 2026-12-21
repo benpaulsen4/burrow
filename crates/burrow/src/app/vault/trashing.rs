@@ -534,6 +534,7 @@ fn item_label(rel: &Path) -> String {
 mod tests {
     use super::super::test_support::*;
     use super::*;
+    use std::time::Instant;
 
     fn trashed(v: &Vault) -> Vec<PathBuf> {
         v.fake_effects().trashed()
@@ -1012,7 +1013,7 @@ mod tests {
         let (dir, v) = built_vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("G/B.md", "b")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         // The index isn't ready: the move is refused after the name checks.
-        v.0.borrow_mut().index.retire();
+        v.0.borrow_mut().hub.index.retire();
         let e = v.move_item_now(Path::new("A.md"), Path::new("F/A.md"));
         assert!(e.is_err());
         assert!(trashed(&v).is_empty(), "a refusal commits nothing");

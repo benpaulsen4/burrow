@@ -30,6 +30,7 @@
 
 use super::*;
 use crate::app::paths::ident;
+use crate::app::vault_index::Status;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::fs::{BatchError, BatchRename, BatchWrite, apply_batch, note_text};
 use burrow_core::links::Catalog;
@@ -1042,6 +1043,7 @@ enum OpenState {
 
 #[cfg(test)]
 mod tests {
+    use super::super::index_hub::IndexMsg;
     use super::super::test_support::*;
     use super::*;
     use burrow_core::vault::LARGE_NOTE_BYTES;
@@ -1279,8 +1281,8 @@ mod tests {
         let (_dir, v) = vault_of(&[("A.md", "[[Old]]"), ("Old.md", "")]);
         let fail = |v: &Vault| {
             let mut b = v.0.borrow_mut();
-            let build = b.index.start();
-            b.index.fail(build);
+            let build = b.hub.index.start();
+            b.hub.index.fail(build);
         };
         // No worker channel: the second try can't start, so the honest
         // refusal, and nothing was renamed.
@@ -1297,7 +1299,7 @@ mod tests {
         // With a worker channel the status goes back to Building: the usual
         // "still reading" refusal.
         let (tx, _rx) = relm4::channel::<IndexMsg>();
-        v.0.borrow_mut().index_tx = Some(tx);
+        v.0.borrow_mut().hub.index_tx = Some(tx);
         fail(&v);
         let e = v
             .move_item_now(Path::new("Old.md"), Path::new("New.md"))
