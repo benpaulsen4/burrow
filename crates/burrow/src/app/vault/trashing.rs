@@ -32,7 +32,7 @@
 //!   deleted permanently without it; at quit the item is left on disk.
 //! - **Undo tokens of moves.** A trashed item's name can be taken by another
 //!   note before Undo of an earlier move runs, so the trash is logged in
-//!   `Inner::renames` (as a rename to a name that can't exist) and
+//!   `MoveState::renames` (as a rename to a name that can't exist) and
 //!   `renamed_since` voids those tokens.
 
 use super::*;
@@ -288,7 +288,7 @@ impl Vault {
             let b = &mut *b;
             let (id, committed) = b.trash.push(win, rel, now, &b.state);
             // The trash is a path change for the Undo tokens of moves.
-            b.log_removed(rel);
+            b.moves.log_removed(rel);
             (id, committed)
         };
         // Out of the queue means "on its way": hidden all the same.
@@ -306,7 +306,7 @@ impl Vault {
         self.check_deletable(rel)?;
         let items = {
             let mut b = self.0.borrow_mut();
-            b.log_removed(rel);
+            b.moves.log_removed(rel);
             let key = b.trash.begin_delete(win, rel);
             vec![(key, rel.to_path_buf())]
         };
@@ -342,7 +342,7 @@ impl Vault {
             let mut b = self.0.borrow_mut();
             let b = &mut *b;
             let pending = b.trash.undo(id, &mut b.state)?;
-            b.log_restored(&pending.path);
+            b.moves.log_restored(&pending.path);
             pending
         };
         self.resync(&pending.path);
@@ -580,39 +580,6 @@ impl Vault {
         let first = self.0.borrow().wins.windows.keys().next().copied();
         if let Some(id) = first {
             self.send(id, msg);
-        }
-    }
-}
-
-impl Inner {
-    /// Log the removal of `rel` as a rename to a name that can't exist (one
-    /// per removal), so a move's Undo token that touches it is void
-    /// (`renamed_since`).
-    fn log_removed(&mut self, rel: &Path) {
-        let gone = PathBuf::from(format!(".burrow-trashed-{}", self.rename_gen + 1));
-        self.log_path_change(rel.to_path_buf(), gone);
-    }
-
-    /// An Undo of a trash: the last removal of `rel` is reversed, so a
-    /// move's Undo finds the note again (`renamed_after`).
-    fn log_restored(&mut self, rel: &Path) {
-        let gone = self
-            .renames
-            .iter()
-            .rev()
-            .find(|(_, f, t)| f == rel && t.to_string_lossy().starts_with(".burrow-trashed-"))
-            .map(|(_, _, t)| t.clone());
-        if let Some(gone) = gone {
-            self.log_path_change(gone, rel.to_path_buf());
-        }
-    }
-
-    fn log_path_change(&mut self, from: PathBuf, to: PathBuf) {
-        self.rename_gen += 1;
-        let gen_ = self.rename_gen;
-        self.renames.push_back((gen_, from, to));
-        if self.renames.len() > 256 {
-            self.renames.pop_front();
         }
     }
 }

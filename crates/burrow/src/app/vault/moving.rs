@@ -64,7 +64,7 @@ pub struct MoveUndo {
     /// if what is at `to` now is something else (it was replaced or renamed
     /// and another file took the name).
     ident: Option<(u64, u64)>,
-    /// `Vault::rename_gen` after the move: Undo is void if a later path
+    /// `MoveState::rename_gen` after the move: Undo is void if a later path
     /// change touched `from` or `to` (the name may be another note's now).
     gen_: u64,
     /// For each rewritten note, where it was before the move and the edits
@@ -123,6 +123,131 @@ impl MoveHold {
     /// saves normally.
     pub fn holds(&self, rel: &Path) -> bool {
         rel.starts_with(&self.from) || rel.starts_with(&self.to) || self.open.contains(rel)
+    }
+}
+
+/// NOTE-04, NOTE-05: the running move, what waits for it, and the log of
+/// path changes that voids a move's Undo.
+pub(super) struct MoveState {
+    /// A move runs on its worker: saves of the panes it affects are held.
+    hold: Option<MoveHold>,
+    /// Watcher batches that arrived during the move, replayed after it.
+    queued: Vec<Vec<Change>>,
+    /// NOTE-03 empty notes left during a move: deleted once it is done
+    /// (`delete_empty_note`), never while its renames run.
+    empty_later: Vec<PathBuf>,
+    /// Every path change `move_paths` made, newest last, with a number: a
+    /// move's Undo is void if a later one touched its paths.
+    rename_gen: u64,
+    renames: std::collections::VecDeque<(u64, PathBuf, PathBuf)>,
+}
+
+impl MoveState {
+    pub(super) fn new() -> Self {
+        MoveState {
+            hold: None,
+            queued: Vec::new(),
+            empty_later: Vec::new(),
+            rename_gen: 0,
+            renames: std::collections::VecDeque::new(),
+        }
+    }
+
+    pub(super) fn running(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    /// The move is over: the hold goes (the application may exit again)
+    /// and the watcher batches it held back come out, oldest first.
+    fn release(&mut self) -> Vec<Vec<Change>> {
+        self.hold = None;
+        std::mem::take(&mut self.queued)
+    }
+
+    /// An empty note to delete once the move is done.
+    pub(super) fn delete_later(&mut self, rel: &Path) {
+        self.empty_later.push(rel.to_path_buf());
+    }
+
+    pub(super) fn take_later(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.empty_later)
+    }
+
+    /// `from` was renamed to `to`: the notes waiting to be deleted follow.
+    pub(super) fn remap_later(&mut self, from: &Path, to: &Path) {
+        for p in &mut self.empty_later {
+            if let Some(n) = vault::reprefix(p, from, to) {
+                *p = n;
+            }
+        }
+    }
+
+    /// Log a path change: a move's Undo is void if a later one touched its
+    /// paths. Only the newest 256 are kept.
+    pub(super) fn log_path_change(&mut self, from: PathBuf, to: PathBuf) {
+        self.rename_gen += 1;
+        let gen_ = self.rename_gen;
+        self.renames.push_back((gen_, from, to));
+        if self.renames.len() > 256 {
+            self.renames.pop_front();
+        }
+    }
+
+    /// Log the removal of `rel` as a rename to a name that can't exist (one
+    /// per removal), so a move's Undo token that touches it is void
+    /// (`renamed_since`).
+    pub(super) fn log_removed(&mut self, rel: &Path) {
+        let gone = PathBuf::from(format!(".burrow-trashed-{}", self.rename_gen + 1));
+        self.log_path_change(rel.to_path_buf(), gone);
+    }
+
+    /// An Undo of a trash: the last removal of `rel` is reversed, so a
+    /// move's Undo finds the note again (`renamed_after`).
+    pub(super) fn log_restored(&mut self, rel: &Path) {
+        let gone = self
+            .renames
+            .iter()
+            .rev()
+            .find(|(_, f, t)| f == rel && t.to_string_lossy().starts_with(".burrow-trashed-"))
+            .map(|(_, _, t)| t.clone());
+        if let Some(gone) = gone {
+            self.log_path_change(gone, rel.to_path_buf());
+        }
+    }
+
+    /// Whether a path change after generation `gen_` touched any of `paths`
+    /// (or, since only the newest are kept, may have).
+    fn renamed_since(&self, gen_: u64, paths: &[&Path]) -> bool {
+        if self.renames.front().is_some_and(|(g, _, _)| *g > gen_ + 1) {
+            return true;
+        }
+        let overlaps = |a: &Path, c: &Path| a.starts_with(c) || c.starts_with(a);
+        self.renames
+            .iter()
+            .filter(|(g, _, _)| *g > gen_)
+            .any(|(_, f, t)| paths.iter().any(|p| overlaps(p, f) || overlaps(p, t)))
+    }
+
+    /// Where `path` is now, following each path change logged after
+    /// generation `gen_` in order. A removal (logged as a rename to a name
+    /// that can't exist) leads nowhere, so the note isn't found.
+    fn renamed_after(&self, gen_: u64, mut path: PathBuf) -> PathBuf {
+        for (_, from, to) in self.renames.iter().filter(|(g, _, _)| *g > gen_) {
+            if let Some(p) = burrow_core::vault::reprefix(&path, from, to) {
+                path = p;
+            }
+        }
+        path
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_hold(&mut self, hold: Option<MoveHold>) {
+        self.hold = hold;
+    }
+
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> usize {
+        self.queued.len()
     }
 }
 
@@ -504,14 +629,15 @@ impl Vault {
     /// Whether a move is running on its worker. Saves are held and leaving a
     /// note waits meanwhile (see the module docs).
     pub fn move_running(&self) -> bool {
-        self.0.borrow().moving.is_some()
+        self.0.borrow().moves.running()
     }
 
     /// Whether a save of `rel` is held by the move that is running.
     pub fn save_held(&self, rel: &Path) -> bool {
         self.0
             .borrow()
-            .moving
+            .moves
+            .hold
             .as_ref()
             .is_some_and(|h| h.holds(rel))
     }
@@ -522,7 +648,7 @@ impl Vault {
     /// runs twice for one rename).
     pub(super) fn watch_batch(&self, batch: Vec<Change>) {
         if self.move_running() {
-            self.0.borrow_mut().queued.push(batch);
+            self.0.borrow_mut().moves.queued.push(batch);
         } else {
             self.apply(batch);
         }
@@ -532,12 +658,8 @@ impl Vault {
     /// autosaves are re-armed, and what the watcher reported meanwhile is
     /// applied.
     pub(super) fn release_move(&self) {
-        let queued = {
-            let mut b = self.0.borrow_mut();
-            // Dropping the hold lets the application exit again.
-            b.moving = None;
-            std::mem::take(&mut b.queued)
-        };
+        // Dropping the hold lets the application exit again.
+        let queued = self.0.borrow_mut().moves.release();
         self.send_all(|| WinMsg::Edited);
         for batch in queued {
             self.apply(batch);
@@ -772,7 +894,7 @@ impl Vault {
             .collect();
         // The process must not exit mid-batch, whatever the windows say.
         let app = self.fx().hold_app();
-        self.0.borrow_mut().moving = Some(MoveHold {
+        self.0.borrow_mut().moves.hold = Some(MoveHold {
             from: prep.from.clone(),
             to: prep.to.clone(),
             open,
@@ -846,7 +968,7 @@ impl Vault {
         } = prep;
         // The disk is done. The rest is Burrow's own bookkeeping.
         self.path_renamed(&from, &to);
-        let gen_ = self.0.borrow().rename_gen;
+        let gen_ = self.0.borrow().moves.rename_gen;
         // The rename's own report from the watcher must not look like an
         // outside change to an open note that moved with it (VLT-08). What
         // the file holds, as far as Burrow knows, is what the pane last read
@@ -956,28 +1078,14 @@ impl Vault {
     /// Whether a path change after generation `gen_` touched any of `paths`
     /// (or, since only the newest are kept, may have).
     fn renamed_since(&self, gen_: u64, paths: &[&Path]) -> bool {
-        let b = self.0.borrow();
-        if b.renames.front().is_some_and(|(g, _, _)| *g > gen_ + 1) {
-            return true;
-        }
-        let overlaps = |a: &Path, c: &Path| a.starts_with(c) || c.starts_with(a);
-        b.renames
-            .iter()
-            .filter(|(g, _, _)| *g > gen_)
-            .any(|(_, f, t)| paths.iter().any(|p| overlaps(p, f) || overlaps(p, t)))
+        self.0.borrow().moves.renamed_since(gen_, paths)
     }
 
     /// Where `path` is now, following each path change logged after
     /// generation `gen_` in order. A removal (logged as a rename to a name
     /// that can't exist) leads nowhere, so the note isn't found.
-    fn renamed_after(&self, gen_: u64, mut path: PathBuf) -> PathBuf {
-        let b = self.0.borrow();
-        for (_, from, to) in b.renames.iter().filter(|(g, _, _)| *g > gen_) {
-            if let Some(p) = burrow_core::vault::reprefix(&path, from, to) {
-                path = p;
-            }
-        }
-        path
+    fn renamed_after(&self, gen_: u64, path: PathBuf) -> PathBuf {
+        self.0.borrow().moves.renamed_after(gen_, path)
     }
 
     /// What the pane open on `note` last read or wrote.
@@ -1505,7 +1613,7 @@ mod tests {
         // the move and wasn't repeated; the new note is known.
         assert!(v.knows(Path::new("Outside.md")));
         assert!(v.knows(Path::new("New.md")) && !v.knows(Path::new("Old.md")));
-        assert!(v.0.borrow().queued.is_empty());
+        assert!(v.0.borrow().moves.queued() == 0);
         // With no move running a batch goes straight in.
         write(d.path(), "Later.md", "x\n");
         v.watch_batch(vec![Change::Present {

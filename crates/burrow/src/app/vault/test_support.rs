@@ -371,12 +371,15 @@ impl Vault {
 
     /// Pretend a move is (or isn't) running.
     pub(crate) fn hold_for_tests(&self, on: bool) {
-        self.0.borrow_mut().moving = on.then(|| moving::MoveHold {
-            from: PathBuf::new(),
-            to: PathBuf::new(),
-            open: BTreeSet::new(),
-            _app: None,
-        });
+        self.0
+            .borrow_mut()
+            .moves
+            .set_hold(on.then(|| moving::MoveHold {
+                from: PathBuf::new(),
+                to: PathBuf::new(),
+                open: BTreeSet::new(),
+                _app: None,
+            }));
     }
 }
 

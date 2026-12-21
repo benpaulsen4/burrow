@@ -43,6 +43,7 @@ mod trashing;
 mod windows;
 pub(crate) use effects::{Effects, GioEffects};
 use index_hub::IndexHub;
+use moving::MoveState;
 pub use moving::{
     MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
     updated_text,
@@ -165,18 +166,8 @@ struct Inner {
     type_monitors: Vec<gio::FileMonitor>,
     /// The index and the search worker (`index_hub`).
     hub: IndexHub,
-    /// A move runs on its worker: saves of the panes it affects are held
-    /// (`moving` module).
-    moving: Option<moving::MoveHold>,
-    /// Watcher batches that arrived during the move, replayed after it.
-    queued: Vec<Vec<Change>>,
-    /// NOTE-03 empty notes left during a move: deleted once it is done
-    /// (`delete_empty_note`), never while its renames run.
-    empty_later: Vec<PathBuf>,
-    /// Every path change `move_paths` made, newest last, with a number: a
-    /// move's Undo is void if a later one touched its paths.
-    rename_gen: u64,
-    renames: std::collections::VecDeque<(u64, PathBuf, PathBuf)>,
+    /// The running move and the path-change log (`moving` module).
+    moves: MoveState,
     /// NOTE-07: the pending trash (`trashing` module).
     trash: TrashState,
     /// What the vault does outside itself (`effects` module).
@@ -234,11 +225,7 @@ impl Vault {
             types,
             type_monitors: Vec::new(),
             hub: IndexHub::new(),
-            moving: None,
-            queued: Vec::new(),
-            empty_later: Vec::new(),
-            rename_gen: 0,
-            renames: std::collections::VecDeque::new(),
+            moves: MoveState::new(),
             trash: TrashState::new(),
             fx,
         }))))
@@ -914,7 +901,7 @@ impl Vault {
     /// The empty notes left during a move, now that it is done: each is
     /// deleted if it is still empty and no window has it open again.
     pub(super) fn delete_empty_later(&self) {
-        let later = std::mem::take(&mut self.0.borrow_mut().empty_later);
+        let later = self.0.borrow_mut().moves.take_later();
         for rel in later {
             let open = self.0.borrow().wins.claims.owner(&rel).is_some();
             if !open && self.is_auto_titled(&rel) {
@@ -1055,16 +1042,10 @@ impl Vault {
             let b = self.0.borrow();
             (b.tree.clone(), b.wins.sidebars())
         };
-        {
-            let mut b = self.0.borrow_mut();
-            b.rename_gen += 1;
-            let gen_ = b.rename_gen;
-            b.renames
-                .push_back((gen_, from.to_path_buf(), to.to_path_buf()));
-            if b.renames.len() > 256 {
-                b.renames.pop_front();
-            }
-        }
+        self.0
+            .borrow_mut()
+            .moves
+            .log_path_change(from.to_path_buf(), to.to_path_buf());
         // Before the tree moves: collapsing rows must not forget these.
         for s in &sidebars {
             s.remap_expanded(from, to);
@@ -1083,11 +1064,7 @@ impl Vault {
             b.wins.claims.renamed(from, to);
             // NOTE-07: a pending trash under a renamed folder follows it.
             b.trash.remap(from, to);
-            for p in &mut b.empty_later {
-                if let Some(n) = vault::reprefix(p, from, to) {
-                    *p = n;
-                }
-            }
+            b.moves.remap_later(from, to);
             let written = std::mem::take(&mut b.written);
             b.written = written
                 .into_iter()
@@ -1109,7 +1086,7 @@ impl Vault {
         // §20: never while a move's renames run. It waits for the move
         // (`release_move`), and follows it if the move renames it.
         if self.move_running() {
-            self.0.borrow_mut().empty_later.push(rel.to_path_buf());
+            self.0.borrow_mut().moves.delete_later(rel);
             return false;
         }
         let root = self.root();
