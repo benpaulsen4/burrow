@@ -253,7 +253,7 @@ impl Vault {
         let filled = {
             let mut b = self.0.borrow_mut();
             // A closed vault (`close_all`) answers nothing.
-            if b.quitting {
+            if b.wins.quitting {
                 return;
             }
             b.hub.search.as_mut().map(|s| {
@@ -291,7 +291,7 @@ impl Vault {
     pub fn tagged(&self, win: WinId, generation: u64, tag: &str) {
         let waits = {
             let mut b = self.0.borrow_mut();
-            if b.quitting {
+            if b.wins.quitting {
                 return;
             }
             let building = b.hub.index.status() == Status::Building;
@@ -362,7 +362,7 @@ impl Vault {
     /// The search worker's reply, on the main loop. An answer goes to its
     /// window only if it is the newest that window asked of its kind.
     pub(super) fn search_reply(&self, reply: Reply) {
-        if self.0.borrow().quitting {
+        if self.0.borrow().wins.quitting {
             return;
         }
         match reply {
@@ -495,7 +495,7 @@ impl Vault {
     /// ignores it: an old instance must not write state any more.
     pub(super) fn index_msg(&self, msg: IndexMsg) {
         let texts = matches!(msg, IndexMsg::Texts { .. });
-        if !self.0.borrow().quitting {
+        if !self.0.borrow().wins.quitting {
             self.index_msg_inner(msg);
         }
         if texts {

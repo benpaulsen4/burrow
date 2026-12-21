@@ -375,8 +375,8 @@ impl Vault {
             let b = self.0.borrow();
             b.commit_win
                 .get(&key)
-                .and_then(|id| b.windows.get(id))
-                .or_else(|| b.windows.values().next())
+                .and_then(|id| b.wins.windows.get(id))
+                .or_else(|| b.wins.windows.values().next())
                 .map(|e| e.ctl.widget().clone())
         };
         let fx = self.fx();
@@ -441,10 +441,11 @@ impl Vault {
     /// Hide `rel`: nobody has it open, the other windows are told, and the
     /// scan finds it gone.
     fn hide(&self, win: Option<WinId>, rel: &Path) {
-        self.0.borrow_mut().claims.removed_under(rel);
+        self.0.borrow_mut().wins.claims.removed_under(rel);
         let others: Vec<WinId> = self
             .0
             .borrow()
+            .wins
             .windows
             .keys()
             .copied()
@@ -479,7 +480,7 @@ impl Vault {
     fn say(&self, text: String) {
         let msg = WinMsg::Toast(text);
         self.fx().sending(WinId(0), &msg);
-        let first = self.0.borrow().windows.keys().next().copied();
+        let first = self.0.borrow().wins.windows.keys().next().copied();
         if let Some(id) = first {
             self.send(id, msg);
         }

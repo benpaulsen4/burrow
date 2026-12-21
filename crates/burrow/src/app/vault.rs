@@ -41,6 +41,7 @@ mod properties;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod trashing;
+mod windows;
 pub(crate) use effects::{Effects, GioEffects};
 use index_hub::IndexHub;
 pub use moving::{
@@ -48,64 +49,12 @@ pub use moving::{
     updated_text,
 };
 pub use trashing::{TrashError, UndoError};
-
-/// The smallest window Burrow restores (WIN-04's minimum size). A stored
-/// size below it (an edited file, a bug) would give an unusable window.
-pub const MIN_WINDOW: i32 = 360;
+pub use windows::{MIN_WINDOW, WinId, restored_size};
+use windows::{WindowRegistry, live_size};
 
 /// `BURROW_TRACE_INDEX=1` prints the index's build time (PERF-05).
 pub fn trace_index() -> bool {
     crate::hooks::trace(crate::hooks::Trace::Index)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct WinId(pub u32);
-
-/// Which window has which note (WIN-01): a note is open in one window only.
-#[derive(Default)]
-struct Claims(HashMap<WinId, PathBuf>);
-
-impl Claims {
-    fn owner(&self, note: &Path) -> Option<WinId> {
-        self.0
-            .iter()
-            .find(|(_, n)| n.as_path() == note)
-            .map(|(w, _)| *w)
-    }
-
-    fn claim(&mut self, win: WinId, note: &Path) -> Result<(), WinId> {
-        match self.owner(note) {
-            Some(other) if other != win => Err(other),
-            _ => {
-                self.0.insert(win, note.to_path_buf());
-                Ok(())
-            }
-        }
-    }
-
-    fn release(&mut self, win: WinId) {
-        self.0.remove(&win);
-    }
-
-    /// `from` (a note or a folder) is now `to`: claims at or under it follow.
-    fn renamed(&mut self, from: &Path, to: &Path) {
-        for n in self.0.values_mut() {
-            if let Some(p) = vault::reprefix(n, from, to) {
-                *n = p;
-            }
-        }
-    }
-
-    /// The note is gone: nobody has it.
-    fn removed(&mut self, note: &Path) {
-        self.0.retain(|_, n| n != note);
-    }
-
-    /// `path` (a note or a folder) is gone: nobody has it, or anything under
-    /// it.
-    fn removed_under(&mut self, path: &Path) {
-        self.0.retain(|_, n| !n.starts_with(path));
-    }
 }
 
 /// Why a rename was refused (NOTE-04).
@@ -191,21 +140,6 @@ fn stems_in(dir: &Path, except: Option<&OsStr>) -> io::Result<Vec<String>> {
     Ok(stems)
 }
 
-/// The pane has edits that a changed or deleted file keeps from being saved.
-fn pane_is_stuck(slot: &PaneSlot) -> bool {
-    slot.borrow().as_ref().is_some_and(Pane::is_stuck)
-}
-
-struct WinEntry {
-    ctl: Controller<NoteWindow>,
-    /// The window's note, shared so `confirm_leave` can save it (FILE-04).
-    slot: PaneSlot,
-    /// Kept up to date by the window (`set_window_geometry`): read when the
-    /// window has gone, and for the sidebar flag, which only the window knows.
-    size: (i32, i32),
-    sidebar_shown: bool,
-}
-
 struct Inner {
     root: PathBuf,
     /// App-wide settings (GSettings), for the windows to read.
@@ -216,22 +150,13 @@ struct Inner {
     entries: Vec<Entry>,
     /// The sidebar tree, shared by every window (NAV-01).
     tree: TreeStore,
-    windows: BTreeMap<WinId, WinEntry>,
-    claims: Claims,
-    next_id: u32,
-    /// Set by `close_all`: windows that go from now on are part of the
-    /// session `state.json` restores.
-    quitting: bool,
-    /// Windows that closed while quitting, or the last one to close: their
-    /// state goes into `state.json` with the windows still open.
-    departed: Vec<(WinId, WindowState)>,
+    /// The windows, their notes and sidebars (`windows`).
+    wins: WindowRegistry,
     /// What each note's file held when Burrow last wrote it (VLT-08: the
     /// watcher ignores events that match).
     written: HashMap<PathBuf, ContentHash>,
     /// A leave confirmation (`confirm_leave`) is running.
     confirming: bool,
-    /// Every window's sidebar, so one rename can reach them all.
-    sidebars: BTreeMap<WinId, Sidebar>,
     /// Dropping it stops the watch (VLT-08).
     watcher: Option<VaultWatcher>,
     /// The vault's stored property types (PROP-03).
@@ -294,17 +219,6 @@ impl WeakVault {
     }
 }
 
-/// The size to open a stored window at (never below `MIN_WINDOW`).
-pub fn restored_size(ws: &WindowState) -> (i32, i32) {
-    (ws.width.max(MIN_WINDOW), ws.height.max(MIN_WINDOW))
-}
-
-/// A window's size as it is now. GTK keeps the default size current as the
-/// user resizes, which is the pattern libadwaita documents for saving it.
-fn live_size(w: &adw::ApplicationWindow) -> (i32, i32) {
-    w.default_size()
-}
-
 /// The text of `.obsidian/app.json`, if the vault has one.
 fn read_obsidian_app_json(root: &Path) -> Option<String> {
     std::fs::read_to_string(root.join(".obsidian").join("app.json")).ok()
@@ -335,14 +249,9 @@ impl Vault {
             app_settings: settings,
             entries,
             tree,
-            windows: BTreeMap::new(),
-            claims: Claims::default(),
-            next_id: 1,
-            quitting: false,
-            departed: Vec::new(),
+            wins: WindowRegistry::default(),
             written: HashMap::new(),
             confirming: false,
-            sidebars: BTreeMap::new(),
             watcher: None,
             types,
             type_monitors: Vec::new(),
@@ -491,7 +400,7 @@ impl Vault {
         let b = self.0.borrow();
         b.state
             .most_recent_except(&|p| {
-                b.claims.owner(p).is_some() || b.is_hidden(p) || !b.root.join(p).is_file()
+                b.wins.claims.owner(p).is_some() || b.is_hidden(p) || !b.root.join(p).is_file()
             })
             .map(Path::to_path_buf)
     }
@@ -509,230 +418,6 @@ impl Vault {
             .into_iter()
             .filter(|p| root.join(p).is_file())
             .collect()
-    }
-
-    /// VLT-04: the windows of the last session, from `state.json`; or one
-    /// window on the most recent note. A vault never viewed has no recent
-    /// list, so its first note stands in.
-    pub fn restore_windows(&self) {
-        let saved = self.0.borrow().state.windows.clone();
-        if saved.is_empty() {
-            let note = self
-                .recent_unopened()
-                .or_else(|| self.notes().into_iter().next());
-            self.open_window(note, WindowState::default());
-            return;
-        }
-        for ws in saved {
-            // A note that's gone, or already restored in another window (a
-            // note is open in one window only), leaves the window empty.
-            let note = ws
-                .note
-                .clone()
-                .filter(|n| self.visible(n) && self.0.borrow().claims.owner(n).is_none());
-            self.open_window(note, ws);
-        }
-    }
-
-    /// WIN-01: a window on `note`, or on the empty state. A note already open
-    /// is presented instead of opened twice.
-    pub fn new_window(&self, note: Option<PathBuf>) -> WinId {
-        if let Some(id) = note
-            .as_deref()
-            .and_then(|n| self.0.borrow().claims.owner(n))
-        {
-            self.present(id);
-            return id;
-        }
-        self.open_window(note, WindowState::default())
-    }
-
-    /// New Window (Ctrl+Shift+N, WIN-01): on the most recently viewed note
-    /// that isn't open, or on the empty state.
-    pub fn new_window_on_recent(&self) -> WinId {
-        self.new_window(self.recent_unopened())
-    }
-
-    fn open_window(&self, note: Option<PathBuf>, ws: WindowState) -> WinId {
-        let id = {
-            let mut b = self.0.borrow_mut();
-            let id = WinId(b.next_id);
-            b.next_id += 1;
-            id
-        };
-        let state = WindowState { note, ..ws.clone() };
-        let slot: PaneSlot = Rc::default();
-        let init = WinInit {
-            vault: self.clone(),
-            id,
-            slot: slot.clone(),
-            note: state.note.clone(),
-            state,
-        };
-        // No borrow held: `init` runs now and calls back into the vault.
-        let ctl = NoteWindow::builder().launch(init).detach();
-        let window = ctl.widget().clone();
-        relm4::main_application().add_window(&window);
-        self.0.borrow_mut().windows.insert(
-            id,
-            WinEntry {
-                ctl,
-                slot,
-                size: restored_size(&ws),
-                sidebar_shown: ws.sidebar_shown,
-            },
-        );
-        window.present();
-        id
-    }
-
-    /// WIN-01: the window `win` takes `note`. `Err(owner)` if another window
-    /// has it; that window should be presented instead.
-    pub fn claim(&self, win: WinId, note: &Path) -> Result<(), WinId> {
-        self.0.borrow_mut().claims.claim(win, note)
-    }
-
-    /// The window that has `note` open, if any.
-    pub fn owner_of(&self, note: &Path) -> Option<WinId> {
-        self.0.borrow().claims.owner(note)
-    }
-
-    /// Whether a window other than `win` has `note` (WIN-01). Unlike `claim`,
-    /// it takes nothing.
-    pub fn open_elsewhere(&self, win: WinId, note: &Path) -> bool {
-        self.0
-            .borrow()
-            .claims
-            .owner(note)
-            .is_some_and(|owner| owner != win)
-    }
-
-    /// Whether a leave confirmation (FILE-04) is open.
-    pub fn is_confirming(&self) -> bool {
-        self.0.borrow().confirming
-    }
-
-    /// The window's note is no longer open there.
-    pub fn release(&self, win: WinId) {
-        self.0.borrow_mut().claims.release(win);
-    }
-
-    /// Bring a window to the front.
-    pub fn present(&self, win: WinId) {
-        let w = self
-            .0
-            .borrow()
-            .windows
-            .get(&win)
-            .map(|e| e.ctl.widget().clone());
-        if let Some(w) = w {
-            w.present(); // after the borrow is dropped
-        }
-    }
-
-    /// Message a window.
-    pub fn send(&self, win: WinId, msg: WinMsg) {
-        self.fx().sending(win, &msg);
-        if let Some(e) = self.0.borrow().windows.get(&win) {
-            e.ctl.sender().send(msg).ok();
-        }
-    }
-
-    /// A window tells the vault its size and sidebar flag, for `state.json`.
-    pub fn set_window_geometry(&self, win: WinId, size: (i32, i32), sidebar_shown: bool) {
-        if let Some(e) = self.0.borrow_mut().windows.get_mut(&win) {
-            e.size = size;
-            e.sidebar_shown = sidebar_shown;
-        }
-    }
-
-    /// The layout checks (`dev::layout`): window `win`'s widget, and the
-    /// sidebar flag it last stored for `state.json`.
-    #[cfg(feature = "dev")]
-    pub fn window_for_checks(&self, win: WinId) -> Option<(adw::ApplicationWindow, bool)> {
-        let b = self.0.borrow();
-        let e = b.windows.get(&win)?;
-        Some((e.ctl.widget().clone(), e.sidebar_shown))
-    }
-
-    /// The leak probe: how many search matches window `win`'s note holds
-    /// (NAV-05).
-    #[cfg(feature = "dev")]
-    pub fn shown_search_hits(&self, win: WinId) -> usize {
-        let slot = self.0.borrow().windows.get(&win).map(|w| w.slot.clone());
-        slot.and_then(|s| s.borrow().as_ref().map(Pane::search_hit_count))
-            .unwrap_or(0)
-    }
-
-    /// The window has been destroyed: forget it. Its controller is dropped
-    /// from an idle, because this runs inside that component's own `update`.
-    pub fn window_closed(&self, win: WinId) {
-        let (entry, sidebar, last) = {
-            let mut b = self.0.borrow_mut();
-            let note = b.claims.0.get(&win).cloned();
-            b.claims.release(win);
-            b.hub.forget(win);
-            let sidebar = b.sidebars.remove(&win);
-            let Some(e) = b.windows.remove(&win) else {
-                return;
-            };
-            let last = b.windows.is_empty();
-            if b.quitting || last {
-                let ws = WindowState {
-                    note,
-                    width: e.size.0,
-                    height: e.size.1,
-                    sidebar_shown: e.sidebar_shown,
-                };
-                b.departed.push((win, ws));
-            }
-            (e, sidebar, last)
-        };
-        // NOTE-07: the last window going ends the app; what waits in the
-        // queue is trashed now, not left behind.
-        if last {
-            self.commit_all_now();
-        }
-        // Quitting writes once, when the last window is gone. Closing one of
-        // several writes now, so a crash keeps the others.
-        if last || !self.0.borrow().quitting {
-            self.save_state();
-        }
-        glib::idle_add_local_once(move || drop((entry, sidebar)));
-    }
-
-    /// Whether any of this vault's windows is still open.
-    pub fn has_windows(&self) -> bool {
-        !self.0.borrow().windows.is_empty()
-    }
-
-    /// Quit or switch vault: every window saves and closes itself. Call
-    /// `confirm_leave(None)` first, so a failed save is asked about while
-    /// the window can still stay. The state of the whole session goes to
-    /// `state.json` when the last one has gone.
-    pub fn close_all(&self) {
-        // NOTE-07: quitting (or leaving the vault) commits the pending
-        // trash, before anything else can go wrong.
-        self.commit_all_now();
-        let ids: Vec<WinId> = {
-            let mut b = self.0.borrow_mut();
-            b.quitting = true;
-            // This instance is going away (quit, or another vault took
-            // over): stop indexing, so it can't write stale state.
-            b.hub.retire();
-            b.windows.keys().copied().collect()
-        };
-        for id in ids {
-            self.send(id, WinMsg::Close);
-        }
-    }
-
-    /// Bring one of the vault's windows to the front, if it has any.
-    pub fn present_any(&self) {
-        let win = self.0.borrow().windows.keys().next().copied();
-        if let Some(win) = win {
-            self.present(win);
-        }
     }
 
     /// Burrow wrote `rel` and the file now hashes to `hash` (VLT-08).
@@ -865,17 +550,6 @@ impl Vault {
     fn tree_changed(&self) {
         self.send_all(|| WinMsg::TreeChanged);
         self.save_state();
-    }
-
-    /// The notes the windows have, by window.
-    fn claimed(&self) -> Vec<(WinId, PathBuf)> {
-        self.0
-            .borrow()
-            .claims
-            .0
-            .iter()
-            .map(|(w, n)| (*w, n.clone()))
-            .collect()
     }
 
     /// Whether the vault has an entry at `rel`.
@@ -1035,7 +709,7 @@ impl Vault {
                 .state
                 .auto_titled
                 .iter()
-                .filter(|p| b.claims.owner(p).is_some())
+                .filter(|p| b.wins.claims.owner(p).is_some())
                 .filter(|p| gone.iter().any(|g| p.starts_with(g)))
                 .cloned()
                 .collect();
@@ -1065,7 +739,7 @@ impl Vault {
         for e in &added {
             tree.insert(&root, &e.path, is_folder(e));
         }
-        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        let ids: Vec<WinId> = self.0.borrow().wins.windows.keys().copied().collect();
         for e in removed
             .iter()
             .filter(|e| matches!(e.kind, EntryKind::Note { .. }))
@@ -1078,118 +752,6 @@ impl Vault {
             self.reselect_all();
         }
         !removed.is_empty() || !added.is_empty()
-    }
-
-    /// FILE-04: save the notes of `wins` (every window if `None`) and, for any
-    /// that can't be saved, ask whether to leave anyway. `true` means go
-    /// ahead: everything is saved, or the user discarded what couldn't be.
-    /// `false` means stay: the user cancelled, or another confirmation is
-    /// already open. Nothing is discarded unless every question was answered
-    /// without a Cancel (a discard only marks the pane; whoever keeps it
-    /// reloads it). It repeats until a whole pass asks nothing new, so edits
-    /// made while a dialog was open are asked about too.
-    pub async fn confirm_leave(&self, wins: Option<&[WinId]>) -> bool {
-        // Quitting, switching vaults and closing the last window end the
-        // process or its work: never while a move's batch is running, even
-        // with nothing unsaved. (Closing another window is judged by its own
-        // pane, below.) Asked again after the dialogs: a move may have
-        // started in another window while one was open.
-        if self.move_blocks_leaving(wins) {
-            return false;
-        }
-        if std::mem::replace(&mut self.0.borrow_mut().confirming, true) {
-            return false;
-        }
-        let ok = self.confirm_leave_inner(wins).await;
-        self.0.borrow_mut().confirming = false;
-        ok && !self.move_blocks_leaving(wins)
-    }
-
-    /// A running move refuses leaving everything (quit, a vault switch, the
-    /// last window), with the busy toast in every window.
-    fn move_blocks_leaving(&self, wins: Option<&[WinId]>) -> bool {
-        if !self.move_running() {
-            return false;
-        }
-        let all: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
-        if wins.is_some() && all.len() > 1 {
-            return false;
-        }
-        for id in all {
-            self.send(id, WinMsg::MoveHeld);
-        }
-        true
-    }
-
-    async fn confirm_leave_inner(&self, wins: Option<&[WinId]>) -> bool {
-        let targets: Vec<(WinId, PaneSlot, adw::ApplicationWindow)> = self
-            .0
-            .borrow()
-            .windows
-            .iter()
-            .filter(|(id, _)| wins.is_none_or(|w| w.contains(id)))
-            .map(|(id, e)| (*id, e.slot.clone(), e.ctl.widget().clone()))
-            .collect();
-        let mut discards: Vec<PaneSlot> = Vec::new();
-        loop {
-            let mut asked = false;
-            for (win, slot, window) in &targets {
-                if discards.iter().any(|d| Rc::ptr_eq(d, slot)) {
-                    continue;
-                }
-                loop {
-                    // No borrow across the await.
-                    let name = {
-                        let mut s = slot.borrow_mut();
-                        let Some(pane) = s.as_mut() else { break };
-                        pane.save(self);
-                        // A move affects this note (renames it, or rewrites
-                        // its links in the buffer): its window can't close
-                        // until the move is done, saved or not (§20). Checked
-                        // on every pass, so a move that began while a dialog
-                        // was open counts too.
-                        if pane.is_held() || self.save_held(pane.rel()) {
-                            drop(s);
-                            self.send(*win, WinMsg::MoveHeld);
-                            return false;
-                        }
-                        if !pane.needs_decision() {
-                            break;
-                        }
-                        pane.name()
-                    };
-                    asked = true;
-                    self.present(*win);
-                    match unsaved_changes(window, &name).await {
-                        UnsavedChoice::Cancel => return false,
-                        UnsavedChoice::Discard => {
-                            discards.push(slot.clone());
-                            break;
-                        }
-                        // Edits stuck behind a disk banner (VLT-08) can't be
-                        // saved by trying again: the user has to choose
-                        // there, so the window stays, with the banner.
-                        UnsavedChoice::TryAgain if pane_is_stuck(slot) => return false,
-                        UnsavedChoice::TryAgain => {}
-                    }
-                }
-            }
-            if !asked {
-                break;
-            }
-        }
-        for slot in discards {
-            if let Some(pane) = slot.borrow_mut().as_mut() {
-                Pane::discard(pane);
-            }
-        }
-        true
-    }
-
-    /// A window's sidebar, for `path_renamed` and the deletion of empty
-    /// notes to reach. Dropped when the window closes.
-    pub fn register_sidebar(&self, win: WinId, sidebar: Sidebar) {
-        self.0.borrow_mut().sidebars.insert(win, sidebar);
     }
 
     /// The stems of the other notes in `rel`'s folder, read from disk
@@ -1382,7 +944,7 @@ impl Vault {
     pub(super) fn delete_empty_later(&self) {
         let later = std::mem::take(&mut self.0.borrow_mut().empty_later);
         for rel in later {
-            let open = self.0.borrow().claims.owner(&rel).is_some();
+            let open = self.0.borrow().wins.claims.owner(&rel).is_some();
             if !open && self.is_auto_titled(&rel) {
                 self.delete_empty_note(&rel);
             }
@@ -1392,7 +954,7 @@ impl Vault {
     /// A refusal shown in the window that has `note` open: a move is
     /// running ("Still updating links").
     pub fn say_move_held(&self, note: &Path) {
-        let owner = self.0.borrow().claims.owner(note);
+        let owner = self.0.borrow().wins.claims.owner(note);
         if let Some(w) = owner {
             self.send(w, WinMsg::MoveHeld);
         }
@@ -1515,21 +1077,11 @@ impl Vault {
         self.save_state();
     }
 
-    fn send_all(&self, msg: impl Fn() -> WinMsg) {
-        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
-        for id in ids {
-            self.send(id, msg());
-        }
-    }
-
     /// `path_renamed` without telling the windows or writing `state.json`.
     fn move_paths(&self, from: &Path, to: &Path) {
         let (tree, sidebars) = {
             let b = self.0.borrow();
-            (
-                b.tree.clone(),
-                b.sidebars.values().cloned().collect::<Vec<_>>(),
-            )
+            (b.tree.clone(), b.wins.sidebars())
         };
         {
             let mut b = self.0.borrow_mut();
@@ -1556,7 +1108,7 @@ impl Vault {
                 }
             }
             vault::sort_entries(&mut b.entries);
-            b.claims.renamed(from, to);
+            b.wins.claims.renamed(from, to);
             // NOTE-07: a pending trash under a renamed folder follows it.
             b.trash.remap(from, to);
             for p in &mut b.empty_later {
@@ -1577,20 +1129,6 @@ impl Vault {
             s.reapply_expanded();
         }
         self.reselect_all();
-    }
-
-    /// Every sidebar selects its window's note again (a row moved or went).
-    fn reselect_all(&self) {
-        let sel: Vec<(Sidebar, Option<PathBuf>)> = {
-            let b = self.0.borrow();
-            b.sidebars
-                .iter()
-                .map(|(id, s)| (s.clone(), b.claims.0.get(id).cloned()))
-                .collect()
-        };
-        for (s, note) in sel {
-            s.select(note.as_deref());
-        }
     }
 
     /// NOTE-03 empty notes: delete `rel` outright (`remove_file`, never the
@@ -1630,14 +1168,14 @@ impl Vault {
             let mut b = self.0.borrow_mut();
             b.state.remove_path(rel);
             b.entries.retain(|e| e.path != rel);
-            b.claims.removed(rel);
+            b.wins.claims.removed(rel);
             b.written.remove(rel);
             b.tree.clone()
         };
         tree.remove(rel);
         self.push_index_ops(&[IndexOp::Remove(rel.to_path_buf())]);
         self.reselect_all();
-        let ids: Vec<WinId> = self.0.borrow().windows.keys().copied().collect();
+        let ids: Vec<WinId> = self.0.borrow().wins.windows.keys().copied().collect();
         for id in ids {
             self.send(id, WinMsg::PathRemoved(rel.to_path_buf()));
         }
@@ -1655,33 +1193,11 @@ impl Vault {
     /// closed during this quit.
     pub fn save_state(&self) {
         // Widgets first, with no borrow held.
-        let live: Vec<(WinId, adw::ApplicationWindow)> = self
-            .0
-            .borrow()
-            .windows
-            .iter()
-            .map(|(id, e)| (*id, e.ctl.widget().clone()))
-            .collect();
+        let live = self.0.borrow().wins.widgets();
         let sizes: HashMap<WinId, (i32, i32)> =
             live.iter().map(|(id, w)| (*id, live_size(w))).collect();
         let mut b = self.0.borrow_mut();
-        let mut windows: Vec<(WinId, WindowState)> = b
-            .windows
-            .iter()
-            .map(|(id, e)| {
-                let size = sizes.get(id).copied().unwrap_or(e.size);
-                let ws = WindowState {
-                    note: b.claims.0.get(id).cloned(),
-                    width: size.0,
-                    height: size.1,
-                    sidebar_shown: e.sidebar_shown,
-                };
-                (*id, ws)
-            })
-            .collect();
-        windows.extend(b.departed.iter().cloned());
-        windows.sort_by_key(|(id, _)| *id);
-        b.state.windows = windows.into_iter().map(|(_, ws)| ws).collect();
+        b.state.windows = b.wins.session(&sizes);
         if let Err(e) = state::save_state(&b.root, &b.state) {
             eprintln!(
                 "burrow: can't write {}/.burrow/state.json: {e}",
@@ -1695,6 +1211,7 @@ impl Vault {
 mod tests {
     use super::index_hub::{IndexMsg, RESTYLE_DEBOUNCE};
     use super::test_support::*;
+    use super::windows::Claims;
     use super::*;
     use crate::app::vault_index::Status;
     use burrow_core::index::Index;
@@ -1894,8 +1411,8 @@ mod tests {
                 height: 500,
                 sidebar_shown: w != 700,
             };
-            b.departed.push((WinId(2), ws("b.md", 700)));
-            b.departed.push((WinId(1), ws("a.md", 900)));
+            b.wins.depart(WinId(2), ws("b.md", 700));
+            b.wins.depart(WinId(1), ws("a.md", 900));
         }
         v.save_state();
         let s = state::load_state(dir.path());
@@ -2018,7 +1535,7 @@ mod tests {
         assert!(!dir.path().join("a.md").exists());
         assert!(v.tree().contains(&to) && !v.tree().contains(Path::new("a.md")));
         assert!(v.notes().contains(&to));
-        assert_eq!(v.0.borrow().claims.owner(&to), Some(WinId(1)));
+        assert_eq!(v.0.borrow().wins.claims.owner(&to), Some(WinId(1)));
         let st = state::load_state(dir.path());
         assert_eq!(st.recent, [PathBuf::from("Fresh.md")]);
         assert!(st.auto_titled.contains(Path::new("Fresh.md")));
@@ -2050,7 +1567,7 @@ mod tests {
         assert!(!dir.path().join(&n).exists());
         assert!(!v.tree().contains(&n));
         assert!(!v.notes().contains(&n));
-        assert_eq!(v.0.borrow().claims.owner(&n), None);
+        assert_eq!(v.0.borrow().wins.claims.owner(&n), None);
         let st = state::load_state(dir.path());
         assert!(st.recent.is_empty() && st.auto_titled.is_empty());
         // Whitespace only counts as empty; anything else stays.
@@ -2079,7 +1596,7 @@ mod tests {
         assert_eq!(st.auto_titled, want(&["Z/m.md", "AB/k.md"]));
         assert_eq!(st.recent, [PathBuf::from("Z/B/n.md")]);
         assert_eq!(
-            v.0.borrow().claims.owner(Path::new("Z/B/n.md")),
+            v.0.borrow().wins.claims.owner(Path::new("Z/B/n.md")),
             Some(WinId(1))
         );
         assert!(v.tree().contains(Path::new("Z/B/n.md")));
@@ -2197,7 +1714,10 @@ mod tests {
             from: "a.md".into(),
             to: "b.md".into(),
         }]);
-        assert_eq!(v.0.borrow().claims.owner(Path::new("b.md")), Some(WinId(1)));
+        assert_eq!(
+            v.0.borrow().wins.claims.owner(Path::new("b.md")),
+            Some(WinId(1))
+        );
         assert!(v.tree().contains(Path::new("b.md")));
         assert!(!v.tree().contains(Path::new("a.md")));
         // A folder, with what is in it.
@@ -2217,7 +1737,10 @@ mod tests {
             to: "c.md".into(),
         }]);
         assert_eq!(note_paths(&v), ["G/n.md", "c.md"]);
-        assert_eq!(v.0.borrow().claims.owner(Path::new("c.md")), Some(WinId(1)));
+        assert_eq!(
+            v.0.borrow().wins.claims.owner(Path::new("c.md")),
+            Some(WinId(1))
+        );
     }
 
     #[test]
@@ -2245,8 +1768,8 @@ mod tests {
             },
         ]);
         let c = v.0.borrow();
-        assert_eq!(c.claims.owner(Path::new("b.md")), Some(WinId(1)));
-        assert_eq!(c.claims.owner(Path::new("a.md")), Some(WinId(2)));
+        assert_eq!(c.wins.claims.owner(Path::new("b.md")), Some(WinId(1)));
+        assert_eq!(c.wins.claims.owner(Path::new("a.md")), Some(WinId(2)));
         assert_eq!(c.state.recent, [PathBuf::from("b.md")]);
         drop(c);
         assert_eq!(note_paths(&v), ["a.md", "b.md"]);

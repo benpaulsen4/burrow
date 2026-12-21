@@ -789,9 +789,10 @@ impl Vault {
     fn open_text(&self, path: &Path, required: bool) -> Result<OpenState, MoveError> {
         let slot = {
             let b = self.0.borrow();
-            b.claims
+            b.wins
+                .claims
                 .owner(path)
-                .and_then(|w| b.windows.get(&w))
+                .and_then(|w| b.wins.windows.get(&w))
                 .map(|e| e.slot.clone())
         };
         let Some(slot) = slot else {
@@ -881,9 +882,10 @@ impl Vault {
                 None => {
                     let slot = {
                         let b = self.0.borrow();
-                        b.claims
+                        b.wins
+                            .claims
                             .owner(&now)
-                            .and_then(|w| b.windows.get(&w))
+                            .and_then(|w| b.wins.windows.get(&w))
                             .map(|e| e.slot.clone())
                     };
                     // A pane the move affects can't be left or closed while
@@ -985,9 +987,10 @@ impl Vault {
         }
         let slot = {
             let b = self.0.borrow();
-            b.claims
+            b.wins
+                .claims
                 .owner(note)
-                .and_then(|w| b.windows.get(&w))
+                .and_then(|w| b.wins.windows.get(&w))
                 .map(|e| e.slot.clone())
         }?;
         let pane = slot.borrow();
