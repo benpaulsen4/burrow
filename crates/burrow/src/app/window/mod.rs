@@ -632,6 +632,40 @@ fn folder_error_text(e: &FolderError) -> String {
     }
 }
 
+/// Where opening a note goes (WIN-01): a note is open in one window only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// It is the note shown here.
+    Here,
+    /// Another window has it: that one comes forward.
+    Owner(WinId),
+    /// A new window opens it (or comes forward, if one has it).
+    NewWindow,
+    /// No window has it: it opens here.
+    Open,
+}
+
+/// The rule behind `NoteWindow::route`, over what it reads: the note shown
+/// here, the window that has `path` and this window's id (`me`). A note this
+/// window has is never "another window's".
+fn route_for(
+    shown: Option<&Path>,
+    owner: Option<WinId>,
+    me: WinId,
+    path: &Path,
+    new_window: bool,
+) -> Route {
+    if new_window {
+        Route::NewWindow
+    } else if shown == Some(path) {
+        Route::Here
+    } else if let Some(owner) = owner.filter(|o| *o != me) {
+        Route::Owner(owner)
+    } else {
+        Route::Open
+    }
+}
+
 /// Whether a failed move says the vault may be partly changed.
 fn may_have_changed_vault(e: &MoveError) -> bool {
     matches!(
@@ -1886,26 +1920,35 @@ impl NoteWindow {
                 },
             );
         };
-        if new_window {
-            let id = self.vault.new_window(Some(path));
-            reveal(&self.vault, id);
-            self.revealed.extend(query.is_some().then_some(id));
-        } else if self.shown_rel().as_ref() == Some(&path) {
-            // Shown here: the matches again (an edit may have cleared them).
-            self.show_note_page();
-            if let Some(p) = self.shown.borrow().as_ref() {
-                if let Some(q) = &query {
-                    p.set_search(Some(&Query::parse(q)));
-                }
-                p.go_to(to);
+        match self.route(&path, new_window) {
+            Route::NewWindow => {
+                let id = self.vault.new_window(Some(path));
+                reveal(&self.vault, id);
+                self.revealed.extend(query.is_some().then_some(id));
             }
-        } else if let Some(owner) = self.vault.owner_of(&path) {
-            self.vault.present(owner);
-            reveal(&self.vault, owner);
-            self.revealed.extend(query.is_some().then_some(owner));
-        } else if self.open_at(path, Some(to), sender) {
-            // `show` gave the note its matches; focus stays in the list.
-            self.focus = PendingFocus::None;
+            Route::Here => {
+                // Shown here: the matches again (an edit may have cleared
+                // them).
+                self.show_note_page();
+                if let Some(p) = self.shown.borrow().as_ref() {
+                    if let Some(q) = &query {
+                        p.set_search(Some(&Query::parse(q)));
+                    }
+                    p.go_to(to);
+                }
+            }
+            Route::Owner(owner) => {
+                self.vault.present(owner);
+                reveal(&self.vault, owner);
+                self.revealed.extend(query.is_some().then_some(owner));
+            }
+            Route::Open => {
+                if self.open_at(path, Some(to), sender) {
+                    // `show` gave the note its matches; focus stays in the
+                    // list.
+                    self.focus = PendingFocus::None;
+                }
+            }
         }
     }
 
@@ -2003,19 +2046,22 @@ impl NoteWindow {
                 vault.send(id, WinMsg::GoToHeading(h));
             }
         };
-        if new_window {
-            // `new_window` presents the window that has the note already.
-            let id = self.vault.new_window(Some(path));
-            go(&self.vault, id, heading);
-        } else if self.shown_rel().as_ref() == Some(&path) {
-            go(&self.vault, self.id, heading);
-        } else if let Some(owner) = self.vault.owner_of(&path) {
-            // WIN-01: a note is open in one window only: that one comes
-            // forward.
-            self.vault.present(owner);
-            go(&self.vault, owner, heading);
-        } else {
-            self.open_at(path, heading.map(Goto::Heading), sender);
+        match self.route(&path, new_window) {
+            Route::NewWindow => {
+                // `new_window` presents the window that has the note already.
+                let id = self.vault.new_window(Some(path));
+                go(&self.vault, id, heading);
+            }
+            Route::Here => go(&self.vault, self.id, heading),
+            Route::Owner(owner) => {
+                // WIN-01: a note is open in one window only: that one comes
+                // forward.
+                self.vault.present(owner);
+                go(&self.vault, owner, heading);
+            }
+            Route::Open => {
+                self.open_at(path, heading.map(Goto::Heading), sender);
+            }
         }
     }
 
@@ -2029,17 +2075,32 @@ impl NoteWindow {
             new_window,
         } = o;
         let go = |vault: &Vault, id: WinId| vault.send(id, WinMsg::GoTo(at));
-        if new_window {
-            let id = self.vault.new_window(Some(path));
-            go(&self.vault, id);
-        } else if self.shown_rel().as_ref() == Some(&path) {
-            go(&self.vault, self.id);
-        } else if let Some(owner) = self.vault.owner_of(&path) {
-            self.vault.present(owner);
-            go(&self.vault, owner);
-        } else {
-            self.open_at(path, Some(Goto::Pos(at)), sender);
+        match self.route(&path, new_window) {
+            Route::NewWindow => {
+                let id = self.vault.new_window(Some(path));
+                go(&self.vault, id);
+            }
+            Route::Here => go(&self.vault, self.id),
+            Route::Owner(owner) => {
+                self.vault.present(owner);
+                go(&self.vault, owner);
+            }
+            Route::Open => {
+                self.open_at(path, Some(Goto::Pos(at)), sender);
+            }
         }
+    }
+
+    /// WIN-01: where opening `path` goes, for a result, a link, a backlink
+    /// or a rename: the caller sends its own follow-up.
+    fn route(&self, path: &Path, new_window: bool) -> Route {
+        route_for(
+            self.shown_rel().as_deref(),
+            self.vault.owner_of(path),
+            self.id,
+            path,
+            new_window,
+        )
     }
 
     /// An unresolved wikilink makes its note, fixed, and opens it (ED-10,
@@ -2926,15 +2987,19 @@ impl NoteWindow {
     /// F2 on a note row, and Rename… in its menu (D1): open the note (unless
     /// it is open) and focus its title.
     fn rename_note_row(&mut self, rel: PathBuf, sender: &ComponentSender<Self>) {
-        if self.shown_rel().as_ref() == Some(&rel) {
-            self.focus_title();
-        } else if let Some(owner) = self.vault.owner_of(&rel).filter(|o| *o != self.id) {
-            // Another window has it: bring it forward, title first.
-            self.vault.present(owner);
-            self.vault.send(owner, WinMsg::RenameNote);
-            self.sidebar.select(self.shown_rel().as_deref());
-        } else if self.open(rel, sender) {
-            self.focus_title();
+        match self.route(&rel, false) {
+            Route::Here => self.focus_title(),
+            Route::Owner(owner) => {
+                // Another window has it: bring it forward, title first.
+                self.vault.present(owner);
+                self.vault.send(owner, WinMsg::RenameNote);
+                self.sidebar.select(self.shown_rel().as_deref());
+            }
+            Route::Open | Route::NewWindow => {
+                if self.open(rel, sender) {
+                    self.focus_title();
+                }
+            }
         }
     }
 
@@ -3735,6 +3800,33 @@ mod tests {
         assert!(may_have_changed_vault(&links(true)));
         assert!(!may_have_changed_vault(&links(false)));
         assert!(!may_have_changed_vault(&MoveError::Busy));
+    }
+
+    // WIN-01: one rule for results, links, backlinks and renames; each row
+    // is a case the four copies were checked against.
+    #[test]
+    fn opening_a_note_goes_where_the_one_rule_says() {
+        let (me, other) = (WinId(1), WinId(2));
+        let (a, b) = (Path::new("a.md"), Path::new("b.md"));
+        let route = |shown, owner, new_window| route_for(shown, owner, me, a, new_window);
+        // The note shown here: stay.
+        assert_eq!(route(Some(a), Some(me), false), Route::Here);
+        // Another window has it: that one comes forward.
+        assert_eq!(route(Some(b), Some(other), false), Route::Owner(other));
+        assert_eq!(route(None, Some(other), false), Route::Owner(other));
+        // Nobody has it: it opens here, from a note or from none.
+        assert_eq!(route(Some(b), None, false), Route::Open);
+        assert_eq!(route(None, None, false), Route::Open);
+        // A new window is asked for first, whatever the rest says (the vault
+        // presents the window that has the note already).
+        assert_eq!(route(Some(a), Some(me), true), Route::NewWindow);
+        assert_eq!(route(Some(b), Some(other), true), Route::NewWindow);
+        assert_eq!(route(Some(b), None, true), Route::NewWindow);
+        // Of the four callers only the rename one used to leave out this
+        // window's own claim from "another window has it"; here all do. The
+        // vault keeps a window's claim and its shown note the same, so the
+        // case below is not reached.
+        assert_eq!(route(Some(b), Some(me), false), Route::Open);
     }
 
     #[test]
