@@ -41,7 +41,7 @@ use burrow_core::trash::count_files;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
 use notice::{NoticeAction, NoticeKind};
-use pane::{DiskOutcome, Goto, Pane, PaneSlot, SaveOutcome};
+use pane::{DiskOutcome, Goto, Pane, PaneHooks, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
 use relm4::prelude::*;
@@ -3258,6 +3258,39 @@ impl NoteWindow {
         }
     }
 
+    /// What a pane calls back on: this window's messages, tagged with the
+    /// pane's `serial` where a stale pane's must be ignored.
+    fn pane_hooks(&self, sender: &ComponentSender<Self>, serial: u32) -> PaneHooks {
+        let tx = sender.input_sender();
+        let edited = tx.clone();
+        // NOTE-02: a note made from the link autocomplete goes where a new
+        // note does. The vault is held weakly: it owns this window.
+        let (weak, sidebar) = (self.vault.downgrade(), self.sidebar.clone());
+        // ED-13: Insert… follows whether the note can be edited.
+        let insert = self.insert.downgrade();
+        PaneHooks {
+            on_edit: Rc::new(move || {
+                edited.send(WinMsg::Edited).ok();
+            }),
+            on_title: say(tx, move |ev| WinMsg::Title(serial, ev)),
+            on_notice: say(tx, move |a| WinMsg::Notice(serial, a)),
+            on_toast: say(tx, WinMsg::Toast),
+            on_follow: say(tx, move |f| WinMsg::Follow(serial, f)),
+            // NAV-06: a tag clicked in the note's text or properties.
+            on_tag: say(tx, WinMsg::ShowTag),
+            note_folder: Rc::new(move || {
+                weak.upgrade()
+                    .map(|v| new_note_folder(&v, &sidebar))
+                    .unwrap_or_default()
+            }),
+            on_can_insert: Rc::new(move |on| {
+                if let Some(a) = insert.upgrade() {
+                    a.set_enabled(on);
+                }
+            }),
+        }
+    }
+
     /// Show `rel` in a fresh pane (the caller saved the old one). False if
     /// another window has the note (WIN-01), or the file can't be read: the
     /// window then stays as it was.
@@ -3274,29 +3307,8 @@ impl NoteWindow {
             .state()
             .and_then(|v| v.get::<bool>())
             .unwrap_or(false);
-        let s = sender.input_sender().clone();
-        let s2 = s.clone();
-        let s3 = s.clone();
         let serial = self.serial.wrapping_add(1);
-        let s4 = s.clone();
-        let s5 = s.clone();
-        let pane = match Pane::open(
-            &self.vault,
-            &rel,
-            on,
-            move || {
-                s.send(WinMsg::Edited).ok();
-            },
-            move |ev| {
-                s2.send(WinMsg::Title(serial, ev)).ok();
-            },
-            move |a| {
-                s3.send(WinMsg::Notice(serial, a)).ok();
-            },
-            move |text| {
-                s5.send(WinMsg::Toast(text)).ok();
-            },
-        ) {
+        let pane = match Pane::open(&self.vault, &rel, on, self.pane_hooks(sender, serial)) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("burrow: can't read {}: {e}", rel.display());
@@ -3322,14 +3334,6 @@ impl NoteWindow {
                 return false;
             }
         };
-        let s5 = s4.clone();
-        pane.connect_follow(move |f| {
-            s4.send(WinMsg::Follow(serial, f)).ok();
-        });
-        // NAV-06: a tag clicked in the note's text or properties.
-        pane.connect_tag(move |tag| {
-            s5.send(WinMsg::ShowTag(tag)).ok();
-        });
         // NAV-05: matches another window put in the old note went with it.
         self.revealed_by = None;
         // NAV-05: while the search is open, the note shown shows its
@@ -3337,14 +3341,6 @@ impl NoteWindow {
         if self.side == Side::Search && !self.search_query.is_empty() {
             pane.set_search(Some(&Query::parse(&self.search_query)));
         }
-        // NOTE-02: a note made from the link autocomplete goes where a new
-        // note does. The vault is held weakly: it owns this window.
-        let (weak, sidebar) = (self.vault.downgrade(), self.sidebar.clone());
-        pane.set_note_folder(move || {
-            weak.upgrade()
-                .map(|v| new_note_folder(&v, &sidebar))
-                .unwrap_or_default()
-        });
         // WIN-04: below 500 sp the properties fold to their summary row.
         pane.set_compact(self.acted == Layout::Compact, None);
         // NOTE-03: the note being left, if it is empty, goes once the new
@@ -3359,12 +3355,6 @@ impl NoteWindow {
         self.rename.set_enabled(true);
         // ED-13: Insert… follows whether the note can be edited.
         self.insert.set_enabled(pane.can_insert());
-        let insert = self.insert.downgrade();
-        pane.connect_can_insert(move |on| {
-            if let Some(a) = insert.upgrade() {
-                a.set_enabled(on);
-            }
-        });
         let can_find = pane.can_find();
         for a in &self.find {
             a.set_enabled(can_find);
@@ -3638,6 +3628,18 @@ fn answer_is_current(found: &Found, side: Side, search_gen: u64, tag_gen: u64) -
             Side::Tree => false,
         },
     }
+}
+
+/// A callback that sends the window the message `msg` makes of what it is
+/// given.
+fn say<T: 'static>(
+    tx: &relm4::Sender<WinMsg>,
+    msg: impl Fn(T) -> WinMsg + 'static,
+) -> Rc<dyn Fn(T)> {
+    let tx = tx.clone();
+    Rc::new(move |v| {
+        tx.send(msg(v)).ok();
+    })
 }
 
 #[cfg(test)]
