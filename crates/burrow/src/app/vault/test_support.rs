@@ -190,9 +190,7 @@ impl Sent {
             | WinMsg::QuickSwitcher
             | WinMsg::QuickChoice { .. }
             | WinMsg::QuickClosed
-            | WinMsg::PathRenamed { .. }
-            | WinMsg::PathsRenamed { .. }
-            | WinMsg::Title { .. }
+            | WinMsg::Move(_)
             | WinMsg::DiskRetry { .. }
             | WinMsg::Notice { .. }
             | WinMsg::Sidebar { .. }
@@ -201,18 +199,8 @@ impl Sent {
             | WinMsg::SetRaw { .. }
             | WinMsg::PropertyTypesChanged
             | WinMsg::RenameNote
-            | WinMsg::RenameFolder { .. }
-            | WinMsg::MoveTo { .. }
-            | WinMsg::MoveToClosed
-            | WinMsg::NewFolder { .. }
-            | WinMsg::MoveInto { .. }
-            | WinMsg::MoveDone { .. }
-            | WinMsg::TitleMoved { .. }
-            | WinMsg::MoveHeld
-            | WinMsg::MoveSlow
             | WinMsg::Trash(_)
             | WinMsg::NewNoteIn { .. }
-            | WinMsg::RenameItem { .. }
             | WinMsg::ShowInFiles { .. }
             | WinMsg::CopyLink { .. }
             | WinMsg::Autosave

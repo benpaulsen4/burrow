@@ -480,7 +480,7 @@ impl Vault {
             return false;
         }
         for id in all {
-            self.send(id, WinMsg::MoveHeld);
+            self.send(id, WinMsg::Move(MoveMsg::Held));
         }
         true
     }
@@ -515,7 +515,7 @@ impl Vault {
                         // was open counts too.
                         if pane.is_held() || self.save_held(&pane.rel()) {
                             drop(s);
-                            self.send(*win, WinMsg::MoveHeld);
+                            self.send(*win, WinMsg::Move(MoveMsg::Held));
                             return false;
                         }
                         if !pane.needs_decision() {

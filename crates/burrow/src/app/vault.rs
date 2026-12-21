@@ -15,7 +15,7 @@ use super::dialogs::{UnsavedChoice, unsaved_changes};
 use super::sidebar::{Sidebar, TreeStore};
 use super::vault_index::IndexOp;
 use super::window::pane::{Pane, PaneSlot};
-use super::window::{HistoryMsg, NoteWindow, WinInit, WinMsg};
+use super::window::{HistoryMsg, MoveMsg, NoteWindow, WinInit, WinMsg};
 use burrow_core::attach;
 use burrow_core::fs::{ContentHash, content_hash};
 use burrow_core::title::{self, RenameError};
@@ -906,7 +906,7 @@ impl Vault {
     pub fn say_move_held(&self, note: &Path) {
         let owner = self.0.borrow().wins.claims.owner(note);
         if let Some(w) = owner {
-            self.send(w, WinMsg::MoveHeld);
+            self.send(w, WinMsg::Move(MoveMsg::Held));
         }
     }
 
@@ -1002,9 +1002,11 @@ impl Vault {
         self.move_paths(from, to);
         // A link that now resolves to a moved auto-titled note fixes it.
         self.check_fixes(&[], &[to.to_path_buf()]);
-        self.send_all(|| WinMsg::PathRenamed {
-            from: from.to_path_buf(),
-            to: to.to_path_buf(),
+        self.send_all(|| {
+            WinMsg::Move(MoveMsg::PathRenamed {
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+            })
         });
         self.save_state();
     }
@@ -1023,7 +1025,7 @@ impl Vault {
         }
         let arrived: Vec<PathBuf> = pairs.iter().map(|(_, t)| t.clone()).collect();
         self.check_fixes(&[], &arrived);
-        self.send_all(|| WinMsg::PathsRenamed(pairs.to_vec()));
+        self.send_all(|| WinMsg::Move(MoveMsg::PathsRenamed(pairs.to_vec())));
         self.save_state();
     }
 

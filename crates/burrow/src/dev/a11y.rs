@@ -35,7 +35,7 @@
 
 use super::harness::{StepQueue, all, find};
 use crate::app::vault::{Vault, WinId};
-use crate::app::window::{TrashMsg, WinMsg};
+use crate::app::window::{MoveMsg, TrashMsg, WinMsg};
 use crate::i18n::gettext;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
@@ -901,12 +901,16 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "rename folder",
-            |c| c.send(WinMsg::RenameFolder(PathBuf::from("Homelab"))),
+            |c| {
+                c.send(WinMsg::Move(MoveMsg::RenameFolder(PathBuf::from(
+                    "Homelab",
+                ))))
+            },
             close_over,
         ),
         screen(
             "new folder",
-            |c| c.send(WinMsg::NewFolder(PathBuf::new())),
+            |c| c.send(WinMsg::Move(MoveMsg::NewFolder(PathBuf::new()))),
             close_over,
         ),
         screen(
@@ -1100,7 +1104,11 @@ fn screens() -> Vec<Screen> {
         screen("preferences vault", |c| preferences_page(c, 1), close_over),
         screen(
             "move to",
-            |c| c.send(WinMsg::MoveTo(PathBuf::from("Homelab/NAS.md"))),
+            |c| {
+                c.send(WinMsg::Move(MoveMsg::MoveTo(PathBuf::from(
+                    "Homelab/NAS.md",
+                ))))
+            },
             close_over,
         ),
         screen(
