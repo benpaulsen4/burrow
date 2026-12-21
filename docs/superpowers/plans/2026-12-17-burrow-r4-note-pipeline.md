@@ -144,17 +144,17 @@ in its own worktree, and the controller merges their branches into
   two rules differ on purpose. Say so in `fold.rs`'s module doc instead of
   moving it to a shared module.
 
-- [ ] **Step 1: Record the fidelity baseline.** Run `make container-fidelity`,
+- [x] **Step 1: Record the fidelity baseline.** Run `make container-fidelity`,
   then `tools/xvfb/fidelity-names.sh build > build/r4-fidelity-baseline.txt`.
   Every line must be PASS, or SKIP on a non-`r1` fixture.
-- [ ] **Step 2: Move the code.** Keep each item's doc comment with it. Split
+- [x] **Step 2: Move the code.** Keep each item's doc comment with it. Split
   the 57-line module doc so each file keeps the paragraphs about its own
   concern. `mod.rs` keeps the overview, the types and the free functions.
   Items become `pub(super)` where a sibling needs them, never `pub`.
-- [ ] **Step 3: Verify.** Run the core tests, with the same count as before
+- [x] **Step 3: Verify.** Run the core tests, with the same count as before
   the move, and the clippy commands. Running `git diff --stat -M` shows only
   moves and new `use` lines.
-- [ ] **Step 4: Commit.** `refactor(core): search split by concern (SA-F50, NAV-05)`
+- [x] **Step 4: Commit.** `refactor(core): search split by concern (SA-F50, NAV-05)`
 
 ### Task 2: One note-text rule
 
@@ -192,7 +192,7 @@ in its own worktree, and the controller merges their branches into
     The file being gone and the rule refusing it are both "title only", as
     today.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
   - A NUL note is title-only in the index: no links, tags, headings or
     properties, and it is not in `backlinks` of a note it links to.
   - `Corpus::search` doesn't find its body text, but does find its title.
@@ -200,14 +200,14 @@ in its own worktree, and the controller merges their branches into
     unit test in that file and runs in the container.
   - `note_text` is tested for each of these: valid; over size; invalid
     UTF-8; a NUL byte; both over size and invalid.
-- [ ] **Step 2: Run them.** Expected: the index and corpus tests fail (the
+- [x] **Step 2: Run them.** Expected: the index and corpus tests fail (the
   NUL note is indexed today), and the `note_text` tests fail to compile.
-- [ ] **Step 3: Implement.** Delete the four private readers' rules. Each
+- [x] **Step 3: Implement.** Delete the four private readers' rules. Each
   caller keeps only what it does with the result.
-- [ ] **Step 4: Add §20 decision 1**, in the R4 group, worded for users.
-- [ ] **Step 5: Verify.** Run the core tests, `make container-check`, and
+- [x] **Step 4: Add §20 decision 1**, in the R4 group, worded for users.
+- [x] **Step 5: Verify.** Run the core tests, `make container-check`, and
   `index_bench` before and after.
-- [ ] **Step 6: Commit.** `fix(core): one note-text rule; a note with a NUL byte is title-only in the index and search (SA-F05, FILE-01)`
+- [x] **Step 6: Commit.** `fix(core): one note-text rule; a note with a NUL byte is title-only in the index and search (SA-F05, FILE-01)`
 
 ### Task 3: One parallel reader and one tree logic for the index and search
 
@@ -246,26 +246,26 @@ in its own worktree, and the controller merges their branches into
 - `Corpus::build` gets the same threads rule as `Index::build`
   (`available_parallelism`). It runs on 8 MiB stacks, which fixes F51.
 
-- [ ] **Step 1: Write the failing test for F51.** Build a corpus from a
+- [x] **Step 1: Write the failing test for F51.** Build a corpus from a
   note nested deeply enough to overflow a 2 MiB stack in
   `markdown::parse`. Find the depth by trying it with the index's 8 MiB
   stack, and take one that passes there. An overflow aborts the test
   binary, so put this test in its own file,
   `crates/burrow-core/tests/deep_nesting.rs`, and say why in its doc
   comment.
-- [ ] **Step 2: Run it.** Expected: the test binary aborts with a stack
+- [x] **Step 2: Run it.** Expected: the test binary aborts with a stack
   overflow.
-- [ ] **Step 3: Write `tree.rs` with its unit tests:**
+- [x] **Step 3: Write `tree.rs` with its unit tests:**
   - `under` with a sibling that shares a prefix (`a/b` and `a/bc`)
   - `move_under` onto an occupied destination, both a file and a folder
   - `move_under` of a path that is absent, which returns nothing
   - `read_all` with more threads than paths, and with no paths
-- [ ] **Step 4: Switch the index and the corpus to it.** Delete their
+- [x] **Step 4: Switch the index and the corpus to it.** Delete their
   chunking, scoped threads, range scans and prefix moves. Their existing
   rename and build tests must pass unchanged.
-- [ ] **Step 5: Verify.** Run the core tests, `make container-check`, and
+- [x] **Step 5: Verify.** Run the core tests, `make container-check`, and
   `index_bench` before and after.
-- [ ] **Step 6: Commit.** `refactor(core): the index and search share one reader and one tree logic; search parses on parser-sized stacks (SA-F06, SA-F51, PERF-05)`
+- [x] **Step 6: Commit.** `refactor(core): the index and search share one reader and one tree logic; search parses on parser-sized stacks (SA-F06, SA-F51, PERF-05)`
 
 ### Task 4: Path and range helpers
 
@@ -308,14 +308,14 @@ in its own worktree, and the controller merges their branches into
   the flag. scan's version drops empty ranges and search's doesn't, so put
   that in the table too.
 
-- [ ] **Step 1: Write the tests for the new helpers,** including
+- [x] **Step 1: Write the tests for the new helpers,** including
   `remap_longest`'s deepest-wins case with the pairs given in either order.
-- [ ] **Step 2: Run them.** Expected: they fail to compile.
-- [ ] **Step 3: Implement, and switch every site.** Delete the copies,
+- [x] **Step 2: Run them.** Expected: they fail to compile.
+- [x] **Step 3: Implement, and switch every site.** Delete the copies,
   including the "join("") leaves a trailing slash" comments that
   `reprefix` makes unnecessary.
-- [ ] **Step 4: Verify.** Run the core tests and `make container-check`.
-- [ ] **Step 5: Commit.** `refactor(core): one prefix remap, one longest-match remap, one lexical path rule, one range merge (SA-F21, SA-F80, VLT-06)`
+- [x] **Step 4: Verify.** Run the core tests and `make container-check`.
+- [x] **Step 5: Commit.** `refactor(core): one prefix remap, one longest-match remap, one lexical path rule, one range merge (SA-F21, SA-F80, VLT-06)`
 
 ### Task 5: Search says when it can't read the vault
 
@@ -347,7 +347,7 @@ in its own worktree, and the controller merges their branches into
 
   Both strings are translatable.
 
-- [ ] **Step 1: Write the failing tests.** They are worker tests and run
+- [x] **Step 1: Write the failing tests.** They are worker tests and run
   without GTK. Make the fill panic through the seam the worker tests
   already use, or add one, injected rather than `#[cfg(test)]`, as R2 did.
   - A failed fill, then a search: one refill runs, and the answer is
@@ -356,15 +356,15 @@ in its own worktree, and the controller merges their branches into
     second search doesn't refill again.
   - A panicking query: the answer is `Unavailable`.
   - A failed fill, then a tag filter: `Unavailable`.
-- [ ] **Step 2: Run them** in the container. Expected: they fail.
-- [ ] **Step 3: Implement the worker, and the views' status page.**
-- [ ] **Step 4: Add a fidelity or layout check** if the harness can fail
+- [x] **Step 2: Run them** in the container. Expected: they fail.
+- [x] **Step 3: Implement the worker, and the views' status page.**
+- [x] **Step 4: Add a fidelity or layout check** if the harness can fail
   the fill. The dev feature has hooks for this, such as the index delay.
   Otherwise, say in the report why the unit tests are the guard.
-- [ ] **Step 5: Add §20 decision 3, and regenerate `po/burrow.pot`.**
-- [ ] **Step 6: Verify.** Run `make container-check` and the fidelity
+- [x] **Step 5: Add §20 decision 3, and regenerate `po/burrow.pot`.**
+- [x] **Step 6: Verify.** Run `make container-check` and the fidelity
   comparison. The diff is empty, or only the new check.
-- [ ] **Step 7: Commit.** `fix(search): a search that can't read the vault says so, and tries once more (SA-F77, NAV-05, NAV-06)`
+- [x] **Step 7: Commit.** `fix(search): a search that can't read the vault says so, and tries once more (SA-F77, NAV-05, NAV-06)`
 
 ### Task 6: One snippet routine
 
@@ -429,12 +429,12 @@ in its own worktree, and the controller merges their branches into
   stores today's snippet. It has the model in hand there. Check the index's
   `heap_size` or memory test, if it has one, since snippets get shorter.
 
-- [ ] **Step 1: Write the copies-disagree table.** Run every existing
+- [x] **Step 1: Write the copies-disagree table.** Run every existing
   snippet test from search, `search_view`, backlinks, tags and the index
   against the new rule on paper. Mark each case "same", "changed by
   decision 2", or "changed, no decision". Any "no decision" row stops the
   task.
-- [ ] **Step 2: Write the failing tests** in `snippet.rs`:
+- [x] **Step 2: Write the failing tests** in `snippet.rs`:
   - each marker kind hidden
   - a match across a hidden marker
   - a wikilink with and without an alias
@@ -446,27 +446,27 @@ in its own worktree, and the controller merges their branches into
   - the cut at the start, the middle and the end, with multibyte
     characters
   - a mark longer than `CHARS`
-- [ ] **Step 3: Run them.** Expected: they fail to compile.
-- [ ] **Step 4: Implement `snippet.rs`.** Switch search, the index and tags
+- [x] **Step 3: Run them.** Expected: they fail to compile.
+- [x] **Step 4: Implement `snippet.rs`.** Switch search, the index and tags
   to it. Move the callers' snippet tests to assert on the new `Snippet`,
   updating the expectations that decision 2 changes, and only those.
-- [ ] **Step 5: Switch the app,** and delete its strippers and clippers. The
+- [x] **Step 5: Switch the app,** and delete its strippers and clippers. The
   app's snippet tests become tests of what a row shows, built from a core
   `Snippet`.
-- [ ] **Step 6: Add §20 decision 2.** Update NAV-05's snippet bullet ("the
+- [x] **Step 6: Add §20 decision 2.** Update NAV-05's snippet bullet ("the
   matching line, trimmed and shown as plain text") only if it now says
   less than the truth. The §20 entry is the detail.
-- [ ] **Step 7: Verify.** Run the core tests, `make container-check`,
+- [x] **Step 7: Verify.** Run the core tests, `make container-check`,
   `index_bench` before and after, and the fidelity comparison. Any
   difference in the fidelity check names is listed in the report, with
   the decision that explains it. Then run `make container-layout` and
   look at the screenshots of the search (C2), backlinks (B4) and tag
   filter (C3) boards against `design/mockups/`.
-- [ ] **Step 8: Commit.** `refactor(core): one snippet routine from the parser's visible text; the app shows what it is given (SA-F04, SA-F13, NAV-05, NAV-06, LINK-03)`
+- [x] **Step 8: Commit.** `refactor(core): one snippet routine from the parser's visible text; the app shows what it is given (SA-F04, SA-F13, NAV-05, NAV-06, LINK-03)`
 
 ### Task 7: Close-out
 
-- [ ] **Step 1: Run every check.**
+- [x] **Step 1: Run every check.**
   - `make container-check`
   - `make container-fidelity`, plus the comparison against the Task 1
     baseline: only the differences Tasks 5 and 6 listed
@@ -474,10 +474,122 @@ in its own worktree, and the controller merges their branches into
   - `index_bench`, against the medians before Task 2
 
   Push, and confirm CI is green.
-- [ ] **Step 2: Tick the R4 findings** in the rectification ledger, and this
+- [x] **Step 2: Tick the R4 findings** in the rectification ledger, and this
   plan's steps.
-- [ ] **Step 3: Write As built.** Cover every copies-disagree table's
+- [x] **Step 3: Write As built.** Cover every copies-disagree table's
   outcome, and Ben's three decisions.
-- [ ] **Step 4: Tell Ben what to look at.** All three decisions are
+- [x] **Step 4: Tell Ben what to look at.** All three decisions are
   user-visible. The search failure page is the one an agent can't easily
   show in the real app, so say how it was checked.
+
+## As built
+
+R4 landed on `r4-note-pipeline`, 2026-12-21. All nine R4 findings are
+fixed. Every task passed a task review, some after fix rounds. The whole
+branch passed a final review, and its fixes were docs only.
+
+**How it ran.** Ben asked for light parallelism, "especially for these
+slower tasks". So the waves were a floor, not a ceiling:
+- Tasks 4 and 5 started alongside Task 1's move.
+- Tasks 2 and 3 ran together once the split landed.
+- Task 6 started before Task 5 was merged.
+
+Each task worked in its own worktree, and its branch was merged into
+`r4-note-pipeline`. The parallel branches met in `fs.rs` (2 and 4), the
+index and corpus (2 and 3), and the search and tag views and §20 (5 and 6).
+Only §20 and one `use` line conflicted. A weekly API limit paused Task 6's
+second fix round for three days. Its uncommitted work was intact in its
+worktree, and the same agent resumed it.
+
+**Ben's decisions** (§20, R4 group):
+- A note with a NUL byte is title-only in the index and search, like
+  invalid UTF-8 (Task 2).
+- Search, backlinks and the tag filter show snippets one way: the line's
+  visible text, cut to about 120 characters around the first highlight
+  (Task 6).
+- A failed search fill shows "Search Unavailable" and tries once more
+  (Task 5).
+
+**Rulings on Ben's behalf that he should confirm.** §20 marks both as
+awaiting him:
+- **Snippets that now show more than before.** Taking "as the editor shows
+  it" literally, ordered-list numbers, note embeds (`![[Note]]`, which a
+  backlink from an embed now reads as), mid-line images, block references
+  and code lines show as written. Search and backlinks used to unwrap these.
+  If Ben wants embeds unwrapped, it's a small change in `snippet.rs`.
+- **The tag filter's cut.** With no highlight, a long line is cut from its
+  start. Before, a line over 300 bytes showed the part near the tag.
+
+**What changed against the plan:**
+- **Task 2:** the size-before-read test couldn't fail. The controller
+  rewrote it with an unreadable over-limit file, and checked that it fails
+  when the size check is removed. A note that gains a NUL from an outside
+  edit keeps its old entry until a rescan, as a note made invalid UTF-8
+  does today.
+- **Task 3:**
+  - The review caught a regression: a plain file renamed onto notes left
+    them in the index. The controller fixed it, with tests.
+  - **F51** couldn't be reproduced: comrak caps list nesting at 100, so
+    `markdown::parse` doesn't overflow a 2 MiB stack. Search now parses on
+    `PARSER_STACK` like the index. The failing-first test pins
+    `vault::read_all`'s stack instead of `Corpus::build`. The finding is
+    fixed as "made consistent", not as a reproduced crash.
+  - `Index::files` became a `BTreeMap<PathBuf, ()>`.
+- **Task 4:** search's private `merge` was left to Task 3's merge, because
+  Task 1 was moving it. It now calls `merge_ranges(.., false)`.
+  `follow_renames` stays sequential: it chains renames, so it can't use
+  `remap_longest`.
+- **Task 6:** the plan's "build every snippet in core" interface broke
+  the 10% performance rule. The build was 17% slower and a common-word
+  search 38% slower, though both were still inside PERF-05. So:
+  - Snippets are built when a row shows them: `LineHit` carries a window of
+    the line and what's hidden in it, and the index keeps each linking line
+    once per note (`snippet::Kept`).
+  - The first lazy version doubled the index's heap (40 → 83 MB on the
+    bench fixture). The lines are now kept once per note with compact hidden
+    ranges: about 46 MB, +15%.
+  - Backlinks have their own entry point, `of_link`. With search's "markers
+    inside a highlight stay" rule, every backlink would read raw.
+  - The review's duplicate (search marks against snippet markers) became one
+    `Src::spans`.
+
+**Close-out checks (de4347a, then docs-only 720b5ae):**
+- `make container-check`: pass.
+- `make container-fidelity`: 1,699 PASS, 0 FAIL, and the check names are
+  identical to the Task 1 baseline.
+- `make container-layout`: 84 PASS, 0 FAIL.
+- `tools/xvfb/a11y-audit.sh`: 0 FAIL, with LIMIT entries only.
+- `index_bench`, medians of three runs, against the pre-R4 numbers:
+  - scan and build: 162–170 ms, against 177 ms
+  - corpus fill: 72–77 ms, against 79 ms
+  - searches: within 1–3% of the pre-Task-6 numbers
+  - `match_groups` on the long line: 11.2–11.4 ms
+
+**How the "Search Unavailable" page was checked.**
+- Five worker tests run without GTK. They use an injected build seam, and
+  cover the retry, a failing retry, a panicking query and the tag filter.
+- Screenshots in the Xvfb container, with every read failing through the dev
+  hook:
+
+  ```sh
+  BURROW_APP_ENV="BURROW_TRACE_SEARCH_FILL_FAILS=1" tools/xvfb/app.sh t5-search-unavailable "<open search; type a word>" tools/xvfb/vaults/Notes
+  ```
+
+  The search page and the tag filter both show the C4-style page with the
+  agreed copy.
+- No fidelity or layout probe covers it: those harnesses have no search
+  path.
+
+**For Ben to check by hand** (agents can't judge these):
+- dark mode on the search, backlinks and tag-filter snippets and on the
+  Unavailable page
+- Orca reading a search row and a backlink row as plain text, and the
+  Unavailable page's title and description
+- Enter on the Unavailable page doing nothing
+
+**Deferred minors** (the final review triaged them as not blocking):
+- private doc links in `search/mod.rs`; `cargo doc -D warnings` fails on
+  `main` already
+- Task 4 naming and visibility nits
+- Task 5's delay hook moved into `read()`
+- a long line with links at both ends keeps nearly the whole line
