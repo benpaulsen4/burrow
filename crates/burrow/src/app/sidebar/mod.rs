@@ -14,6 +14,7 @@
 //!   that stays virtualized.
 
 mod dnd;
+mod keys;
 mod menus;
 mod rows;
 mod tags;
@@ -23,6 +24,7 @@ use super::tag_view::TagEntry;
 use crate::i18n::gettext;
 use dnd::Dnd;
 pub use dnd::can_drop;
+use keys::Keys;
 use menus::{ContextMenus, Menus};
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, gio, glib};
@@ -131,24 +133,6 @@ pub struct Sidebar {
     tags: Tags,
 }
 
-/// Whether the tree itself has keyboard focus: the list or one of its rows,
-/// and not an entry or popover inside a row (the rename popover's name
-/// field takes Delete as a character, never as "trash").
-fn plain_tree_focus(list: &gtk::ListView) -> bool {
-    let list: &gtk::Widget = list.upcast_ref();
-    let mut w = list.root().and_then(|r| r.focus());
-    while let Some(cur) = w {
-        if cur.is::<gtk::Popover>() || cur.is::<gtk::Editable>() {
-            return false;
-        }
-        if &cur == list {
-            return true;
-        }
-        w = cur.parent();
-    }
-    false
-}
-
 impl Sidebar {
     /// A tree over `store`, with `expanded` open. `on_event` is called from
     /// the main loop.
@@ -230,144 +214,26 @@ impl Sidebar {
             }
         });
 
-        // Enter, Shift+Enter, F2 and Delete go through a key controller on
-        // the list, so they only count while the tree has focus (NAV-03).
-        // Enter is here because the list items aren't activatable (the click
-        // gesture above). Delete is never a window shortcut: it would delete
-        // notes while you type. The Menu key and Shift+F10 open the row's
-        // context menu (NAV-02).
+        // NAV-03: Enter, Shift+Enter, F2, Delete and the Menu key while the
+        // tree has focus; the focus leaving it takes the highlight back to
+        // the open note.
         let open: Rc<RefCell<Option<PathBuf>>> = Rc::default();
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let (m, sel, on) = (model.clone(), selection.clone(), on_event.clone());
         let context = ContextMenus {
             menus: menus.clone(),
             model: model.clone(),
             rows: rows.clone(),
             tags: tags.clone(),
         };
-        let (list_weak, context_k) = (list.downgrade(), context.clone());
-        let (f, o) = (flat.clone(), open.clone());
-        keys.connect_key_pressed(move |_, key, _, mods| {
-            use gtk::gdk::{Key, ModifierType};
-            let mods = mods & gtk::accelerator_get_default_mod_mask();
-            let row = m.row(sel.selected());
-            let item = row.as_ref().and_then(row_item);
-            let menu_key =
-                key == Key::Menu || (key == Key::F10 && mods == ModifierType::SHIFT_MASK);
-            let Some(list) = list_weak.upgrade().filter(plain_tree_focus) else {
-                return glib::Propagation::Proceed;
-            };
-            // The Tags heading isn't a row to pick, so it can't take focus,
-            // and the keys step over it (NAV-01): Down on the tree's last
-            // row and Tab in the tree go to the first tag; Up on the first
-            // tag goes to the tree's last row, and Shift+Tab on a tag to
-            // the open note's row (else the first).
-            let (tree_n, at) = (m.n_items(), sel.selected());
-            if f.n_items() > tree_n + 1 {
-                let first_tag = tree_n + 1;
-                let in_tree = at == gtk::INVALID_LIST_POSITION || at < tree_n;
-                let shift_tab = key == Key::ISO_Left_Tab
-                    || (matches!(key, Key::Tab | Key::KP_Tab) && mods == ModifierType::SHIFT_MASK);
-                let to = match key {
-                    Key::Down | Key::KP_Down if mods.is_empty() && at + 1 == tree_n => {
-                        Some(first_tag)
-                    }
-                    Key::Tab | Key::KP_Tab if mods.is_empty() && in_tree => Some(first_tag),
-                    Key::Up | Key::KP_Up if mods.is_empty() && at == first_tag => {
-                        tree_n.checked_sub(1)
-                    }
-                    _ if shift_tab && !in_tree && tree_n > 0 => Some(
-                        o.borrow()
-                            .as_deref()
-                            .and_then(|rel| find_row(&m, rel))
-                            .map_or(0, |r| r.position()),
-                    ),
-                    _ => None,
-                };
-                if let Some(to) = to {
-                    let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
-                    list.scroll_to(to, flags, None);
-                    return glib::Propagation::Stop;
-                }
-            }
-            // A Tags section row: Enter opens its filter (NAV-06); it has no
-            // menu, and nothing else here is for it.
-            if let Some(entry) = f.item(sel.selected()).as_ref().and_then(tag_entry) {
-                let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
-                if enter && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
-                    on(SidebarEvent::Tag(entry.name));
-                    return glib::Propagation::Stop;
-                }
-                return if menu_key {
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                };
-            }
-            if menu_key {
-                context_k.key_menu(&list, item);
-                return glib::Propagation::Stop;
-            }
-            let Some(item) = item.filter(|i| !i.is_placeholder()) else {
-                return glib::Propagation::Proceed;
-            };
-            if matches!(key, Key::Delete | Key::KP_Delete) && mods.is_empty() {
-                on(SidebarEvent::Trash(item.rel()));
-                return glib::Propagation::Stop;
-            }
-            let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
-            if enter && mods.is_empty() {
-                // GTK's "activate", as a click does.
-                if let Some(row) = row.filter(|_| item.is_folder()) {
-                    row.set_expanded(!row.is_expanded());
-                } else {
-                    on(SidebarEvent::Open(item.rel()));
-                }
-                return glib::Propagation::Stop;
-            }
-            // F2 on a folder row renames the folder (NAV-03). Always stopped
-            // here: it would otherwise bubble up to the window's own F2 and
-            // rename the open note.
-            if item.is_folder() {
-                return if key == Key::F2 && mods.is_empty() {
-                    on(SidebarEvent::RenameFolder(item.rel()));
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                };
-            }
-            let rel = item.rel();
-            let ev = match (key, mods) {
-                (_, ModifierType::SHIFT_MASK) if enter => SidebarEvent::OpenInNewWindow(rel),
-                (Key::F2, m) if m.is_empty() => SidebarEvent::Rename(rel),
-                _ => return glib::Propagation::Proceed,
-            };
-            on(ev);
-            glib::Propagation::Stop
-        });
-        list.add_controller(keys);
-
-        // Arrowing through the tree moves the selection; once focus leaves
-        // it, the highlight goes back to the open note (NAV-01). A selected
-        // folder stays: it is where a new note goes (NOTE-02).
-        let focus = gtk::EventControllerFocus::new();
-        let (m, sel, o) = (model.clone(), selection.clone(), open.clone());
-        focus.connect_leave(move |_| {
-            let item = m.row(sel.selected()).as_ref().and_then(row_item);
-            if item.is_some_and(|i| i.is_folder()) {
-                return;
-            }
-            let want = o
-                .borrow()
-                .as_deref()
-                .and_then(|rel| find_row(&m, rel))
-                .map_or(gtk::INVALID_LIST_POSITION, |r| r.position());
-            if sel.selected() != want {
-                sel.set_selected(want);
-            }
-        });
-        list.add_controller(focus);
+        let keys = Keys {
+            model: model.clone(),
+            selection: selection.clone(),
+            flat: flat.clone(),
+            open: open.clone(),
+            context: context.clone(),
+            on: on_event.clone(),
+        };
+        list.add_controller(keys.clone().controller(&list));
+        list.add_controller(keys.focus_controller());
 
         // NAV-02: a right click opens a context menu.
         list.add_controller(context.gesture(&list));
