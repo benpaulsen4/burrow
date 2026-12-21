@@ -2918,8 +2918,9 @@ with rabbit ears, in `design/icon/`).
   its tags out of the line (Ben, 2026-12-17). One core routine
   (`burrow_core::snippet`) builds them from the parser's model, and the app
   shows what it is given. In detail:
-  - **Some snippets now show more than before.** Taking "as the editor
-    shows it" literally, what the editor shows as text stays in the
+  - **Some snippets now show more than before** (decided while building
+    R4, as a reading of Ben's rule; awaiting his confirmation). Taking "as
+    the editor shows it" literally, what the editor shows as text stays in the
     snippet, where search, backlinks and the tag filter used to strip it:
     an ordered list's number (`12. restic init`), a note embed
     (`![[Note]]`, so a backlink from one now reads `![[Note]]`), an image
@@ -2941,8 +2942,9 @@ with rabbit ears, in `design/icon/`).
     markers or runs of whitespace fill most of that window, the snippet
     shows less around the highlight than the whole line would.
   - Runs of whitespace become one space. The cut puts the highlight first,
-    a third of the room left before it, with "…" at each cut; with no
-    highlight (the tag filter) the line is cut from its start.
+    a third of the room left before it, with "…" at each cut. With no
+    highlight (the tag filter) the line is cut from its start (decided
+    while building R4; awaiting Ben's confirmation).
 
 ## 21. Revision history
 

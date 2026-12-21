@@ -349,8 +349,8 @@ impl Worker {
     /// NAV-06: each note's uses of `tag`. With the index's list every note
     /// on it that the corpus holds is kept, even one whose uses can't be
     /// placed; a path the corpus doesn't hold is gone (removed, trashed or
-    /// renamed by a change in the same batch) and is dropped. Without the index's list, the notes with a use are found by reading
-    /// every note.
+    /// renamed by a change in the same batch) and is dropped. Without the
+    /// index's list, the notes with a use are found by reading every note.
     fn tag_lines(
         &self,
         tag: &str,

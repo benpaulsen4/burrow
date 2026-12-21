@@ -25,8 +25,9 @@
 //! - **Headings** keep inline markup as written (`## **Bold**`).
 //! - **Tags:** a note's list is the `tags` property first, then inline tags,
 //!   deduplicated case-insensitively, a trailing `/` trimmed.
-//! - **Snippets:** each link keeps its line (`snippet::Line`) when the note
-//!   is analysed, and [`Index::backlinks`] builds the shown snippet.
+//! - **Snippets:** each linking line is kept once per note (`snippet::Kept`)
+//!   when the note is analysed, and [`Index::backlinks`] builds each link's
+//!   shown snippet from it.
 
 pub mod front;
 pub mod moves;
