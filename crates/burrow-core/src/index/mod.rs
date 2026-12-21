@@ -35,7 +35,7 @@ use crate::frontmatter::{self, PropType};
 use crate::links::scan::{self, LinkSpan, SpanKind};
 use crate::links::{Catalog, MdTarget, percent_decode};
 use crate::markdown::{self, LinkKind, Pos, Range, Src, Style};
-use crate::snippet::{self, Hidden, Snippet};
+use crate::snippet::{Hidden, Kept, Snippet};
 use crate::title::{fold, of_path};
 use crate::vault::{is_note_path, move_under, natural_cmp, read_all, under};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -110,7 +110,9 @@ pub struct Backlink {
 #[derive(Clone, Debug, Default)]
 struct Stored {
     info: NoteInfo,
-    snippets: Vec<snippet::Line>,
+    /// Each linking line, once, by line number (ascending), kept for the
+    /// snippets of the links on it.
+    lines: Box<[(i32, Kept)]>,
     /// The folded, decoded target of each link (see [`link_key`]), so a query
     /// skips most links without resolving them.
     keys: Vec<String>,
@@ -337,13 +339,7 @@ impl Index {
             if from == target {
                 continue;
             }
-            for ((link, snippet), key) in stored
-                .info
-                .links
-                .iter()
-                .zip(&stored.snippets)
-                .zip(&stored.keys)
-            {
+            for (link, key) in stored.info.links.iter().zip(&stored.keys) {
                 if names.may_match(key)
                     && matches!(self.resolve(from, link), Res::To(t) if t == target)
                 {
@@ -351,7 +347,7 @@ impl Index {
                         from: from.clone(),
                         line: link.line,
                         range: link.range,
-                        snippet: snippet.snippet(),
+                        snippet: stored.snippet(link.range),
                     });
                 }
             }
@@ -614,15 +610,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
         .map(|s| link_of(text, &src, s))
         .collect();
 
-    let hidden = if links.is_empty() {
-        Hidden::default()
-    } else {
-        Hidden::on_lines(&model, &src, links.iter().map(|l| l.range.start.line))
-    };
-    let snippets = links
-        .iter()
-        .map(|l| snippet(&src, &hidden, l.range))
-        .collect();
+    let lines = keep_lines(&model, &src, &links);
     let keys = links.iter().map(link_key).collect();
 
     let mut tags: Vec<String> = Vec::new();
@@ -643,7 +631,7 @@ fn analyze(path: &Path, text: &str) -> Stored {
             tags,
             aliases: front.aliases,
         },
-        snippets,
+        lines,
         keys,
         props,
     }
@@ -691,18 +679,51 @@ fn heading(src: &Src, level: u8, r: Range) -> Option<Heading> {
     })
 }
 
-/// The linking line kept to be shown, with the link (to the line's end when
-/// it goes on) its mark.
-fn snippet(src: &Src, hidden: &Hidden, r: Range) -> snippet::Line {
-    let l = r.start.line;
-    let line = src.line(l);
+/// A link's bytes in its line: to the line's end (`usize::MAX`) when it
+/// goes on.
+fn link_span(r: Range) -> std::ops::Range<usize> {
     let start = r.start.col.max(0) as usize;
-    let end = if r.end.line == l {
+    let end = if r.end.line == r.start.line {
         r.end.col.max(0) as usize
     } else {
-        line.len()
+        usize::MAX
     };
-    hidden.link(line, src.offset(Pos::new(l, 0)), start..end)
+    start..end
+}
+
+/// Each line `links` are on, kept once for all of them.
+fn keep_lines(model: &markdown::Model, src: &Src, links: &[Link]) -> Box<[(i32, Kept)]> {
+    if links.is_empty() {
+        return Box::default();
+    }
+    let hidden = Hidden::on_lines(model, src, links.iter().map(|l| l.range.start.line));
+    let mut spans: Vec<(i32, std::ops::Range<usize>)> = (links.iter())
+        .map(|l| (l.range.start.line, link_span(l.range)))
+        .collect();
+    spans.sort_by_key(|(l, _)| *l);
+    spans
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|on| {
+            let l = on[0].0;
+            let line = src.line(l);
+            let links: Vec<_> = on
+                .iter()
+                .map(|(_, r)| r.start..r.end.min(line.len()))
+                .collect();
+            (l, hidden.keep(line, src.offset(Pos::new(l, 0)), &links))
+        })
+        .collect()
+}
+
+impl Stored {
+    /// The snippet of the link at `r`, one of this note's (LINK-03).
+    fn snippet(&self, r: Range) -> Snippet {
+        let l = r.start.line;
+        match self.lines.binary_search_by_key(&l, |(n, _)| *n) {
+            Ok(at) => self.lines[at].1.link(link_span(r)),
+            Err(_) => Snippet::default(),
+        }
+    }
 }
 
 #[cfg(test)]

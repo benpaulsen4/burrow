@@ -172,6 +172,40 @@ impl Line {
     }
 }
 
+/// A line kept once for every link on it, as the index keeps them: the
+/// window of the line its links' snippets read, and what is hidden there.
+/// [`Kept::link`] builds a link's snippet when backlinks are asked for.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Kept {
+    text: Box<str>,
+    /// Where `text` starts in the line, bytes.
+    start: u32,
+    /// Bytes of `text`, ascending by start.
+    hidden: Box<[(u32, u32)]>,
+    /// The line goes on before or after `text`.
+    cut_before: bool,
+    cut_after: bool,
+}
+
+impl Kept {
+    /// The snippet for a backlink at `link` (bytes of the line, one of the
+    /// links this line was kept for): what [`Hidden::link`] gives.
+    pub(crate) fn link(&self, link: Range<usize>) -> Snippet {
+        let (start, len) = (self.start as usize, self.text.len());
+        let local = |b: usize| b.saturating_sub(start).min(len);
+        let link = local(link.start)..local(link.end);
+        let hidden = |_| {
+            (self.hidden.iter())
+                .map(|&(a, b)| a as usize..b as usize)
+                .collect()
+        };
+        let mut line = Line::new(&self.text, hidden, &[link], false, KEEP, KEEP);
+        line.cut_before |= self.cut_before;
+        line.cut_after |= self.cut_after;
+        line.snippet()
+    }
+}
+
 /// What the editor hides in one note: built once per note, then asked for
 /// each line a result shows.
 #[derive(Debug, Default)]
@@ -279,6 +313,49 @@ impl Hidden {
         let widget = self.is_widget(base);
         let hidden = |w| self.hidden(text, base, w, widget);
         Line::new(text, hidden, &[link], false, KEEP, KEEP)
+    }
+
+    /// The line `text` that starts at byte `base` of the note, kept once
+    /// for all its `links` (bytes of the line): the window every link's
+    /// [`Hidden::link`] would keep, and what is hidden in it.
+    pub(crate) fn keep(&self, text: &str, base: usize, links: &[Range<usize>]) -> Kept {
+        let len = text.len();
+        let link = |r: &Range<usize>| r.start.min(len)..r.end.min(len);
+        let fits = |r: &Range<usize>| {
+            r.start < r.end && text.is_char_boundary(r.start) && text.is_char_boundary(r.end)
+        };
+        let valid = || links.iter().map(link).filter(fits);
+        // A link with nothing in it is anchored at the line's start.
+        let first = valid().map(|r| r.start).min().unwrap_or(0);
+        let first = if links.iter().map(link).all(|r| fits(&r)) {
+            first
+        } else {
+            0
+        };
+        let last = valid().map(|r| r.end).max().unwrap_or(0);
+        let mut lo = first.saturating_sub(KEEP);
+        while !text.is_char_boundary(lo) {
+            lo -= 1;
+        }
+        let mut hi = last.saturating_add(KEEP).min(len);
+        while !text.is_char_boundary(hi) {
+            hi += 1;
+        }
+        let window = lo..hi;
+        let widget = self.is_widget(base);
+        let mut hidden: Vec<(u32, u32)> = (self.hidden(text, base, window.clone(), widget))
+            .into_iter()
+            .filter(|r| overlaps(r, &window))
+            .map(|r| ((r.start.max(lo) - lo) as u32, (r.end.min(hi) - lo) as u32))
+            .collect();
+        hidden.sort_unstable();
+        Kept {
+            text: text[window].into(),
+            start: lo as u32,
+            hidden: hidden.into(),
+            cut_before: lo > 0,
+            cut_after: hi < len,
+        }
     }
 
     /// What is hidden in the line `text` at byte `base`, bytes from its
@@ -859,6 +936,33 @@ mod tests {
                 let kept = Line::new(&line, get, &marks, keep, KEEP, KEEP).snippet();
                 let whole = Line::new(&line, get, &marks, keep, line.len(), line.len());
                 proptest::prop_assert_eq!(kept, whole.snippet());
+            }
+        }
+
+        /// A line kept once for all its links gives each link the snippet
+        /// the whole line gives it.
+        #[test]
+        fn a_kept_line_reads_as_the_whole_line_for_each_link(
+            words in proptest::collection::vec("[a-zé]{1,12} |\\*\\*|\\[\\[|\\]\\]|   |\\[x\\]\\(u\\) ", 0..150),
+            links in proptest::collection::vec((0usize..2500, 0usize..40), 1..5),
+        ) {
+            let line = words.concat();
+            let model = markdown::parse(&line);
+            let hidden = Hidden::of(&model, &Src::new(&line));
+            let at = |b: usize, up: bool| {
+                let mut b = b.min(line.len());
+                while !line.is_char_boundary(b) {
+                    if up { b += 1 } else { b -= 1 }
+                }
+                b
+            };
+            let links: Vec<Range<usize>> = (links.iter())
+                .map(|&(s, n)| at(s, false)..at(s + n, true))
+                .collect();
+            let kept = hidden.keep(&line, 0, &links);
+            for link in &links {
+                let whole = hidden.link(&line, 0, link.clone()).snippet();
+                proptest::prop_assert_eq!(kept.link(link.clone()), whole);
             }
         }
     }
