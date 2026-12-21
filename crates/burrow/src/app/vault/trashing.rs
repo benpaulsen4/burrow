@@ -821,7 +821,7 @@ mod tests {
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         v.fake_effects().set_trash_supported(false);
         let e = v.rename_note(Path::new("B.md"), "A").unwrap_err();
-        assert!(matches!(e, RenameFailure::Io(_)));
+        assert!(matches!(e, RenameFailure::Move(MoveError::Rename(_))));
         // Nothing was deleted: A is back in the vault, B untouched.
         assert!(v.knows(Path::new("A.md")));
         assert!(dir.path().join("A.md").exists() && dir.path().join("B.md").exists());

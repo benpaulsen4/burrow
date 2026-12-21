@@ -632,6 +632,39 @@ fn folder_error_text(e: &FolderError) -> String {
     }
 }
 
+/// Whether a failed move says the vault may be partly changed.
+fn may_have_changed_vault(e: &MoveError) -> bool {
+    matches!(
+        e,
+        MoveError::Links {
+            unrestored: true,
+            ..
+        } | MoveError::PartlyMoved { .. }
+    )
+}
+
+/// The toast for a refused or failed title rename, if it needs one: a title
+/// that is invalid or taken only reverts the field.
+fn rename_failure_text(e: &RenameFailure, rel: &Path) -> Option<String> {
+    let name = of_path(rel);
+    match e {
+        RenameFailure::Title(_) | RenameFailure::Move(MoveError::Taken) => None,
+        RenameFailure::Move(m) => {
+            if let MoveError::Rename(io) = m {
+                eprintln!("burrow: can't rename {}: {io}", rel.display());
+            }
+            Some(match m {
+                // The note changed under the rename, not a move gone wrong:
+                // `failure_text`'s words for these are about moves.
+                MoveError::Invalid | MoveError::Changed => {
+                    gettext_f("Couldn’t rename “{name}”", &[("name", &name)])
+                }
+                m => failure_text(m, &name, true),
+            })
+        }
+    }
+}
+
 /// WIN-02: the breadcrumb's segments: the vault's name, then the note's
 /// folders ("Notes", "Projects", "2026"); just the vault's name for a root
 /// note.
@@ -2545,19 +2578,19 @@ impl NoteWindow {
                     Ok(()) => self.watch_for_slow_move(sender),
                     // Enter on a taken name stays in the field to be fixed;
                     // leaving it reverts.
-                    Err(RenameFailure::Taken) if explicit => header.set_error(Some(&taken)),
+                    Err(e) if explicit && e.is_taken() => header.set_error(Some(&taken)),
                     // Enter while the vault is busy keeps what was typed and
                     // says why, so it can be tried again.
-                    Err(e @ (RenameFailure::Indexing | RenameFailure::Busy)) if explicit => {
-                        if let Some(msg) = self.rename_failure_text(&e, &rel) {
+                    Err(e @ RenameFailure::Move(MoveError::Indexing | MoveError::Busy))
+                        if explicit =>
+                    {
+                        if let Some(msg) = rename_failure_text(&e, &rel) {
                             header.set_error(Some(&msg));
                         }
                     }
                     Err(e) => {
                         header.revert();
-                        if let Some(msg) = self.rename_failure_text(&e, &rel) {
-                            self.toast_for(msg, &e);
-                        }
+                        self.toast_rename_failure(&e, &rel);
                         if explicit {
                             body(self);
                         }
@@ -2770,16 +2803,15 @@ impl NoteWindow {
         if let MoveError::Rename(io) = e {
             eprintln!("burrow: can't move {what}: {io}");
         }
-        let long = matches!(
-            e,
-            MoveError::Links {
-                unrestored: true,
-                ..
-            } | MoveError::PartlyMoved { .. }
-        );
+        self.toast_failure(failure_text(e, what, rename), may_have_changed_vault(e));
+    }
+
+    /// A failure toast; `long` for the ones that say the vault may be partly
+    /// changed, which stay up longer.
+    fn toast_failure(&self, msg: String, long: bool) {
         self.toasts.add_toast(
             adw::Toast::builder()
-                .title(failure_text(e, what, rename))
+                .title(msg)
                 .timeout(if long { 10 } else { 5 })
                 .use_markup(false)
                 .build(),
@@ -2824,9 +2856,7 @@ impl NoteWindow {
                 if let Some(h) = &header {
                     h.revert();
                 }
-                if let Some(msg) = self.rename_failure_text(&e, &from) {
-                    self.toast_for(msg, &e);
-                }
+                self.toast_rename_failure(&e, &from);
             }
         }
         // Through `after_update`, which never focuses a note page that is
@@ -2836,52 +2866,12 @@ impl NoteWindow {
         }
     }
 
-    /// The toast for a refused or failed title rename, if it needs one (a
-    /// taken name only reverts the field).
-    fn rename_failure_text(&self, e: &RenameFailure, rel: &Path) -> Option<String> {
-        let name = of_path(rel);
-        match e {
-            RenameFailure::Invalid | RenameFailure::Taken => None,
-            RenameFailure::Io(e) => {
-                eprintln!("burrow: can't rename {}: {e}", rel.display());
-                Some(gettext_f("Couldn’t rename “{name}”", &[("name", &name)]))
-            }
-            RenameFailure::Indexing => Some(failure_text(&MoveError::Indexing, &name, true)),
-            RenameFailure::Busy => Some(failure_text(&MoveError::Busy, &name, true)),
-            RenameFailure::NoIndex => Some(failure_text(&MoveError::NoIndex, &name, true)),
-            RenameFailure::Partly { name } => Some(failure_text(
-                &MoveError::PartlyMoved { name: name.clone() },
-                name,
-                true,
-            )),
-            RenameFailure::Links { name, unrestored } => Some(failure_text(
-                &MoveError::Links {
-                    name: name.clone(),
-                    unrestored: *unrestored,
-                },
-                name,
-                true,
-            )),
+    /// The toast for a refused or failed title rename, if it needs one.
+    fn toast_rename_failure(&self, e: &RenameFailure, rel: &Path) {
+        if let Some(msg) = rename_failure_text(e, rel) {
+            let long = matches!(e, RenameFailure::Move(m) if may_have_changed_vault(m));
+            self.toast_failure(msg, long);
         }
-    }
-
-    /// A failure toast. The one that says the vault may be partly changed
-    /// stays up longer.
-    fn toast_for(&self, msg: String, e: &RenameFailure) {
-        let long = matches!(
-            e,
-            RenameFailure::Links {
-                unrestored: true,
-                ..
-            } | RenameFailure::Partly { .. }
-        );
-        self.toasts.add_toast(
-            adw::Toast::builder()
-                .title(msg)
-                .timeout(if long { 10 } else { 5 })
-                .use_markup(false)
-                .build(),
-        );
     }
 
     /// E2 (NOTE-05): "Updated links in N notes" with Undo, after a rename or
@@ -3679,6 +3669,72 @@ mod tests {
         assert!(answer_is_current(&unavailable(5), Side::Tag, 2, 5));
         assert!(!answer_is_current(&unavailable(2), Side::Tag, 2, 5));
         assert!(!answer_is_current(&unavailable(2), Side::Tree, 2, 2));
+    }
+
+    // The words a refused or failed title rename says, one per case: what the
+    // separate `RenameFailure` mirror said before it was folded into
+    // `MoveError`'s path (NOTE-04).
+    #[test]
+    fn a_failed_title_rename_says_what_it_said_before() {
+        let say = |e: RenameFailure| rename_failure_text(&e, Path::new("Plan.md"));
+        let io = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        // Only the field reverts: no toast.
+        assert_eq!(say(RenameFailure::Title(title::RenameError::Taken)), None);
+        assert_eq!(say(MoveError::Taken.into()), None);
+        assert_eq!(
+            say(title::RenameError::Invalid(title::TitleError::Empty).into()),
+            None
+        );
+        let rename = Some("Couldn’t rename “Plan”".to_owned());
+        assert_eq!(say(io().into()), rename);
+        // A move refused as Invalid or Changed is the note changing under
+        // the rename: the same words, not the move's.
+        assert_eq!(say(MoveError::Invalid.into()), rename);
+        assert_eq!(say(MoveError::Changed.into()), rename);
+        assert_eq!(
+            say(MoveError::Indexing.into()).as_deref(),
+            Some("Burrow is still reading the vault. Try again in a moment.")
+        );
+        assert_eq!(
+            say(MoveError::Busy.into()).as_deref(),
+            Some("Still updating links. Try again in a moment.")
+        );
+        assert_eq!(
+            say(MoveError::NoIndex.into()).as_deref(),
+            Some("Couldn’t read the vault’s links, so “Plan” wasn’t renamed")
+        );
+        // These name the note they say, which isn't always the renamed one.
+        let partly = MoveError::PartlyMoved { name: "B".into() };
+        assert_eq!(
+            say(partly.into()).as_deref(),
+            Some("Couldn’t move “B”. The vault may be partly changed.")
+        );
+        let links = |unrestored| MoveError::Links {
+            name: "B".into(),
+            unrestored,
+        };
+        assert_eq!(
+            say(links(false).into()).as_deref(),
+            Some("Couldn’t update links in “B”")
+        );
+        assert_eq!(
+            say(links(true).into()).as_deref(),
+            Some("Couldn’t update links in “B”. The vault may be partly changed.")
+        );
+    }
+
+    #[test]
+    fn a_failure_that_may_have_changed_the_vault_stays_up_longer() {
+        assert!(may_have_changed_vault(&MoveError::PartlyMoved {
+            name: "B".into()
+        }));
+        let links = |unrestored| MoveError::Links {
+            name: "B".into(),
+            unrestored,
+        };
+        assert!(may_have_changed_vault(&links(true)));
+        assert!(!may_have_changed_vault(&links(false)));
+        assert!(!may_have_changed_vault(&MoveError::Busy));
     }
 
     #[test]
