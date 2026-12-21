@@ -205,6 +205,7 @@ impl Sent {
             | WinMsg::RenameNote
             | WinMsg::RenameFolder { .. }
             | WinMsg::MoveTo { .. }
+            | WinMsg::MoveToClosed
             | WinMsg::NewFolder { .. }
             | WinMsg::MoveInto { .. }
             | WinMsg::MoveDone { .. }

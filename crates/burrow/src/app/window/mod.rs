@@ -15,7 +15,7 @@ use super::dialogs;
 use super::folder_popover;
 use super::follow::{self, Plan};
 use super::launch::launch_done;
-use super::move_dialog;
+use super::move_dialog::{self, MoveDialog};
 use super::paths::{ident, tilde};
 use super::quick_switcher::{self, Choice, QuickSwitcher};
 use super::search_service::Found;
@@ -247,6 +247,8 @@ pub enum WinMsg {
     RenameFolder(PathBuf),
     /// `win.move-to`: the Move To… dialog for a note or folder.
     MoveTo(PathBuf),
+    /// The Move To… dialog closed.
+    MoveToClosed,
     /// `win.new-folder`: the New Folder popover, over a placeholder row in
     /// this folder (empty: the vault root).
     NewFolder(PathBuf),
@@ -511,6 +513,8 @@ pub struct NoteWindow {
     /// NAV-04: the quick switcher while it is open, to refresh when the
     /// index changes.
     quick: Option<Controller<QuickSwitcher>>,
+    /// NAV-02: the Move To… dialog while it is open.
+    move_to_dialog: Option<Controller<MoveDialog>>,
     /// NAV-05: the sidebar's search page.
     search: Controller<SearchView>,
     /// NAV-06: the sidebar's tag filter page.
@@ -1259,6 +1263,7 @@ impl Component for NoteWindow {
             progress_toast: None,
             backlinks,
             quick: None,
+            move_to_dialog: None,
             search,
             tags,
             side: Side::Tree,
@@ -1394,6 +1399,7 @@ impl Component for NoteWindow {
             WinMsg::RenameFolder(rel) => self.rename_folder(rel, &sender),
             WinMsg::NewFolder(parent) => self.new_folder(parent),
             WinMsg::MoveTo(rel) => self.move_to(rel, root, &sender),
+            WinMsg::MoveToClosed => self.move_to_dialog = None,
             WinMsg::MoveInto { from, into }
             | WinMsg::Sidebar(SidebarEvent::MoveInto { from, into }) => {
                 self.start_move(from, into, &sender);
@@ -2748,7 +2754,12 @@ impl NoteWindow {
     }
 
     /// NAV-02, NOTE-06: the Move To… dialog for a note or folder.
-    fn move_to(&self, rel: PathBuf, root: &adw::ApplicationWindow, sender: &ComponentSender<Self>) {
+    fn move_to(
+        &mut self,
+        rel: PathBuf,
+        root: &adw::ApplicationWindow,
+        sender: &ComponentSender<Self>,
+    ) {
         if rel.as_os_str().is_empty()
             || std::fs::symlink_metadata(self.vault.root().join(&rel)).is_err()
         {
@@ -2763,12 +2774,8 @@ impl NoteWindow {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (vault, tx, from) = (
-            self.vault.downgrade(),
-            sender.input_sender().clone(),
-            rel.clone(),
-        );
-        move_dialog::present(
+        let (vault, from) = (self.vault.downgrade(), rel.clone());
+        self.move_to_dialog = Some(MoveDialog::present(
             root,
             move_dialog::Init {
                 name: item_name(&rel),
@@ -2780,15 +2787,16 @@ impl NoteWindow {
                         .and_then(|v| v.entry_names(folder).ok())
                         .is_some_and(|names| burrow_core::title::is_taken(&file, names))
                 }),
-                on_move: Box::new(move |into| {
-                    tx.send(WinMsg::MoveInto {
-                        from: from.clone(),
-                        into,
-                    })
-                    .ok();
-                }),
             },
-        );
+            sender.input_sender(),
+            move |out| match out {
+                move_dialog::Output::Chosen(into) => WinMsg::MoveInto {
+                    from: from.clone(),
+                    into,
+                },
+                move_dialog::Output::Closed => WinMsg::MoveToClosed,
+            },
+        ));
     }
 
     /// NOTE-06: move `from` into the folder `into` (Move To…, a drop). The
