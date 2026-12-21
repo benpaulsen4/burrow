@@ -37,6 +37,7 @@
 
 use super::*;
 use crate::app::paths::ident;
+use crate::app::window::TrashMsg;
 use crate::i18n::{gettext, gettext_f};
 use burrow_core::trash::{Pending, TrashQueue};
 use std::time::Instant;
@@ -553,7 +554,7 @@ impl Vault {
             .filter(|id| Some(*id) != win)
             .collect();
         for id in others {
-            self.send(id, WinMsg::Trashed(rel.to_path_buf()));
+            self.send(id, WinMsg::Trash(TrashMsg::Trashed(rel.to_path_buf())));
         }
         self.resync(rel);
     }

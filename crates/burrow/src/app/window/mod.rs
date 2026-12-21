@@ -11,14 +11,14 @@ pub mod find_bar;
 mod history;
 pub mod notice;
 pub mod pane;
+mod trash;
 
 use super::context_menu::{self, WinGroup};
-use super::dialogs;
 use super::folder_popover;
 use super::follow::{self, Plan};
 use super::launch::launch_done;
 use super::move_dialog::{self, MoveDialog};
-use super::paths::{ident, tilde};
+use super::paths::tilde;
 use super::quick_switcher::{self, Choice, QuickSwitcher};
 use super::search_service::Found;
 use super::search_view::{self, SearchMsg, SearchOut, SearchView};
@@ -27,8 +27,8 @@ use super::suggest;
 use super::switcher::{Switcher, SwitcherInit};
 use super::tag_view::{self, TagMsg, TagOut, TagView};
 use super::vault::{
-    FolderError, MIN_WINDOW, MoveError, MoveOutcome, RenameFailure, TrashError, UndoError, Vault,
-    WinId, failure_text, missed_text, restored_size, skipped_text, undo_failure_text, updated_text,
+    FolderError, MIN_WINDOW, MoveError, MoveOutcome, RenameFailure, Vault, WinId, failure_text,
+    missed_text, restored_size, skipped_text, undo_failure_text, updated_text,
 };
 use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
@@ -40,7 +40,6 @@ use burrow_core::markdown::Pos;
 use burrow_core::search::Query;
 use burrow_core::tags::tag_key;
 use burrow_core::title::{self, of_path};
-use burrow_core::trash::count_files;
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
 pub use history::HistoryMsg;
@@ -54,6 +53,8 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use trash::TrashFlow;
+pub use trash::TrashMsg;
 
 /// NAV-01: the sidebar is 272 px wide.
 const SIDEBAR_WIDTH: f64 = 272.0;
@@ -278,26 +279,8 @@ pub enum WinMsg {
     MoveHeld,
     /// A move has been running for half a second: "Updating links…".
     MoveSlow,
-    /// NOTE-07: Move to Trash (`win.trash`, Delete in the tree): a folder
-    /// with files asks first (E4).
-    Trash(PathBuf),
-    /// E4 was confirmed. The ident is the item's (device, inode) when the
-    /// question was asked: the answer applies to that item only.
-    TrashConfirmed(PathBuf, Option<(u64, u64)>),
-    /// A folder's files were counted on a worker: the count (or why it
-    /// couldn't be read) and the folder's ident when the count began.
-    FolderCounted(PathBuf, Option<(u64, u64)>, Result<u64, String>),
-    /// "Delete Permanently?" was confirmed (no trash here); same ident.
-    DeleteConfirmed(PathBuf, Option<(u64, u64)>),
-    /// Another window trashed (or deleted) this note or folder: if this
-    /// window shows a note in it, it moves on.
-    Trashed(PathBuf),
-    /// E3's Undo took the item back: this window shows `reopen` again if it
-    /// still shows `expect`, the note it moved on to.
-    TrashUndone {
-        reopen: Option<PathBuf>,
-        expect: Option<PathBuf>,
-    },
+    /// NOTE-07: Move to Trash, and its questions and Undo (`trash`).
+    Trash(TrashMsg),
     /// Say something, from the vault.
     Toast(String),
     /// `win.new-note-in` (D2, D5): a new note in this folder (empty: the
@@ -501,9 +484,8 @@ pub struct NoteWindow {
     raw: gio::SimpleAction,
     history: History,
     closed: bool,
-    /// A folder's files are being counted for a Move to Trash; another
-    /// request waits for the answer.
-    counting: bool,
+    /// NOTE-07: Move to Trash.
+    trash: TrashFlow,
     /// Counts the panes this window has made, to tell their messages apart.
     serial: u32,
     /// The other notes' names in the shown note's folder, read when the
@@ -1156,7 +1138,7 @@ impl Component for NoteWindow {
         item_action("open-in-new-window", WinMsg::OpenInNewWindow);
         item_action("rename-item", WinMsg::RenameItem);
         item_action("show-in-files", WinMsg::ShowInFiles);
-        item_action("trash", WinMsg::Trash);
+        item_action("trash", |rel| WinMsg::Trash(TrashMsg::Request(rel)));
         item_action("new-note-in", WinMsg::NewNoteIn);
         // Alt+Left and Alt+Right (NAV-07) are also GtkSourceView's
         // `move-words`: the focused view would take them. A capture-phase
@@ -1262,7 +1244,7 @@ impl Component for NoteWindow {
             raw,
             history: History::default(),
             closed: false,
-            counting: false,
+            trash: TrashFlow::default(),
             serial: 0,
             siblings: None,
             char_toast: None,
@@ -1339,32 +1321,10 @@ impl Component for NoteWindow {
                     self.rename_note_row(rel);
                 }
             }
-            WinMsg::Trash(rel) | WinMsg::Sidebar(SidebarEvent::Trash(rel)) => {
-                self.trash_request(rel);
+            WinMsg::Sidebar(SidebarEvent::Trash(rel)) => {
+                self.trash_update(TrashMsg::Request(rel));
             }
-            WinMsg::FolderCounted(rel, asked, counted) => {
-                self.counting = false;
-                self.folder_counted(rel, asked, counted);
-            }
-            WinMsg::TrashConfirmed(rel, asked) => {
-                if self.still_the_item(&rel, asked) {
-                    self.trash_now(rel);
-                }
-            }
-            WinMsg::DeleteConfirmed(rel, asked) => {
-                if self.still_the_item(&rel, asked) {
-                    self.delete_now(rel);
-                }
-            }
-            WinMsg::Trashed(gone) => history::leave(&gone, self),
-            WinMsg::TrashUndone { reopen, expect } => {
-                if let Some(note) = reopen
-                    && self.shown_rel() == expect
-                    && self.vault.visible(&note)
-                {
-                    self.open(note);
-                }
-            }
+            WinMsg::Trash(msg) => self.trash_update(msg),
             WinMsg::Toast(text) => self.toast(text),
             WinMsg::NewNoteIn(folder) => self.new_note(Some(folder)),
             WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root),
@@ -1960,6 +1920,13 @@ impl NoteWindow {
 
     fn toast(&self, title: String) {
         add_toast(&self.toasts, title);
+    }
+
+    /// NOTE-07: the trash runs with this window as its context.
+    fn trash_update(&mut self, msg: TrashMsg) {
+        let mut flow = std::mem::take(&mut self.trash);
+        flow.update(msg, self);
+        self.trash = flow;
     }
 
     /// "Still updating links": what every mutating operation says while a
@@ -2937,171 +2904,6 @@ impl NoteWindow {
         }
     }
 
-    /// NOTE-07: Move to Trash on a note or a folder. A folder with files in
-    /// it asks first (E4).
-    fn trash_request(&mut self, rel: PathBuf) {
-        let abs = self.vault.root().join(&rel);
-        if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.is_dir()) {
-            // Counting reads the whole folder: a worker does it, and the
-            // answer comes back as `FolderCounted`. Until then, asking
-            // again does nothing.
-            if self.counting {
-                return;
-            }
-            self.counting = true;
-            let asked = ident(&abs);
-            let sender = self.tx.clone();
-            glib::spawn_future_local(async move {
-                let counted = gio::spawn_blocking(move || {
-                    count_files(&abs).map_err(|e| format!("{}: {e}", abs.display()))
-                })
-                .await
-                .unwrap_or_else(|_| Err("the count panicked".into()));
-                sender.send(WinMsg::FolderCounted(rel, asked, counted)).ok();
-            });
-            return;
-        }
-        self.trash_now(rel);
-    }
-
-    /// A folder's count came back: nothing in it trashes at once, files ask
-    /// first (E4), and a folder that can't be read is left alone.
-    fn folder_counted(
-        &mut self,
-        rel: PathBuf,
-        asked: Option<(u64, u64)>,
-        counted: Result<u64, String>,
-    ) {
-        let name = item_name(&rel);
-        match counted {
-            // Only the folder that was counted: if it was renamed or
-            // replaced meanwhile, what is at the path now is counted afresh
-            // (and nothing happens if nothing is).
-            Ok(0) if asked.is_some() && ident(&self.vault.root().join(&rel)) == asked => {
-                self.trash_now(rel)
-            }
-            Ok(0) => self.trash_request(rel),
-            Ok(files) => {
-                let (s, parent) = (self.tx.clone(), self.sidebar.widget().clone());
-                glib::spawn_future_local(async move {
-                    if dialogs::trash_folder(&parent, &name, files).await {
-                        s.send(WinMsg::TrashConfirmed(rel, asked)).ok();
-                    }
-                });
-            }
-            Err(e) => {
-                // Not asked, not trashed: nothing is done to what can't be
-                // read.
-                eprintln!("burrow: can't read {e}");
-                self.toast(gettext_f(
-                    "Couldn’t move “{name}” to the trash",
-                    &[("name", &name)],
-                ));
-            }
-        }
-    }
-
-    /// NOTE-07: hide `rel`, move this window off it, and offer Undo (E3). The
-    /// vault trashes it six seconds later.
-    fn trash_now(&mut self, rel: PathBuf) {
-        let name = item_name(&rel);
-        let before = self.shown_rel().filter(|n| n.starts_with(&rel));
-        match self.vault.trash_item(self.id, &rel) {
-            Ok(id) => {
-                history::leave(&rel, self);
-                // The next note shows, but nothing in the tree is selected:
-                // a second Delete (or key repeat) must not trash it too.
-                self.sidebar.clear_selection();
-                let expect = self.shown_rel();
-                self.trash_toast(id, name, before, expect);
-            }
-            Err(TrashError::NoTrash) => self.ask_delete_permanently(rel, name),
-            Err(TrashError::Busy) => self.toast_busy(),
-            Err(TrashError::Missing) => {}
-        }
-    }
-
-    /// The answer to E4 or "Delete Permanently?" is for the item that was
-    /// asked about. If something else is at the path now (replaced, renamed
-    /// and another taking the name), nothing is done.
-    fn still_the_item(&self, rel: &Path, asked: Option<(u64, u64)>) -> bool {
-        if asked.is_some() && ident(&self.vault.root().join(rel)) == asked {
-            return true;
-        }
-        self.toast(gettext_f(
-            "“{name}” changed while you were deciding. Nothing was done.",
-            &[("name", &item_name(rel))],
-        ));
-        false
-    }
-
-    /// NOTE-07: this location has no trash. Burrow asks; it never deletes
-    /// for good without the answer.
-    fn ask_delete_permanently(&self, rel: PathBuf, name: String) {
-        let (s, parent) = (self.tx.clone(), self.sidebar.widget().clone());
-        let asked = ident(&self.vault.root().join(&rel));
-        glib::spawn_future_local(async move {
-            if dialogs::delete_permanently(&parent, &name).await {
-                s.send(WinMsg::DeleteConfirmed(rel, asked)).ok();
-            }
-        });
-    }
-
-    /// The user agreed to delete `rel` for good.
-    fn delete_now(&mut self, rel: PathBuf) {
-        match self.vault.delete_permanently(self.id, &rel) {
-            Ok(()) => {
-                history::leave(&rel, self);
-                self.sidebar.clear_selection();
-            }
-            Err(TrashError::Busy) => self.toast_busy(),
-            Err(TrashError::Missing | TrashError::NoTrash) => {}
-        }
-    }
-
-    /// E3: "“Name” moved to trash", Undo, at high priority so a new deletion
-    /// replaces the one before (whose trash the vault has just committed).
-    fn trash_toast(&self, id: u64, name: String, before: Option<PathBuf>, expect: Option<PathBuf>) {
-        let toast = adw::Toast::builder()
-            .title(gettext_f("“{name}” moved to trash", &[("name", &name)]))
-            .button_label(gettext("Undo"))
-            .priority(adw::ToastPriority::High)
-            // The trash happens as it goes.
-            .timeout(burrow_core::trash::TrashQueue::DELAY.as_secs() as u32)
-            .use_markup(false)
-            .build();
-        let (vault, tx) = (self.vault.downgrade(), self.tx.clone());
-        toast.connect_button_clicked(move |_| {
-            let Some(vault) = vault.upgrade() else { return };
-            let (before, expect, name, tx) =
-                (before.clone(), expect.clone(), name.clone(), tx.clone());
-            // During a move the Undo waits for it (and the trash with it).
-            vault.request_undo(id, move |result| {
-                let said = match result {
-                    Ok(_) => {
-                        tx.send(WinMsg::TrashUndone {
-                            reopen: before,
-                            expect,
-                        })
-                        .ok();
-                        return;
-                    }
-                    Err(UndoError::Busy) => failure_text(&MoveError::Busy, "", false),
-                    Err(UndoError::Committing) => gettext_f(
-                        "“{name}” is already on its way to the trash",
-                        &[("name", &name)],
-                    ),
-                    Err(UndoError::Committed) => gettext_f(
-                        "“{name}” is already in the trash. You can restore it from Files.",
-                        &[("name", &name)],
-                    ),
-                };
-                tx.send(WinMsg::Toast(said)).ok();
-            });
-        });
-        self.toasts.add_toast(toast);
-    }
-
     /// NAV-02: Show in Files. A note or folder is shown in its folder, the
     /// vault root (empty path) is opened itself, over the file manager's
     /// `ShowItems` (through the portal).
@@ -3491,6 +3293,57 @@ impl NoteWindow {
     /// The window is below 600 sp: separate pages.
     fn narrow(&self) -> bool {
         self.layout.get().paged()
+    }
+}
+
+/// What the window's controllers (`trash`, `moves`, `side`) need from it.
+/// Each is taken out of the window for its call (`trash_update`), so none
+/// of these reaches back into the controller being run.
+trait WinCtx: history::Nav {
+    fn vault(&self) -> &Vault;
+    fn id(&self) -> WinId;
+    /// This window's input, for workers, timers and dialogs to answer.
+    fn tx(&self) -> &relm4::Sender<WinMsg>;
+    fn toasts(&self) -> &adw::ToastOverlay;
+    fn sidebar(&self) -> &Sidebar;
+    /// Open `rel` here, as a step in the history (NAV-07); false if it
+    /// didn't open.
+    fn open(&mut self, rel: PathBuf) -> bool;
+
+    fn toast(&self, title: String) {
+        add_toast(self.toasts(), title);
+    }
+
+    /// "Still updating links": what every mutating operation says while a
+    /// move runs (§20).
+    fn toast_busy(&self) {
+        self.toast(failure_text(&MoveError::Busy, "", false));
+    }
+}
+
+impl WinCtx for NoteWindow {
+    fn vault(&self) -> &Vault {
+        &self.vault
+    }
+
+    fn id(&self) -> WinId {
+        self.id
+    }
+
+    fn tx(&self) -> &relm4::Sender<WinMsg> {
+        &self.tx
+    }
+
+    fn toasts(&self) -> &adw::ToastOverlay {
+        &self.toasts
+    }
+
+    fn sidebar(&self) -> &Sidebar {
+        &self.sidebar
+    }
+
+    fn open(&mut self, rel: PathBuf) -> bool {
+        NoteWindow::open(self, rel)
     }
 }
 

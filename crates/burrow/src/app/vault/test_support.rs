@@ -210,12 +210,7 @@ impl Sent {
             | WinMsg::TitleMoved { .. }
             | WinMsg::MoveHeld
             | WinMsg::MoveSlow
-            | WinMsg::Trash { .. }
-            | WinMsg::TrashConfirmed { .. }
-            | WinMsg::FolderCounted { .. }
-            | WinMsg::DeleteConfirmed { .. }
-            | WinMsg::Trashed { .. }
-            | WinMsg::TrashUndone { .. }
+            | WinMsg::Trash(_)
             | WinMsg::NewNoteIn { .. }
             | WinMsg::RenameItem { .. }
             | WinMsg::ShowInFiles { .. }

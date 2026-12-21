@@ -35,7 +35,7 @@
 
 use super::harness::{StepQueue, all, find};
 use crate::app::vault::{Vault, WinId};
-use crate::app::window::WinMsg;
+use crate::app::window::{TrashMsg, WinMsg};
 use crate::i18n::gettext;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
@@ -1105,7 +1105,7 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "trash folder",
-            |c| c.send(WinMsg::Trash(PathBuf::from("Work"))),
+            |c| c.send(WinMsg::Trash(TrashMsg::Request(PathBuf::from("Work")))),
             close_over,
         ),
         screen(
@@ -1132,7 +1132,11 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "toast",
-            |c| c.send(WinMsg::Trash(PathBuf::from("Gift ideas.md"))),
+            |c| {
+                c.send(WinMsg::Trash(TrashMsg::Request(PathBuf::from(
+                    "Gift ideas.md",
+                ))))
+            },
             nothing,
         ),
         // VLT-08's conflict banner: an unsaved edit, and the file changed

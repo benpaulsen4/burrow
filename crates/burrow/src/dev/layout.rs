@@ -22,7 +22,7 @@ use crate::app::sidebar::SidebarEvent;
 use crate::app::tag_view::TagOut;
 use crate::app::vault::{Vault, WinId};
 use crate::app::window::pane::Goto;
-use crate::app::window::{HistoryMsg, WinMsg};
+use crate::app::window::{HistoryMsg, TrashMsg, WinMsg};
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
@@ -559,7 +559,9 @@ fn steps() -> Vec<Step> {
     step(Box::new(|c, _| c.send(WinMsg::ToggleSidebar)));
     step(Box::new(|c, _| {
         c.sidebar_focus_for_checks();
-        c.send(WinMsg::Trash(PathBuf::from("Gift ideas.md")));
+        c.send(WinMsg::Trash(TrashMsg::Request(PathBuf::from(
+            "Gift ideas.md",
+        ))));
     }));
     step(Box::new(|c, r| {
         r.check(
