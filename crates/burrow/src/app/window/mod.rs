@@ -666,6 +666,18 @@ fn route_for(
     }
 }
 
+/// What showing a history entry comes to: a note that is gone isn't tried,
+/// nor is one another window has; `show` runs for the rest.
+fn step_for(visible: bool, open_elsewhere: bool, show: impl FnOnce() -> bool) -> Step {
+    if !visible {
+        Step::Gone
+    } else if open_elsewhere || !show() {
+        Step::Skip
+    } else {
+        Step::Shown
+    }
+}
+
 /// Whether a failed move says the vault may be partly changed.
 fn may_have_changed_vault(e: &MoveError) -> bool {
     matches!(
@@ -2278,17 +2290,7 @@ impl NoteWindow {
         }
         let cur = self.shown_rel();
         let mut history = std::mem::take(&mut self.history);
-        let try_show = |rel: &Path| {
-            if !self.vault.visible(rel) {
-                Step::Gone
-            } else if self.vault.open_elsewhere(self.id, rel)
-                || !self.show(rel.to_path_buf(), sender)
-            {
-                Step::Skip
-            } else {
-                Step::Shown
-            }
-        };
+        let try_show = |rel: &Path| self.try_show_step(rel, sender);
         if back {
             history.back(cur.as_deref(), try_show);
         } else {
@@ -2448,17 +2450,7 @@ impl NoteWindow {
             id.remove();
         }
         self.clear_save_toast();
-        if let Some(next) = self.vault.recent_unopened()
-            && self.show(next, sender)
-        {
-            return;
-        }
-        self.show_empty();
-        // WIN-04: with no note left, a narrow window shows its sidebar page,
-        // where another is chosen (§20).
-        if self.narrow() {
-            self.want_content = Some(false);
-        }
+        self.show_next_or_empty(sender);
     }
 
     /// NOTE-03: the note was written, so an auto-titled note's name follows
@@ -3196,21 +3188,27 @@ impl NoteWindow {
             p.discard();
         }
         let mut history = std::mem::take(&mut self.history);
-        let shown = history.back(None, |rel| {
-            if !self.vault.visible(rel) {
-                Step::Gone
-            } else if self.vault.open_elsewhere(self.id, rel)
-                || !self.show(rel.to_path_buf(), sender)
-            {
-                Step::Skip
-            } else {
-                Step::Shown
-            }
-        });
+        let shown = history.back(None, |rel| self.try_show_step(rel, sender));
         self.history = history;
-        if shown {
-            return;
+        if !shown {
+            self.show_next_or_empty(sender);
         }
+    }
+
+    /// One entry of the history, for `History::back` and `forward`: gone
+    /// from the vault, or another window has it (it is skipped, not asked
+    /// for), or shown here.
+    fn try_show_step(&mut self, rel: &Path, sender: &ComponentSender<Self>) -> Step {
+        let (visible, elsewhere) = (
+            self.vault.visible(rel),
+            self.vault.open_elsewhere(self.id, rel),
+        );
+        step_for(visible, elsewhere, || self.show(rel.to_path_buf(), sender))
+    }
+
+    /// The note went (closed, trashed): the most recent one that isn't open
+    /// elsewhere, or the empty state.
+    fn show_next_or_empty(&mut self, sender: &ComponentSender<Self>) {
         if let Some(next) = self.vault.recent_unopened()
             && self.show(next, sender)
         {
@@ -3827,6 +3825,28 @@ mod tests {
         // vault keeps a window's claim and its shown note the same, so the
         // case below is not reached.
         assert_eq!(route(Some(b), Some(me), false), Route::Open);
+    }
+
+    // NAV-07: what stepping through the history does with each entry.
+    #[test]
+    fn a_history_entry_is_gone_skipped_or_shown() {
+        let tried = Cell::new(false);
+        let step = |visible, elsewhere, shows| {
+            tried.set(false);
+            let step = step_for(visible, elsewhere, || {
+                tried.set(true);
+                shows
+            });
+            (step, tried.get())
+        };
+        // Gone from the vault: dropped, and never opened.
+        assert_eq!(step(false, false, true), (Step::Gone, false));
+        assert_eq!(step(false, true, true), (Step::Gone, false));
+        // Another window has it: kept, and never opened.
+        assert_eq!(step(true, true, true), (Step::Skip, false));
+        // It can't be read: kept, after trying.
+        assert_eq!(step(true, false, false), (Step::Skip, true));
+        assert_eq!(step(true, false, true), (Step::Shown, true));
     }
 
     #[test]
