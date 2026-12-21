@@ -508,9 +508,9 @@ pub struct NoteWindow {
     progress_toast: Option<adw::Toast>,
     /// LINK-03: the header's backlinks button and its popover.
     backlinks: Controller<backlinks::Backlinks>,
-    /// NAV-04: the quick switcher while it is open (its handlers hold it
-    /// weakly), to refresh when the index changes.
-    quick: Option<Rc<QuickSwitcher>>,
+    /// NAV-04: the quick switcher while it is open, to refresh when the
+    /// index changes.
+    quick: Option<Controller<QuickSwitcher>>,
     /// NAV-05: the sidebar's search page.
     search: Controller<SearchView>,
     /// NAV-06: the sidebar's tag filter page.
@@ -1431,7 +1431,7 @@ impl Component for NoteWindow {
                 }
                 // NAV-04: the switcher's rows match against the index.
                 if let Some(q) = &self.quick {
-                    q.refresh();
+                    q.sender().send(quick_switcher::Msg::Refresh).ok();
                 }
                 // The spinner goes, and the count appears (VLT-07).
                 if ready {
@@ -2167,8 +2167,7 @@ impl NoteWindow {
             return;
         }
         let (weak, here) = (self.vault.downgrade(), self.shown_rel());
-        let (s1, s2) = (sender.input_sender().clone(), sender.input_sender().clone());
-        self.quick = Some(quick_switcher::present(
+        self.quick = Some(QuickSwitcher::present(
             root,
             quick_switcher::Init {
                 lookup: Box::new(move |query| {
@@ -2192,12 +2191,11 @@ impl NoteWindow {
                             quick_switcher::results(None, &recent, &notes, here, query, &name)
                         })
                 }),
-                on_choice: Box::new(move |c| {
-                    s1.send(WinMsg::QuickChoice(c)).ok();
-                }),
-                on_closed: Box::new(move || {
-                    s2.send(WinMsg::QuickClosed).ok();
-                }),
+            },
+            sender.input_sender(),
+            |out| match out {
+                quick_switcher::Output::Chosen(c) => WinMsg::QuickChoice(c),
+                quick_switcher::Output::Closed => WinMsg::QuickClosed,
             },
         ));
     }

@@ -10,7 +10,7 @@
 //! `previous-match`, `activate`), as the entry emits them for the arrows and
 //! Enter.
 
-use super::harness::{Report, all, find};
+use super::harness::{Report, all, find, pump};
 use crate::app::vault::Vault;
 use crate::app::window::WinMsg;
 use relm4::adw::prelude::*;
@@ -112,6 +112,9 @@ fn press(d: &adw::Dialog, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         let keyval: u32 = key.into_glib();
         taken |= k.emit_by_name::<bool>("key-pressed", &[&keyval, &0u32, &mods]);
     }
+    // What the dialog does with the key is done when the main loop has
+    // run.
+    pump(50);
     taken
 }
 
@@ -377,6 +380,15 @@ fn on_disk(v: &Vault, rel: &str) -> bool {
     v.root().join(rel).exists()
 }
 
+/// The filter's own signal, as the arrows and Enter emit it, and what the
+/// dialog does with it.
+fn emit(d: &adw::Dialog, signal: &str) {
+    if let Some(e) = entry_of(d) {
+        e.emit_by_name::<()>(signal, &[]);
+    }
+    pump(50);
+}
+
 /// A button of the dialog by its label.
 fn button(d: &adw::Dialog, label: &str) -> Option<gtk::Button> {
     d.child().and_then(|c| {
@@ -475,9 +487,7 @@ fn move_to(steps: &mut Vec<Step>) {
             || format!("{:?}", taken_line(&d)),
         );
         // Down, as the filter's key does.
-        if let Some(e) = entry_of(&d) {
-            e.emit_by_name::<()>("next-match", &[]);
-        }
+        emit(&d, "next-match");
         r.check(
             "move: Down chooses the next folder that shows",
             chosen_text(&d).is_some_and(|t| t == "Work/Clients"),
@@ -488,18 +498,14 @@ fn move_to(steps: &mut Vec<Step>) {
             button(&d, "Move").is_some_and(|b| b.is_sensitive()) && taken_line(&d).is_none(),
             String::new,
         );
-        if let Some(e) = entry_of(&d) {
-            e.emit_by_name::<()>("next-match", &[]);
-            e.emit_by_name::<()>("next-match", &[]);
-        }
+        emit(&d, "next-match");
+        emit(&d, "next-match");
         r.check(
             "move: Down at the end stays",
             chosen_text(&d).is_some_and(|t| t == "Work/Clients/Acme Corporation"),
             || format!("{:?}", chosen_text(&d)),
         );
-        if let Some(e) = entry_of(&d) {
-            e.emit_by_name::<()>("previous-match", &[]);
-        }
+        emit(&d, "previous-match");
         r.check(
             "move: Up chooses the one before",
             chosen_text(&d).is_some_and(|t| t == "Work/Clients"),
@@ -536,9 +542,7 @@ fn move_to(steps: &mut Vec<Step>) {
             chosen_text(&d).is_some_and(|t| t == "Work/Clients"),
             || format!("{:?}", chosen_text(&d)),
         );
-        if let Some(e) = entry_of(&d) {
-            e.emit_by_name::<()>("activate", &[]);
-        }
+        emit(&d, "activate");
     }));
     steps.push(Box::new(|_, w, r| {
         r.check("move: Enter closes it", dialog(w).is_none(), String::new);
