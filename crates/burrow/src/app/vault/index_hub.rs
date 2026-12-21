@@ -648,7 +648,7 @@ impl Vault {
     /// rely on), and a panic here would take the app down like any other.
     pub fn note_saved(&self, rel: &Path, text: &str) {
         // NOTE-07: see `note_written`.
-        if self.0.borrow().is_hidden(rel) {
+        if self.0.borrow().trash.hides(rel) {
             return;
         }
         self.index_changed(vec![IndexOp::Update(rel.to_path_buf(), text.to_string())]);

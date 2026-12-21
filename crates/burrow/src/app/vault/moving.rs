@@ -1007,7 +1007,7 @@ impl Vault {
             || std::fs::symlink_metadata(root.join(from)).is_err()
             // NOTE-07: an item waiting for the trash is gone as far as the
             // user knows (a Move To… dialog left open, say).
-            || self.0.borrow().is_hidden(from)
+            || self.0.borrow().trash.hides(from)
         {
             return Err(MoveError::Invalid);
         }

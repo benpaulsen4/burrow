@@ -19,7 +19,6 @@ use super::window::{NoteWindow, WinInit, WinMsg};
 use burrow_core::attach;
 use burrow_core::fs::{ContentHash, content_hash};
 use burrow_core::title::{self, RenameError};
-use burrow_core::trash::TrashQueue;
 use burrow_core::vault::state::{self, VaultSettings, VaultState, WindowState};
 use burrow_core::vault::watch::{Change, VaultWatcher};
 use burrow_core::vault::{self, Entry, EntryKind};
@@ -48,6 +47,7 @@ pub use moving::{
     MoveError, MoveOutcome, failure_text, missed_text, move_busy, skipped_text, undo_failure_text,
     updated_text,
 };
+use trashing::TrashState;
 pub use trashing::{TrashError, UndoError};
 pub use windows::{MIN_WINDOW, WinId, restored_size};
 use windows::{WindowRegistry, live_size};
@@ -177,32 +177,10 @@ struct Inner {
     /// move's Undo is void if a later one touched its paths.
     rename_gen: u64,
     renames: std::collections::VecDeque<(u64, PathBuf, PathBuf)>,
-    /// NOTE-07: items waiting to be trashed. Hidden everywhere (tree, index,
-    /// name checks, history) but still on disk (`trashing` module).
-    trash: TrashQueue,
-    /// What each pending item took out of `state.json`, for Undo.
-    trash_meta: Vec<trashing::Meta>,
-    /// Items on their way to the trash (or being deleted) on a worker: out
-    /// of the queue, still on disk, still hidden.
-    committing: Vec<(u64, PathBuf)>,
-    commit_seq: u64,
-    /// The window that asked for each commit (by key), for its question.
-    commit_win: HashMap<u64, WinId>,
-    /// The queue id of each commit that came from the queue (by key), so an
-    /// Undo can tell "on its way" from "done".
-    commit_ids: HashMap<u64, u64>,
-    /// Undos asked for during a move, run when it is over.
-    undo_requested: Vec<trashing::DeferredUndo>,
+    /// NOTE-07: the pending trash (`trashing` module).
+    trash: TrashState,
     /// What the vault does outside itself (`effects` module).
     fx: Rc<dyn Effects>,
-}
-
-impl Inner {
-    /// NOTE-07: the path is, or is under, an item waiting to be trashed or
-    /// on its way to the trash.
-    fn is_hidden(&self, rel: &Path) -> bool {
-        self.trash.hides(rel) || self.committing.iter().any(|(_, p)| rel.starts_with(p))
-    }
 }
 
 #[derive(Clone)]
@@ -261,13 +239,7 @@ impl Vault {
             empty_later: Vec::new(),
             rename_gen: 0,
             renames: std::collections::VecDeque::new(),
-            trash: TrashQueue::new(),
-            trash_meta: Vec::new(),
-            committing: Vec::new(),
-            commit_seq: 0,
-            commit_win: HashMap::new(),
-            commit_ids: HashMap::new(),
-            undo_requested: Vec::new(),
+            trash: TrashState::new(),
             fx,
         }))))
     }
@@ -391,7 +363,7 @@ impl Vault {
     /// (NOTE-07): what a window may open or go back to.
     pub fn visible(&self, rel: &Path) -> bool {
         let b = self.0.borrow();
-        !b.is_hidden(rel) && b.root.join(rel).exists()
+        !b.trash.hides(rel) && b.root.join(rel).exists()
     }
 
     /// The most recently viewed note that still exists and isn't open in a
@@ -400,7 +372,7 @@ impl Vault {
         let b = self.0.borrow();
         b.state
             .most_recent_except(&|p| {
-                b.wins.claims.owner(p).is_some() || b.is_hidden(p) || !b.root.join(p).is_file()
+                b.wins.claims.owner(p).is_some() || b.trash.hides(p) || !b.root.join(p).is_file()
             })
             .map(Path::to_path_buf)
     }
@@ -411,7 +383,7 @@ impl Vault {
         // One borrow for the list, then the disk without it.
         let (root, listed): (PathBuf, Vec<PathBuf>) = {
             let b = self.0.borrow();
-            let shown = b.state.recent.iter().filter(|p| !b.is_hidden(p));
+            let shown = b.state.recent.iter().filter(|p| !b.trash.hides(p));
             (b.root.clone(), shown.cloned().collect())
         };
         listed
@@ -426,7 +398,7 @@ impl Vault {
         // NOTE-07: a note waiting for the trash is out of the vault; a save
         // that raced the delete mustn't bring it back (the index, the
         // watcher's own-write record).
-        if b.is_hidden(rel) {
+        if b.trash.hides(rel) {
             return;
         }
         b.written.insert(rel.to_path_buf(), hash);
@@ -503,7 +475,7 @@ impl Vault {
         // of the vault until it is restored or gone.
         {
             let b = self.0.borrow();
-            present_files.retain(|p| !b.is_hidden(p));
+            present_files.retain(|p| !b.trash.hides(p));
         }
         let mut changed = false;
         if rescan {
@@ -582,7 +554,7 @@ impl Vault {
         let mut rescan = false;
         let mut live: Vec<(&PathBuf, &PathBuf)> = Vec::new();
         for (from, to) in renames {
-            if self.0.borrow().trash.hides(from) {
+            if self.0.borrow().trash.pending(from) {
                 // NOTE-07: an item waiting for the trash was renamed from
                 // outside: the pending trash follows it, and it stays hidden.
                 self.pending_renamed(from, to);
@@ -659,7 +631,7 @@ impl Vault {
             let b = self.0.borrow();
             fresh
                 .into_iter()
-                .filter(|e| !b.is_hidden(&e.path))
+                .filter(|e| !b.trash.hides(&e.path))
                 .collect()
         };
         let is_folder = |e: &Entry| e.kind == EntryKind::Folder;
@@ -767,7 +739,7 @@ impl Vault {
         let b = self.0.borrow();
         let mut stems = stems_in(&b.root.join(dir), except)?;
         // `stems_in` lists notes by stem: drop the ones whose file is pending.
-        stems.retain(|s| !b.trash.hides(&dir.join(title::file_name(s))));
+        stems.retain(|s| !b.trash.pending(&dir.join(title::file_name(s))));
         Ok(stems)
     }
 
@@ -783,7 +755,7 @@ impl Vault {
         Ok(std::fs::read_dir(b.root.join(dir))?
             .filter_map(Result::ok)
             .map(|e| e.file_name())
-            .filter(|n| !b.trash.hides(&dir.join(n)))
+            .filter(|n| !b.trash.pending(&dir.join(n)))
             .map(|n| n.to_string_lossy().into_owned())
             .collect())
     }
@@ -1115,9 +1087,6 @@ impl Vault {
                 if let Some(n) = vault::reprefix(p, from, to) {
                     *p = n;
                 }
-            }
-            for m in &mut b.trash_meta {
-                m.remap(from, to);
             }
             let written = std::mem::take(&mut b.written);
             b.written = written
