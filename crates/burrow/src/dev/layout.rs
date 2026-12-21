@@ -1157,6 +1157,10 @@ fn steps() -> Vec<Step> {
             || format!("tracked {tracked}, sheet alive {sheet}, window alive {win}"),
         );
     }));
+    // The pickers (NAV-04, NAV-02): last, as they make and move notes.
+    for f in super::pickers::steps() {
+        step(Box::new(move |c, r| f(&c.vault, &c.win, r)));
+    }
     s
 }
 

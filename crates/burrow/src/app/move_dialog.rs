@@ -2,14 +2,18 @@
 //! list of every folder by path. "Vault root" comes first
 //! and the item's current folder is dimmed. A folder can't go into itself or
 //! below itself, so those aren't listed.
+//!
+//! A Relm4 component: the window holds its `Controller` while it is open and
+//! does what it says (`Output`: `Chosen(folder)`, `Closed`).
 
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::picker;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
+use relm4::prelude::*;
+// `view!` by its own name, so xgettext sees the strings in it (§15).
 use relm4::{adw, gtk, view};
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,12 +43,12 @@ pub fn targets(folders: &[PathBuf], from: &Path) -> Vec<Target> {
         .collect()
 }
 
-/// The line a target shows: its path, or "Vault root".
-fn label_of(t: &Target) -> String {
-    if t.folder.as_os_str().is_empty() {
+/// What a folder shows as: its path, or "Vault root".
+fn label_of(folder: &Path) -> String {
+    if folder.as_os_str().is_empty() {
         gettext("Vault root")
     } else {
-        t.folder.to_string_lossy().into_owned()
+        folder.to_string_lossy().into_owned()
     }
 }
 
@@ -67,8 +71,31 @@ pub struct Init {
     pub folders: Vec<PathBuf>,
     /// Whether the item's name is taken in this folder already.
     pub taken: Box<dyn Fn(&Path) -> bool>,
-    /// The folder chosen (empty for the root).
-    pub on_move: Box<dyn Fn(PathBuf)>,
+}
+
+/// What the dialog tells the window.
+#[derive(Debug)]
+pub enum Output {
+    /// The folder chosen (empty for the root); the dialog is closing.
+    Chosen(PathBuf),
+    /// The dialog closed, chosen or not.
+    Closed,
+}
+
+#[derive(Debug)]
+pub enum Msg {
+    /// The filter text changed.
+    Filter(String),
+    /// The choice changed: what it allows is shown.
+    Selected,
+    /// Down or Up in the filter.
+    Step {
+        down: bool,
+    },
+    /// Move, Enter in the filter, a double click on a line.
+    Confirm,
+    Cancel,
+    Closed,
 }
 
 struct Line {
@@ -77,14 +104,99 @@ struct Line {
     label: String,
 }
 
-/// Open the dialog over `parent`.
-pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) {
-    let title = gettext_f("Move “{name}”", &[("name", &init.name)]);
+pub struct MoveDialog {
+    /// The list is dynamic: a row per folder.
+    lines: Vec<Line>,
+    taken: Box<dyn Fn(&Path) -> bool>,
+}
+
+impl MoveDialog {
+    /// Open the dialog over `parent`; `to_msg` turns what it says into the
+    /// window's message.
+    pub fn present<M: 'static>(
+        parent: &impl IsA<gtk::Widget>,
+        init: Init,
+        sender: &relm4::Sender<M>,
+        to_msg: impl Fn(Output) -> M + 'static,
+    ) -> Controller<Self> {
+        let ctl = Self::builder().launch(init).forward(sender, to_msg);
+        ctl.widget().present(Some(parent));
+        let search = ctl.widgets().search.clone();
+        // Only here is the window known to take the focus.
+        glib::idle_add_local_once(move || {
+            search.grab_focus();
+        });
+        ctl
+    }
+
+    /// The lines that can be chosen and show, in order.
+    fn shown(&self) -> Vec<&Line> {
+        self.lines
+            .iter()
+            .filter(|l| l.row.is_visible() && !l.target.current)
+            .collect()
+    }
+
+    /// The first line that can be chosen and shows.
+    fn select_first(&self, list: &gtk::ListBox) {
+        list.select_row(self.shown().first().map(|l| &l.row));
+    }
+
+    /// The folder the choice is on.
+    fn chosen(&self, list: &gtk::ListBox) -> Option<&Target> {
+        let row = list.selected_row()?;
+        self.lines.iter().find(|l| l.row == row).map(|l| &l.target)
+    }
+}
+
+/// A folder's row: its icon and path, dimmed (and said to be the current
+/// folder) when the item is in it already.
+fn folder_row(target: &Target, label: &str) -> gtk::ListBoxRow {
     view! {
-        dialog = adw::Dialog {
+        row = gtk::ListBoxRow {
+            set_selectable: !target.current,
+            set_activatable: !target.current,
+            // The row, not its label, takes the focus (ED-23).
+            update_property: &[gtk::accessible::Property::Label(label)],
+            #[wrap(Some)]
+            set_child = &gtk::Box {
+                set_spacing: 8,
+                set_margin_top: 6,
+                set_margin_bottom: 6,
+
+                gtk::Image { set_icon_name: Some("folder-symbolic") },
+                gtk::Label {
+                    set_label: label,
+                    set_xalign: 0.0,
+                    set_hexpand: true,
+                    set_ellipsize: gtk::pango::EllipsizeMode::Middle,
+                },
+            },
+        }
+    }
+    if target.current {
+        row.add_css_class("dim-label");
+        // Dimmed is not enough for everyone: say why it can't be chosen.
+        let note = gettext("Current folder");
+        row.set_tooltip_text(Some(&note));
+        row.update_property(&[gtk::accessible::Property::Description(&note)]);
+    }
+    row
+}
+
+#[relm4::component(pub)]
+impl Component for MoveDialog {
+    type Init = Init;
+    type Input = Msg;
+    type Output = Output;
+    type CommandOutput = ();
+
+    view! {
+        adw::Dialog {
             set_title: &title,
             set_content_width: 380,
             set_content_height: 480,
+            connect_closed => Msg::Closed,
 
             #[wrap(Some)]
             set_child = &adw::ToolbarView {
@@ -92,15 +204,16 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) {
                     set_show_start_title_buttons: false,
                     set_show_end_title_buttons: false,
 
-                    #[name = "cancel"]
                     pack_start = &gtk::Button {
                         set_label: &gettext("Cancel"),
+                        connect_clicked => Msg::Cancel,
                     },
                     #[name = "move_button"]
                     pack_end = &gtk::Button {
                         set_label: &gettext("Move"),
                         add_css_class: "suggested-action",
                         set_sensitive: false,
+                        connect_clicked => Msg::Confirm,
                     },
                 },
                 add_top_bar = &gtk::Box {
@@ -115,6 +228,14 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) {
                         set_placeholder_text: Some(&gettext("Filter folders")),
                         // A placeholder isn't a name (ED-23).
                         update_property: &[gtk::accessible::Property::Label(&gettext("Filter folders"))],
+                        connect_search_changed[sender] => move |s| {
+                            sender.input(Msg::Filter(s.text().to_string()));
+                        },
+                        // Down and Up move through what shows, while the
+                        // entry keeps focus.
+                        connect_next_match => Msg::Step { down: true },
+                        connect_previous_match => Msg::Step { down: false },
+                        connect_activate => Msg::Confirm,
                     },
                 },
 
@@ -131,6 +252,13 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) {
                             add_css_class: "navigation-sidebar",
                             set_selection_mode: gtk::SelectionMode::Single,
                             set_activate_on_single_click: false,
+                            // The list loses its choice as the dialog is torn
+                            // down, after the window dropped the controller:
+                            // nobody is left to tell then.
+                            connect_row_selected[sender] => move |_, _| {
+                                sender.input_sender().send(Msg::Selected).ok();
+                            },
+                            connect_row_activated[sender] => move |_, _| sender.input(Msg::Confirm),
                         },
                     },
                     #[name = "taken_label"]
@@ -149,181 +277,88 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) {
         }
     }
 
-    // The list is dynamic: a row per folder.
-    let lines: Rc<Vec<Line>> = Rc::new(
-        targets(&init.folders, &init.from)
+    fn init(init: Init, root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
+        let title = gettext_f("Move “{name}”", &[("name", &init.name)]);
+        let widgets = view_output!();
+        let lines = targets(&init.folders, &init.from)
             .into_iter()
             .map(|target| {
-                let label = label_of(&target);
-                view! {
-                    row = gtk::ListBoxRow {
-                        set_selectable: !target.current,
-                        set_activatable: !target.current,
-                        // The row, not its label, takes the focus (ED-23).
-                        update_property: &[gtk::accessible::Property::Label(&label)],
-                        #[wrap(Some)]
-                        set_child = &gtk::Box {
-                            set_spacing: 8,
-                            set_margin_top: 6,
-                            set_margin_bottom: 6,
-
-                            gtk::Image { set_icon_name: Some("folder-symbolic") },
-                            gtk::Label {
-                                set_label: &label,
-                                set_xalign: 0.0,
-                                set_hexpand: true,
-                                set_ellipsize: gtk::pango::EllipsizeMode::Middle,
-                            },
-                        },
-                    }
-                }
-                if target.current {
-                    row.add_css_class("dim-label");
-                    // Dimmed is not enough for everyone: say why it can't be
-                    // chosen.
-                    let note = gettext("Current folder");
-                    row.set_tooltip_text(Some(&note));
-                    row.update_property(&[gtk::accessible::Property::Description(&note)]);
-                }
-                list.append(&row);
+                let label = label_of(&target.folder);
+                let row = folder_row(&target, &label);
+                widgets.list.append(&row);
                 Line { row, target, label }
             })
-            .collect(),
-    );
-
-    let init = Rc::new(init);
-    let current: Rc<RefCell<Option<PathBuf>>> = Rc::default();
-
-    // What the selection allows: Move works unless the name is taken there.
-    let refresh = {
-        let (move_button, taken_label, init) =
-            (move_button.clone(), taken_label.clone(), init.clone());
-        let current = current.clone();
-        move || {
-            let chosen = current.borrow().clone();
-            let taken = chosen.as_deref().is_some_and(|f| (init.taken)(f));
-            move_button.set_sensitive(chosen.is_some() && !taken);
-            taken_label.set_visible(taken);
-            if taken {
-                let folder = chosen.map(|f| {
-                    if f.as_os_str().is_empty() {
-                        gettext("Vault root")
-                    } else {
-                        f.to_string_lossy().into_owned()
-                    }
-                });
-                taken_label.set_label(&gettext_f(
-                    "“{folder}” already has an item with this name",
-                    &[("folder", &folder.unwrap_or_default())],
-                ));
-            }
-        }
-    };
-    let refresh = Rc::new(refresh);
-    {
-        let (lines, current, refresh) = (lines.clone(), current.clone(), refresh.clone());
-        list.connect_row_selected(move |_, row| {
-            *current.borrow_mut() = row.and_then(|r| {
-                lines
-                    .iter()
-                    .find(|l| l.row == *r)
-                    .map(|l| l.target.folder.clone())
-            });
-            refresh();
-        });
+            .collect();
+        let model = MoveDialog {
+            lines,
+            taken: init.taken,
+        };
+        model.select_first(&widgets.list);
+        root.set_focus(Some(&widgets.search));
+        ComponentParts { model, widgets }
     }
 
-    // The first line that can be chosen and shows.
-    let select_first = {
-        let (lines, list) = (lines.clone(), list.clone());
-        move || {
-            let first = lines
-                .iter()
-                .find(|l| l.row.is_visible() && !l.target.current)
-                .map(|l| l.row.clone());
-            list.select_row(first.as_ref());
+    fn update_with_view(
+        &mut self,
+        widgets: &mut Self::Widgets,
+        msg: Msg,
+        sender: ComponentSender<Self>,
+        root: &Self::Root,
+    ) {
+        match msg {
+            Msg::Filter(q) => {
+                for l in &self.lines {
+                    l.row.set_visible(matches(&q, &l.label));
+                }
+                // Keep the choice while it still shows.
+                if !widgets.list.selected_row().is_some_and(|r| r.is_visible()) {
+                    self.select_first(&widgets.list);
+                }
+            }
+            // What the selection allows: Move works unless the name is
+            // taken there.
+            Msg::Selected => {
+                let chosen = self.chosen(&widgets.list).map(|t| t.folder.as_path());
+                let taken = chosen.is_some_and(|f| (self.taken)(f));
+                widgets
+                    .move_button
+                    .set_sensitive(chosen.is_some() && !taken);
+                widgets.taken_label.set_visible(taken);
+                if let Some(f) = chosen.filter(|_| taken) {
+                    widgets.taken_label.set_label(&gettext_f(
+                        "“{folder}” already has an item with this name",
+                        &[("folder", &label_of(f))],
+                    ));
+                }
+            }
+            Msg::Step { down } => {
+                let shown = self.shown();
+                let at = widgets
+                    .list
+                    .selected_row()
+                    .and_then(|r| shown.iter().position(|l| l.row == r));
+                if let Some(i) = picker::step(shown.len(), at, down) {
+                    widgets.list.select_row(Some(&shown[i].row));
+                }
+            }
+            Msg::Confirm => {
+                if !widgets.move_button.is_sensitive() {
+                    return;
+                }
+                let Some(folder) = self.chosen(&widgets.list).map(|t| t.folder.clone()) else {
+                    return;
+                };
+                root.close();
+                sender.output(Output::Chosen(folder)).ok();
+            }
+            Msg::Cancel => {
+                root.close();
+            }
+            Msg::Closed => {
+                sender.output(Output::Closed).ok();
+            }
         }
-    };
-    let select_first = Rc::new(select_first);
-    {
-        let (lines, list, first) = (lines.clone(), list.clone(), select_first.clone());
-        search.connect_search_changed(move |s| {
-            let q = s.text();
-            for l in lines.iter() {
-                l.row.set_visible(matches(&q, &l.label));
-            }
-            // Keep the choice while it still shows.
-            if !list.selected_row().is_some_and(|r| r.is_visible()) {
-                first();
-            }
-        });
     }
-    // Down and Up move through what shows, while the entry keeps focus.
-    let step = {
-        let (lines, list) = (lines.clone(), list.clone());
-        Rc::new(move |down: bool| {
-            let shown: Vec<&Line> = lines
-                .iter()
-                .filter(|l| l.row.is_visible() && !l.target.current)
-                .collect();
-            let at = list
-                .selected_row()
-                .and_then(|r| shown.iter().position(|l| l.row == r));
-            let next = match (at, down) {
-                (None, _) => shown.first(),
-                (Some(i), true) => shown.get(i + 1).or(shown.get(i)),
-                (Some(i), false) => shown.get(i.saturating_sub(1)),
-            };
-            if let Some(l) = next {
-                list.select_row(Some(&l.row));
-            }
-        })
-    };
-    let s = step.clone();
-    search.connect_next_match(move |_| s(true));
-    search.connect_previous_match(move |_| step(false));
-
-    // Move, Enter in the filter, a double click on a line.
-    let confirm = {
-        let (dialog, current, init, move_button) = (
-            dialog.downgrade(),
-            current.clone(),
-            init.clone(),
-            move_button.clone(),
-        );
-        Rc::new(move || {
-            if !move_button.is_sensitive() {
-                return;
-            }
-            let Some(folder) = current.borrow().clone() else {
-                return;
-            };
-            if let Some(d) = dialog.upgrade() {
-                d.close();
-            }
-            (init.on_move)(folder);
-        })
-    };
-    let c = confirm.clone();
-    move_button.connect_clicked(move |_| c());
-    let c = confirm.clone();
-    search.connect_activate(move |_| c());
-    let c = confirm.clone();
-    list.connect_row_activated(move |_, _| c());
-    let d = dialog.downgrade();
-    cancel.connect_clicked(move |_| {
-        if let Some(d) = d.upgrade() {
-            d.close();
-        }
-    });
-
-    select_first();
-    dialog.set_focus(Some(&search));
-    dialog.present(Some(parent));
-    // Only here is the window known to take the focus.
-    glib::idle_add_local_once(move || {
-        search.grab_focus();
-    });
 }
 
 #[cfg(test)]

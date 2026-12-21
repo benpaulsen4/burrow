@@ -6,21 +6,23 @@
 //!
 //! The entry keeps the focus: a capture-phase key controller on the dialog
 //! moves the selection (Up, Down) and acts on it (Enter, Shift+Enter,
-//! Ctrl+Enter, Esc). The window does what was chosen (`Choice`).
+//! Ctrl+Enter, Esc). It is a Relm4 component: the window holds its
+//! `Controller` while it is open, sends it `Msg::Refresh` when the index
+//! changes and does what it says (`Output`: `Chosen(Choice)`, `Closed`).
 
 use super::suggest::{self, creatable, folder_of};
 use crate::editor::complete::Suggestion;
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::picker;
 use crate::ui::suggest::{Entry, row_for};
 use burrow_core::index::Index;
 use burrow_core::title::{fold, of_path};
 use relm4::adw::prelude::*;
 use relm4::gtk::{gdk, glib, pango};
+use relm4::prelude::*;
 // `view!` by its own name, so xgettext sees the strings in it (§15).
 use relm4::{adw, gtk, view};
-use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 /// How many notes the list shows: C1 shows four; eight fit a laptop screen
 /// with room to spare and keep the list a glance.
@@ -174,9 +176,15 @@ pub enum Choice {
 pub struct Init {
     /// The rows for a query, from the vault (`results`).
     pub lookup: Box<dyn Fn(&str) -> Results>,
-    pub on_choice: Box<dyn Fn(Choice)>,
+}
+
+/// What the dialog tells the window.
+#[derive(Debug)]
+pub enum Output {
+    /// The user chose; the dialog is closing.
+    Chosen(Choice),
     /// The dialog closed, chosen or not.
-    pub on_closed: Box<dyn Fn()>,
+    Closed,
 }
 
 /// One row of the list, by index.
@@ -187,32 +195,221 @@ enum Line {
     Waiting,
 }
 
-/// The open dialog. The window keeps it while it is open (the dialog's own
-/// handlers hold it weakly) and calls `refresh` when the index changes.
-pub struct QuickSwitcher {
-    init: Init,
-    dialog: adw::Dialog,
-    search: gtk::SearchEntry,
-    list: gtk::ListBox,
-    scroller: gtk::ScrolledWindow,
-    lines: RefCell<Vec<Line>>,
-    /// The text the rows were made for: Enter acts on rows for what is
-    /// typed now, not on ones a later key hasn't replaced yet.
-    built_for: RefCell<String>,
-    /// The next button press opens in a new window (Ctrl, or the middle
-    /// button).
-    new_window_click: Cell<bool>,
+/// What a key does in the dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    /// Up and Down move through the rows that can be chosen.
+    Step {
+        down: bool,
+    },
+    /// Enter acts on the chosen row.
+    Choose {
+        new_window: bool,
+    },
+    /// Ctrl+Enter makes the typed name, whatever is chosen.
+    CreateTyped {
+        new_window: bool,
+    },
+    Close,
 }
 
-/// Open the switcher over `parent`.
-pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> {
+/// What `key` does, if the dialog takes it; any other key goes on to the
+/// entry.
+fn key_action(key: gdk::Key, mods: gdk::ModifierType) -> Option<KeyAction> {
+    let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+    let new_window = mods.contains(gdk::ModifierType::SHIFT_MASK);
+    match key {
+        gdk::Key::Up | gdk::Key::KP_Up => Some(KeyAction::Step { down: false }),
+        gdk::Key::Down | gdk::Key::KP_Down => Some(KeyAction::Step { down: true }),
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter if ctrl => {
+            Some(KeyAction::CreateTyped { new_window })
+        }
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+            Some(KeyAction::Choose { new_window })
+        }
+        gdk::Key::Escape => Some(KeyAction::Close),
+        _ => None,
+    }
+}
+
+/// The rows `r` makes: the spinner, then the notes, then Create.
+fn lines_of(r: &Results) -> Vec<Line> {
+    let waiting = r.waiting.then_some(Line::Waiting);
+    let notes = r.hits.iter().map(|h| Line::Note(h.path.clone()));
+    let create = r.create.iter().map(|n| Line::Create(n.clone()));
+    waiting.into_iter().chain(notes).chain(create).collect()
+}
+
+/// The row chosen after the rows were made again: a note stays chosen while
+/// it is listed; otherwise the first result is (so the index arriving moves
+/// the choice off Create).
+fn chosen_after(lines: &[Line], chosen: Option<&Line>) -> Option<usize> {
+    chosen
+        .filter(|l| matches!(l, Line::Note(_)))
+        .and_then(|k| lines.iter().position(|l| l == k))
+        .or_else(|| lines.iter().position(|l| *l != Line::Waiting))
+}
+
+/// The row Up or Down moves to from the row at index `at`, among the rows
+/// that can be chosen.
+fn step(lines: &[Line], at: Option<usize>, down: bool) -> Option<usize> {
+    let can: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i] != Line::Waiting)
+        .collect();
+    let at = at.and_then(|r| can.iter().position(|&i| i == r));
+    picker::step(can.len(), at, down).map(|i| can[i])
+}
+
+/// The open dialog. The window keeps its `Controller` while it is open and
+/// sends `Msg::Refresh` when the index changes.
+pub struct QuickSwitcher {
+    lookup: Box<dyn Fn(&str) -> Results>,
+    lines: Vec<Line>,
+    /// The text the rows were made for: Enter acts on rows for what is
+    /// typed now, not on ones a later key hasn't replaced yet.
+    built_for: String,
+    /// The next button press opens in a new window (Ctrl, or the middle
+    /// button).
+    new_window_click: bool,
+}
+
+#[derive(Debug)]
+pub enum Msg {
+    /// Make the rows again for what is typed (and after the index changed).
+    Refresh,
+    Key(KeyAction),
+    /// A button went down on the list; `new_window` for Ctrl or the middle
+    /// button.
+    Pressed {
+        new_window: bool,
+    },
+    /// It came up at `y` in the list: the row there opens.
+    Released {
+        y: f64,
+    },
+    Closed,
+}
+
+impl QuickSwitcher {
+    /// Open the switcher over `parent`; `to_msg` turns what it says into
+    /// the window's message.
+    pub fn present<M: 'static>(
+        parent: &impl IsA<gtk::Widget>,
+        init: Init,
+        sender: &relm4::Sender<M>,
+        to_msg: impl Fn(Output) -> M + 'static,
+    ) -> Controller<Self> {
+        let ctl = Self::builder().launch(init).forward(sender, to_msg);
+        ctl.widget().present(Some(parent));
+        let search = ctl.widgets().search.clone();
+        // Only here is the window known to take the focus.
+        glib::idle_add_local_once(move || {
+            search.grab_focus();
+        });
+        ctl
+    }
+
+    /// Make the rows again for what is typed.
+    fn refresh(&mut self, w: &QuickSwitcherWidgets) {
+        let text = w.search.text().to_string();
+        let r = (self.lookup)(&text);
+        self.built_for = text;
+        let kept = selected(&self.lines, &w.list);
+        w.list.remove_all();
+        if r.waiting {
+            w.list.append(&row_for(&Entry::Waiting));
+        }
+        for h in &r.hits {
+            w.list.append(&row_for(&Entry::Item(Suggestion {
+                label: h.label.clone(),
+                positions: h.positions.clone(),
+                detail: h.detail.clone(),
+                insert: String::new(),
+                alias: None,
+            })));
+        }
+        if let Some(name) = &r.create {
+            w.list.append(&create_row(name));
+        }
+        self.lines = lines_of(&r);
+        // An empty list says so to a screen reader by having no rows; it
+        // hides, so the footer meets the entry.
+        w.scroller.set_visible(!self.lines.is_empty());
+        select(w, chosen_after(&self.lines, kept.as_ref()));
+    }
+
+    /// Act on the chosen row.
+    fn choose(&self, w: &QuickSwitcherWidgets, new_window: bool) -> Option<Choice> {
+        match selected(&self.lines, &w.list)? {
+            Line::Note(path) => Some(Choice::Open { path, new_window }),
+            Line::Create(name) => Some(Choice::Create { name, new_window }),
+            Line::Waiting => None,
+        }
+    }
+}
+
+/// The row that is chosen.
+fn selected(lines: &[Line], list: &gtk::ListBox) -> Option<Line> {
+    let i = list.selected_row()?.index();
+    lines.get(usize::try_from(i).ok()?).cloned()
+}
+
+/// Choose the row at `at`.
+fn select(w: &QuickSwitcherWidgets, at: Option<usize>) {
+    let row = at.and_then(|i| w.list.row_at_index(i as i32));
+    w.list.select_row(row.as_ref());
+    // Focus stays in the entry, so a screen reader follows the choice
+    // through the entry's active descendant (the combobox pattern).
+    match &row {
+        Some(r) => w
+            .search
+            .update_relation(&[gtk::accessible::Relation::ActiveDescendant(r.upcast_ref())]),
+        None => w
+            .search
+            .reset_relation(gtk::AccessibleRelation::ActiveDescendant),
+    }
+    // Keep it in sight in a list that scrolls, without taking the
+    // entry's focus. Laid out rows only: a fresh list starts at the top.
+    if let Some(r) = row
+        && let Some(b) = r.compute_bounds(&w.list)
+    {
+        let adj = w.scroller.vadjustment();
+        let (top, bottom) = (f64::from(b.y()), f64::from(b.y() + b.height()));
+        if top < adj.value() {
+            adj.set_value(top);
+        } else if bottom > adj.value() + adj.page_size() {
+            adj.set_value(bottom - adj.page_size());
+        }
+    }
+}
+
+#[relm4::component(pub)]
+impl Component for QuickSwitcher {
+    type Init = Init;
+    type Input = Msg;
+    type Output = Output;
+    type CommandOutput = ();
+
     view! {
-        dialog = adw::Dialog {
+        adw::Dialog {
             // Not shown (there is no header bar); a screen reader reads it.
             set_title: &gettext("Quick Switcher"),
             set_content_width: 560,
             set_follows_content_size: true,
             add_css_class: "quick-switcher",
+
+            // The entry keeps the focus; these keys are the list's.
+            add_controller = gtk::EventControllerKey {
+                set_propagation_phase: gtk::PropagationPhase::Capture,
+                connect_key_pressed[sender] => move |_, key, _, mods| match key_action(key, mods) {
+                    Some(action) => {
+                        sender.input(Msg::Key(action));
+                        glib::Propagation::Stop
+                    }
+                    None => glib::Propagation::Proceed,
+                },
+            },
+            connect_closed => Msg::Closed,
 
             #[wrap(Some)]
             set_child = &gtk::Box {
@@ -227,6 +424,7 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> 
                     // (the default 150 ms delay would leave stale rows).
                     set_search_delay: 0,
                     update_property: &[gtk::accessible::Property::Label(&gettext("Note Name"))],
+                    connect_search_changed => Msg::Refresh,
                 },
 
                 #[name = "scroller"]
@@ -243,6 +441,33 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> 
                         set_activate_on_single_click: false,
                         set_focusable: false,
                         update_property: &[gtk::accessible::Property::Label(&gettext("Notes"))],
+                        // The separator above "Create note" is the list's
+                        // header for that row, as in the link popup (B3).
+                        set_header_func: |row, _| {
+                            let create = row.widget_name() == "create";
+                            let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+                            row.set_header(create.then_some(&rule));
+                        },
+
+                        // A click opens the row; Ctrl+click and a middle
+                        // click open it in a new window. The press says
+                        // which; the list activates on the release.
+                        add_controller = gtk::GestureClick {
+                            set_button: 0,
+                            set_propagation_phase: gtk::PropagationPhase::Capture,
+                            connect_pressed[sender] => move |g, _, _, _| {
+                                let ctrl = g
+                                    .current_event_state()
+                                    .contains(gdk::ModifierType::CONTROL_MASK);
+                                let new_window = ctrl || g.current_button() == gdk::BUTTON_MIDDLE;
+                                sender.input(Msg::Pressed { new_window });
+                            },
+                            connect_released[sender] => move |g, _, _, y| {
+                                if g.current_button() != gdk::BUTTON_SECONDARY {
+                                    sender.input(Msg::Released { y });
+                                }
+                            },
+                        },
                     },
                 },
 
@@ -304,227 +529,84 @@ pub fn present(parent: &impl IsA<gtk::Widget>, init: Init) -> Rc<QuickSwitcher> 
             },
         }
     }
-    // The separator above "Create note" is the list's header for that row,
-    // as in the link popup (B3).
-    list.set_header_func(|row, _| {
-        let create = row.widget_name() == "create";
-        let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
-        row.set_header(create.then_some(&rule));
-    });
 
-    let qs = Rc::new(QuickSwitcher {
-        init,
-        dialog: dialog.clone(),
-        search: search.clone(),
-        list: list.clone(),
-        scroller: scroller.clone(),
-        lines: RefCell::default(),
-        built_for: RefCell::default(),
-        new_window_click: Cell::new(false),
-    });
-
-    let w = Rc::downgrade(&qs);
-    search.connect_search_changed(move |_| {
-        if let Some(q) = w.upgrade() {
-            q.refresh();
-        }
-    });
-    // A click opens the row; Ctrl+click and a middle click open it in a new
-    // window. The press says which; the list activates on the release.
-    let click = gtk::GestureClick::new();
-    click.set_button(0);
-    click.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let w = Rc::downgrade(&qs);
-    click.connect_pressed(move |g, _, _, _| {
-        if let Some(q) = w.upgrade() {
-            let ctrl = g
-                .current_event_state()
-                .contains(gdk::ModifierType::CONTROL_MASK);
-            q.new_window_click
-                .set(ctrl || g.current_button() == gdk::BUTTON_MIDDLE);
-        }
-    });
-    let w = Rc::downgrade(&qs);
-    click.connect_released(move |g, _, _, y| {
-        let Some(q) = w.upgrade() else { return };
-        if g.current_button() == gdk::BUTTON_SECONDARY {
-            return;
-        }
-        if let Some(row) = q.list.row_at_y(y as i32)
-            && row.is_selectable()
-        {
-            q.list.select_row(Some(&row));
-            q.choose(q.new_window_click.take());
-        }
-    });
-    list.add_controller(click);
-
-    // The entry keeps the focus; these keys are the list's.
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let w = Rc::downgrade(&qs);
-    keys.connect_key_pressed(move |_, key, _, mods| {
-        let Some(q) = w.upgrade() else {
-            return glib::Propagation::Proceed;
+    fn init(init: Init, root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
+        let mut model = QuickSwitcher {
+            lookup: init.lookup,
+            lines: Vec::new(),
+            built_for: String::new(),
+            new_window_click: false,
         };
-        q.key(key, mods)
-    });
-    dialog.add_controller(keys);
-
-    let w = Rc::downgrade(&qs);
-    dialog.connect_closed(move |_| {
-        if let Some(q) = w.upgrade() {
-            (q.init.on_closed)();
-        }
-    });
-
-    qs.refresh();
-    dialog.set_focus(Some(&search));
-    dialog.present(Some(parent));
-    // Only here is the window known to take the focus.
-    glib::idle_add_local_once(move || {
-        search.grab_focus();
-    });
-    qs
-}
-
-impl QuickSwitcher {
-    /// Make the rows again for what is typed (and after the index changed).
-    pub fn refresh(&self) {
-        let text = self.search.text().to_string();
-        let r = (self.init.lookup)(&text);
-        *self.built_for.borrow_mut() = text;
-        // A note stays chosen while it is listed; otherwise the first
-        // result is (so the index arriving moves the choice off Create).
-        let kept = self.selected().filter(|l| matches!(l, Line::Note(_)));
-        let mut lines = Vec::new();
-        self.list.remove_all();
-        if r.waiting {
-            self.list.append(&row_for(&Entry::Waiting));
-            lines.push(Line::Waiting);
-        }
-        for h in r.hits {
-            let row = row_for(&Entry::Item(Suggestion {
-                label: h.label,
-                positions: h.positions,
-                detail: h.detail,
-                insert: String::new(),
-                alias: None,
-            }));
-            self.list.append(&row);
-            lines.push(Line::Note(h.path));
-        }
-        if let Some(name) = r.create {
-            self.list.append(&create_row(&name));
-            lines.push(Line::Create(name));
-        }
-        // An empty list says so to a screen reader by having no rows; it
-        // hides, so the footer meets the entry.
-        self.scroller.set_visible(!lines.is_empty());
-        let at = kept
-            .and_then(|k| lines.iter().position(|l| *l == k))
-            .or_else(|| lines.iter().position(|l| *l != Line::Waiting));
-        *self.lines.borrow_mut() = lines;
-        self.select(at);
+        let widgets = view_output!();
+        model.refresh(&widgets);
+        root.set_focus(Some(&widgets.search));
+        ComponentParts { model, widgets }
     }
 
-    fn selected(&self) -> Option<Line> {
-        let i = self.list.selected_row()?.index();
-        self.lines.borrow().get(usize::try_from(i).ok()?).cloned()
-    }
-
-    fn select(&self, at: Option<usize>) {
-        let row = at.and_then(|i| self.list.row_at_index(i as i32));
-        self.list.select_row(row.as_ref());
-        // Focus stays in the entry, so a screen reader follows the choice
-        // through the entry's active descendant (the combobox pattern).
-        match &row {
-            Some(r) => self
-                .search
-                .update_relation(&[gtk::accessible::Relation::ActiveDescendant(r.upcast_ref())]),
-            None => self
-                .search
-                .reset_relation(gtk::AccessibleRelation::ActiveDescendant),
-        }
-        // Keep it in sight in a list that scrolls, without taking the
-        // entry's focus. Laid out rows only: a fresh list starts at the top.
-        if let Some(r) = row
-            && let Some(b) = r.compute_bounds(&self.list)
-        {
-            let adj = self.scroller.vadjustment();
-            let (top, bottom) = (f64::from(b.y()), f64::from(b.y() + b.height()));
-            if top < adj.value() {
-                adj.set_value(top);
-            } else if bottom > adj.value() + adj.page_size() {
-                adj.set_value(bottom - adj.page_size());
-            }
-        }
-    }
-
-    /// Up and Down move through the rows that can be chosen.
-    fn step(&self, down: bool) {
-        let lines = self.lines.borrow();
-        let can: Vec<usize> = (0..lines.len())
-            .filter(|&i| lines[i] != Line::Waiting)
-            .collect();
-        drop(lines);
-        let at = self
-            .list
-            .selected_row()
-            .and_then(|r| can.iter().position(|&i| i as i32 == r.index()));
-        let next = match (at, down) {
-            (None, _) => can.first(),
-            (Some(i), true) => can.get(i + 1).or(can.get(i)),
-            (Some(i), false) => can.get(i.saturating_sub(1)),
+    fn update_with_view(
+        &mut self,
+        widgets: &mut Self::Widgets,
+        msg: Msg,
+        sender: ComponentSender<Self>,
+        root: &Self::Root,
+    ) {
+        let finish = |choice: Choice| {
+            root.close();
+            sender.output(Output::Chosen(choice)).ok();
         };
-        if let Some(&i) = next {
-            self.select(Some(i));
-        }
-    }
-
-    fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
-        let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
-        let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
-        // Belt and braces with the zero search delay: never act on rows
-        // made for other text.
-        if *self.built_for.borrow() != self.search.text().as_str() {
-            self.refresh();
-        }
-        match key {
-            gdk::Key::Up | gdk::Key::KP_Up => self.step(false),
-            gdk::Key::Down | gdk::Key::KP_Down => self.step(true),
-            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter if ctrl => {
-                // Ctrl+Enter makes the typed name, whatever is selected.
-                let text = self.search.text();
-                if let Some(name) = create_target(&text) {
-                    self.finish(Choice::Create {
-                        name: name.to_string(),
-                        new_window: shift,
-                    });
+        match msg {
+            Msg::Refresh => self.refresh(widgets),
+            Msg::Key(action) => {
+                // Belt and braces with the zero search delay: never act on
+                // rows made for other text.
+                if self.built_for != widgets.search.text().as_str() {
+                    self.refresh(widgets);
+                }
+                match action {
+                    KeyAction::Step { down } => {
+                        let at = widgets
+                            .list
+                            .selected_row()
+                            .and_then(|r| usize::try_from(r.index()).ok());
+                        if let Some(i) = step(&self.lines, at, down) {
+                            select(widgets, Some(i));
+                        }
+                    }
+                    KeyAction::Choose { new_window } => {
+                        if let Some(choice) = self.choose(widgets, new_window) {
+                            finish(choice);
+                        }
+                    }
+                    KeyAction::CreateTyped { new_window } => {
+                        let text = widgets.search.text();
+                        if let Some(name) = create_target(&text) {
+                            finish(Choice::Create {
+                                name: name.to_string(),
+                                new_window,
+                            });
+                        }
+                    }
+                    KeyAction::Close => {
+                        root.close();
+                    }
                 }
             }
-            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => self.choose(shift),
-            gdk::Key::Escape => {
-                self.dialog.close();
+            Msg::Pressed { new_window } => self.new_window_click = new_window,
+            Msg::Released { y } => {
+                let new_window = std::mem::take(&mut self.new_window_click);
+                if let Some(row) = widgets.list.row_at_y(y as i32)
+                    && row.is_selectable()
+                {
+                    widgets.list.select_row(Some(&row));
+                    if let Some(choice) = self.choose(widgets, new_window) {
+                        finish(choice);
+                    }
+                }
             }
-            _ => return glib::Propagation::Proceed,
+            Msg::Closed => {
+                sender.output(Output::Closed).ok();
+            }
         }
-        glib::Propagation::Stop
-    }
-
-    /// Act on the selected row.
-    fn choose(&self, new_window: bool) {
-        let choice = match self.selected() {
-            Some(Line::Note(path)) => Choice::Open { path, new_window },
-            Some(Line::Create(name)) => Choice::Create { name, new_window },
-            Some(Line::Waiting) | None => return,
-        };
-        self.finish(choice);
-    }
-
-    fn finish(&self, choice: Choice) {
-        self.dialog.close();
-        (self.init.on_choice)(choice);
     }
 }
 
@@ -786,5 +868,115 @@ mod tests {
         assert_eq!(create_target(" "), None);
         assert_eq!(create_target("a|b"), None);
         assert_eq!(create_target("[[x"), None);
+    }
+
+    fn note(p: &str) -> Line {
+        Line::Note(PathBuf::from(p))
+    }
+
+    #[test]
+    fn the_rows_are_the_spinner_then_notes_then_create() {
+        let r = Results {
+            hits: ["a.md", "b.md"]
+                .map(|p| Hit {
+                    path: PathBuf::from(p),
+                    label: String::new(),
+                    positions: Vec::new(),
+                    detail: String::new(),
+                })
+                .into(),
+            waiting: true,
+            create: Some("x".into()),
+        };
+        assert_eq!(
+            lines_of(&r),
+            [
+                Line::Waiting,
+                note("a.md"),
+                note("b.md"),
+                Line::Create("x".into())
+            ]
+        );
+        assert!(lines_of(&Results::default()).is_empty());
+    }
+
+    #[test]
+    fn a_listed_note_stays_chosen_and_otherwise_the_first_result_is() {
+        let lines = [
+            Line::Waiting,
+            note("a.md"),
+            note("b.md"),
+            Line::Create("x".into()),
+        ];
+        assert_eq!(chosen_after(&lines, Some(&note("b.md"))), Some(2));
+        // Gone from the list, or Create (which the index arriving moves the
+        // choice off), or nothing chosen: the first row that can be.
+        assert_eq!(chosen_after(&lines, Some(&note("c.md"))), Some(1));
+        assert_eq!(
+            chosen_after(&lines, Some(&Line::Create("x".into()))),
+            Some(1)
+        );
+        assert_eq!(chosen_after(&lines, None), Some(1));
+        assert_eq!(chosen_after(&[Line::Waiting], None), None);
+        assert_eq!(chosen_after(&[], None), None);
+    }
+
+    #[test]
+    fn up_and_down_skip_the_spinner_and_stop_at_the_ends() {
+        let lines = [
+            Line::Waiting,
+            note("a.md"),
+            note("b.md"),
+            Line::Create("x".into()),
+        ];
+        // Nothing chosen: the first row that can be, either way.
+        assert_eq!(step(&lines, None, true), Some(1));
+        assert_eq!(step(&lines, None, false), Some(1));
+        assert_eq!(step(&lines, Some(1), true), Some(2));
+        assert_eq!(step(&lines, Some(2), true), Some(3));
+        assert_eq!(step(&lines, Some(3), true), Some(3));
+        assert_eq!(step(&lines, Some(3), false), Some(2));
+        assert_eq!(step(&lines, Some(1), false), Some(1));
+        // The spinner can't be chosen: from it, as from nothing.
+        assert_eq!(step(&lines, Some(0), true), Some(1));
+        assert_eq!(step(&[Line::Waiting], None, true), None);
+        assert_eq!(step(&[], Some(0), false), None);
+    }
+
+    #[test]
+    fn the_keys_the_dialog_takes() {
+        let none = gdk::ModifierType::empty();
+        let (shift, ctrl) = (
+            gdk::ModifierType::SHIFT_MASK,
+            gdk::ModifierType::CONTROL_MASK,
+        );
+        assert_eq!(
+            key_action(gdk::Key::Up, none),
+            Some(KeyAction::Step { down: false })
+        );
+        assert_eq!(
+            key_action(gdk::Key::KP_Down, none),
+            Some(KeyAction::Step { down: true })
+        );
+        assert_eq!(
+            key_action(gdk::Key::Return, none),
+            Some(KeyAction::Choose { new_window: false })
+        );
+        assert_eq!(
+            key_action(gdk::Key::KP_Enter, shift),
+            Some(KeyAction::Choose { new_window: true })
+        );
+        assert_eq!(
+            key_action(gdk::Key::Return, ctrl),
+            Some(KeyAction::CreateTyped { new_window: false })
+        );
+        assert_eq!(
+            key_action(gdk::Key::ISO_Enter, ctrl | shift),
+            Some(KeyAction::CreateTyped { new_window: true })
+        );
+        assert_eq!(key_action(gdk::Key::Escape, none), Some(KeyAction::Close));
+        // Anything else is the entry's.
+        assert_eq!(key_action(gdk::Key::a, none), None);
+        assert_eq!(key_action(gdk::Key::Tab, none), None);
     }
 }
