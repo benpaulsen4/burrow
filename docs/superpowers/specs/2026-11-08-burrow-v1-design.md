@@ -2962,11 +2962,12 @@ with rabbit ears, in `design/icon/`).
 
 **Decided for the rectification sweep (R6, 2026-12-22):**
 - **A text property's edit is refused when its value changed meanwhile.**
-  A text field that kept typed text across a change to the note (on disk) used to overwrite the newer value when it
-  committed. It is now refused as a list edit is, with "This property has
-  changed, so the edit wasn’t made", and the field shows the newer value
-  (PROP-03; Ben, 2026-12-22). A checkbox and a date pick are one click, so
-  they have no typed text to go stale and are not checked.
+  A text field that kept typed text across a change to the note on disk
+  used to overwrite the newer value when it committed. It is now refused as
+  a list edit is, with "This property has changed, so the edit wasn’t
+  made", and the field shows the newer value (PROP-03; Ben, 2026-12-22). A
+  checkbox and a date pick are one click, so they have no typed text to go
+  stale and are not checked.
 
 ## 21. Revision history
 
