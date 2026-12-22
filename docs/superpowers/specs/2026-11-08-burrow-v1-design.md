@@ -1976,7 +1976,8 @@ with rabbit ears, in `design/icon/`).
   property's name. Tab completes in place as in the editor. In a Text value,
   Enter on a result writes the link and the next Enter commits the value; in
   a List, Enter on a result adds the item. `[[` auto-pairs, `]` steps over
-  the closer and Backspace removes an empty `[[]]`, as in the editor. `[[#`
+  only the `]]` that `[[` added (R6, below) and Backspace removes an empty
+  `[[]]`, as in the editor. `[[#`
   lists no headings in a value, since the block isn't in the note's text.
 - **A Date & Time picker stays open after a day click** (PROP-02, Ben), with
   focus in the time entry. Enter there, Today, Clear, Esc or a click outside
@@ -2974,6 +2975,12 @@ with rabbit ears, in `design/icon/`).
   To…'s stop at either end. Spell suggestions are GTK's menu, so its keys
   are GTK's. Every Enter key (Return, the keypad's Enter, ISO_Enter) does
   what Enter does, and the keypad's arrows are arrows, in every handler.
+- **Typing `]` steps over only the `]]` Burrow inserted** (ED-16, PROP-04;
+  Ben, 2026-12-22): the editor's rule, now in the property link entry too.
+  There `]` used to step over any `]]` that ended the link. A `]` typed
+  before brackets the user wrote is inserted, and so is one after Esc, a
+  choice, `|` or focus leaving the entry ended the list. The editor and the
+  entry share one wikilink controller.
 - **A text property's edit is refused when its value changed meanwhile.**
   A text field that kept typed text across a change to the note on disk
   used to overwrite the newer value when it committed. It is now refused as
