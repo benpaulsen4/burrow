@@ -6,6 +6,7 @@
 use super::*;
 use crate::app::search_service::{Found, Job, Reply, SearchService};
 use crate::app::vault_index::{self as vix, IndexState, MAIN_THREAD_READS, Status};
+use crate::app::window::SideMsg;
 use burrow_core::index::Index;
 use std::time::Instant;
 
@@ -274,11 +275,14 @@ impl Vault {
                 query,
                 results,
             };
-            self.send(win, WinMsg::Found(found));
+            self.send(win, WinMsg::Side(SideMsg::Found(found)));
             return;
         };
         if !filled {
-            self.send(win, WinMsg::Found(Found::Indexing { generation }));
+            self.send(
+                win,
+                WinMsg::Side(SideMsg::Found(Found::Indexing { generation })),
+            );
         }
     }
 
@@ -306,7 +310,7 @@ impl Vault {
                         tag: tag.to_string(),
                         notes: Vec::new().into(),
                     };
-                    self.send(win, WinMsg::Found(found));
+                    self.send(win, WinMsg::Side(SideMsg::Found(found)));
                     return;
                 }
             }
@@ -318,7 +322,10 @@ impl Vault {
             self.ask_tagged(win, generation, tag)
         };
         if !filled {
-            self.send(win, WinMsg::Found(Found::Indexing { generation }));
+            self.send(
+                win,
+                WinMsg::Side(SideMsg::Found(Found::Indexing { generation })),
+            );
         }
     }
 
@@ -397,7 +404,7 @@ impl Vault {
             }
             // Staleness is the window's call: it drops a generation that is
             // not its newest.
-            Reply::Found(win, found) => self.send(win, WinMsg::Found(found)),
+            Reply::Found(win, found) => self.send(win, WinMsg::Side(SideMsg::Found(found))),
         }
     }
 

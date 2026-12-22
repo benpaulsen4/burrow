@@ -12,7 +12,7 @@
 
 use super::harness::{Report, all, find, pump};
 use crate::app::vault::Vault;
-use crate::app::window::WinMsg;
+use crate::app::window::{MoveMsg, WinMsg};
 use relm4::adw::prelude::*;
 use relm4::gtk::gdk;
 use relm4::gtk::glib::translate::IntoGlib;
@@ -418,7 +418,10 @@ fn move_to(steps: &mut Vec<Step>) {
     }));
     steps.push(Box::new(|v, w, _| {
         close_all(w);
-        send(v, WinMsg::MoveTo(PathBuf::from("Homelab/NAS.md")));
+        send(
+            v,
+            WinMsg::Move(MoveMsg::MoveTo(PathBuf::from("Homelab/NAS.md"))),
+        );
     }));
     steps.push(Box::new(|_, w, r| {
         let Some(d) = dialog(w) else {
@@ -569,7 +572,10 @@ fn move_to(steps: &mut Vec<Step>) {
     // The Move button.
     steps.push(Box::new(|v, w, _| {
         close_all(w);
-        send(v, WinMsg::MoveTo(PathBuf::from("Homelab/Network notes.md")));
+        send(
+            v,
+            WinMsg::Move(MoveMsg::MoveTo(PathBuf::from("Homelab/Network notes.md"))),
+        );
     }));
     steps.push(Box::new(|_, w, _| type_into(w, "journal")));
     steps.push(Box::new(|_, w, r| {
@@ -596,7 +602,10 @@ fn move_to(steps: &mut Vec<Step>) {
     // A double click, or Enter on a line, is the same.
     steps.push(Box::new(|v, w, _| {
         close_all(w);
-        send(v, WinMsg::MoveTo(PathBuf::from("Shopping list.md")));
+        send(
+            v,
+            WinMsg::Move(MoveMsg::MoveTo(PathBuf::from("Shopping list.md"))),
+        );
     }));
     steps.push(Box::new(|_, w, _| type_into(w, "recipes")));
     steps.push(Box::new(|_, w, r| {
@@ -628,7 +637,10 @@ fn move_to(steps: &mut Vec<Step>) {
     // Cancel moves nothing and closes it.
     steps.push(Box::new(|v, w, _| {
         close_all(w);
-        send(v, WinMsg::MoveTo(PathBuf::from("Book recommendations.md")));
+        send(
+            v,
+            WinMsg::Move(MoveMsg::MoveTo(PathBuf::from("Book recommendations.md"))),
+        );
     }));
     steps.push(Box::new(|_, w, _| {
         let Some(d) = dialog(w) else { return };

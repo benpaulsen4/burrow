@@ -7,6 +7,7 @@ use super::trashing::TrashEnd;
 use super::*;
 use crate::app::search_service::{Found, Job, Reply, SearchService};
 use crate::app::vault_index::{self as vix, Status};
+use crate::app::window::SideMsg;
 use burrow_core::index::Index;
 use std::any::Any;
 use std::cell::Cell;
@@ -190,36 +191,17 @@ impl Sent {
             | WinMsg::QuickSwitcher
             | WinMsg::QuickChoice { .. }
             | WinMsg::QuickClosed
-            | WinMsg::PathRenamed { .. }
-            | WinMsg::PathsRenamed { .. }
-            | WinMsg::PathRemoved { .. }
-            | WinMsg::Title { .. }
+            | WinMsg::Move(_)
             | WinMsg::DiskRetry { .. }
             | WinMsg::Notice { .. }
             | WinMsg::Sidebar { .. }
-            | WinMsg::Back
-            | WinMsg::Forward
+            | WinMsg::History(_)
             | WinMsg::ToggleSidebar
             | WinMsg::SetRaw { .. }
             | WinMsg::PropertyTypesChanged
             | WinMsg::RenameNote
-            | WinMsg::RenameFolder { .. }
-            | WinMsg::MoveTo { .. }
-            | WinMsg::MoveToClosed
-            | WinMsg::NewFolder { .. }
-            | WinMsg::MoveInto { .. }
-            | WinMsg::MoveDone { .. }
-            | WinMsg::TitleMoved { .. }
-            | WinMsg::MoveHeld
-            | WinMsg::MoveSlow
-            | WinMsg::Trash { .. }
-            | WinMsg::TrashConfirmed { .. }
-            | WinMsg::FolderCounted { .. }
-            | WinMsg::DeleteConfirmed { .. }
-            | WinMsg::Trashed { .. }
-            | WinMsg::TrashUndone { .. }
+            | WinMsg::Trash(_)
             | WinMsg::NewNoteIn { .. }
-            | WinMsg::RenameItem { .. }
             | WinMsg::ShowInFiles { .. }
             | WinMsg::CopyLink { .. }
             | WinMsg::Autosave
@@ -230,16 +212,7 @@ impl Sent {
             | WinMsg::IndexReady
             | WinMsg::CatalogChanged
             | WinMsg::IndexChanged { .. }
-            | WinMsg::Found { .. }
-            | WinMsg::Search
-            | WinMsg::SearchToggled { .. }
-            | WinMsg::SearchEvent { .. }
-            | WinMsg::SearchFor { .. }
-            | WinMsg::OpenResult { .. }
-            | WinMsg::Reveal { .. }
-            | WinMsg::ForgetReveal { .. }
-            | WinMsg::ShowTag { .. }
-            | WinMsg::TagEvent { .. }
+            | WinMsg::Side(_)
             | WinMsg::Find
             | WinMsg::FindFor { .. }
             | WinMsg::FindStep { .. }
@@ -301,7 +274,7 @@ impl Effects for FakeEffects {
 
     fn sending(&self, win: WinId, msg: &WinMsg) {
         self.sent.borrow_mut().push((win, Sent::of(msg)));
-        if let WinMsg::Found(f) = msg {
+        if let WinMsg::Side(SideMsg::Found(f)) = msg {
             self.found.borrow_mut().push((win, f.clone()));
         }
     }

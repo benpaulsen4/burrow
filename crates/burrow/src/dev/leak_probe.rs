@@ -9,7 +9,7 @@
 //! pane before it is left (ED-21).
 
 use crate::app::vault::{Vault, WinId};
-use crate::app::window::WinMsg;
+use crate::app::window::{SideMsg, WinMsg};
 use relm4::gtk::glib;
 use std::cell::RefCell;
 use std::time::Duration;
@@ -61,7 +61,7 @@ pub fn run(vault: &Vault, switches: u32) {
     }
     let vault = vault.clone();
     if let Ok(q) = std::env::var("BURROW_LEAK_PROBE_QUERY") {
-        vault.send(WinId(1), WinMsg::SearchFor(q));
+        vault.send(WinId(1), WinMsg::Side(SideMsg::SearchFor(q)));
     }
     let find = std::env::var("BURROW_LEAK_PROBE_FIND").ok();
     let mut i = 0u32;

@@ -340,7 +340,7 @@ mod tests {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         walk(&src, &mut files);
-        let allowed_controllers = [("app/window/mod.rs", 3), ("dev/window.rs", 1)];
+        let allowed_controllers = [("app/window/actions.rs", 3), ("dev/window.rs", 1)];
         let (mut accels, mut other) = (0, Vec::new());
         for f in files {
             let rel = f
