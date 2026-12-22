@@ -108,19 +108,27 @@ pub fn with_accels(menu: gio::Menu, accels: &[(&str, &str)]) -> gio::Menu {
 /// Move to Trash.
 pub fn note_menu(rel: &Path) -> gio::Menu {
     let target = rel.to_string_lossy().into_owned();
+    // Outside `menu!`, so xgettext finds the strings (it doesn't read
+    // macro bodies).
+    let open_in_new_window = gettext("Open in New Window");
+    let copy_link = gettext("Copy Link");
+    let rename = gettext("Rename…");
+    let move_to = gettext("Move To…");
+    let show_in_files = gettext("Show in Files");
+    let move_to_trash = gettext("Move to Trash");
     relm4::menu! {
         menu: {
             section! {
-                &gettext("Open in New Window") => OpenInNewWindow(target.clone()),
-                &gettext("Copy Link") => CopyLink(target.clone()),
+                &open_in_new_window => OpenInNewWindow(target.clone()),
+                &copy_link => CopyLink(target.clone()),
             },
             section! {
-                &gettext("Rename…") => RenameItem(target.clone()),
-                &gettext("Move To…") => MoveTo(target.clone()),
-                &gettext("Show in Files") => ShowInFiles(target.clone()),
+                &rename => RenameItem(target.clone()),
+                &move_to => MoveTo(target.clone()),
+                &show_in_files => ShowInFiles(target.clone()),
             },
             section! {
-                &gettext("Move to Trash") => Trash(target.clone()),
+                &move_to_trash => Trash(target.clone()),
             }
         }
     }
@@ -138,19 +146,27 @@ pub fn note_menu(rel: &Path) -> gio::Menu {
 /// Trash. New Note and New Folder go inside the folder.
 pub fn folder_menu(rel: &Path) -> gio::Menu {
     let target = rel.to_string_lossy().into_owned();
+    // Outside `menu!`, so xgettext finds the strings (it doesn't read
+    // macro bodies).
+    let new_note = gettext("New Note");
+    let new_folder = gettext("New Folder");
+    let rename = gettext("Rename…");
+    let move_to = gettext("Move To…");
+    let show_in_files = gettext("Show in Files");
+    let move_to_trash = gettext("Move to Trash");
     relm4::menu! {
         menu: {
             section! {
-                &gettext("New Note") => NewNoteIn(target.clone()),
-                &gettext("New Folder") => NewFolder(target.clone()),
+                &new_note => NewNoteIn(target.clone()),
+                &new_folder => NewFolder(target.clone()),
             },
             section! {
-                &gettext("Rename…") => RenameItem(target.clone()),
-                &gettext("Move To…") => MoveTo(target.clone()),
-                &gettext("Show in Files") => ShowInFiles(target.clone()),
+                &rename => RenameItem(target.clone()),
+                &move_to => MoveTo(target.clone()),
+                &show_in_files => ShowInFiles(target.clone()),
             },
             section! {
-                &gettext("Move to Trash") => Trash(target.clone()),
+                &move_to_trash => Trash(target.clone()),
             }
         }
     }
@@ -160,14 +176,19 @@ pub fn folder_menu(rel: &Path) -> gio::Menu {
 /// D5: New Note (Ctrl+N), New Folder | Show in Files, on the vault root.
 pub fn root_menu() -> gio::Menu {
     let target = String::new();
+    // Outside `menu!`, so xgettext finds the strings (it doesn't read
+    // macro bodies).
+    let new_note = gettext("New Note");
+    let new_folder = gettext("New Folder");
+    let show_in_files = gettext("Show in Files");
     relm4::menu! {
         menu: {
             section! {
-                &gettext("New Note") => NewNoteIn(target.clone()),
-                &gettext("New Folder") => NewFolder(target.clone()),
+                &new_note => NewNoteIn(target.clone()),
+                &new_folder => NewFolder(target.clone()),
             },
             section! {
-                &gettext("Show in Files") => ShowInFiles(target.clone()),
+                &show_in_files => ShowInFiles(target.clone()),
             }
         }
     }

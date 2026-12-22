@@ -356,20 +356,29 @@ relm4::new_stateless_action!(AboutAction, AppGroup, "about");
 
 /// WIN-03, board D4.
 fn main_menu() -> gio::Menu {
+    // Outside `menu!`, so xgettext finds the strings (it doesn't read
+    // macro bodies).
+    let new_window = gettext("New Window");
+    let show_markdown_syntax = gettext("Show Markdown Syntax");
+    let insert = gettext("Insert…");
+    let rename_note = gettext("Rename Note…");
+    let preferences = gettext("Preferences");
+    let keyboard_shortcuts = gettext("Keyboard Shortcuts");
+    let about_burrow = gettext("About Burrow");
     relm4::menu! {
         menu: {
             section! {
-                &gettext("New Window") => NewWindowAction,
-                &gettext("Show Markdown Syntax") => ShowSyntaxAction,
+                &new_window => NewWindowAction,
+                &show_markdown_syntax => ShowSyntaxAction,
             },
             section! {
-                &gettext("Insert…") => InsertAction,
-                &gettext("Rename Note…") => RenameNoteAction,
+                &insert => InsertAction,
+                &rename_note => RenameNoteAction,
             },
             section! {
-                &gettext("Preferences") => PreferencesAction,
-                &gettext("Keyboard Shortcuts") => ShortcutsAction,
-                &gettext("About Burrow") => AboutAction,
+                &preferences => PreferencesAction,
+                &keyboard_shortcuts => ShortcutsAction,
+                &about_burrow => AboutAction,
             }
         }
     }
