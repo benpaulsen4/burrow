@@ -185,7 +185,7 @@ impl LiveEditor {
             || self.inner.position_pending.get()
             || self.inner.chunks_pending.get()
             || self.inner.highlight_idle.get()
-            || self.inner.highlight_wait.get() != 0
+            || self.inner.highlight_wait.is_pending()
     }
 
     /// A re-parse or restyle is still queued (PERF-01).

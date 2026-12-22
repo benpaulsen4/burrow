@@ -18,6 +18,7 @@
 //! (PERF-01).
 
 use super::{LiveEditor, WeakEditor, to_pos};
+use crate::ui::debounce::Debounce;
 use burrow_core::find::Edit;
 use burrow_core::markdown::{Pos, Range};
 use burrow_core::search::{MatchGroup, Query};
@@ -100,7 +101,7 @@ struct Shared {
     /// The buffer's insert and delete handlers that move the matches.
     handlers: RefCell<Vec<glib::SignalHandlerId>>,
     /// The pending match-again after an edit.
-    refind: RefCell<Option<glib::SourceId>>,
+    refind: Debounce,
 }
 
 /// One note's find in note (ED-21). Cheap to clone.
@@ -118,7 +119,7 @@ impl Finder {
             anchor: Cell::new(Pos::default()),
             on_change: RefCell::default(),
             handlers: RefCell::default(),
-            refind: RefCell::default(),
+            refind: Debounce::default(),
         }))
     }
 
@@ -166,7 +167,7 @@ impl Finder {
         if !self.0.active.replace(false) {
             return;
         }
-        self.cancel_refind();
+        self.0.refind.cancel();
         self.0.spots.borrow_mut().clear();
         self.0.current.set(None);
         if let Some(ed) = self.0.editor.upgrade() {
@@ -233,7 +234,7 @@ impl Finder {
     /// Show Markdown Syntax was switched.
     pub fn refresh(&self) {
         if self.is_active() {
-            self.cancel_refind();
+            self.0.refind.cancel();
             self.find(false);
         }
     }
@@ -269,22 +270,12 @@ impl Finder {
 
     /// Match again once the edits pause.
     fn schedule_refind(&self) {
-        self.cancel_refind();
         let weak = Rc::downgrade(&self.0);
-        let id = glib::timeout_add_local_once(REFIND_DELAY, move || {
+        self.0.refind.arm(REFIND_DELAY, move || {
             if let Some(s) = weak.upgrade() {
-                // It has run: its id must not be removed again.
-                s.refind.take();
                 Finder(s).refresh();
             }
         });
-        *self.0.refind.borrow_mut() = Some(id);
-    }
-
-    fn cancel_refind(&self) {
-        if let Some(id) = self.0.refind.take() {
-            id.remove();
-        }
     }
 
     /// Make match `i` the current one: select it and scroll to it, or, for
@@ -339,9 +330,6 @@ impl Finder {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        if let Some(id) = self.refind.take() {
-            id.remove();
-        }
         if let Some(ed) = self.editor.upgrade() {
             for h in self.handlers.take() {
                 ed.buffer().disconnect(h);
