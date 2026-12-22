@@ -13,6 +13,7 @@ use super::links::LinkText;
 use super::{Host, PropEdit};
 use crate::entry::set_entry_invalid;
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::keys::Preedit;
 use burrow_core::frontmatter::edit::{NewValue, is_line_break};
 use burrow_core::frontmatter::{Parsed, PropType, Value, is_number, parse};
 use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*, subclass::prelude::*};
@@ -322,6 +323,7 @@ impl TextField {
         let weak = Rc::downgrade(&field.0);
         let links = EntryLinks::new(
             &field.0.entry,
+            Preedit::entry(&field.0.entry),
             &field.0.root,
             field.0.host.clone(),
             move || weak.upgrade().is_some_and(|st| st.mode.get() == Mode::Text),

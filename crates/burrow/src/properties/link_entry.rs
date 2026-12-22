@@ -14,6 +14,7 @@ use crate::editor::complete::{
     Context, Fill, LinkPopover, Stage, chosen_text, context, splice_choice, splice_hash,
     splice_pipe, splice_tab, vault_entries,
 };
+use crate::ui::keys::{self, Nav, Preedit};
 use crate::ui::suggest::Entry;
 use relm4::gtk::{self, gdk, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -115,8 +116,9 @@ struct State {
     /// Just after the `[[` of the link Esc closed the list in: it stays
     /// closed there until the cursor is in another link or none.
     dismissed: Cell<Option<usize>>,
-    /// An input method is composing: its keys are its own.
-    preedit: Cell<bool>,
+    /// An input method is composing: its keys are its own. The entry's one
+    /// tracker, shared with whatever else reads its keys.
+    preedit: Preedit,
     /// `apply` is editing the text: `update` waits until it is done.
     applying: Cell<bool>,
     /// Whether the entry completes links now (a Text field in Number mode
@@ -148,7 +150,7 @@ impl State {
     }
 
     fn link(&self) -> Option<Context> {
-        if !(self.enabled)() || self.preedit.get() {
+        if !(self.enabled)() || self.preedit.composing() {
             return None;
         }
         let (text, at) = self.text_and_cursor()?;
@@ -342,30 +344,27 @@ impl State {
 
     fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> KeyOutcome {
         let mods = mods & gtk::accelerator_get_default_mod_mask();
-        if !(self.enabled)() || self.preedit.get() {
+        if !(self.enabled)() || self.preedit.composing() {
             return KeyOutcome::Pass;
         }
         if self.is_open() && mods.is_empty() {
-            match key {
-                gdk::Key::Escape => {
+            let nav = Nav::of(key, mods);
+            match (nav, key) {
+                (_, gdk::Key::Escape) => {
                     self.dismissed.set(self.link().map(|c| c.start));
                     self.hide();
                     return KeyOutcome::Took;
                 }
-                gdk::Key::Up | gdk::Key::KP_Up | gdk::Key::Down | gdk::Key::KP_Down => {
-                    let by = if matches!(key, gdk::Key::Up | gdk::Key::KP_Up) {
-                        -1
-                    } else {
-                        1
-                    };
-                    let n = self.entries.borrow().len();
-                    if n > 0 && !self.waiting() {
-                        let to = (self.selected.get() as i32 + by).rem_euclid(n as i32);
-                        self.ui.select(to as usize);
+                (Some(n @ (Nav::Up | Nav::Down)), _) => {
+                    let count = self.entries.borrow().len();
+                    if !self.waiting()
+                        && let Some(to) = keys::step(Some(self.selected.get()), n.by(), count)
+                    {
+                        self.ui.select(to);
                     }
                     return KeyOutcome::Took;
                 }
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::Tab => {
+                (Some(Nav::Enter), _) | (_, gdk::Key::Tab) => {
                     // While the vault is indexing there is nothing to
                     // choose: close, and the key does what it always does.
                     if self.waiting() {
@@ -433,11 +432,12 @@ impl State {
 pub struct EntryLinks(Rc<State>);
 
 impl EntryLinks {
-    /// For `entry`, with the popover parented to `parent` (an ancestor of
-    /// the entry). `enabled` says whether links complete now; `on_click`
+    /// For `entry`, whose input method `preedit` tracks, with the popover
+    /// parented to `parent` (an ancestor of the entry). `enabled` says whether links complete now; `on_click`
     /// runs after a click on a row wrote it.
     pub fn new(
         entry: &gtk::Entry,
+        preedit: Preedit,
         parent: &impl IsA<gtk::Widget>,
         host: Host,
         enabled: impl Fn() -> bool + 'static,
@@ -453,7 +453,7 @@ impl EntryLinks {
             selected: Cell::new(0),
             key: RefCell::default(),
             dismissed: Cell::new(None),
-            preedit: Cell::new(false),
+            preedit,
             applying: Cell::new(false),
             enabled: Box::new(enabled),
             on_click: Box::new(on_click),
@@ -509,14 +509,6 @@ impl EntryLinks {
                     st.update();
                 }
             });
-        if let Some(text) = st.entry.delegate().and_downcast::<gtk::Text>() {
-            let weak = Rc::downgrade(st);
-            text.connect_preedit_changed(move |_, preedit| {
-                if let Some(st) = weak.upgrade() {
-                    st.preedit.set(!preedit.is_empty());
-                }
-            });
-        }
         let focus = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(st);
         focus.connect_leave(move |_| {

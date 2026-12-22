@@ -22,6 +22,7 @@
 use super::view::callout_icon;
 use super::{Inner, LiveEditor};
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::keys::{self, Nav};
 use burrow_core::callout::{self, KINDS};
 use burrow_core::edit;
 use burrow_core::markdown::{CalloutKind, ElementKind, Pos};
@@ -552,7 +553,7 @@ impl Inner {
     /// other key closes it and goes on.
     pub(super) fn callout_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         let c = &self.callouts;
-        if !c.is_open() || self.complete.composing() {
+        if !c.is_open() || self.preedit.composing() {
             return false;
         }
         // Open but not on screen (its line is out of view, or it isn't
@@ -565,13 +566,15 @@ impl Inner {
         }
         use gdk::Key as K;
         if mods.is_empty() {
-            let at = KINDS.iter().position(|k| *k == c.selected()).unwrap_or(0) as i32;
-            let n = KINDS.len() as i32;
-            match key {
-                K::Up | K::KP_Up => c.select(KINDS[((at + n - 1) % n) as usize]),
-                K::Down | K::KP_Down => c.select(KINDS[((at + 1) % n) as usize]),
-                K::Return | K::KP_Enter | K::ISO_Enter => self.choose_callout(c.selected()),
-                K::Escape => c.close(),
+            let at = KINDS.iter().position(|k| *k == c.selected()).unwrap_or(0);
+            match (Nav::of(key, mods), key) {
+                (Some(n @ (Nav::Up | Nav::Down)), _) => {
+                    if let Some(to) = keys::step(Some(at), n.by(), KINDS.len()) {
+                        c.select(KINDS[to]);
+                    }
+                }
+                (Some(Nav::Enter), _) => self.choose_callout(c.selected()),
+                (_, K::Escape) => c.close(),
                 _ if is_modifier(key) => return false,
                 _ => {
                     c.close();

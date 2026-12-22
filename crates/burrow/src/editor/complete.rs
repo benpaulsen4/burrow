@@ -18,6 +18,7 @@
 
 use super::{Inner, LiveEditor, to_pos, view};
 use crate::i18n::gettext;
+use crate::ui::keys::{self, Nav};
 use crate::ui::suggest::{Entry, row_for};
 pub use burrow_core::links::complete::{
     Context, Fill, MAX_RESULTS, Stage, Suggestion, context, rank_headings, splice_choice,
@@ -69,9 +70,6 @@ pub(super) struct Completion {
     shown: RefCell<Shown>,
     /// An idle update is queued.
     pending: Cell<bool>,
-    /// An input method is composing text in the view (a preedit): the
-    /// popover's keys and the bracket rules stay out of its way.
-    preedit: Cell<bool>,
     /// Where the `]]` this session added starts; `]` steps over it only
     /// there (ED-16).
     closer: RefCell<Option<gtk::TextMark>>,
@@ -290,7 +288,6 @@ impl Completion {
             active: Cell::new(false),
             shown: RefCell::default(),
             pending: Cell::new(false),
-            preedit: Cell::new(false),
             closer: RefCell::new(None),
             edit_key: Cell::new(false),
             edited: Cell::new(false),
@@ -310,11 +307,6 @@ impl Completion {
     /// The rows are stale: the next update makes them again.
     pub(super) fn forget_rows(&self) {
         self.shown.borrow_mut().key = None;
-    }
-
-    /// An input method is composing: its keys are its own (ED-16, ED-17).
-    pub(super) fn composing(&self) -> bool {
-        self.preedit.get()
     }
 
     pub(super) fn popover(&self) -> &gtk::Popover {
@@ -414,14 +406,6 @@ impl Inner {
             }
         });
         self.view.add_controller(focus);
-        // An input method's composition (Japanese and the like) owns Enter,
-        // Esc and the arrows until it commits.
-        let w = std::rc::Rc::downgrade(self);
-        self.view.connect_preedit_changed(move |_, text| {
-            if let Some(i) = w.upgrade() {
-                i.complete.preedit.set(!text.is_empty());
-            }
-        });
         // Accessibility: the view says it has a list open, and which.
         self.view
             .update_relation(&[gtk::accessible::Relation::Controls(&[self
@@ -681,14 +665,16 @@ impl Inner {
     /// Move the selection by `by` rows, wrapping, over the selectable ones.
     fn complete_move(&self, by: i32) {
         let c = &self.complete;
-        let n = c.shown.borrow().entries.len() as i32;
+        let n = c.shown.borrow().entries.len();
         let waiting = matches!(c.shown.borrow().entries.first(), Some(Entry::Waiting));
-        if n == 0 || waiting {
+        if waiting {
             return;
         }
-        let at = c.shown.borrow().selected as i32;
-        let to = (at + by).rem_euclid(n);
-        if let Some(row) = c.list.row_at_index(to) {
+        let at = c.shown.borrow().selected;
+        let Some(to) = keys::step(Some(at), by, n) else {
+            return;
+        };
+        if let Some(row) = c.list.row_at_index(to as i32) {
             c.list.select_row(Some(&row));
         }
     }
@@ -807,15 +793,16 @@ impl Inner {
     /// A key on the view. True if the popover or a bracket rule took it.
     pub(super) fn complete_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         let mods = mods & gtk::accelerator_get_default_mod_mask();
-        // An input method is composing: its keys are its own.
-        if self.complete.preedit.get() {
+        // An input method is composing (Japanese and the like): Enter, Esc
+        // and the arrows are its own until it commits.
+        if self.preedit.composing() {
             return false;
         }
         self.note_edit_key(key, mods);
         self.leave_moved_session();
         if self.complete.is_open() && mods.is_empty() {
-            match key {
-                gdk::Key::Escape => {
+            match (Nav::of(key, mods), key) {
+                (_, gdk::Key::Escape) => {
                     // Closes it and leaves the text as it is; edits in this
                     // link don't open it again (`open_on_edit`).
                     let here = self
@@ -826,15 +813,11 @@ impl Inner {
                     self.complete.close();
                     return true;
                 }
-                gdk::Key::Up | gdk::Key::KP_Up => {
-                    self.complete_move(-1);
+                (Some(n @ (Nav::Up | Nav::Down)), _) => {
+                    self.complete_move(n.by());
                     return true;
                 }
-                gdk::Key::Down | gdk::Key::KP_Down => {
-                    self.complete_move(1);
-                    return true;
-                }
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
+                (Some(Nav::Enter), _) | (_, gdk::Key::Tab) => {
                     // While the vault is indexing there is nothing to
                     // choose: close, and the key does what it always does.
                     if self.waiting() {

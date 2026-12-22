@@ -24,6 +24,7 @@ pub mod view;
 mod writing;
 
 use crate::ui::debounce::Debounce;
+use crate::ui::keys::{Nav, Preedit};
 use burrow_core::frontmatter::{self, Parsed};
 use burrow_core::fs::{LineEnding, normalize_line_endings};
 use burrow_core::markdown::{
@@ -219,6 +220,9 @@ struct Inner {
     insert_menu: insert_menu::InsertMenu,
     /// ED-17: renumbering ordered lists after plain edits (§20).
     renumber: writing::Renumber,
+    /// An input method composing text in the view: its keys are its own
+    /// until it commits (ED-16, ED-17).
+    preedit: Preedit,
 }
 
 impl Inner {
@@ -237,7 +241,7 @@ impl Inner {
         if self.callout_key(key, mods) {
             return true;
         }
-        let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+        let enter = Nav::key(key) == Some(Nav::Enter);
         if enter
             && mods == M::CONTROL_MASK
             && (self.toggle_task_at_cursor() || self.callout_picker_at_cursor())
@@ -324,6 +328,7 @@ impl LiveEditor {
         view.update_property(&[gtk::accessible::Property::Label(&crate::i18n::gettext(
             "Note Text",
         ))]);
+        let preedit = Preedit::text_view(&view);
         let complete = complete::Completion::new(view.upcast_ref());
         let tables = tables::Tables::new(view.upcast_ref());
         let callouts = callout::Callouts::new(view.upcast_ref());
@@ -373,6 +378,7 @@ impl LiveEditor {
             callouts,
             insert_menu,
             renumber: writing::Renumber::default(),
+            preedit,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
         inner.install_completion();
