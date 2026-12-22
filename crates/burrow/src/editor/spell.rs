@@ -26,6 +26,7 @@
 //!   first drops the results of a check still running (libspelling 0.4.11
 //!   would apply them after the re-check started).
 
+use super::{Inner, LiveEditor};
 use crate::settings;
 use burrow_core::markdown::Style;
 use libspelling::prelude::*;
@@ -473,6 +474,89 @@ impl Drop for Spell {
         if let Some(h) = self.enabled.take() {
             self.settings.disconnect(h);
         }
+    }
+}
+
+impl LiveEditor {
+    /// ED-22: check spelling while the `spell-check` setting is on, in the
+    /// app's language (`spell-language`). The app calls this once per
+    /// editor; a plain, too-large note has no editor and no checking.
+    pub fn enable_spell_check(&self, settings: &gtk::gio::Settings) {
+        if self.inner.spell.borrow().is_some() {
+            return;
+        }
+        let view: &gtk::TextView = self.inner.view.upcast_ref();
+        let s = Spell::new(&self.inner.buffer, view, settings);
+        let tag = s.plain_tag();
+        // The view draws the misspellings and keeps them between frames: a
+        // change to its tag redraws, and any tag change or edit (which can
+        // move text) makes it draw them afresh.
+        for remove in [false, true] {
+            let (t, v) = (tag.clone(), self.inner.view.downgrade());
+            let changed = move |tg: &gtk::TextTag| {
+                if let Some(v) = v.upgrade() {
+                    v.spell_changed();
+                    if t.as_ref() == Some(tg) {
+                        v.queue_draw();
+                    }
+                }
+            };
+            if remove {
+                self.inner
+                    .buffer
+                    .connect_remove_tag(move |_, tg, _, _| changed(tg));
+            } else {
+                self.inner
+                    .buffer
+                    .connect_apply_tag(move |_, tg, _, _| changed(tg));
+            }
+        }
+        let v = self.inner.view.downgrade();
+        self.inner.buffer.connect_changed(move |_| {
+            if let Some(v) = v.upgrade() {
+                v.spell_changed();
+            }
+        });
+        self.inner.view.set_spell_tag(tag);
+        *self.inner.spell.borrow_mut() = Some(s);
+    }
+}
+
+impl Inner {
+    /// ED-22: before the right-click menu opens, put the cursor on the
+    /// character under the pointer (Burrow's own hit-test, §6.1 G2) and
+    /// have libspelling look up that word's suggestions. A selection is
+    /// left alone, for the menu's Cut and Copy; so is everything while
+    /// checking is off or the note can't be edited (there's no spelling
+    /// menu then). The press holds back the reveal the cursor move causes
+    /// until its release (ED-04), whatever order GTK runs the press
+    /// controllers in.
+    pub(super) fn spell_at_point(&self, x: f64, y: f64) {
+        let Some(adapter) = self
+            .spell
+            .borrow()
+            .as_ref()
+            .filter(|s| s.enabled())
+            .map(|s| s.adapter())
+        else {
+            return;
+        };
+        if self.buffer.has_selection() || !self.view.is_editable() {
+            return;
+        }
+        let (bx, by) =
+            self.view
+                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        // No shown character there: the old cursor's suggestions would be
+        // for a word elsewhere, so look none up.
+        let Some(it) = self.view.iter_at_point(bx, by) else {
+            return;
+        };
+        if !self.state.borrow().pointer_down {
+            self.set_pointer_down(true);
+        }
+        self.buffer.place_cursor(&it);
+        adapter.update_corrections();
     }
 }
 

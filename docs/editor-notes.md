@@ -357,7 +357,7 @@ lines count as 0 px tall) and G10 (`scroll_to_iter` lands short).
   `gtk_text_view_set_top_margin` leaves the overlay children's scroll offset
   stale, so they sit off by the change until the next scroll. Workaround:
   emit `value-changed` on the vertical adjustment on `notify::top-margin`
-  (`LiveEditor::new`).
+  (`Inner::install_positioning`, `editor/overlays.rs`).
 - **Line heights are validated lazily** (G9). Overlays positioned early
   drift as lines above are measured. The adjustment's `changed` signal (its
   upper bound moves) is the cue to re-position.

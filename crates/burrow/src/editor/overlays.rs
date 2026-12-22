@@ -29,9 +29,11 @@ use crate::i18n::gettext;
 use burrow_core::links::percent_decode;
 use burrow_core::markdown::{ElementKind, ImageSource, Model, Pos, Widget};
 use relm4::gtk::{self, gdk, glib, graphene, prelude::*};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// Lines beyond the visible ones whose widgets are bound and positioned,
 /// so they're already in place when they scroll in.
@@ -204,29 +206,131 @@ fn table_inset(m: &Model, element: usize) -> i32 {
     0
 }
 
+/// Decoded images by path, and their generation.
+#[derive(Default)]
+pub(super) struct TextureCache {
+    /// Decoded images by path (ED-11).
+    pub(super) textures: RefCell<std::collections::HashMap<PathBuf, Cached>>,
+    /// Bumped when the vault's files change (`links_changed`): a texture
+    /// cached before is decoded again on its next use, and a decode started
+    /// before doesn't put its (maybe stale) result back.
+    pub(super) generation: Cell<u64>,
+}
+
 impl Inner {
-    /// The shared space tag for a height of space above (or, when `above`
-    /// is false, below) a line (§6.1 G11, G4).
-    pub(super) fn space_tag(&self, above: bool, height: i32) -> gtk::TextTag {
-        self.space_tags
-            .borrow_mut()
-            .entry((above, height))
-            .or_insert_with(|| {
-                let b = gtk::TextTag::builder();
-                let t = if above {
-                    b.pixels_above_lines(height).build()
-                } else {
-                    b.pixels_below_lines(height).build()
-                };
-                self.buffer.tag_table().add(&t);
-                t
-            })
-            .clone()
+    /// §6.1 G5: the capture-phase click that routes presses to overlays,
+    /// callout icons and links, and moves the cursor for the spelling menu.
+    pub(super) fn install_clicks(self: &Rc<Self>) {
+        // §6.1 G5: overlays never get clicks, so hit-test them here, before
+        // the text view sees the press.
+        let click = gtk::GestureClick::new();
+        // Every button: a middle click on a link opens it (ED-10).
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = Rc::downgrade(self);
+        click.connect_pressed(move |g, n_press, x, y| {
+            let Some(i) = w.upgrade() else { return };
+            let button = g.current_button();
+            // ED-22: a right-click puts the cursor on the word under the
+            // pointer first, so the menu's suggestions are for that word.
+            if button == gtk::gdk::BUTTON_SECONDARY && n_press == 1 {
+                i.spell_at_point(x, y);
+            }
+            // A second click of a double click selects a word, as before.
+            // ED-15: a callout's icon opens the Callout Type picker.
+            let claimed = if button == 1 {
+                i.click_overlay(x, y)
+                    || i.click_callout_icon(x, y, n_press)
+                    || (n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y))
+            } else {
+                n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y)
+            };
+            if claimed {
+                g.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        self.view.add_controller(click);
     }
 
-    /// Every space tag made so far, for clearing a span.
-    pub(super) fn space_tags(&self) -> Vec<gtk::TextTag> {
-        self.space_tags.borrow().values().cloned().collect()
+    /// PERF-02: overlays are positioned again when the text re-wraps,
+    /// scrolls or changes height, or the top margin moves.
+    pub(super) fn install_positioning(self: &Rc<Self>) {
+        // PERF-02: re-position overlays when the text re-wraps or scrolls.
+        let w = Rc::downgrade(self);
+        self.view.connect_width_changed(move |_| {
+            if let Some(i) = w.upgrade() {
+                i.column_changed();
+                i.schedule_position();
+            }
+        });
+        // The note header sets the top margin, which moves every overlay.
+        let w = Rc::downgrade(self);
+        self.view
+            .connect_notify_local(Some("top-margin"), move |v, _| {
+                // GTK 4.24 doesn't update its overlay children's scroll offset
+                // when the top margin changes, so they end up off by the
+                // change until the next scroll (measured under Xvfb). Emitting
+                // value-changed makes the view recompute that offset.
+                if let Some(adj) = v.vadjustment() {
+                    adj.emit_by_name::<()>("value-changed", &[]);
+                }
+                if let Some(i) = w.upgrade() {
+                    i.schedule_position();
+                }
+            });
+        let w = Rc::downgrade(self);
+        self.view
+            .connect_notify_local(Some("vadjustment"), move |v, _| {
+                let Some(adj) = v.vadjustment() else { return };
+                if let Some(i) = w.upgrade() {
+                    i.disconnect_adjustment();
+                }
+                // value-changed: scrolling. changed: the text's height
+                // changed, which is how GTK's lazy line validation (or a
+                // restyle) shows that lines above may have moved.
+                let w2 = w.clone();
+                let a = adj.connect_value_changed(move |_| {
+                    if let Some(i) = w2.upgrade() {
+                        i.schedule_position();
+                    }
+                });
+                let w2 = w.clone();
+                let b = adj.connect_changed(move |_| {
+                    if let Some(i) = w2.upgrade() {
+                        i.schedule_position();
+                    }
+                });
+                if let Some(i) = w.upgrade() {
+                    let mut hs = i.handlers.adjustment.borrow_mut();
+                    hs.push((adj.downgrade(), a));
+                    hs.push((adj.downgrade(), b));
+                }
+            });
+    }
+
+    pub(super) fn disconnect_adjustment(&self) {
+        for (adj, id) in self.handlers.adjustment.take() {
+            if let Some(adj) = adj.upgrade() {
+                adj.disconnect(id);
+            }
+        }
+    }
+
+    /// Position overlays once GTK has laid out the text (PERF-02).
+    pub(super) fn schedule_position(&self) {
+        if self.position_pending.replace(true) {
+            return;
+        }
+        let w = self.me.borrow().clone();
+        glib::idle_add_local_once(move || {
+            if let Some(i) = w.upgrade() {
+                i.position_pending.set(false);
+                i.position_overlays();
+                i.place_table_hint();
+                i.place_callout_picker();
+                i.place_insert_menu();
+            }
+        });
     }
 
     /// The text column's width, or effectively unlimited before the view has
@@ -244,7 +348,11 @@ impl Inner {
 
     /// The texture for `path` if one is cached, without starting a load.
     fn cached_texture(&self, path: &PathBuf) -> Option<Texture> {
-        self.textures.borrow().get(path).map(|c| c.texture.clone())
+        self.images
+            .textures
+            .borrow()
+            .get(path)
+            .map(|c| c.texture.clone())
     }
 
     /// An image widget's display size, and whether it's a decoded picture
@@ -282,6 +390,7 @@ impl Inner {
             Widget::Table { element, rows, .. } => {
                 let column = self.column_width() - 2 * table_inset(m, *element);
                 let measured = self
+                    .measured
                     .table_heights
                     .borrow()
                     .get(&(hash_rows(rows), column))
@@ -598,9 +707,9 @@ impl Inner {
     /// vault's files last changed is decoded again, and shows as it was
     /// until then, so the page doesn't jump.
     fn texture(&self, path: &PathBuf) -> Texture {
-        let generation = self.texture_generation.get();
+        let generation = self.images.generation.get();
         let shown = {
-            let mut textures = self.textures.borrow_mut();
+            let mut textures = self.images.textures.borrow_mut();
             match textures.get_mut(path) {
                 Some(c) if c.generation == generation => return c.texture.clone(),
                 Some(c) => {
@@ -629,11 +738,11 @@ impl Inner {
             if let Some(i) = w.upgrade() {
                 // The vault's files changed while this decoded: what it read
                 // may be stale, and the next use decodes again.
-                if i.texture_generation.get() != generation {
+                if i.images.generation.get() != generation {
                     return;
                 }
                 let texture = tex.map_or(Texture::Failed, Texture::Ready);
-                i.textures.borrow_mut().insert(
+                i.images.textures.borrow_mut().insert(
                     path.clone(),
                     Cached {
                         texture,
@@ -747,8 +856,8 @@ impl Inner {
         let mut resized = Vec::new();
         // A cache keyed by width grows with every width a window drag passes
         // through: start again past 256, once per pass.
-        if self.table_heights.borrow().len() > 256 {
-            self.table_heights.borrow_mut().clear();
+        if self.measured.table_heights.borrow().len() > 256 {
+            self.measured.table_heights.borrow_mut().clear();
         }
         {
             let st = self.state.borrow();
@@ -769,13 +878,13 @@ impl Inner {
                             s.grid.set_size_request(column, -1);
                         }
                         let key = (hash_rows(rows), column);
-                        if !self.table_heights.borrow().contains_key(&key) {
+                        if !self.measured.table_heights.borrow().contains_key(&key) {
                             // A hidden widget measures as 0: show it first. It
                             // isn't placed, so the pass below positions it
                             // before anything is drawn.
                             s.grid.set_visible(true);
                             let (_, nat, _, _) = s.grid.measure(gtk::Orientation::Vertical, column);
-                            self.table_heights.borrow_mut().insert(key, nat);
+                            self.measured.table_heights.borrow_mut().insert(key, nat);
                         }
                         // Every table with this key gets the measured height,
                         // not only the one measured: the others (bound now or
@@ -875,12 +984,12 @@ impl Inner {
     /// that isn't valid, in normal and raw mode alike. It is an overlay, so
     /// the text (and the file) has nothing added to it.
     fn place_front_warning(&self, st: &super::State) {
-        let icon = &self.front_warning;
+        let icon = &self.front_ui.warning;
         let invalid = matches!(
-            st.front_parsed.as_deref(),
+            st.front.parsed.as_deref(),
             Some(burrow_core::frontmatter::Parsed::Invalid { .. })
         );
-        if !(invalid && st.front_range.is_some()) {
+        if !(invalid && st.front.range.is_some()) {
             icon.set_visible(false);
             return;
         }
@@ -891,7 +1000,7 @@ impl Inner {
         let y = rect.y() + (rect.height() - FRONT_WARNING_SIZE) / 2;
         // Moving an overlay queues an allocation: only when it moved
         // (PERF-02), as `place` does.
-        if self.front_warning_at.replace(Some((x, y))) != Some((x, y)) {
+        if self.front_ui.warning_at.replace(Some((x, y))) != Some((x, y)) {
             self.view.move_overlay(icon, x, y);
         }
         icon.set_visible(true);
