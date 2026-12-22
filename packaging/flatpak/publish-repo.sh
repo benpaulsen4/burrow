@@ -21,9 +21,7 @@ if [ ! -f "$repo/config" ]; then
     mkdir -p "$repo"
     ostree init --repo="$repo" --mode=archive
 fi
-# Object storage keeps no empty directories, but OSTree expects these.
-mkdir -p "$repo/tmp" "$repo/state" "$repo/extensions" "$repo/objects" \
-    "$repo/refs/heads" "$repo/refs/remotes" "$repo/refs/mirrors"
+"$(dirname "$0")/repo-dirs.sh" "$repo"
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT

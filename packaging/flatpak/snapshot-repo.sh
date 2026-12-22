@@ -17,6 +17,7 @@ site=$1
 out=$2
 
 if [ -f "$site/repo/config" ]; then
+    "$(dirname "$0")/repo-dirs.sh" "$site/repo"
     ostree prune --repo="$site/repo" --refs-only
 fi
 (cd "$site" && find repo -type f -not -path 'repo/tmp/*' -not -path 'repo/state/*' 2>/dev/null |
