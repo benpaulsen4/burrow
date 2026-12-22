@@ -85,6 +85,7 @@ check:
 	desktop-file-validate data/$(APP_ID).desktop
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
 	packaging/check-version.sh
+	tools/i18n/check-pot.sh
 	packaging/test-install.sh
 
 FLATPAK_DIR := build/flatpak
