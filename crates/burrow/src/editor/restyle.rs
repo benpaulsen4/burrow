@@ -11,13 +11,19 @@
 //! Tags move with the text, so lines outside the dirty spans keep their
 //! styling even when an edit shifts them. Which lines an edit touched comes
 //! from the buffer's own change signals (`note_edit`).
+//!
+//! Restyling a span clears its tags and applies the model's styles, the
+//! markers' dim and hiding tags, the elements' rooms, the pills' room, the
+//! no-spell-check ranges and each line's space (`spacing.rs`).
 
-use super::{Inner, Timing};
+use super::tags::Tags;
+use super::{Inner, State, Timing, spell, tags, view};
 use burrow_core::markdown::{
-    self, Edit, ElementKind, LineSpan, Model, active_elements, dirty_spans, line_signatures,
-    merge_spans, parse, shift_spans,
+    self, BlockKind, Deco, Edit, ElementKind, LineSpan, Model, PillKind, Pos, Range, Style,
+    active_elements, dirty_spans, line_signatures, merge_spans, parse, shift_spans,
 };
-use relm4::gtk::{glib, prelude::*};
+use relm4::gtk::{self, glib, prelude::*};
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 /// Up to this many dirty lines are restyled synchronously.
@@ -707,6 +713,595 @@ impl Inner {
             self.schedule_position();
         }
         did.then(|| t.elapsed().as_micros())
+    }
+
+    pub(super) fn apply(&self, tag: &gtk::TextTag, r: Range) {
+        self.buffer
+            .apply_tag(tag, &self.iter(r.start), &self.iter(r.end));
+    }
+
+    /// ED-22: the part of `r` spell check skips, as buffer offsets: all of
+    /// it except the punctuation it starts with. libspelling 0.4.11 never
+    /// checks a word that ends exactly where a skipped range starts (its
+    /// word scan stops one character short of each checked run), so the
+    /// run must end in a character that isn't a letter: `**wrod**` still
+    /// has its "wrod" checked. Punctuation holds no words, so leaving it in
+    /// is harmless. The result is clipped to `span` after trimming, so a
+    /// range the restyle meets in several chunks is skipped the same way
+    /// whatever the chunks (PERF-01's incremental restyle matches a full
+    /// one).
+    fn spell_skip(&self, r: Range, span: Range) -> Option<(i32, i32)> {
+        // Outside `span` the clip below empties it anyway: say so without
+        // making iterators (a 1,000-row table's markers on each keystroke).
+        if r.end <= span.start || r.start >= span.end {
+            return None;
+        }
+        let (mut s, e) = (self.iter(r.start), self.iter(r.end));
+        while s < e && !s.char().is_alphanumeric() {
+            s.forward_char();
+        }
+        let a = s.offset().max(self.iter(span.start).offset());
+        let b = e.offset().min(self.iter(span.end).offset());
+        (a < b).then_some((a, b))
+    }
+
+    /// ED-22: make the no-spell-check tag cover exactly `want` (offsets)
+    /// between `s` and `e`, touching the buffer only if it differs. Every
+    /// apply or remove of the tag makes libspelling clear and re-check that
+    /// text, and a restyle redoes unchanged lines (a reveal, an idle
+    /// chunk, a whole-note restyle), which mustn't re-check them.
+    fn sync_spell_skips(&self, s: &gtk::TextIter, e: &gtk::TextIter, mut want: Vec<(i32, i32)>) {
+        want.sort_unstable();
+        let mut merged: Vec<(i32, i32)> = Vec::with_capacity(want.len());
+        for (a, b) in want {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        let tag = &self.tags.no_spell;
+        let end = e.offset();
+        let mut have = Vec::new();
+        let mut it = *s;
+        if !it.has_tag(tag) {
+            it.forward_to_tag_toggle(Some(tag));
+        }
+        while it.offset() < end {
+            let mut stop = it;
+            stop.forward_to_tag_toggle(Some(tag));
+            have.push((it.offset(), stop.offset().min(end)));
+            it = stop;
+            if it.offset() >= end || !it.forward_to_tag_toggle(Some(tag)) {
+                break;
+            }
+        }
+        if have == merged {
+            return;
+        }
+        self.buffer.remove_tag(tag, s, e);
+        for (a, b) in merged {
+            let (a, b) = (self.buffer.iter_at_offset(a), self.buffer.iter_at_offset(b));
+            self.buffer.apply_tag(tag, &a, &b);
+        }
+    }
+
+    pub(super) fn unapply(&self, tag: &gtk::TextTag, r: Range) {
+        self.buffer
+            .remove_tag(tag, &self.iter(r.start), &self.iter(r.end));
+    }
+
+    /// The view's font changed (§12, THEME-03): table heights, the space
+    /// width and code's tab stops were measured in the old one. Called from
+    /// inside an allocation, so the restyle waits for an idle.
+    pub(super) fn font_changed(&self) {
+        self.table_heights.borrow_mut().clear();
+        self.code_tab_key.borrow_mut().clear();
+        *self.space_width.borrow_mut() = None;
+        self.state.borrow_mut().full_restyle = true;
+        if let Some(me) = self.me.borrow().upgrade() {
+            Inner::schedule(&me);
+        }
+        self.schedule_position();
+    }
+
+    pub(super) fn schedule(this: &Rc<Self>) {
+        let mut st = this.state.borrow_mut();
+        if st.scheduled {
+            return;
+        }
+        st.scheduled = true;
+        // HIGH_IDLE runs before GTK paints the next frame, so typed
+        // characters never show unstyled (PERF-01).
+        let w: Weak<Self> = Rc::downgrade(this);
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            // `load` (or a dev call) may have re-parsed already.
+            if let Some(i) = w.upgrade()
+                && i.state.borrow().scheduled
+            {
+                i.reparse_now();
+                i.leave_front_matter();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Whether element `i`'s markers show (ED-03, ED-06).
+    pub(super) fn shown(st: &State, i: usize) -> bool {
+        st.raw || st.active.get(i).copied().unwrap_or(false)
+    }
+
+    /// The tag that hides marker `k` of element `i`. A bullet's `-` turns
+    /// transparent instead, so the drawn bullet takes its place (ED-07); so
+    /// does an empty code block's opening fence, which stays as the box's
+    /// one line (ED-08, §6.1 G14).
+    fn hiding_tag(&self, st: &State, i: usize, k: usize) -> &gtk::TextTag {
+        if Self::ghosted(&st.model.elements[i], k) {
+            &self.tags.ghost
+        } else {
+            &self.tags.hidden
+        }
+    }
+
+    /// Whether marker `k` of `el` is drawn transparent while hidden, so its
+    /// line keeps its height and has no hidden text (G11).
+    pub(super) fn ghosted(el: &burrow_core::markdown::Element, k: usize) -> bool {
+        el.kind == ElementKind::ListItem || (el.kind == ElementKind::EmptyCodeBlock && k == 0)
+    }
+
+    /// The tags marker `k` of element `i` takes, each with whether it's
+    /// wanted while the markers are `shown` or not: the dim marker tag, and
+    /// the hiding tag. A revealed table is body-coloured monospace, not dim
+    /// syntax (ED-12); a transparent code fence is a code line, not a
+    /// smaller marker, while it's hidden (ED-08). The full restyle applies
+    /// the wanted ones; a reveal flips the ones that differ (PERF-04).
+    pub(super) fn marker_tags(
+        &self,
+        st: &State,
+        i: usize,
+        k: usize,
+        shown: bool,
+    ) -> [(&gtk::TextTag, bool); 2] {
+        let el = &st.model.elements[i];
+        let dimmed = if shown {
+            el.kind != ElementKind::Table
+        } else {
+            !(el.kind == ElementKind::EmptyCodeBlock && k == 0)
+        };
+        [
+            (&self.tags.marker, dimmed),
+            (self.hiding_tag(st, i, k), !shown),
+        ]
+    }
+
+    /// Tags some elements need besides hiding their markers, each with the
+    /// range it covers and whether it's wanted now:
+    /// - a task's checkbox room (whenever the checkbox shows: hidden marker,
+    ///   or raw mode, ED-06), a callout's icon room (while hidden)
+    /// - a hidden image's or table's last newline, collapsed to carry the
+    ///   widget's reserved space (§6.1 G7)
+    /// - a revealed table, in monospace so its columns line up (ED-12).
+    ///
+    /// An image's or (hidden) table's reserved space isn't a room tag: it's
+    /// part of its anchor line's total space above (`space_around`).
+    pub(super) fn rooms(&self, st: &State, i: usize) -> Vec<(gtk::TextTag, Range, bool)> {
+        let el = &st.model.elements[i];
+        let active = st.active.get(i).copied().unwrap_or(false);
+        let shown = Self::shown(st, i);
+        let first = el.range.start.line;
+        let line = Range::new(Pos::new(first, 0), Pos::new(first + 1, 0));
+        let last = el.range.end.line;
+        let newline = Range::new(Pos::new(last, i32::MAX), Pos::new(last + 1, 0));
+        let t = |tag: &gtk::TextTag| tag.clone();
+        match el.kind {
+            ElementKind::Task => vec![(t(&self.tags.task_line), line, st.raw || !active)],
+            ElementKind::Callout => vec![(t(&self.tags.callout_room), line, !shown)],
+            ElementKind::Image => vec![(t(&self.tags.collapse), newline, !shown)],
+            ElementKind::Table => vec![
+                (t(&self.tags.collapse), newline, !shown),
+                (t(&self.tags.table_raw), el.range, shown),
+            ],
+            _ => Vec::new(),
+        }
+    }
+    /// Restyle lines `first..=last` from scratch: clear every tag there,
+    /// then apply the model's styles and markers, clipped to those lines.
+    fn restyle_lines(&self, first: i32, last: i32) {
+        // A fully hidden line's space moves to the next line that shows
+        // (§6.1 G11), so a span ending in one runs on to that line.
+        let last = {
+            let st = self.state.borrow();
+            let mut l = last;
+            while l + 1 < self.buffer.line_count() && self.line_fully_hidden(&st, l) {
+                l += 1;
+            }
+            l
+        };
+        let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));
+        let (s, e) = (self.iter(span.start), self.iter(span.end));
+        // The no-spell-check tag is synced at the end instead (ED-22).
+        for t in self.tags.all().iter().chain(&self.space_tags()) {
+            if t != &self.tags.no_spell {
+                self.buffer.remove_tag(t, &s, &e);
+            }
+        }
+        self.buffer.apply_tag(&self.tags.body, &s, &e);
+        let mut skips = Vec::new();
+        let mut it = s;
+        while it < e {
+            if it.ends_line() && !it.is_end() {
+                let mut next = it;
+                next.forward_line();
+                self.buffer.apply_tag(&self.tags.blank, &it, &next);
+            }
+            if !it.forward_line() {
+                break;
+            }
+        }
+        let st = self.state.borrow();
+        let clip = |r: &Range| -> Option<Range> {
+            let a = r.start.max(span.start);
+            let b = r.end.min(span.end);
+            (a < b).then(|| Range::new(a, b))
+        };
+        for si in st.index.styles(&st.model, first, last + 1) {
+            let (style, r) = &st.model.styles[si];
+            if let Some(clipped) = clip(r) {
+                if let Some(tag) = self.tags.for_style(*style) {
+                    self.apply(tag, clipped);
+                }
+                if spell::unchecked_style(*style) {
+                    skips.extend(self.spell_skip(*r, span));
+                }
+            }
+        }
+        // ED-07: wikilinks that don't resolve are dimmed (and drawn with a
+        // dashed underline by the view).
+        for li in st.index.links(&st.model, first, last + 1) {
+            let l = &st.model.links[li];
+            if self.is_unresolved(l)
+                && let Some(r) = clip(&l.range)
+            {
+                self.apply(&self.tags.unresolved, r);
+            }
+            // ED-22: a bare URL isn't prose, nor is a wikilink's target. A
+            // Markdown link's URL and an aliased wikilink's `[[target|` are
+            // markers; a plain `[[Note]]` shows its target, so it is skipped
+            // whole. An alias is prose, and checked (§20).
+            let target_shows = l.kind == burrow_core::markdown::LinkKind::Wiki && l.alias.is_none();
+            if l.kind == burrow_core::markdown::LinkKind::Auto || target_shows {
+                skips.extend(self.spell_skip(l.range, span));
+            }
+        }
+        for i in st.index.elements(&st.model, first, last + 1) {
+            let el = &st.model.elements[i];
+            if el.range.end < span.start || el.range.start > span.end {
+                continue;
+            }
+            let shown = Self::shown(&st, i);
+            for (k, m) in el.markers.iter().enumerate() {
+                // ED-22: syntax is never spell-checked, hidden or shown.
+                skips.extend(self.spell_skip(*m, span));
+                let Some(m) = clip(m) else { continue };
+                for (tag, wanted) in self.marker_tags(&st, i, k, shown) {
+                    if wanted {
+                        self.apply(tag, m);
+                    }
+                }
+            }
+            for (tag, r, wanted) in self.rooms(&st, i) {
+                if wanted && let Some(r) = clip(&r) {
+                    self.apply(&tag, r);
+                }
+            }
+        }
+        // ED-22: `![[…]]` embeds name files and notes, so they aren't prose.
+        for r in &st.model.embeds {
+            if r.end.line >= first && r.start.line <= last {
+                skips.extend(self.spell_skip(*r, span));
+            }
+        }
+        self.sync_spell_skips(&s, &e, skips);
+        self.restyle_pills(&st, first, last);
+        // The tags above were cleared with every space tag, so only the
+        // non-zero totals need applying.
+        for l in first..=last.min(self.buffer.line_count() - 1) {
+            self.apply_space(&st, l, Range::new(Pos::new(l, 0), Pos::new(l + 1, 0)));
+        }
+    }
+
+    /// Pill room and indent for lines `first..=last`: cleared, then worked
+    /// out from the pills on those lines and what is hidden beside them.
+    /// Revealing syntax calls this too, so incremental equals full (PERF-01).
+    pub(super) fn restyle_pills(&self, st: &State, first: i32, last: i32) {
+        let last = last.min(self.buffer.line_count() - 1);
+        if first > last {
+            return;
+        }
+        let (s, e) = (
+            self.iter(Pos::new(first, 0)),
+            self.iter(Pos::new(last + 1, 0)),
+        );
+        for t in self.tags.pill_tags() {
+            self.buffer.remove_tag(t, &s, &e);
+        }
+        for (tag, from, to) in self.pill_plan(st, first, last) {
+            self.buffer.apply_tag(&tag, &from, &to);
+        }
+    }
+
+    /// The pill room and indent tags lines `first..=last` should carry, as
+    /// (tag, from, to). `restyle_pills` applies them; the bench's mismatch
+    /// count checks them.
+    fn pill_plan(
+        &self,
+        st: &State,
+        first: i32,
+        last: i32,
+    ) -> Vec<(gtk::TextTag, gtk::TextIter, gtk::TextIter)> {
+        let mut plan = Vec::new();
+        let mut pills = Vec::new();
+        for si in st.index.styles(&st.model, first, last + 1) {
+            let (style, r) = &st.model.styles[si];
+            if r.start.line == r.end.line
+                && (first..=last).contains(&r.start.line)
+                && let Some(kind) = match style {
+                    Style::Tag => Some(PillKind::Tag),
+                    Style::InlineCode => Some(PillKind::Code),
+                    _ => None,
+                }
+            {
+                pills.push((kind, *r));
+            }
+        }
+        if pills.is_empty() {
+            return plan;
+        }
+        let space = self.space_width();
+        // A pill's horizontal padding and the gap between pills are letter
+        // spacing on the space beside it (the buffer text stays as is,
+        // ED-01). A space between two pills serves both.
+        let mut room: std::collections::HashMap<(i32, i32), (f32, f32)> = Default::default();
+        // The visible character beside a pill, if there is one: not the
+        // line's end, and not hidden syntax.
+        let beside = |it: &gtk::TextIter, line: i32| -> Option<(i32, i32, f32)> {
+            let c = it.char();
+            (it.line() == line && !it.is_end() && c != '\n' && !it.has_tag(&self.tags.hidden))
+                .then_some((
+                    it.line(),
+                    it.line_index(),
+                    if c == ' ' { space } else { 0.0 },
+                ))
+        };
+        for (kind, r) in pills {
+            let want = view::pill_pad_x(kind) + view::PILL_GAP / 2.0;
+            let mut before = self.iter(r.start);
+            let starts_line = {
+                let mut p = self.iter(Pos::new(r.start.line, 0));
+                while p < before && p.has_tag(&self.tags.hidden) {
+                    p.forward_char();
+                }
+                p >= before
+            };
+            if starts_line {
+                // Flush with the text column, as on R1.
+                if let Some(tag) = self.tags.pill_indent(kind) {
+                    let from = self.iter(Pos::new(r.start.line, 0));
+                    plan.push((tag.clone(), from, self.iter(r.end)));
+                }
+            } else if before.backward_char()
+                && let Some((l, c, base)) = beside(&before, r.start.line)
+            {
+                let e = room.entry((l, c)).or_default();
+                *e = (e.0 + want, base);
+            }
+            let after = self.iter(r.end);
+            if let Some((l, c, base)) = beside(&after, r.start.line) {
+                let e = room.entry((l, c)).or_default();
+                *e = (e.0 + want, base);
+            }
+        }
+        for ((line, col), (want, base)) in room {
+            let it = self.iter(Pos::new(line, col));
+            let mut next = it;
+            next.forward_char();
+            // Where the character is already wide enough, nothing is added.
+            if let Some(tag) = self.tags.pill_room(want - base) {
+                plan.push((tag.clone(), it, next));
+            }
+        }
+        plan
+    }
+
+    /// Code's tab stops every four characters of the code font, as
+    /// measured in the view's font at code's scale.
+    /// Measured again only when the view's font or scale changed (a text
+    /// size or font setting), or the monospace font did,
+    /// so the re-parse can call it on every edit.
+    pub(super) fn sync_code_tabs(&self) {
+        let ctx = self.view.pango_context();
+        let Some(mut fd) = ctx.font_description() else {
+            return;
+        };
+        let key = format!("{fd}@{}", self.view.scale_factor());
+        if *self.code_tab_key.borrow() == key {
+            return;
+        }
+        *self.code_tab_key.borrow_mut() = key;
+        fd.set_family(&tags::monospace_family());
+        let size = (fd.size() as f64 * Tags::CODE_SCALE).round() as i32;
+        if fd.is_size_absolute() {
+            fd.set_absolute_size(size as f64);
+        } else {
+            fd.set_size(size);
+        }
+        let layout = self.view.create_pango_layout(Some("    "));
+        layout.set_font_description(Some(&fd));
+        self.tags.set_code_tab(layout.size().0);
+    }
+
+    /// Width of a space in the body font, in px (the pill gap builds on it).
+    /// Measured, so a different font or text size gives the right room.
+    fn space_width(&self) -> f32 {
+        let font = self
+            .view
+            .pango_context()
+            .font_description()
+            .map(|d| d.to_string())
+            .unwrap_or_default();
+        let key = format!("{font}@{}", self.view.scale_factor());
+        if let Some((k, w)) = &*self.space_width.borrow()
+            && *k == key
+        {
+            return *w;
+        }
+        let layout = self.view.create_pango_layout(Some(" "));
+        let w = layout.pixel_size().0 as f32;
+        let w = if w >= 1.0 { w } else { view::SPACE_WIDTH };
+        *self.space_width.borrow_mut() = Some((key, w));
+        w
+    }
+
+    /// Decorations for the view, minus those whose syntax is showing: a
+    /// revealed bullet shows its `-`, a revealed rule its `---`, and a
+    /// revealed code block its fence instead of the language label.
+    pub(super) fn refresh_decos(&self) {
+        use std::collections::{HashMap, HashSet};
+        let st = self.state.borrow();
+        // Where shown bullets, rules and code blocks start, and which line
+        // starts each callout: one pass each, so this stays linear in the
+        // model (it was decos x elements).
+        let mut shown: HashSet<(ElementKind, i32, i32)> = HashSet::new();
+        for (i, e) in st.model.elements.iter().enumerate() {
+            if Self::shown(&st, i)
+                && (matches!(e.kind, ElementKind::ListItem | ElementKind::Rule)
+                    || e.kind.is_code_block())
+            {
+                let col = if e.kind == ElementKind::ListItem {
+                    e.range.start.col
+                } else {
+                    0
+                };
+                // Both kinds of code block are keyed as `CodeBlock`.
+                let kind = if e.kind.is_code_block() {
+                    ElementKind::CodeBlock
+                } else {
+                    e.kind
+                };
+                shown.insert((kind, e.range.start.line, col));
+            }
+        }
+        let decos: Vec<Deco> = st
+            .model
+            .decos
+            .iter()
+            .filter(|d| match d {
+                Deco::Bullet { at, .. } => {
+                    !shown.contains(&(ElementKind::ListItem, at.line, at.col))
+                }
+                Deco::Rule { line } => !shown.contains(&(ElementKind::Rule, *line, 0)),
+                Deco::CodeLang { fence, .. } => {
+                    !shown.contains(&(ElementKind::CodeBlock, *fence, 0))
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let callout_kinds: HashMap<i32, burrow_core::markdown::CalloutKind> = st
+            .model
+            .decos
+            .iter()
+            .filter_map(|d| match d {
+                Deco::Block {
+                    kind: BlockKind::Callout(k),
+                    first,
+                    ..
+                } => Some((*first, *k)),
+                _ => None,
+            })
+            .collect();
+        // A hidden callout's icon goes where its title text starts.
+        let icons = st
+            .model
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| e.kind == ElementKind::Callout && !Self::shown(&st, *i))
+            .filter_map(|(_, e)| {
+                let kind = callout_kinds.get(&e.range.start.line)?;
+                Some((e.markers.first()?.end, *kind))
+            })
+            .collect();
+        // Space carried onto a block's first visible line is outside its box.
+        let skips = st
+            .model
+            .decos
+            .iter()
+            .filter_map(|d| match d {
+                Deco::Block { first, .. } => Some((*first, self.block_skip(&st, *first))),
+                _ => None,
+            })
+            .filter(|(_, px)| *px > 0)
+            .collect();
+        drop(st);
+        self.view.set_decos(decos, skips);
+        self.view.set_callout_icons(icons);
+        self.refresh_unresolved();
+    }
+}
+
+#[cfg(feature = "dev")]
+impl Inner {
+    /// Lines `first..=last` whose tags disagree with the model (bench).
+    pub(super) fn style_mismatches(&self, first: i32, last: i32) -> usize {
+        let st = self.state.borrow();
+        let span = Range::new(Pos::new(first, 0), Pos::new(last + 1, 0));
+        let at = |p: Pos| self.iter(p);
+        let mut bad = 0;
+        for l in first..=last.min(self.buffer.line_count() - 1) {
+            let it = at(Pos::new(l, 0));
+            // An empty last line has no character to carry a tag.
+            if !it.is_end() && !it.has_tag(&self.tags.body) {
+                bad += 1;
+            }
+        }
+        let clip = |r: &Range| -> Option<Range> {
+            let a = r.start.max(span.start);
+            let b = r.end.min(span.end);
+            (a < b).then(|| Range::new(a, b))
+        };
+        for (style, r) in &st.model.styles {
+            if let Some(r) = clip(r)
+                && let Some(tag) = self.tags.for_style(*style)
+                && !at(r.start).has_tag(tag)
+            {
+                bad += 1;
+            }
+        }
+        for li in st.index.links(&st.model, first, last + 1) {
+            let l = &st.model.links[li];
+            if let Some(r) = clip(&l.range)
+                && self.is_unresolved(l) != at(r.start).has_tag(&self.tags.unresolved)
+            {
+                bad += 1;
+            }
+        }
+        for (i, el) in st.model.elements.iter().enumerate() {
+            if Self::shown(&st, i) {
+                continue;
+            }
+            for (k, m) in el.markers.iter().enumerate() {
+                let Some(m) = clip(m) else { continue };
+                if !at(m.start).has_tag(self.hiding_tag(&st, i, k)) {
+                    bad += 1;
+                }
+            }
+        }
+        for (tag, from, _) in self.pill_plan(&st, first, last.min(self.buffer.line_count() - 1)) {
+            if !from.has_tag(&tag) {
+                bad += 1;
+            }
+        }
+        bad
     }
 }
 
