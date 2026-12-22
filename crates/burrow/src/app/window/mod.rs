@@ -950,10 +950,6 @@ impl NoteWindow {
         self.shown.borrow().as_ref().map(|p| p.rel())
     }
 
-    fn toast(&self, title: String) {
-        add_toast(&self.toasts, title);
-    }
-
     /// Moves and renames run with this window as their context.
     fn move_update(&mut self, msg: MoveMsg, root: &adw::ApplicationWindow) {
         let mut flow = std::mem::take(&mut self.moves);
@@ -966,12 +962,6 @@ impl NoteWindow {
         let mut flow = std::mem::take(&mut self.trash);
         flow.update(msg, self);
         self.trash = flow;
-    }
-
-    /// "Still updating links": what every mutating operation says while a
-    /// move runs (§20).
-    fn toast_busy(&self) {
-        self.toast(failure_text(&MoveError::Busy, "", false));
     }
 
     /// Whether the quick switcher or a dialog (Unsaved Changes, Move To…) is
