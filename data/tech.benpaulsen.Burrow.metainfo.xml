@@ -52,6 +52,19 @@
     <color type="primary" scheme_preference="dark">#6b4a32</color>
   </branding>
   <releases>
+    <release version="0.1.1" date="2026-12-22">
+      <description>
+        <p>A tidy-up release: the code was reorganised throughout, with these changes you may notice:</p>
+        <ul>
+          <li>Search results, backlinks and the tag filter show each line as the editor shows it, with Markdown’s markers hidden.</li>
+          <li>If Burrow can’t read the notes for search, search says so and tries again, instead of finding nothing.</li>
+          <li>Up and Down wrap around in every list, and every Enter key, including the keypad’s, works everywhere.</li>
+          <li>A property edit made after the note changed on disk is refused, rather than overwriting the newer value.</li>
+          <li>Tags inside HTML no longer count, names match regardless of accents, and a note containing a NUL byte is only listed by its title.</li>
+          <li>Images in .bmp files show, middle-clicking a note in the sidebar opens it in a new window, and many smaller fixes.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-13">
       <description>
         <p>First release.</p>
