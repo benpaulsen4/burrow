@@ -2973,21 +2973,28 @@ with rabbit ears, in `design/icon/`).
   with nothing selected. This replaces "Up from the top clears the
   selection" for property suggestions, and the quick switcher's and Move
   To…'s stop at either end. Spell suggestions are GTK's menu, so its keys
-  are GTK's. Every Enter key (Return, the keypad's Enter, ISO_Enter) does
-  what Enter does, and the keypad's arrows are arrows, in every handler.
+  are GTK's.
+- **Every Enter key does what Enter does** (a defect fix, not a decision;
+  ED-16, PROP-04). Return, the keypad's Enter and ISO_Enter act alike in
+  every handler, and the keypad's arrows are arrows in every handler Burrow
+  reads keys in. Move To…'s list moves with its search entry's own GTK key
+  bindings, so there the keypad arrows do what GTK does.
 - **Typing `]` steps over only the `]]` Burrow inserted** (ED-16, PROP-04;
   Ben, 2026-12-22): the editor's rule, now in the property link entry too.
   There `]` used to step over any `]]` that ended the link. A `]` typed
   before brackets the user wrote is inserted, and so is one after Esc, a
-  choice that failed, `|` or focus leaving the entry ended the list. The editor and the
-  entry share one wikilink controller.
+  choice that failed, `|` or focus leaving the entry ended the list. The
+  editor and the entry share one wikilink controller.
 - **A text property's edit is refused when its value changed meanwhile.**
   A text field that kept typed text across a change to the note on disk
   used to overwrite the newer value when it committed. It is now refused as
   a list edit is, with "This property has changed, so the edit wasn’t
   made", and the field shows the newer value (PROP-03; Ben, 2026-12-22). A
   checkbox and a date pick are one click, so they have no typed text to go
-  stale and are not checked.
+  stale and are not checked; the Date & Time picker's typed time isn't
+  checked either. Decided while building R6, awaiting Ben's confirmation:
+  Enter after any refused edit, not only a stale one, shows the newer value
+  when the note's value changed meanwhile.
 
 ## 21. Revision history
 

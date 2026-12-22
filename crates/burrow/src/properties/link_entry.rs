@@ -239,8 +239,9 @@ pub struct EntryLinks(Rc<State>);
 
 impl EntryLinks {
     /// For `entry`, whose input method `preedit` tracks, with the popover
-    /// parented to `parent` (an ancestor of the entry). `enabled` says whether links complete now; `on_click`
-    /// runs after a click on a row wrote it.
+    /// parented to `parent` (an ancestor of the entry). `enabled` says
+    /// whether links complete now; `on_click` runs after a click on a row
+    /// wrote it.
     pub fn new(
         entry: &gtk::Entry,
         preedit: Preedit,
