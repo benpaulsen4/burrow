@@ -74,6 +74,8 @@ jobs:
           name: unsigned-${{ matrix.format }}-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
+          # Only hands files to the next job; private-repo storage is metered.
+          retention-days: 1
 
   # The only job besides the repository workflow that uses the private key.
   # Signing needs no arm64 code to run, so one runner signs both.
@@ -115,6 +117,7 @@ jobs:
           name: burrow-flatpak-signed
           path: signed/*
           if-no-files-found: error
+          retention-days: 1
 
   publish:
     # Tags only. A manual run or a pull request stops after the build.
