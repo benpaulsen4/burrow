@@ -21,7 +21,7 @@ impl LiveEditor {
     /// PROP-06: whether the warning after the opening line of front matter
     /// that isn't valid shows (fidelity checks).
     pub fn front_warning_shown(&self) -> bool {
-        self.inner.front_warning.is_visible()
+        self.inner.front_ui.warning.is_visible()
     }
 
     /// How long the most recent re-parse and restyle took (PERF-01 split).
@@ -184,8 +184,8 @@ impl LiveEditor {
         self.restyle_pending()
             || self.inner.position_pending.get()
             || self.inner.chunks_pending.get()
-            || self.inner.highlight_idle.get()
-            || self.inner.highlight_wait.get() != 0
+            || self.inner.hl.idle.get()
+            || self.inner.hl.wait.is_pending()
     }
 
     /// A re-parse or restyle is still queued (PERF-01).

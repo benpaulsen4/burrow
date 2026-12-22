@@ -7,166 +7,31 @@ mod chips;
 mod date;
 mod dates;
 pub mod display;
+mod edit;
 mod editors;
 mod link_entry;
 pub(crate) mod links;
 mod rename;
 mod row;
 mod suggest;
+mod summary;
 mod types_menu;
 
 use crate::app::context_menu::{MENU_ARROW_INSET, menu_anchor, popup_menu};
 use crate::editor::complete::Source;
 use crate::editor::links::Follow;
-use crate::i18n::{gettext, gettext_f, ngettext_f};
-use burrow_core::edit::Splice;
-use burrow_core::frontmatter::edit::{self, EditError, NewValue};
-use burrow_core::frontmatter::{Block, Parsed, PropType, parse};
+use crate::i18n::gettext;
+use burrow_core::frontmatter::{Parsed, PropType};
 use burrow_core::index::PropertyName;
 use burrow_core::markdown::{LinkKind, LinkRef, Pos, Range};
 use display::ValueLink;
+pub use edit::{PropEdit, Refusal, refusal_text, splice_for};
 use editors::{Commit, Editor};
 use relm4::adw;
 use relm4::gtk::{self, gio, glib, graphene, prelude::*};
 use row::PropertyRow;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-
-/// What a row asks for. The block turns it into a splice against the note's
-/// *current* text.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PropEdit {
-    Set {
-        index: usize,
-        key: String,
-        value: NewValue,
-    },
-    /// A list row's new items. `base` is the list the row showed when the
-    /// user acted: if the note's list is different now, the edit is stale
-    /// and refused rather than undoing the other change.
-    SetList {
-        index: usize,
-        key: String,
-        /// The row's type, which says how a scalar reads as a list.
-        ty: PropType,
-        base: Vec<String>,
-        items: Vec<String>,
-    },
-    Rename {
-        index: usize,
-        key: String,
-        new_key: String,
-    },
-    Remove {
-        index: usize,
-        key: String,
-    },
-    /// Add property (PROP-04): `key` goes last, with an empty value. `ty` is
-    /// the type the user chose. The vault has stored it already, and the
-    /// note's text doesn't say it.
-    Add {
-        key: String,
-        ty: PropType,
-    },
-}
-
-/// Why an edit didn't go in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    /// The note no longer has this property at this place.
-    Stale,
-    Core(EditError),
-}
-
-/// The splice for `edit` against `text`, the note as it is now. `Ok(None)`
-/// when the note already says this (FILE-03).
-pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal> {
-    match edit {
-        PropEdit::Add { key, .. } => add_splice(text, key),
-        PropEdit::Set {
-            index, key, value, ..
-        } => {
-            let block = existing(text, *index, key)?;
-            edit::set_value(text, &block, *index, value).map_err(Refusal::Core)
-        }
-        PropEdit::SetList {
-            index,
-            key,
-            ty,
-            base,
-            items,
-        } => {
-            let block = existing(text, *index, key)?;
-            if display::list_items(&block.props[*index].value, *ty).as_ref() != Some(base) {
-                return Err(Refusal::Stale);
-            }
-            // Tag chips are names; the written items they came from change
-            // only where a chip was added or removed (PROP-01).
-            let items = if *ty == PropType::Tags {
-                burrow_core::tags::written_after_edit(&block.props[*index].value, items)
-            } else {
-                items.clone()
-            };
-            edit::set_value(text, &block, *index, &NewValue::List(items)).map_err(Refusal::Core)
-        }
-        PropEdit::Rename {
-            index,
-            key,
-            new_key,
-        } => {
-            let block = existing(text, *index, key)?;
-            edit::rename_key(text, &block, *index, new_key).map_err(Refusal::Core)
-        }
-        PropEdit::Remove { index, key } => {
-            let block = existing(text, *index, key)?;
-            edit::remove(text, &block, *index)
-                .map(Some)
-                .map_err(Refusal::Core)
-        }
-    }
-}
-
-/// Add property: `key` goes last, with an empty value. The first property
-/// makes the block, so there may be none yet.
-fn add_splice(text: &str, key: &str) -> Result<Option<Splice>, Refusal> {
-    edit::add(text, &parse(text), key, &NewValue::Empty)
-        .map(Some)
-        .map_err(Refusal::Core)
-}
-
-/// The note's block, if it still has property `key` at row `index`.
-fn existing(text: &str, index: usize, key: &str) -> Result<Block, Refusal> {
-    match parse(text) {
-        Parsed::Block(block) if block.props.get(index).is_some_and(|p| p.key == key) => Ok(block),
-        _ => Err(Refusal::Stale),
-    }
-}
-
-/// What the toast says about a refused edit (§15, §20).
-pub fn refusal_text(refusal: &Refusal, edit: &PropEdit) -> String {
-    let rename = matches!(edit, PropEdit::Rename { .. });
-    let add = matches!(edit, PropEdit::Add { .. });
-    match refusal {
-        Refusal::Stale => gettext("This property has changed, so the edit wasn’t made"),
-        Refusal::Core(EditError::KeyTaken) => gettext("This name is already taken"),
-        Refusal::Core(EditError::BadInput) if rename || add => {
-            gettext("This name can’t be used for a property")
-        }
-        Refusal::Core(EditError::BadInput) => gettext("This value can’t be written"),
-        Refusal::Core(EditError::NotEditable) if add => {
-            gettext("Burrow can’t add a property here. Use Show Markdown Syntax to change it.")
-        }
-        Refusal::Core(EditError::NotEditable) if rename => {
-            gettext("Burrow can’t rename this property. Use Show Markdown Syntax to change it.")
-        }
-        Refusal::Core(EditError::NotEditable) => {
-            gettext("Burrow can’t edit this value. Use Show Markdown Syntax to change it.")
-        }
-        Refusal::Core(EditError::Unsafe) => {
-            gettext("Burrow couldn’t make this edit safely, so the note wasn’t changed")
-        }
-    }
-}
 
 /// The type stored for a key.
 pub type TypeOf = Box<dyn Fn(&str) -> Option<PropType>>;
@@ -358,14 +223,13 @@ impl Inner {
 pub(crate) struct Host(Weak<Inner>);
 
 impl Host {
-    fn edit(&self, edit: PropEdit) {
+    /// True if the edit went in.
+    fn edit(&self, edit: PropEdit) -> bool {
         let handler = self
             .0
             .upgrade()
             .and_then(|inner| inner.on_edit.borrow().clone());
-        if let Some(f) = handler {
-            f(edit);
-        }
+        handler.is_some_and(|f| f(edit))
     }
 
     fn lookup(&self) -> Option<Rc<Lookup>> {
@@ -1052,16 +916,7 @@ impl PropertiesBlock {
             Parsed::Block(block) => display::rows(block, types),
             Parsed::Invalid { .. } | Parsed::None => Vec::new(),
         };
-        let text = summary_text(&display::summary(&models), models.len());
-        self.0.summary_label.set_label(&text);
-        // Translators: what a screen reader says for the narrow window's
-        // properties summary row, "Properties: In progress · 2 tags".
-        self.0
-            .summary
-            .update_property(&[gtk::accessible::Property::Label(&gettext_f(
-                "Properties: {summary}",
-                &[("summary", &text)],
-            ))]);
+        summary::show(&self.0.summary, &self.0.summary_label, &models);
         self.update_rows(models);
         self.update_visibility();
     }
@@ -1138,310 +993,11 @@ impl PropertiesBlock {
     }
 }
 
-/// A date in the summary row after its key, "Due 14 Nov" (G1).
-fn keyed(key: &str, date: &str) -> String {
-    // Translators: a date property in the narrow window's properties
-    // summary: its name, then the date, "Due 14 Nov".
-    gettext_f("{key} {date}", &[("key", key), ("date", date)])
-}
-
-/// The summary row's text (PROP-01, G1): the values `display::summary`
-/// chose, in the locale, joined by " · ". A block whose values are all
-/// empty says how many properties it has.
-fn summary_text(parts: &[display::Part], rows: usize) -> String {
-    use display::Part;
-    if parts.is_empty() {
-        return ngettext_f(
-            "{n} property",
-            "{n} properties",
-            rows as u32,
-            &[("n", &rows.to_string())],
-        );
-    }
-    let said: Vec<String> = parts
-        .iter()
-        .map(|p| match p {
-            Part::Text(s) | Part::Key(s) => s.clone(),
-            Part::Count { tags: true, n } => {
-                ngettext_f("{n} tag", "{n} tags", *n as u32, &[("n", &n.to_string())])
-            }
-            Part::Count { tags: false, n } => {
-                ngettext_f("{n} item", "{n} items", *n as u32, &[("n", &n.to_string())])
-            }
-            Part::Date { key, iso } => keyed(key, &display::date_text(iso, &date::short_date)),
-            Part::DateTime { key, iso } => {
-                keyed(key, &display::date_time_text(iso, &date::short_date_time))
-            }
-        })
-        .collect();
-    // PROP-01's separator, as the spec writes it.
-    said.join(" · ")
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    fn set(index: usize, key: &str, value: &str) -> PropEdit {
-        PropEdit::Set {
-            index,
-            key: key.into(),
-            value: NewValue::Text(value.into()),
-        }
-    }
-
-    fn applied(text: &str, e: &PropEdit) -> String {
-        edit::apply(text, &splice_for(text, e).unwrap().unwrap())
-    }
-
-    #[test]
-    fn an_edit_changes_only_its_own_value() {
-        let t = "---\na: 1 # why\nb: old # keep\n---\nBody\n";
-        assert_eq!(
-            applied(t, &set(1, "b", "new")),
-            "---\na: 1 # why\nb: new # keep\n---\nBody\n"
-        );
-    }
-
-    #[test]
-    fn a_stale_key_is_refused() {
-        let t = "---\na: 1\nb: 2\n---\n";
-        assert_eq!(splice_for(t, &set(0, "b", "x")), Err(Refusal::Stale));
-        assert_eq!(splice_for(t, &set(5, "a", "x")), Err(Refusal::Stale));
-        let gone = PropEdit::Remove {
-            index: 0,
-            key: "z".into(),
-        };
-        assert_eq!(splice_for(t, &gone), Err(Refusal::Stale));
-    }
-
-    #[test]
-    fn a_note_without_a_block_refuses_every_edit() {
-        for t in ["Just text\n", "---\na: [\n---\n"] {
-            assert_eq!(
-                splice_for(t, &set(0, "a", "x")),
-                Err(Refusal::Stale),
-                "{t:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn saying_the_same_thing_is_no_edit() {
-        let t = "---\na: old\n---\n";
-        assert_eq!(splice_for(t, &set(0, "a", "old")), Ok(None));
-    }
-
-    #[test]
-    fn core_refusals_come_through() {
-        let t = "---\na:\n  b: 1\nc: 2\n---\n";
-        assert_eq!(
-            splice_for(t, &set(0, "a", "x")),
-            Err(Refusal::Core(EditError::NotEditable))
-        );
-        let taken = PropEdit::Rename {
-            index: 1,
-            key: "c".into(),
-            new_key: "a".into(),
-        };
-        assert_eq!(
-            splice_for(t, &taken),
-            Err(Refusal::Core(EditError::KeyTaken))
-        );
-    }
-
-    fn set_list(
-        t: &str,
-        key: &str,
-        base: &[&str],
-        items: &[&str],
-    ) -> Result<Option<Splice>, Refusal> {
-        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect();
-        splice_for(
-            t,
-            &PropEdit::SetList {
-                index: 0,
-                key: key.into(),
-                ty: PropType::special(key).unwrap_or(PropType::List),
-                base: v(base),
-                items: v(items),
-            },
-        )
-    }
-
-    #[test]
-    fn a_list_edit_against_a_list_that_changed_is_stale() {
-        let t = "---\ntags: [a, b]\n---\n";
-        let s = set_list(t, "tags", &["a", "b"], &["a", "b", "c"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(edit::apply(t, &s), "---\ntags: [a, b, c]\n---\n");
-        assert_eq!(
-            set_list(t, "tags", &["a"], &["a", "c"]),
-            Err(Refusal::Stale)
-        );
-        // A scalar `tags` reads as its split items, and an empty value as [].
-        let t = "---\ntags: a, b\nl:\n---\n";
-        assert!(set_list(t, "tags", &["a", "b"], &["a"]).unwrap().is_some());
-        let t = "---\nl:\n---\n";
-        assert!(set_list(t, "l", &[], &["x"]).unwrap().is_some());
-    }
-
-    #[test]
-    fn a_tag_chip_edit_changes_only_the_item_it_touches() {
-        let apply = |t: &str, base: &[&str], items: &[&str]| {
-            let s = set_list(t, "tags", base, items).unwrap().unwrap();
-            edit::apply(t, &s)
-        };
-        let t = "---\ntags: [a, \"#b\", 2024, \"[[My note]]\"]\n---\n";
-        let shown = ["a", "b", "[[My", "note]]"];
-        assert_eq!(
-            apply(t, &shown, &["a", "b", "[[My", "note]]", "new"]),
-            "---\ntags: [a, \"#b\", 2024, \"[[My note]]\", new]\n---\n"
-        );
-        let t = "---\ntags: [a b, c]\n---\n";
-        assert_eq!(
-            apply(t, &["a", "b", "c"], &["a", "c"]),
-            "---\ntags: [a, c]\n---\n"
-        );
-        let t = "---\ntags: [a, \"#b\", c]\n---\n";
-        assert_eq!(
-            apply(t, &["a", "b", "c"], &["a", "c"]),
-            "---\ntags: [a, c]\n---\n"
-        );
-    }
-
-    #[test]
-    fn tag_chip_edits_are_byte_exact_in_every_list_style() {
-        let apply = |t: &str, base: &[&str], items: &[&str]| {
-            let s = set_list(t, "tags", base, items).unwrap().unwrap();
-            edit::apply(t, &s)
-        };
-        // A block list with a quoted item and a number; the comment after
-        // it is outside the list.
-        let t = "---\ntags:\n  - a\n  - \"#b\"\n  - 2024\n# after\n---\nBody\n";
-        assert_eq!(
-            apply(t, &["a", "b"], &["a", "b", "new"]),
-            "---\ntags:\n  - a\n  - \"#b\"\n  - 2024\n  - new\n# after\n---\nBody\n"
-        );
-        assert_eq!(
-            apply(t, &["a", "b"], &["a"]),
-            "---\ntags:\n  - a\n  - 2024\n# after\n---\nBody\n"
-        );
-        // A comment inside the list makes it read-only: no chip edit.
-        let t = "---\ntags:\n  - a  # note\n  - b\n---\nBody\n";
-        assert!(set_list(t, "tags", &["a", "b"], &["a"]).is_err());
-        // A flow list.
-        let t = "---\ntags: [a,  \"#b\", 2024, \"c d\"]\n---\nBody\n";
-        assert_eq!(
-            apply(t, &["a", "b", "c", "d"], &["a", "b", "c", "d", "new"]),
-            "---\ntags: [a,  \"#b\", 2024, \"c d\",  new]\n---\nBody\n"
-        );
-        assert_eq!(
-            apply(t, &["a", "b", "c", "d"], &["a", "b", "d"]),
-            "---\ntags: [a,  \"#b\", 2024, d]\n---\nBody\n"
-        );
-        // A scalar.
-        let t = "---\ntags: a b\n---\nBody\n";
-        assert_eq!(
-            apply(t, &["a", "b"], &["a", "b", "new"]),
-            "---\ntags:\n  - a b\n  - new\n---\nBody\n"
-        );
-        assert_eq!(
-            apply(t, &["a", "b"], &["a"]),
-            "---\ntags:\n  - a\n---\nBody\n"
-        );
-    }
-
-    #[test]
-    fn rename_and_remove_work_on_read_only_rows() {
-        let t = "---\na:\n  b: 1\nc: 2\n---\n";
-        let rename = PropEdit::Rename {
-            index: 0,
-            key: "a".into(),
-            new_key: "z".into(),
-        };
-        assert_eq!(applied(t, &rename), "---\nz:\n  b: 1\nc: 2\n---\n");
-        let remove = PropEdit::Remove {
-            index: 0,
-            key: "a".into(),
-        };
-        assert_eq!(applied(t, &remove), "---\nc: 2\n---\n");
-    }
-
-    fn add_edit(key: &str) -> PropEdit {
-        PropEdit::Add {
-            key: key.into(),
-            ty: PropType::Text,
-        }
-    }
-
-    #[test]
-    fn the_first_property_makes_the_block_in_the_notes_line_ending() {
-        assert_eq!(applied("Body\n", &add_edit("k")), "---\nk:\n---\nBody\n");
-        assert_eq!(
-            applied("one\r\ntwo\r\n", &add_edit("k")),
-            "---\r\nk:\r\n---\r\none\r\ntwo\r\n"
-        );
-        // After a byte order mark, which stays first.
-        assert_eq!(
-            applied("\u{feff}Body\n", &add_edit("k")),
-            "\u{feff}---\nk:\n---\nBody\n"
-        );
-        assert_eq!(applied("", &add_edit("k")), "---\nk:\n---\n");
-    }
-
-    #[test]
-    fn a_new_property_goes_last_with_an_empty_value() {
-        let t = "---\na: 1 # why\nb: [x]\n---\nBody\n";
-        assert_eq!(
-            applied(t, &add_edit("c")),
-            "---\na: 1 # why\nb: [x]\nc:\n---\nBody\n"
-        );
-        let crlf = "---\r\na: 1\r\n---\r\n";
-        assert_eq!(
-            applied(crlf, &add_edit("c")),
-            "---\r\na: 1\r\nc:\r\n---\r\n"
-        );
-    }
-
-    #[test]
-    fn adding_is_refused_for_a_taken_or_unusable_name_or_invalid_front_matter() {
-        let t = "---\na: 1\n---\n";
-        assert_eq!(
-            splice_for(t, &add_edit("a")),
-            Err(Refusal::Core(EditError::KeyTaken))
-        );
-        for bad in ["", "two\nlines", "<<"] {
-            assert_eq!(
-                splice_for(t, &add_edit(bad)),
-                Err(Refusal::Core(EditError::BadInput)),
-                "{bad:?}"
-            );
-        }
-        // Front matter that isn't valid is never changed (PROP-06).
-        assert_eq!(
-            splice_for("---\na: [\n---\nBody\n", &add_edit("b")),
-            Err(Refusal::Core(EditError::NotEditable))
-        );
-    }
-
-    #[test]
-    fn the_refusal_for_an_add_says_what_happened() {
-        let e = add_edit("k");
-        assert_eq!(
-            refusal_text(&Refusal::Core(EditError::KeyTaken), &e),
-            "This name is already taken"
-        );
-        assert_eq!(
-            refusal_text(&Refusal::Core(EditError::BadInput), &e),
-            "This name can’t be used for a property"
-        );
-        assert!(
-            refusal_text(&Refusal::Core(EditError::NotEditable), &e)
-                .starts_with("Burrow can’t add a property here")
-        );
-    }
+    use burrow_core::frontmatter::edit;
+    use burrow_core::frontmatter::parse;
 
     /// The vault's types file, as a block's `Lookup` reaches it.
     type Stored = Rc<RefCell<std::collections::HashMap<String, PropType>>>;
@@ -1568,9 +1124,136 @@ pub(crate) mod tests {
         assert!(stored.borrow().is_empty());
     }
 
+    /// A block whose edits go where the window sends them: the splice
+    /// against the note as it is now, then the note shown again.
+    struct Note {
+        block: PropertiesBlock,
+        text: Rc<RefCell<String>>,
+        /// One per refused edit: what the toast would be about.
+        refused: Rc<RefCell<Vec<Refusal>>>,
+    }
+
+    fn note_block(text: &str) -> Note {
+        let note = Note {
+            block: PropertiesBlock::new(),
+            text: Rc::new(RefCell::new(text.to_string())),
+            refused: Rc::default(),
+        };
+        note.block.show(&parse(text), &|_| None);
+        let (n, r, weak) = (
+            note.text.clone(),
+            note.refused.clone(),
+            note.block.downgrade(),
+        );
+        note.block.connect_edit(move |edit| {
+            let spliced = splice_for(&n.borrow(), &edit);
+            match spliced {
+                Ok(splice) => {
+                    if let Some(splice) = splice {
+                        let now = edit::apply(&n.borrow(), &splice);
+                        *n.borrow_mut() = now;
+                    }
+                    if let Some(block) = weak.upgrade() {
+                        block.show(&parse(&n.borrow()), &|_| None);
+                    }
+                    true
+                }
+                Err(refusal) => {
+                    r.borrow_mut().push(refusal);
+                    false
+                }
+            }
+        });
+        note
+    }
+
+    /// The entry in the row for `key`, found by its style class.
+    fn entry_in(block: &PropertiesBlock, key: &str, class: &str) -> gtk::Entry {
+        fn find(w: &gtk::Widget, class: &str) -> Option<gtk::Entry> {
+            if let Some(e) = w.downcast_ref::<gtk::Entry>()
+                && e.has_css_class(class)
+            {
+                return Some(e.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                if let Some(found) = find(&c, class) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        let row = block.row_widget(key).expect("the row is shown");
+        find(&row, class).expect("the row has the entry")
+    }
+
+    /// PROP-03 (§20): a text field that kept typed text while the note's
+    /// value changed meanwhile doesn't overwrite the newer value. The edit
+    /// is refused as stale, and the field shows the newer value, whether
+    /// Enter or leaving committed it.
+    fn a_text_edit_against_a_changed_value_is_refused() {
+        for leave in [false, true] {
+            let Note {
+                block,
+                text: note,
+                refused,
+            } = note_block("---\ntitle: one\n---\n");
+            let entry = entry_in(&block, "title", "property-entry");
+            entry.set_text("typed");
+            // The note changes on disk while the field holds the typed text.
+            let newer = "---\ntitle: two\n---\n";
+            *note.borrow_mut() = newer.to_string();
+            block.show(&parse(newer), &|_| None);
+            assert_eq!(entry.text(), "typed", "typing stays (leave: {leave})");
+            if leave {
+                block.commit_pending();
+            } else {
+                entry.emit_activate();
+            }
+            assert_eq!(*refused.borrow(), [Refusal::Stale], "leave: {leave}");
+            assert_eq!(*note.borrow(), newer, "leave: {leave}");
+            assert_eq!(entry.text(), "two", "leave: {leave}");
+            assert!(!entry.has_css_class("error"), "leave: {leave}");
+            // The field is whole again: the next edit goes in.
+            entry.set_text("three");
+            entry.emit_activate();
+            assert_eq!(*note.borrow(), "---\ntitle: three\n---\n");
+            assert_eq!(refused.borrow().len(), 1);
+        }
+    }
+
+    /// PROP-02 (§20), R3 ruling 13: a tag of only digits is never listed by
+    /// the tag index, so the chips row refuses it before anything is sent:
+    /// the entry is marked invalid ("A tag needs at least one letter") and
+    /// keeps the text. A tag with a letter goes in.
+    fn a_digit_only_tag_marks_the_chip_entry_invalid() {
+        let Note {
+            block,
+            text: note,
+            refused,
+        } = note_block("---\ntags: [x]\n---\n");
+        let entry = entry_in(&block, "tags", "chip-entry");
+        entry.set_text("2024");
+        entry.emit_activate();
+        assert!(entry.has_css_class("error"));
+        assert_eq!(entry.text(), "2024");
+        assert_eq!(*note.borrow(), "---\ntags: [x]\n---\n");
+        assert!(refused.borrow().is_empty(), "nothing was sent");
+        // Typing on puts it right.
+        entry.set_text("2024a");
+        assert!(!entry.has_css_class("error"));
+        entry.emit_activate();
+        assert!(!entry.has_css_class("error"));
+        assert_eq!(entry.text(), "");
+        assert_eq!(*note.borrow(), "---\ntags: [x, 2024a]\n---\n");
+    }
+
     /// The block's widgets need GTK and libadwaita initialised: these run
     /// from the crate's one GTK test (`widgets_with_a_display` in `main.rs`).
     pub(crate) fn with_display() {
+        a_digit_only_tag_marks_the_chip_entry_invalid();
+        a_text_edit_against_a_changed_value_is_refused();
         a_refused_add_leaves_the_stored_types_alone();
         a_refused_add_keeps_a_type_it_didnt_write();
         a_type_that_cant_be_put_back_is_said();

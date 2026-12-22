@@ -19,6 +19,8 @@ use burrow_core::markdown::{
     Cursor, ImageSource, LineSpan, LinkKind, LinkRef, PillKind, Pos, Range, TagRef, merge_spans,
 };
 use relm4::gtk::{self, gdk, prelude::*};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Whether a wikilink's target is a note (ED-07: unresolved ones are dimmed
@@ -77,19 +79,42 @@ const CLICK_SLOP: f64 = 6.0;
 /// at this many entries.
 const CACHE_CAP: usize = 4096;
 
+/// How links and images resolve, and what clicking one does.
+#[derive(Default)]
+pub(super) struct LinkHooks {
+    /// ED-07: asks whether a wikilink resolves (the app supplies it).
+    pub(super) resolver: RefCell<Option<LinkResolver>>,
+    /// ED-11: asks where an image is.
+    pub(super) image_resolver: RefCell<Option<ImageResolver>>,
+    /// What the resolver said, by wikilink target: the state the restyle
+    /// applies, kept until `links_changed` (LINK-05).
+    pub(super) states: RefCell<HashMap<String, LinkState>>,
+    /// Where each image source was found, kept the same way.
+    pub(super) image_located: RefCell<HashMap<burrow_core::markdown::ImageSource, images::Located>>,
+    /// ED-10: called when a link is followed.
+    pub(super) on_follow: RefCell<Option<FollowHandler>>,
+    /// NAV-06: where a clicked tag goes (`LiveEditor::connect_tag`).
+    pub(super) on_tag: RefCell<Option<TagHandler>>,
+    /// A press on a link that its release will follow (ED-10).
+    pub(super) press: RefCell<Option<Press>>,
+    /// Where the last button went down, on the surface, to tell a click
+    /// from a drag.
+    pub(super) press_at: Cell<Option<(f64, f64)>>,
+}
+
 impl Inner {
     /// The applied state of a wikilink's target: the resolver's answer,
     /// kept until `links_changed` so that every restyle agrees with the
     /// last one.
     fn link_state(&self, l: &LinkRef) -> LinkState {
-        if let Some(s) = self.link_states.borrow().get(&l.target) {
+        if let Some(s) = self.links.states.borrow().get(&l.target) {
             return *s;
         }
-        let state = match self.link_resolver.borrow().as_ref() {
+        let state = match self.links.resolver.borrow().as_ref() {
             Some(f) => f(l),
             None => LinkState::Resolved,
         };
-        let mut cache = self.link_states.borrow_mut();
+        let mut cache = self.links.states.borrow_mut();
         if cache.len() >= CACHE_CAP {
             cache.clear();
         }
@@ -106,7 +131,7 @@ impl Inner {
     pub(super) fn refresh_unresolved(&self) {
         // Nothing to draw without a resolver. (The cache can't tell more: a
         // line still queued for its restyle hasn't asked it yet.)
-        if self.link_resolver.borrow().is_none() {
+        if self.links.resolver.borrow().is_none() {
             self.view.set_unresolved(Vec::new());
             return;
         }
@@ -125,16 +150,17 @@ impl Inner {
     /// Where an image is (ED-11): the resolver's answer, else the note's
     /// folder. Remembered until `links_changed`.
     pub(super) fn locate_image(&self, source: &ImageSource) -> Located {
-        if let Some(l) = self.image_located.borrow().get(source) {
+        if let Some(l) = self.links.image_located.borrow().get(source) {
             return l.clone();
         }
         let found = self
+            .links
             .image_resolver
             .borrow()
             .as_ref()
             .and_then(|f| f(source))
             .unwrap_or_else(|| images::locate(&self.base_dir.borrow(), source));
-        let mut cache = self.image_located.borrow_mut();
+        let mut cache = self.links.image_located.borrow_mut();
         if cache.len() >= CACHE_CAP {
             cache.clear();
         }
@@ -145,11 +171,12 @@ impl Inner {
     /// What links resolve against changed (LINK-05, VLT-07): ask again.
     /// Only the lines whose wikilinks changed state are restyled.
     pub(super) fn links_changed(&self) {
-        let old = self.link_states.take();
-        self.image_located.take();
+        let old = self.links.states.take();
+        self.links.image_located.take();
         // ED-11: pictures are decoded again, so one changed on disk shows.
-        self.texture_generation
-            .set(self.texture_generation.get().wrapping_add(1));
+        self.images
+            .generation
+            .set(self.images.generation.get().wrapping_add(1));
         let spans: Vec<LineSpan> = {
             let st = self.state.borrow();
             st.index
@@ -293,7 +320,7 @@ impl Inner {
         x: f64,
         y: f64,
     ) -> bool {
-        *self.press.borrow_mut() = None;
+        *self.links.press.borrow_mut() = None;
         if !matches!(button, 1 | 2) || mods.contains(gdk::ModifierType::SHIFT_MASK) {
             return false;
         }
@@ -312,7 +339,7 @@ impl Inner {
         if !new_window && (self.state.borrow().raw || self.is_active(range)) {
             return false;
         }
-        *self.press.borrow_mut() = Some(Press {
+        *self.links.press.borrow_mut() = Some(Press {
             target,
             button,
             new_window,
@@ -328,7 +355,7 @@ impl Inner {
         down: Option<(f64, f64)>,
         at: Option<(f64, f64)>,
     ) {
-        let Some(press) = self.press.borrow_mut().take() else {
+        let Some(press) = self.links.press.borrow_mut().take() else {
             return;
         };
         if press.button != button {
@@ -347,7 +374,7 @@ impl Inner {
 
     /// Report `link` as followed. False if nobody listens.
     fn follow(&self, link: LinkRef, new_window: bool) -> bool {
-        let handler = self.on_follow.borrow().clone();
+        let handler = self.links.on_follow.borrow().clone();
         match handler {
             Some(f) => {
                 f(Follow { link, new_window });
@@ -359,7 +386,7 @@ impl Inner {
 
     /// NAV-06: report `name` as a tag to filter by. False if nobody listens.
     fn show_tag(&self, name: String) -> bool {
-        let handler = self.on_tag.borrow().clone();
+        let handler = self.links.on_tag.borrow().clone();
         match handler {
             Some(f) => {
                 f(name);
@@ -442,13 +469,13 @@ impl LiveEditor {
     /// ED-07: tell the editor which wikilinks resolve. Restyles at once, so
     /// install it after the text is loaded or before; either works.
     pub fn set_link_resolver(&self, f: LinkResolver) {
-        *self.inner.link_resolver.borrow_mut() = Some(f);
+        *self.inner.links.resolver.borrow_mut() = Some(f);
         self.inner.links_changed();
     }
 
     /// ED-11: tell the editor where images are.
     pub fn set_image_resolver(&self, f: ImageResolver) {
-        *self.inner.image_resolver.borrow_mut() = Some(f);
+        *self.inner.links.image_resolver.borrow_mut() = Some(f);
         self.inner.links_changed();
     }
 
@@ -461,13 +488,13 @@ impl LiveEditor {
 
     /// ED-10: called when the user follows a link.
     pub fn connect_follow(&self, f: impl Fn(Follow) + 'static) {
-        *self.inner.on_follow.borrow_mut() = Some(Rc::new(f));
+        *self.inner.links.on_follow.borrow_mut() = Some(Rc::new(f));
     }
 
     /// ED-10, NAV-06: called with a tag's name (no `#`) when the user clicks
     /// it or presses Alt+Enter in it.
     pub fn connect_tag(&self, f: impl Fn(String) + 'static) {
-        *self.inner.on_tag.borrow_mut() = Some(Rc::new(f));
+        *self.inner.links.on_tag.borrow_mut() = Some(Rc::new(f));
     }
 
     /// LINK-01: scroll to the heading `wanted` and put the cursor on it.

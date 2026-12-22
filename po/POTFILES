@@ -30,13 +30,16 @@ crates/burrow/src/app/tag_view.rs
 crates/burrow/src/app/context_menu.rs
 crates/burrow/src/app/vault/trashing.rs
 crates/burrow/src/properties/mod.rs
+crates/burrow/src/properties/edit.rs
+crates/burrow/src/properties/summary.rs
 crates/burrow/src/properties/row.rs
 crates/burrow/src/properties/rename.rs
 crates/burrow/src/properties/add.rs
 crates/burrow/src/properties/types_menu.rs
 crates/burrow/src/properties/editors.rs
 crates/burrow/src/properties/chips.rs
-crates/burrow/src/properties/date.rs
+crates/burrow/src/properties/date/mod.rs
+crates/burrow/src/properties/date/locale.rs
 crates/burrow/src/properties/suggest.rs
 crates/burrow/src/app/window/find_bar.rs
 crates/burrow/src/editor/attach.rs

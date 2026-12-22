@@ -17,9 +17,11 @@
 
 use super::Inner;
 use super::restyle::outside;
+use crate::ui::debounce::Debounce;
 use burrow_core::markdown::{Deco, LineSpan, Model, Pos, merge_spans};
 use relm4::gtk::{self, gdk::RGBA, glib, prelude::*};
 use sourceview5 as sv;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Instant;
 use sv::prelude::*;
@@ -313,6 +315,17 @@ pub(super) fn blocks(m: &Model) -> Vec<Block> {
         .collect()
 }
 
+/// Highlighting code blocks, after typing pauses (ED-20).
+#[derive(Default)]
+pub(super) struct Highlighting {
+    /// An idle code-highlighting handler is queued (ED-20).
+    pub(super) idle: Cell<bool>,
+    /// The wait for typing to pause before that.
+    pub(super) wait: Debounce,
+    /// The hidden buffer that highlights code blocks; made on first use.
+    pub(super) highlighter: RefCell<Option<Highlighter>>,
+}
+
 impl Inner {
     /// After a re-parse: queue the code blocks the edit touched for
     /// highlighting (`full`: every block; a load drops the tags with the
@@ -342,13 +355,10 @@ impl Inner {
                 plain = outside(&plain, b.first, b.last);
             }
             for s in &plain {
-                let (a, b) = (
-                    self.iter(Pos::new(s.first, 0)),
-                    self.iter(Pos::new(s.last + 1, 0)),
+                self.clear_tokens(
+                    &self.iter(Pos::new(s.first, 0)),
+                    &self.iter(Pos::new(s.last + 1, 0)),
                 );
-                for t in self.tags.token_tags() {
-                    self.buffer.remove_tag(t, &a, &b);
-                }
             }
             // Only spans that touch a block's lines need a pass.
             let touching = spans.into_iter().filter(|s| {
@@ -370,22 +380,17 @@ impl Inner {
     fn schedule_highlight(&self, debounce: bool) {
         if debounce {
             // Each edit restarts the wait: only the newest timer acts.
-            let ticket = self.highlight_wait.get().wrapping_add(1).max(1);
-            self.highlight_wait.set(ticket);
             let w = self.me.borrow().clone();
-            glib::timeout_add_local_once(HIGHLIGHT_DELAY, move || {
-                if let Some(i) = w.upgrade()
-                    && i.highlight_wait.get() == ticket
-                {
-                    i.highlight_wait.set(0);
+            self.hl.wait.arm(HIGHLIGHT_DELAY, move || {
+                if let Some(i) = w.upgrade() {
                     i.schedule_highlight(false);
                 }
             });
             return;
         }
         // Not waiting any more: a timer still out is void.
-        self.highlight_wait.set(0);
-        if self.highlight_idle.replace(true) {
+        self.hl.wait.cancel();
+        if self.hl.idle.replace(true) {
             return;
         }
         let w = self.me.borrow().clone();
@@ -397,7 +402,7 @@ impl Inner {
             if i.highlight_one().is_some() {
                 glib::ControlFlow::Continue
             } else {
-                i.highlight_idle.set(false);
+                i.hl.idle.set(false);
                 glib::ControlFlow::Break
             }
         });
@@ -465,27 +470,8 @@ impl Inner {
         if e.offset() - s.offset() > SYNC_HL_CHARS {
             return;
         }
-        let code = self.buffer.text(&s, &e, true);
-        let tokens = self
-            .highlighter
-            .borrow_mut()
-            .get_or_insert_with(Highlighter::new)
-            .tokens(lang, &code);
         let from = self.iter(Pos::new(first, 0));
-        for t in self.tags.token_tags() {
-            self.buffer.remove_tag(t, &from, &e);
-        }
-        let (base, lo, hi) = (s.offset(), from.offset(), e.offset());
-        for (a, z, cat) in tokens {
-            let (a, z) = ((base + a).max(lo), (base + z).min(hi));
-            if a < z {
-                self.buffer.apply_tag(
-                    self.tags.token(cat),
-                    &self.buffer.iter_at_offset(a),
-                    &self.buffer.iter_at_offset(z),
-                );
-            }
-        }
+        self.apply_tokens(&s, &e, &from, &e, lang);
     }
 
     /// Replace the token tags on a block's code lines.
@@ -497,24 +483,45 @@ impl Inner {
             self.iter(Pos::new(b.first, 0)),
             self.iter(Pos::new(b.last + 1, 0)),
         );
-        for t in self.tags.token_tags() {
-            self.buffer.remove_tag(t, &s, &e);
+        match b.lang.as_deref().filter(|_| b.last - b.first < MAX_LINES) {
+            Some(lang) => self.apply_tokens(&s, &e, &s, &e, lang),
+            // No language, or too long: the block is plain.
+            None => self.clear_tokens(&s, &e),
         }
-        let Some(lang) = b.lang.as_deref().filter(|_| b.last - b.first < MAX_LINES) else {
-            return;
-        };
+    }
+
+    /// Take every token tag off `a..b`.
+    fn clear_tokens(&self, a: &gtk::TextIter, b: &gtk::TextIter) {
+        for t in self.tags.token_tags() {
+            self.buffer.remove_tag(t, a, b);
+        }
+    }
+
+    /// Give `clip_lo..clip_hi` the token tags of `lang`'s tokens, replacing
+    /// the ones it had. The engine reads the code `s..e` (which holds the
+    /// clip range), so the clip range has its context; tokens outside the
+    /// clip range are dropped.
+    fn apply_tokens(
+        &self,
+        s: &gtk::TextIter,
+        e: &gtk::TextIter,
+        clip_lo: &gtk::TextIter,
+        clip_hi: &gtk::TextIter,
+        lang: &str,
+    ) {
         // The hidden buffer sees exactly the characters the real one has
         // here (hidden ones too, so offsets line up).
-        let code = self.buffer.text(&s, &e, true);
+        let code = self.buffer.text(s, e, true);
         let tokens = self
+            .hl
             .highlighter
             .borrow_mut()
             .get_or_insert_with(Highlighter::new)
             .tokens(lang, &code);
-        let base = s.offset();
-        let end = e.offset();
-        for (from, to, cat) in tokens {
-            let (a, z) = (base + from, (base + to).min(end));
+        self.clear_tokens(clip_lo, clip_hi);
+        let (base, lo, hi) = (s.offset(), clip_lo.offset(), clip_hi.offset());
+        for (a, z, cat) in tokens {
+            let (a, z) = ((base + a).max(lo), (base + z).min(hi));
             if a < z {
                 self.buffer.apply_tag(
                     self.tags.token(cat),

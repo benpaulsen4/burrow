@@ -7,6 +7,7 @@ use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::types_menu::TypeList;
 use crate::entry::mark_entry_invalid;
 use crate::i18n::gettext;
+use crate::ui::keys::{Nav, Preedit};
 use burrow_core::frontmatter::PropType;
 use burrow_core::index::PropertyName;
 use relm4::gtk::{self, gdk, glib, prelude::*};
@@ -79,7 +80,7 @@ struct State {
     /// The user picked a type: the name no longer changes it.
     chosen: Cell<bool>,
     /// An input method is composing text, so the keys are its.
-    preedit: Cell<bool>,
+    preedit: Preedit,
     /// The name is being set by the program (a suggestion taken).
     programmatic: Cell<bool>,
 }
@@ -141,6 +142,7 @@ pub fn build(init: Init) -> gtk::Popover {
     types_box.append(types.widget());
     let suggest = SuggestList::new();
     suggest.popover.set_parent(&entry);
+    let preedit = Preedit::entry(&entry);
     let candidates = init
         .names
         .iter()
@@ -156,7 +158,7 @@ pub fn build(init: Init) -> gtk::Popover {
         candidates,
         init,
         chosen: Cell::new(false),
-        preedit: Cell::new(false),
+        preedit,
         programmatic: Cell::new(false),
     });
     // A pick on the list is the user's: the name no longer changes it.
@@ -278,20 +280,20 @@ impl State {
     /// The entry's keys, ahead of the entry: the suggestion list's.
     fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         let mods = mods & gtk::accelerator_get_default_mod_mask();
-        if !mods.is_empty() || self.preedit.get() {
+        if !mods.is_empty() || self.preedit.composing() {
             return false;
         }
+        let nav = Nav::of(key, mods);
         if !self.suggest.is_open() {
-            if matches!(key, gdk::Key::Down | gdk::Key::KP_Down) {
+            if nav == Some(Nav::Down) {
                 self.suggestions();
                 return self.suggest.is_open();
             }
             return false;
         }
-        match key {
-            gdk::Key::Up | gdk::Key::KP_Up => self.suggest.step(-1),
-            gdk::Key::Down | gdk::Key::KP_Down => self.suggest.step(1),
-            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+        match (nav, key) {
+            (Some(n @ (Nav::Up | Nav::Down)), _) => self.suggest.step(n.by()),
+            (Some(Nav::Enter), _) => {
                 // §20: Enter takes a suggestion only if the user arrowed to
                 // it; otherwise it is Add, with the name as typed.
                 match self.suggest.take(Take::Enter) {
@@ -302,12 +304,12 @@ impl State {
                     }
                 }
             }
-            gdk::Key::Tab => match self.suggest.take(Take::Tab) {
+            (_, gdk::Key::Tab) => match self.suggest.take(Take::Tab) {
                 Some(v) => self.take(Some(v)),
                 None => return false,
             },
             // Esc closes the list; the popover stays.
-            gdk::Key::Escape => self.suggest.close(),
+            (_, gdk::Key::Escape) => self.suggest.close(),
             _ => return false,
         }
         true
@@ -350,18 +352,6 @@ fn connect(st: &Rc<State>) {
         _ => glib::Propagation::Proceed,
     });
     st.entry.add_controller(keys);
-    if let Some(text) = st
-        .entry
-        .delegate()
-        .and_then(|d| d.downcast::<gtk::Text>().ok())
-    {
-        let weak = Rc::downgrade(st);
-        text.connect_preedit_changed(move |_, preedit| {
-            if let Some(st) = weak.upgrade() {
-                st.preedit.set(!preedit.is_empty());
-            }
-        });
-    }
     // A click on a suggestion takes it.
     let weak = Rc::downgrade(st);
     st.suggest.list().connect_row_activated(move |_, row| {

@@ -1874,7 +1874,9 @@ with rabbit ears, in `design/icon/`).
   link follows it. Tab and Shift+Tab from the entry leave the row; from a
   chip, Tab goes to the entry first. A click on a chip beside its link
   selects it; chips aren't edited in place.
-- **Nothing is preselected in a list's suggestions** (Ben). Enter adds the
+- **Nothing is preselected in a list's suggestions** (Ben). Down selects
+  the top row and Up the bottom one, and from there they wrap (R6, below);
+  Up from the top no longer clears the selection. Enter adds the
   text as typed unless the user arrowed to a suggestion; Tab takes the
   arrowed one, else the top one. A new tag that partly matches an existing
   one never silently becomes it. Focus leaving the row adds what was typed.
@@ -1974,7 +1976,8 @@ with rabbit ears, in `design/icon/`).
   property's name. Tab completes in place as in the editor. In a Text value,
   Enter on a result writes the link and the next Enter commits the value; in
   a List, Enter on a result adds the item. `[[` auto-pairs, `]` steps over
-  the closer and Backspace removes an empty `[[]]`, as in the editor. `[[#`
+  only the `]]` that `[[` added (R6, below) and Backspace removes an empty
+  `[[]]`, as in the editor. `[[#`
   lists no headings in a value, since the block isn't in the note's text.
 - **A Date & Time picker stays open after a day click** (PROP-02, Ben), with
   focus in the time entry. Enter there, Today, Clear, Esc or a click outside
@@ -2958,7 +2961,40 @@ with rabbit ears, in `design/icon/`).
   welcome window has no Show in Files, so it has nothing to say. Ben
   decided this for the vault switcher on 2026-12-21; extending it to
   Preferences was decided while building R5, as part of "the same way
-  everywhere", and is awaiting his confirmation.
+  everywhere". Ben confirmed it on 2026-12-22.
+
+**Decided for the rectification sweep (R6, 2026-12-22):**
+- **Up and Down wrap in every list** (ED-13, ED-15, ED-16, NAV-04; Ben,
+  2026-12-22): wikilink completion, the Insert menu, the Callout Type
+  picker, the property link entry, the property and Add property
+  suggestions, the quick switcher and Move To…. Down on the last row goes to
+  the first and Up on the first to the last. With nothing selected, Down
+  selects the first row and Up the last; property suggestions still start
+  with nothing selected. This replaces "Up from the top clears the
+  selection" for property suggestions, and the quick switcher's and Move
+  To…'s stop at either end. Spell suggestions are GTK's menu, so its keys
+  are GTK's.
+- **Every Enter key does what Enter does** (a defect fix, not a decision;
+  ED-16, PROP-04). Return, the keypad's Enter and ISO_Enter act alike in
+  every handler, and the keypad's arrows are arrows in every handler Burrow
+  reads keys in. Move To…'s list moves with its search entry's own GTK key
+  bindings, so there the keypad arrows do what GTK does.
+- **Typing `]` steps over only the `]]` Burrow inserted** (ED-16, PROP-04;
+  Ben, 2026-12-22): the editor's rule, now in the property link entry too.
+  There `]` used to step over any `]]` that ended the link. A `]` typed
+  before brackets the user wrote is inserted, and so is one after Esc, a
+  choice that failed, `|` or focus leaving the entry ended the list. The
+  editor and the entry share one wikilink controller.
+- **A text property's edit is refused when its value changed meanwhile.**
+  A text field that kept typed text across a change to the note on disk
+  used to overwrite the newer value when it committed. It is now refused as
+  a list edit is, with "This property has changed, so the edit wasn’t
+  made", and the field shows the newer value (PROP-03; Ben, 2026-12-22). A
+  checkbox and a date pick are one click, so they have no typed text to go
+  stale and are not checked; the Date & Time picker's typed time isn't
+  checked either. Decided while building R6, awaiting Ben's confirmation:
+  Enter after any refused edit, not only a stale one, shows the newer value
+  when the note's value changed meanwhile.
 
 ## 21. Revision history
 

@@ -110,6 +110,22 @@ pub(super) fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("after one undo: {:?}", text()),
     );
 
+    // The keypad's Enter and ISO_Enter are Enter.
+    let mut entered = Vec::new();
+    for key in [Key::KP_Enter, Key::ISO_Enter] {
+        fresh("See ");
+        ed.type_text("[[Net");
+        ed.flush_completion();
+        entered.push((press(key), text(), rows().is_none()));
+    }
+    r.check(
+        "completion: keypad Enter and ISO_Enter insert the target as Enter does",
+        entered
+            .iter()
+            .all(|(took, t, closed)| *took && t == "See [[Network notes]]" && *closed),
+        || format!("{entered:?}"),
+    );
+
     // Tab fills the target in and stays in the link with the list open
     // (ED-16); `#` then lists the headings, and Enter
     // finishes. Each Tab is one undo step.
@@ -292,6 +308,23 @@ pub(super) fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
         "completion: ] doesn't step over a closer that isn't this session's",
         old == "see [[]a]] " && text() == "x [[Net]]]]",
         || format!("existing {old:?}, after Esc {:?}", text()),
+    );
+
+    // A selection whose cursor end is at the closer keeps it (ED-16).
+    fresh("");
+    ed.type_text("[[Wee");
+    let at = |col| ed.view().iter_at(Pos::new(0, col));
+    b.place_cursor(&at(4));
+    ed.flush_completion();
+    b.select_range(&at(5), &at(4));
+    ed.flush_completion();
+    b.place_cursor(&at(5));
+    ed.flush_completion();
+    ed.type_text("]]");
+    r.check(
+        "completion: ] steps over the closer after a selection that ended at it",
+        text() == "[[Wee]]",
+        || format!("text {:?}", text()),
     );
 
     // Undo of the auto-inserted pair.

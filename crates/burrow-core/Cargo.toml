@@ -23,6 +23,10 @@ name = "fs"
 required-features = ["fixture"]
 
 [[test]]
+name = "parse_pin"
+required-features = ["fixture"]
+
+[[test]]
 name = "vault_scan"
 required-features = ["fixture"]
 
