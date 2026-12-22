@@ -32,6 +32,7 @@ use relm4::gtk::{self, gdk, glib, graphene, prelude::*};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// Lines beyond the visible ones whose widgets are bound and positioned,
 /// so they're already in place when they scroll in.
@@ -205,6 +206,121 @@ fn table_inset(m: &Model, element: usize) -> i32 {
 }
 
 impl Inner {
+    /// §6.1 G5: the capture-phase click that routes presses to overlays,
+    /// callout icons and links, and moves the cursor for the spelling menu.
+    pub(super) fn install_clicks(self: &Rc<Self>) {
+        // §6.1 G5: overlays never get clicks, so hit-test them here, before
+        // the text view sees the press.
+        let click = gtk::GestureClick::new();
+        // Every button: a middle click on a link opens it (ED-10).
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let w = Rc::downgrade(self);
+        click.connect_pressed(move |g, n_press, x, y| {
+            let Some(i) = w.upgrade() else { return };
+            let button = g.current_button();
+            // ED-22: a right-click puts the cursor on the word under the
+            // pointer first, so the menu's suggestions are for that word.
+            if button == gtk::gdk::BUTTON_SECONDARY && n_press == 1 {
+                i.spell_at_point(x, y);
+            }
+            // A second click of a double click selects a word, as before.
+            // ED-15: a callout's icon opens the Callout Type picker.
+            let claimed = if button == 1 {
+                i.click_overlay(x, y)
+                    || i.click_callout_icon(x, y, n_press)
+                    || (n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y))
+            } else {
+                n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y)
+            };
+            if claimed {
+                g.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        self.view.add_controller(click);
+    }
+
+    /// PERF-02: overlays are positioned again when the text re-wraps,
+    /// scrolls or changes height, or the top margin moves.
+    pub(super) fn install_positioning(self: &Rc<Self>) {
+        // PERF-02: re-position overlays when the text re-wraps or scrolls.
+        let w = Rc::downgrade(self);
+        self.view.connect_width_changed(move |_| {
+            if let Some(i) = w.upgrade() {
+                i.column_changed();
+                i.schedule_position();
+            }
+        });
+        // The note header sets the top margin, which moves every overlay.
+        let w = Rc::downgrade(self);
+        self.view
+            .connect_notify_local(Some("top-margin"), move |v, _| {
+                // GTK 4.24 doesn't update its overlay children's scroll offset
+                // when the top margin changes, so they end up off by the
+                // change until the next scroll (measured under Xvfb). Emitting
+                // value-changed makes the view recompute that offset.
+                if let Some(adj) = v.vadjustment() {
+                    adj.emit_by_name::<()>("value-changed", &[]);
+                }
+                if let Some(i) = w.upgrade() {
+                    i.schedule_position();
+                }
+            });
+        let w = Rc::downgrade(self);
+        self.view
+            .connect_notify_local(Some("vadjustment"), move |v, _| {
+                let Some(adj) = v.vadjustment() else { return };
+                if let Some(i) = w.upgrade() {
+                    i.disconnect_adjustment();
+                }
+                // value-changed: scrolling. changed: the text's height
+                // changed, which is how GTK's lazy line validation (or a
+                // restyle) shows that lines above may have moved.
+                let w2 = w.clone();
+                let a = adj.connect_value_changed(move |_| {
+                    if let Some(i) = w2.upgrade() {
+                        i.schedule_position();
+                    }
+                });
+                let w2 = w.clone();
+                let b = adj.connect_changed(move |_| {
+                    if let Some(i) = w2.upgrade() {
+                        i.schedule_position();
+                    }
+                });
+                if let Some(i) = w.upgrade() {
+                    let mut hs = i.adj_handlers.borrow_mut();
+                    hs.push((adj.downgrade(), a));
+                    hs.push((adj.downgrade(), b));
+                }
+            });
+    }
+
+    pub(super) fn disconnect_adjustment(&self) {
+        for (adj, id) in self.adj_handlers.take() {
+            if let Some(adj) = adj.upgrade() {
+                adj.disconnect(id);
+            }
+        }
+    }
+
+    /// Position overlays once GTK has laid out the text (PERF-02).
+    pub(super) fn schedule_position(&self) {
+        if self.position_pending.replace(true) {
+            return;
+        }
+        let w = self.me.borrow().clone();
+        glib::idle_add_local_once(move || {
+            if let Some(i) = w.upgrade() {
+                i.position_pending.set(false);
+                i.position_overlays();
+                i.place_table_hint();
+                i.place_callout_picker();
+                i.place_insert_menu();
+            }
+        });
+    }
+
     /// The text column's width, or effectively unlimited before the view has
     /// been allocated (a width of 0 would give a negative column). The first
     /// allocation re-reserves every image's and table's space

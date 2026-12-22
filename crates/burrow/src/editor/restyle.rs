@@ -17,11 +17,13 @@
 //! no-spell-check ranges and each line's space (`spacing.rs`).
 
 use super::tags::Tags;
-use super::{Inner, State, Timing, spell, tags, view};
+use super::{Inner, State, Timing, palette, spell, tags, view};
+use burrow_core::fs::normalize_line_endings;
 use burrow_core::markdown::{
     self, BlockKind, Deco, Edit, ElementKind, LineSpan, Model, PillKind, Pos, Range, Style,
     active_elements, dirty_spans, line_signatures, merge_spans, parse, shift_spans,
 };
+use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -317,6 +319,105 @@ impl LineIndex {
 }
 
 impl Inner {
+    /// PERF-01: every change schedules a re-parse.
+    pub(super) fn install_reparse(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        self.buffer.connect_changed(move |_| {
+            if let Some(i) = w.upgrade() {
+                // NAV-05: search matches were found in the text as it was;
+                // any change (an edit, a load, a reload) clears them. Find
+                // in note's follow the edit instead (ED-21, `find`).
+                if !i.find_active.get() {
+                    i.view.set_matches(Vec::new());
+                }
+                Inner::schedule(&i);
+            }
+        });
+    }
+
+    /// PERF-01, FILE-01: the edit recorder, and line-ending conversion
+    /// between its two halves. `new` calls this after the front-matter guard,
+    /// so a refused deletion is never recorded.
+    pub(super) fn install_edits(self: &Rc<Self>) {
+        // PERF-01: note which lines each edit touches, before GTK applies
+        // it. Connected after the guard, so a refused deletion is never
+        // recorded.
+        let w = Rc::downgrade(self);
+        self.buffer.connect_delete_range(move |_, s, e| {
+            if let Some(i) = w.upgrade() {
+                let (a, b) = (s.line().min(e.line()), s.line().max(e.line()));
+                i.note_edit(Edit::delete(a, b));
+            }
+        });
+        // FILE-01: typed and pasted line breaks take the file's ending. This
+        // is connected before the edit recorder below, so the original
+        // insertion (stopped here) is never recorded, only the converted one.
+        // The converted text goes in as one insertion inside the user's
+        // action, so undo stays a single step.
+        let w = Rc::downgrade(self);
+        self.buffer.connect_insert_text(move |b, at, text| {
+            let Some(i) = w.upgrade() else { return };
+            let Some(ending) = i.ending.get() else { return };
+            if let std::borrow::Cow::Owned(converted) = normalize_line_endings(text, ending) {
+                b.insert(at, &converted);
+                b.stop_signal_emission_by_name("insert-text");
+            }
+        });
+        let w = Rc::downgrade(self);
+        self.buffer.connect_insert_text(move |_, at, text| {
+            if let Some(i) = w.upgrade() {
+                i.note_edit(Edit::insert(at.line(), break_count(text)));
+            }
+        });
+    }
+
+    /// THEME-01, THEME-03, §12: the margin, the palette, and the fonts.
+    pub(super) fn install_theme(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        self.view.connect_margin_changed(move |m| {
+            if let Some(i) = w.upgrade() {
+                i.tags.set_margin(m);
+                i.sync_code_tabs();
+            }
+        });
+        // THEME-01: re-colour when the style or the accent changes.
+        let sm = adw::StyleManager::default();
+        for prop in ["dark", "accent-color"] {
+            let w = Rc::downgrade(self);
+            let h = sm.connect_notify_local(Some(prop), move |_, _| {
+                if let Some(i) = w.upgrade() {
+                    i.apply_palette();
+                }
+            });
+            self.style_handlers.borrow_mut().push(h);
+        }
+        // THEME-03: the system monospace font changed.
+        let w = Rc::downgrade(self);
+        let h = sm.connect_notify_local(Some("monospace-font-name"), move |_, _| {
+            if let Some(i) = w.upgrade() {
+                i.tags.set_monospace(&tags::monospace_family());
+                *i.space_width.borrow_mut() = None;
+                i.code_tab_key.borrow_mut().clear();
+                i.sync_code_tabs();
+            }
+        });
+        self.style_handlers.borrow_mut().push(h);
+        // §12, THEME-03: the editor font (or the system's) changed: what was
+        // measured in the old font is measured again, and the note restyled.
+        let w = Rc::downgrade(self);
+        self.view.connect_font_changed(move || {
+            if let Some(i) = w.upgrade() {
+                i.font_changed();
+            }
+        });
+    }
+
+    pub(super) fn apply_palette(&self) {
+        let p = palette::current();
+        self.tags.apply_palette(&p);
+        self.view.set_palette(p);
+    }
+
     /// Record an edit, before GTK applies it, for the next re-parse.
     pub(super) fn note_edit(&self, edit: Edit) {
         let mut st = self.state.borrow_mut();

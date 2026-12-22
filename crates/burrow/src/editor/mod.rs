@@ -5,6 +5,7 @@
 
 pub mod attach;
 mod callout;
+mod clipboard;
 pub mod complete;
 pub mod find;
 mod front_guard;
@@ -18,6 +19,7 @@ pub mod prefs;
 #[cfg(feature = "dev")]
 mod probe;
 mod restyle;
+mod reveal;
 mod spacing;
 pub mod spell;
 mod tables;
@@ -28,10 +30,8 @@ mod writing;
 use crate::ui::debounce::Debounce;
 use crate::ui::keys::{Nav, Preedit};
 use burrow_core::frontmatter::Parsed;
-use burrow_core::fs::{LineEnding, normalize_line_endings};
-use burrow_core::markdown::{
-    Caret, Cursor, Edit, ElementKind, LineSpan, Model, Pos, Range, Widget, active_elements,
-};
+use burrow_core::fs::LineEnding;
+use burrow_core::markdown::{Edit, LineSpan, Model, Pos, Range};
 use burrow_core::search::{self, MatchGroup, Query};
 use front_guard::FrontMatterHandler;
 use relm4::adw;
@@ -257,12 +257,22 @@ impl Inner {
         self.writing_key(key, code, mods)
     }
 
-    fn disconnect_adjustment(&self) {
-        for (adj, id) in self.adj_handlers.take() {
-            if let Some(adj) = adj.upgrade() {
-                adj.disconnect(id);
-            }
-        }
+    /// The editor's capture-phase keys (`editor_key`).
+    fn install_keys(self: &Rc<Self>) {
+        // ED-23: Ctrl+Enter toggles the task on the cursor's line. The link
+        // popup's controller (`install_completion`) was added first, so it
+        // sees keys before this one.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // Named, so the accessibility audit can press keys through it alone
+        // (`dev::a11y`).
+        keys.set_name(Some("burrow-keys"));
+        let w = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, code, mods| match w.upgrade() {
+            Some(i) if i.editor_key(key, code, mods) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
+        });
+        self.view.add_controller(keys);
     }
 }
 
@@ -375,307 +385,29 @@ impl LiveEditor {
             preedit,
         });
         *inner.me.borrow_mut() = Rc::downgrade(&inner);
+        // GTK runs a signal's handlers, and a phase's event controllers, in
+        // the order they were connected: keep this order.
         inner.install_completion();
         inner.install_attach();
         inner.install_callouts();
         inner.install_insert_menu();
         inner.apply_palette();
-
-        // §6.1 G5: overlays never get clicks, so hit-test them here, before
-        // the text view sees the press.
-        let click = gtk::GestureClick::new();
-        // Every button: a middle click on a link opens it (ED-10).
-        click.set_button(0);
-        click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let w = Rc::downgrade(&inner);
-        click.connect_pressed(move |g, n_press, x, y| {
-            let Some(i) = w.upgrade() else { return };
-            let button = g.current_button();
-            // ED-22: a right-click puts the cursor on the word under the
-            // pointer first, so the menu's suggestions are for that word.
-            if button == gtk::gdk::BUTTON_SECONDARY && n_press == 1 {
-                i.spell_at_point(x, y);
-            }
-            // A second click of a double click selects a word, as before.
-            // ED-15: a callout's icon opens the Callout Type picker.
-            let claimed = if button == 1 {
-                i.click_overlay(x, y)
-                    || i.click_callout_icon(x, y, n_press)
-                    || (n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y))
-            } else {
-                n_press == 1 && i.link_pressed(button, g.current_event_state(), x, y)
-            };
-            if claimed {
-                g.set_state(gtk::EventSequenceState::Claimed);
-            }
-        });
-        inner.view.add_controller(click);
-        // ED-23: Ctrl+Enter toggles the task on the cursor's line. The link
-        // popup's controller (`install_completion`) was added first, so it
-        // sees keys before this one.
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        // Named, so the accessibility audit can press keys through it alone
-        // (`dev::a11y`).
-        keys.set_name(Some("burrow-keys"));
-        let w = Rc::downgrade(&inner);
-        keys.connect_key_pressed(move |_, key, code, mods| match w.upgrade() {
-            Some(i) if i.editor_key(key, code, mods) => glib::Propagation::Stop,
-            _ => glib::Propagation::Proceed,
-        });
-        inner.view.add_controller(keys);
-        // Ruling 17: copy and cut take the raw Markdown. GTK's own handlers
-        // (which run last) copy only the visible text, which would drop
-        // hidden markers and front matter.
-        let w = Rc::downgrade(&inner);
-        inner.view.connect_copy_clipboard(move |v| {
-            if let Some(i) = w.upgrade()
-                && i.copy_raw()
-            {
-                v.stop_signal_emission_by_name("copy-clipboard");
-            }
-        });
-        let w = Rc::downgrade(&inner);
-        inner.view.connect_cut_clipboard(move |v| {
-            if let Some(i) = w.upgrade()
-                && i.cut_raw()
-            {
-                v.stop_signal_emission_by_name("cut-clipboard");
-            }
-        });
-        // PERF-02: re-position overlays when the text re-wraps or scrolls.
-        let w = Rc::downgrade(&inner);
-        inner.view.connect_width_changed(move |_| {
-            if let Some(i) = w.upgrade() {
-                i.column_changed();
-                i.schedule_position();
-            }
-        });
-        // The note header sets the top margin, which moves every overlay.
-        let w = Rc::downgrade(&inner);
-        inner
-            .view
-            .connect_notify_local(Some("top-margin"), move |v, _| {
-                // GTK 4.24 doesn't update its overlay children's scroll offset
-                // when the top margin changes, so they end up off by the
-                // change until the next scroll (measured under Xvfb). Emitting
-                // value-changed makes the view recompute that offset.
-                if let Some(adj) = v.vadjustment() {
-                    adj.emit_by_name::<()>("value-changed", &[]);
-                }
-                if let Some(i) = w.upgrade() {
-                    i.schedule_position();
-                }
-            });
-        let w = Rc::downgrade(&inner);
-        inner
-            .view
-            .connect_notify_local(Some("vadjustment"), move |v, _| {
-                let Some(adj) = v.vadjustment() else { return };
-                if let Some(i) = w.upgrade() {
-                    i.disconnect_adjustment();
-                }
-                // value-changed: scrolling. changed: the text's height
-                // changed, which is how GTK's lazy line validation (or a
-                // restyle) shows that lines above may have moved.
-                let w2 = w.clone();
-                let a = adj.connect_value_changed(move |_| {
-                    if let Some(i) = w2.upgrade() {
-                        i.schedule_position();
-                    }
-                });
-                let w2 = w.clone();
-                let b = adj.connect_changed(move |_| {
-                    if let Some(i) = w2.upgrade() {
-                        i.schedule_position();
-                    }
-                });
-                if let Some(i) = w.upgrade() {
-                    let mut hs = i.adj_handlers.borrow_mut();
-                    hs.push((adj.downgrade(), a));
-                    hs.push((adj.downgrade(), b));
-                }
-            });
-
-        let w = Rc::downgrade(&inner);
-        inner.buffer.connect_changed(move |_| {
-            if let Some(i) = w.upgrade() {
-                // NAV-05: search matches were found in the text as it was;
-                // any change (an edit, a load, a reload) clears them. Find
-                // in note's follow the edit instead (ED-21, `find`).
-                if !i.find_active.get() {
-                    i.view.set_matches(Vec::new());
-                }
-                Inner::schedule(&i);
-            }
-        });
-        let w = Rc::downgrade(&inner);
-        inner
-            .buffer
-            .connect_notify_local(Some("cursor-position"), move |_, _| {
-                if let Some(i) = w.upgrade() {
-                    i.update_active();
-                }
-            });
-        let w = Rc::downgrade(&inner);
-        inner.buffer.connect_mark_set(move |b, _, mark| {
-            if mark == &b.selection_bound()
-                && let Some(i) = w.upgrade()
-            {
-                i.update_active();
-            }
-        });
-        // ED-04: while a button is held (a click or a drag selection), the
-        // text mustn't shift under the pointer. A legacy controller sees
-        // presses and releases without claiming them, whoever handles them.
-        let pointer = gtk::EventControllerLegacy::new();
-        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let w = Rc::downgrade(&inner);
-        pointer.connect_event(move |_, event| {
-            if let Some(i) = w.upgrade() {
-                match event.event_type() {
-                    gtk::gdk::EventType::ButtonPress => {
-                        i.press_at.set(event.position());
-                        i.set_pointer_down(true);
-                    }
-                    gtk::gdk::EventType::ButtonRelease => {
-                        i.set_pointer_down(false);
-                        // ED-10: a click on a link follows it on release.
-                        if let Some(b) = event.downcast_ref::<gtk::gdk::ButtonEvent>() {
-                            i.link_released(b.button(), i.press_at.get(), event.position());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            glib::Propagation::Proceed
-        });
-        inner.view.add_controller(pointer);
-        // ED-12: note keyboard moves by lines, so the cursor can be sent
-        // into a collapsed table instead of jumping over it (§6.1 G6). The
-        // handler runs before the default one, which moves the cursor.
-        let w = Rc::downgrade(&inner);
-        inner
-            .view
-            .connect_move_cursor(move |_, step, count, extend| {
-                if let Some(i) = w.upgrade()
-                    && !extend
-                    && matches!(
-                        step,
-                        gtk::MovementStep::DisplayLines | gtk::MovementStep::Paragraphs
-                    )
-                {
-                    i.state.borrow_mut().line_move = Some(count.signum());
-                }
-            });
-        // After the default handler has run, the move is over: a move that
-        // went nowhere sends no notify, and mustn't leave `line_move` for the
-        // next, unrelated cursor change.
-        let w = Rc::downgrade(&inner);
-        inner.view.connect_local("move-cursor", true, move |_| {
-            if let Some(i) = w.upgrade() {
-                i.state.borrow_mut().line_move = None;
-            }
-            None
-        });
-        // ED-04: a lost release (focus leaves mid-click) mustn't leave
-        // reveal deferred for good.
-        let focus = gtk::EventControllerFocus::new();
-        let w = Rc::downgrade(&inner);
-        focus.connect_leave(move |_| {
-            if let Some(i) = w.upgrade() {
-                i.set_pointer_down(false);
-                // ED-14: the hint bar is for a table being edited.
-                i.end_table_hint();
-                // ED-15: the picker closes, changing nothing.
-                i.close_callout_picker();
-                // ED-13: so does the insert menu.
-                i.close_insert_menu();
-            }
-        });
-        let w = Rc::downgrade(&inner);
-        focus.connect_enter(move |_| {
-            if let Some(i) = w.upgrade() {
-                // ED-14: back in a table, its hint bar returns.
-                i.resume_table_hint();
-            }
-        });
-        inner.view.add_controller(focus);
+        inner.install_clicks();
+        inner.install_keys();
+        inner.install_clipboard();
+        inner.install_positioning();
+        inner.install_reparse();
+        inner.install_reveal();
         // ED-14: the hint bar returns when another popover closes.
         Inner::watch_popovers(&inner);
         inner.install_front_guard();
         // ED-17: list starts a deletion takes first items from, read from
         // the model before the recorder below marks it stale (§20).
         Inner::install_deleted_starts(&inner);
-        // PERF-01: note which lines each edit touches, before GTK applies
-        // it. Connected after the guard, so a refused deletion is never
-        // recorded.
-        let w = Rc::downgrade(&inner);
-        inner.buffer.connect_delete_range(move |_, s, e| {
-            if let Some(i) = w.upgrade() {
-                let (a, b) = (s.line().min(e.line()), s.line().max(e.line()));
-                i.note_edit(Edit::delete(a, b));
-            }
-        });
-        // FILE-01: typed and pasted line breaks take the file's ending. This
-        // is connected before the edit recorder below, so the original
-        // insertion (stopped here) is never recorded, only the converted one.
-        // The converted text goes in as one insertion inside the user's
-        // action, so undo stays a single step.
-        let w = Rc::downgrade(&inner);
-        inner.buffer.connect_insert_text(move |b, at, text| {
-            let Some(i) = w.upgrade() else { return };
-            let Some(ending) = i.ending.get() else { return };
-            if let std::borrow::Cow::Owned(converted) = normalize_line_endings(text, ending) {
-                b.insert(at, &converted);
-                b.stop_signal_emission_by_name("insert-text");
-            }
-        });
-        let w = Rc::downgrade(&inner);
-        inner.buffer.connect_insert_text(move |_, at, text| {
-            if let Some(i) = w.upgrade() {
-                i.note_edit(Edit::insert(at.line(), restyle::break_count(text)));
-            }
-        });
+        inner.install_edits();
         // ED-17: renumbering after edits that add or remove line breaks.
         Inner::install_renumber(&inner);
-        let w = Rc::downgrade(&inner);
-        inner.view.connect_margin_changed(move |m| {
-            if let Some(i) = w.upgrade() {
-                i.tags.set_margin(m);
-                i.sync_code_tabs();
-            }
-        });
-        // THEME-01: re-colour when the style or the accent changes.
-        let sm = adw::StyleManager::default();
-        for prop in ["dark", "accent-color"] {
-            let w = Rc::downgrade(&inner);
-            let h = sm.connect_notify_local(Some(prop), move |_, _| {
-                if let Some(i) = w.upgrade() {
-                    i.apply_palette();
-                }
-            });
-            inner.style_handlers.borrow_mut().push(h);
-        }
-        // THEME-03: the system monospace font changed.
-        let w = Rc::downgrade(&inner);
-        let h = sm.connect_notify_local(Some("monospace-font-name"), move |_, _| {
-            if let Some(i) = w.upgrade() {
-                i.tags.set_monospace(&tags::monospace_family());
-                *i.space_width.borrow_mut() = None;
-                i.code_tab_key.borrow_mut().clear();
-                i.sync_code_tabs();
-            }
-        });
-        inner.style_handlers.borrow_mut().push(h);
-        // §12, THEME-03: the editor font (or the system's) changed: what was
-        // measured in the old font is measured again, and the note restyled.
-        let w = Rc::downgrade(&inner);
-        inner.view.connect_font_changed(move || {
-            if let Some(i) = w.upgrade() {
-                i.font_changed();
-            }
-        });
+        inner.install_theme();
         Self { inner }
     }
 
@@ -988,49 +720,6 @@ impl LiveEditor {
     pub fn raw(&self) -> bool {
         self.inner.state.borrow().raw
     }
-
-    /// ED-22: check spelling while the `spell-check` setting is on, in the
-    /// app's language (`spell-language`). The app calls this once per
-    /// editor; a plain, too-large note has no editor and no checking.
-    pub fn enable_spell_check(&self, settings: &gtk::gio::Settings) {
-        if self.inner.spell.borrow().is_some() {
-            return;
-        }
-        let view: &gtk::TextView = self.inner.view.upcast_ref();
-        let s = spell::Spell::new(&self.inner.buffer, view, settings);
-        let tag = s.plain_tag();
-        // The view draws the misspellings and keeps them between frames: a
-        // change to its tag redraws, and any tag change or edit (which can
-        // move text) makes it draw them afresh.
-        for remove in [false, true] {
-            let (t, v) = (tag.clone(), self.inner.view.downgrade());
-            let changed = move |tg: &gtk::TextTag| {
-                if let Some(v) = v.upgrade() {
-                    v.spell_changed();
-                    if t.as_ref() == Some(tg) {
-                        v.queue_draw();
-                    }
-                }
-            };
-            if remove {
-                self.inner
-                    .buffer
-                    .connect_remove_tag(move |_, tg, _, _| changed(tg));
-            } else {
-                self.inner
-                    .buffer
-                    .connect_apply_tag(move |_, tg, _, _| changed(tg));
-            }
-        }
-        let v = self.inner.view.downgrade();
-        self.inner.buffer.connect_changed(move |_| {
-            if let Some(v) = v.upgrade() {
-                v.spell_changed();
-            }
-        });
-        self.inner.view.set_spell_tag(tag);
-        *self.inner.spell.borrow_mut() = Some(s);
-    }
 }
 
 fn to_pos(it: &gtk::TextIter) -> Pos {
@@ -1042,272 +731,8 @@ impl Inner {
         self.view.iter_at(p)
     }
 
-    fn apply_palette(&self) {
-        let p = palette::current();
-        self.tags.apply_palette(&p);
-        self.view.set_palette(p);
-    }
-
-    /// Position overlays once GTK has laid out the text (PERF-02).
-    fn schedule_position(&self) {
-        if self.position_pending.replace(true) {
-            return;
-        }
-        let w = self.me.borrow().clone();
-        glib::idle_add_local_once(move || {
-            if let Some(i) = w.upgrade() {
-                i.position_pending.set(false);
-                i.position_overlays();
-                i.place_table_hint();
-                i.place_callout_picker();
-                i.place_insert_menu();
-            }
-        });
-    }
-
     fn text(&self) -> String {
         let b = &self.buffer;
         b.text(&b.start_iter(), &b.end_iter(), true).to_string()
-    }
-
-    /// The cursor or selection, as the reveal rules see it.
-    fn cursor(&self) -> Cursor {
-        let b = &self.buffer;
-        let c = b.iter_at_mark(&b.get_insert());
-        let s = b.iter_at_mark(&b.selection_bound());
-        if c == s {
-            Cursor::Caret(Caret::new(to_pos(&c), &view::line_str(&c)))
-        } else {
-            Cursor::Selection(to_pos(&c), to_pos(&s))
-        }
-    }
-
-    /// ED-22: before the right-click menu opens, put the cursor on the
-    /// character under the pointer (Burrow's own hit-test, §6.1 G2) and
-    /// have libspelling look up that word's suggestions. A selection is
-    /// left alone, for the menu's Cut and Copy; so is everything while
-    /// checking is off or the note can't be edited (there's no spelling
-    /// menu then). The press holds back the reveal the cursor move causes
-    /// until its release (ED-04), whatever order GTK runs the press
-    /// controllers in.
-    fn spell_at_point(&self, x: f64, y: f64) {
-        let Some(adapter) = self
-            .spell
-            .borrow()
-            .as_ref()
-            .filter(|s| s.enabled())
-            .map(|s| s.adapter())
-        else {
-            return;
-        };
-        if self.buffer.has_selection() || !self.view.is_editable() {
-            return;
-        }
-        let (bx, by) =
-            self.view
-                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-        // No shown character there: the old cursor's suggestions would be
-        // for a word elsewhere, so look none up.
-        let Some(it) = self.view.iter_at_point(bx, by) else {
-            return;
-        };
-        if !self.state.borrow().pointer_down {
-            self.set_pointer_down(true);
-        }
-        self.buffer.place_cursor(&it);
-        adapter.update_corrections();
-    }
-
-    fn set_pointer_down(&self, down: bool) {
-        let apply = {
-            let mut st = self.state.borrow_mut();
-            st.pointer_down = down;
-            !down && std::mem::take(&mut st.deferred)
-        };
-        if apply {
-            self.update_active();
-        }
-    }
-
-    /// Ruling 17: put the selection's raw text on the clipboard. Returns
-    /// false, leaving it to GTK, when nothing is selected.
-    fn copy_raw(&self) -> bool {
-        let Some((s, e)) = self.buffer.selection_bounds() else {
-            return false;
-        };
-        self.view
-            .clipboard()
-            .set_text(&self.buffer.text(&s, &e, true));
-        true
-    }
-
-    /// Ruling 17: copy the raw selection, then delete it as one undo step.
-    /// The deletion goes through the front-matter guard (ED-05), which
-    /// allows a selection over all of the front matter.
-    fn cut_raw(&self) -> bool {
-        if !self.copy_raw() {
-            return false;
-        }
-        let b = &self.buffer;
-        b.begin_user_action();
-        b.delete_selection(true, self.view.is_editable());
-        b.end_user_action();
-        self.view.scroll_mark_onscreen(&b.get_insert());
-        true
-    }
-
-    /// ED-12, §6.1 G6: a collapsed table has no visible line to stop on,
-    /// so moving down by a line jumps over it. Send the cursor to its first
-    /// row when moving down, or its last row when moving up, instead.
-    /// Returns true if it moved.
-    fn redirect_into_table(&self) -> bool {
-        let b = &self.buffer;
-        let insert = b.iter_at_mark(&b.get_insert());
-        let c = to_pos(&insert);
-        let (prev, dir, stale) = {
-            let mut st = self.state.borrow_mut();
-            let prev = st.last_cursor.replace(c);
-            let dir = st.line_move.take();
-            (prev, dir, st.scheduled || st.pointer_down)
-        };
-        let (Some(prev), Some(dir)) = (prev, dir) else {
-            return false;
-        };
-        if stale || insert != b.iter_at_mark(&b.selection_bound()) {
-            return false;
-        }
-        let target = {
-            let st = self.state.borrow();
-            st.model.widgets.iter().find_map(|w| match w {
-                Widget::Table {
-                    element,
-                    first_line: first,
-                    last_line: last,
-                    ..
-                } if !st.active.get(*element).copied().unwrap_or(true) => {
-                    if dir > 0 && prev.line < *first && c.line >= *first && c.line != *first {
-                        Some(Pos::new(*first, 0))
-                    } else if dir < 0 && prev.line > *last && c.line <= *last && c.line != *last {
-                        Some(Pos::new(*last, 0))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            })
-        };
-        let Some(p) = target else { return false };
-        self.state.borrow_mut().last_cursor = Some(p);
-        b.place_cursor(&self.iter(p));
-        true
-    }
-
-    /// Recompute the active set after a cursor or selection change, and
-    /// show or hide only the markers that changed (PERF-04).
-    fn update_active(&self) {
-        if self.state.borrow().guarding {
-            return; // the guard is moving the cursor; it recomputes after
-        }
-        // Moving the cursor re-enters this only while `guarding`, so the
-        // active set is recomputed below, once, after the move.
-        self.keep_cursor_out_of_front_matter();
-        if self.redirect_into_table() {
-            return; // moving the cursor re-enters this
-        }
-        let new = {
-            let mut st = self.state.borrow_mut();
-            if st.scheduled {
-                return; // a re-parse is coming and recomputes everything
-            }
-            if st.pointer_down {
-                st.deferred = true;
-                return;
-            }
-            if self.left_open_front_matter(&st) {
-                drop(st);
-                if let Some(me) = self.me.borrow().upgrade() {
-                    Self::schedule(&me);
-                }
-                return;
-            }
-            active_elements(&st.model, self.cursor())
-        };
-        // ED-14: the cursor may have come into or left a table.
-        self.track_table();
-        let changed: Vec<usize> = {
-            let st = self.state.borrow();
-            new.iter()
-                .zip(&st.active)
-                .enumerate()
-                .filter(|(_, (a, b))| a != b)
-                .map(|(i, _)| i)
-                .collect()
-        };
-        if changed.is_empty() {
-            return;
-        }
-        self.state.borrow_mut().active = new;
-        let st = self.state.borrow();
-        let mut decos_changed = false;
-        for &i in &changed {
-            let el = &st.model.elements[i];
-            let shown = Self::shown(&st, i);
-            for (k, m) in el.markers.iter().enumerate() {
-                // Only the tags that differ between shown and hidden change.
-                let now = self.marker_tags(&st, i, k, shown);
-                let before = self.marker_tags(&st, i, k, !shown);
-                for ((tag, wanted), (_, was)) in now.into_iter().zip(before) {
-                    if wanted != was {
-                        if wanted {
-                            self.apply(tag, *m);
-                        } else {
-                            self.unapply(tag, *m);
-                        }
-                    }
-                }
-            }
-            for (room, r, wanted) in self.rooms(&st, i) {
-                if wanted {
-                    self.apply(&room, r);
-                } else {
-                    self.unapply(&room, r);
-                }
-            }
-            // Showing or hiding syntax changes the space on the lines it
-            // touches: a table's room, an image's side, a fence line that
-            // collapses (its space moves to the next line), and whether a
-            // widget's line holds hidden text.
-            let (top, bottom) = (el.range.start.line, el.range.end.line);
-            // The line before the end can be the last one that shows (a
-            // hidden closing fence), which takes the empty last line's
-            // space (§6.1 G14).
-            let mut lines = vec![top, top + 1, bottom - 1, bottom, bottom + 1];
-            lines.extend(
-                st.index
-                    .widgets_on(top, bottom)
-                    .flat_map(|wi| [overlays::anchor_line(&st.model.widgets[wi])].into_iter())
-                    .flat_map(|l| [l, l + 1]),
-            );
-            lines.sort_unstable();
-            lines.dedup();
-            self.restyle_pills(&st, top, bottom);
-            for l in lines {
-                self.refresh_space_line(&st, l);
-            }
-            decos_changed |= el.kind.is_code_block()
-                || matches!(
-                    el.kind,
-                    ElementKind::ListItem
-                        | ElementKind::Rule
-                        | ElementKind::Callout
-                        | ElementKind::Table
-                );
-        }
-        drop(st);
-        self.sync_widgets_of(&changed);
-        if decos_changed {
-            self.refresh_decos();
-        }
-        self.schedule_position();
     }
 }
