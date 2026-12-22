@@ -115,7 +115,14 @@ pub(super) fn raw_switch_keeps_the_top(ed: &LiveEditor, header: &NoteHeader, r: 
         );
     }
     // Scrolled into the text, the first line in view stays.
-    ed.view().scroll_to_pos(Pos::new(120, 0), 0.0);
+    // GTK scrolls by estimated line heights until the lines are measured,
+    // so the first scroll can land short: scroll again until it arrives.
+    wait_for(3000, || {
+        view_top(ed).0 > 50 || {
+            ed.view().scroll_to_pos(Pos::new(120, 0), 0.0);
+            false
+        }
+    });
     settle(ed, r);
     let before = view_top(ed);
     switch(true, r);
