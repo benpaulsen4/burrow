@@ -514,6 +514,19 @@ fn move_to(steps: &mut Vec<Step>) {
             chosen_text(&d).is_some_and(|t| t == "Work/Clients"),
             || format!("{:?}", chosen_text(&d)),
         );
+        // Up and Enter in one turn, before the dialog has caught up with the
+        // choice: Enter must not move into a folder where the name is taken.
+        if let Some(e) = entry_of(&d) {
+            e.emit_by_name::<()>("previous-match", &[]);
+            e.emit_by_name::<()>("activate", &[]);
+        }
+        pump(50);
+        r.check(
+            "move: Enter right after Up doesn't confirm a taken name",
+            dialog(w).is_some() && chosen_text(&d).is_some_and(|t| t == "Work"),
+            || format!("{:?}", chosen_text(&d)),
+        );
+        emit(&d, "next-match");
         // Clearing the filter keeps the choice while it shows.
         type_into(w, "");
     }));
