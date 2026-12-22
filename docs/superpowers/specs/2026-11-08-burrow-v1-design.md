@@ -2958,7 +2958,7 @@ with rabbit ears, in `design/icon/`).
   welcome window has no Show in Files, so it has nothing to say. Ben
   decided this for the vault switcher on 2026-12-21; extending it to
   Preferences was decided while building R5, as part of "the same way
-  everywhere", and is awaiting his confirmation.
+  everywhere". Ben confirmed it on 2026-12-22.
 
 **Decided for the rectification sweep (R6, 2026-12-22):**
 - **A text property's edit is refused when its value changed meanwhile.**
