@@ -517,5 +517,52 @@ fn chip_links(ed: &LiveEditor, header: &NoteHeader, r: &mut Report) {
         ed.view().grab_focus();
         settle(ed, r);
     }
+
+    // §20 (R6): `]` steps over only the `]]` Burrow added, as in the
+    // editor: not brackets the user wrote, nor a closer after Esc.
+    ed.load(start);
+    block.show(&burrow_core::frontmatter::parse(start), &|_| None);
+    let entry = (block.rows_for_checks().into_iter())
+        .find(|(k, _)| k == "see")
+        .and_then(|(_, row)| row_entry(&row));
+    if let Some(entry) = entry {
+        entry.grab_focus();
+        // Key by key: the controllers first, then the entry's own insert.
+        let type_in = |text: &str| {
+            for c in text.chars() {
+                let key = {
+                    use gtk::glib::translate::FromGlib;
+                    // SAFETY: any keyval is a valid `Key`.
+                    unsafe { gtk::gdk::Key::from_glib(gtk::gdk::unicode_to_keyval(c as u32)) }
+                };
+                if !press(entry.upcast_ref(), key) {
+                    let mut pos = entry.position();
+                    entry.insert_text(&c.to_string(), &mut pos);
+                    entry.set_position(pos);
+                }
+            }
+        };
+        type_in("[[Wee]]");
+        let stepped = (entry.text().to_string(), entry.position());
+        entry.set_text("");
+        type_in("[[Wee");
+        press(entry.upcast_ref(), gtk::gdk::Key::Escape);
+        type_in("]]");
+        let after_esc = entry.text().to_string();
+        entry.set_text("[[a]]");
+        entry.set_position(3);
+        type_in("]");
+        let written = (entry.text().to_string(), entry.position());
+        entry.set_text("");
+        r.check(
+            "a value's link: ] steps over only the ]] Burrow added",
+            stepped == ("[[Wee]]".into(), 7)
+                && after_esc == "[[Wee]]]]"
+                && written == ("[[a]]]".into(), 4),
+            || format!("typed {stepped:?}, after Esc {after_esc:?}, written {written:?}"),
+        );
+        ed.view().grab_focus();
+        settle(ed, r);
+    }
     block.widget().set_visible(false);
 }

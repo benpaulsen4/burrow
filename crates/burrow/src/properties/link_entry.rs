@@ -1,35 +1,27 @@
-//! Wikilink autocomplete in a property value's entry (ED-16): typing `[[` in a Text value or a List's chip entry opens the
-//! editor's own popover (`editor/complete.rs`: the same rows, ranking,
-//! headings after `#`, aliases, "Create note …" and hint footer), pointed
-//! at the entry. Focus stays in the entry: its owner sends the keys here
-//! first. Tab completes in place, Enter writes the choice and closes, Esc
-//! closes, as in the editor. `[[` gets its `]]`, `]` steps over it, and
-//! Backspace between the two pairs removes both.
+//! Wikilink autocomplete in a property value's entry (ED-16): typing `[[`
+//! in a Text value or a List's chip entry opens the editor's own popover
+//! (`editor/complete.rs`: the same rows, ranking, headings after `#`,
+//! aliases, "Create note …" and hint footer), pointed at the entry. Focus
+//! stays in the entry: its owner sends the keys here first. The keys, the
+//! bracket rules and the choices are the editor's controller (`Links`),
+//! over the entry's text: Tab completes in place, Enter writes the choice
+//! and closes, Esc closes. `[[` gets its `]]`, `]` steps over only that
+//! `]]` (§20), and Backspace between the two pairs removes both.
 //!
 //! What the cursor is in is worked out from the entry's text alone
 //! (`complete::context`), as the editor does from its cursor's line.
 
 use super::Host;
+pub use crate::editor::complete::KeyOutcome;
 use crate::editor::complete::{
-    Context, Fill, LinkPopover, Stage, chosen_text, context, splice_choice, splice_hash,
-    splice_pipe, splice_tab, vault_entries,
+    Context, LinkMark, LinkText, Links, Source, Stage, context, vault_entries,
 };
-use crate::ui::keys::{self, Nav, Preedit};
+use crate::ui::keys::Preedit;
 use crate::ui::suggest::Entry;
 use relm4::gtk::{self, gdk, prelude::*};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
-
-/// What a key did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyOutcome {
-    /// Not the autocomplete's: the entry's owner handles it.
-    Pass,
-    /// Handled here.
-    Took,
-    /// Enter wrote a choice into the entry, and the popover closed.
-    Chose,
-}
 
 /// A change to an entry's text, in characters: replace `from..to` with
 /// `text`, then put the cursor at `cursor`.
@@ -51,75 +43,41 @@ fn chars_in(text: &str) -> usize {
     text.chars().count()
 }
 
-/// The second `[` of `[[`, typed at character `cursor`: `[]]` goes in with
-/// the cursor inside the link, as the editor does.
-pub fn open_brackets(text: &str, cursor: usize) -> Option<TextEdit> {
-    let at = byte_at(text, cursor);
-    let (before, after) = text.split_at(at);
-    if !before.ends_with('[') || before.ends_with("[[") || after.starts_with("]]") {
-        return None;
-    }
-    Some(TextEdit {
-        from: cursor,
-        to: cursor,
-        text: "[]]".into(),
-        cursor: cursor + 1,
-    })
-}
-
-/// `]` typed at the `]]` that ends the link the cursor is in (or between
-/// its two brackets): the cursor steps over one. The new cursor.
-pub fn step_over(text: &str, cursor: usize) -> Option<usize> {
-    let at = byte_at(text, cursor);
-    if !text[at..].starts_with(']') {
-        return None;
-    }
-    let closes_here = |b: usize| context(text, b).is_some_and(|c| c.close == Some(b));
-    let first = closes_here(at);
-    let second = at > 0 && text[..at].ends_with(']') && closes_here(at - 1);
-    (first || second).then_some(cursor + 1)
-}
-
-/// Backspace just after `[[` and before `]]`: both pairs go.
-pub fn backspace_pair(text: &str, cursor: usize) -> Option<TextEdit> {
-    let at = byte_at(text, cursor);
-    let (before, after) = text.split_at(at);
-    (before.ends_with("[[") && after.starts_with("]]")).then(|| TextEdit {
-        from: cursor - 2,
-        to: cursor + 2,
-        text: String::new(),
-        cursor: cursor - 2,
-    })
-}
-
-/// A splice on the entry's text (byte columns) as a character edit.
-pub fn splice_edit(text: &str, s: &Fill) -> TextEdit {
-    let range = &s.splice.range;
+/// Replacing bytes `range` of `text` with `insert` and putting the cursor
+/// at byte `cursor` after it, as a character edit.
+pub fn char_edit(text: &str, range: Range<usize>, insert: &str, cursor: usize) -> TextEdit {
     let mut new = text.to_string();
-    s.splice.apply(&mut new);
+    new.replace_range(range.clone(), insert);
     TextEdit {
         from: chars_in(&text[..range.start]),
         to: chars_in(&text[..range.end]),
-        text: s.splice.text.clone(),
-        cursor: chars_in(&new[..s.cursor.min(new.len())]),
+        text: insert.to_string(),
+        cursor: chars_in(&new[..cursor.min(new.len())]),
     }
+}
+
+/// A mark in an entry's text, in characters: counted from the start
+/// (left gravity) or from the end (right gravity). Edits are made at the
+/// cursor, and `Links` drops its marks once the cursor leaves the link
+/// they are for, so the count holds while the mark is kept.
+#[derive(Clone, Copy, Debug)]
+pub enum EntryMark {
+    FromStart(usize),
+    FromEnd(usize),
+}
+
+impl LinkMark for EntryMark {
+    fn delete(self) {}
 }
 
 struct State {
     entry: gtk::Entry,
-    ui: LinkPopover,
+    links: Links<EntryMark>,
     host: Host,
-    entries: RefCell<Vec<Entry>>,
-    selected: Cell<usize>,
-    /// What the rows were made for.
-    key: RefCell<Option<(Stage, String)>>,
-    /// Just after the `[[` of the link Esc closed the list in: it stays
-    /// closed there until the cursor is in another link or none.
-    dismissed: Cell<Option<usize>>,
     /// An input method is composing: its keys are its own. The entry's one
     /// tracker, shared with whatever else reads its keys.
     preedit: Preedit,
-    /// `apply` is editing the text: `update` waits until it is done.
+    /// `replace` is editing the text: `update` waits until it is done.
     applying: Cell<bool>,
     /// Whether the entry completes links now (a Text field in Number mode
     /// doesn't).
@@ -131,16 +89,23 @@ struct State {
 impl Drop for State {
     fn drop(&mut self) {
         // A popover can't outlive the widget it is parented to.
-        if self.ui.popover.parent().is_some() {
-            self.ui.popover.unparent();
-        }
+        self.links.dispose();
     }
 }
 
-impl State {
-    /// The entry's text and the cursor's byte column, if nothing is
-    /// selected.
-    fn text_and_cursor(&self) -> Option<(String, usize)> {
+/// The entry's text for the controller: one line, its whole text.
+impl LinkText for State {
+    type Mark = EntryMark;
+
+    fn completes(&self) -> bool {
+        (self.enabled)() && !self.preedit.composing()
+    }
+
+    fn editable(&self) -> bool {
+        self.entry.is_editable()
+    }
+
+    fn cursor_line(&self) -> Option<(String, usize)> {
         if self.entry.selection_bounds().is_some() {
             return None;
         }
@@ -149,95 +114,15 @@ impl State {
         Some((text, at))
     }
 
-    fn link(&self) -> Option<Context> {
-        if !(self.enabled)() || self.preedit.composing() {
-            return None;
-        }
-        let (text, at) = self.text_and_cursor()?;
-        context(&text, at)
+    fn list_link(&self) -> Option<Context> {
+        self.link()
     }
 
-    fn is_open(&self) -> bool {
-        self.ui.popover.is_visible()
-    }
-
-    fn hide(&self) {
-        if self.ui.popover.is_visible() {
-            self.ui.popover.popdown();
-        }
-        self.entries.borrow_mut().clear();
-        self.key.take();
-    }
-
-    /// Re-read the link the cursor is in and show, move or hide the list.
-    fn update(&self) {
-        if self.applying.get() {
-            return;
-        }
-        let Some(ctx) = self.link() else {
-            self.dismissed.set(None);
-            self.hide();
-            return;
-        };
-        if ctx.stage == Stage::Alias || self.dismissed.get() == Some(ctx.start) {
-            self.hide();
-            return;
-        }
-        self.dismissed.set(None);
-        let key = (ctx.stage, ctx.query.clone());
-        if self.key.borrow().as_ref() != Some(&key) {
-            let entries = self.entries_for(&ctx);
-            if entries.is_empty() {
-                // Nothing to show, but typing on may bring some.
-                self.hide();
-                return;
-            }
-            let first = self.ui.fill(&entries);
-            *self.entries.borrow_mut() = entries;
-            *self.key.borrow_mut() = Some(key);
-            self.selected.set(first);
-            self.ui.select(first);
-        } else if self.entries.borrow().is_empty() {
-            return;
-        }
-        self.ui.set_stage(ctx.stage);
-        self.point();
-    }
-
-    fn entries_for(&self, ctx: &Context) -> Vec<Entry> {
-        // `[[#` in a value names this note's headings, which the block
-        // doesn't hold: no rows.
-        if ctx.stage == Stage::Heading && ctx.target.trim().is_empty() {
-            return Vec::new();
-        }
-        match self.host.lookup() {
-            Some(l) => vault_entries(&l.links, ctx),
-            None => Vec::new(),
-        }
-    }
-
-    /// Point the popover at the entry's start, under its text.
-    fn point(&self) {
-        let p = &self.ui.popover;
-        let Some(parent) = p.parent() else { return };
-        if let Some(b) = self.entry.compute_bounds(&parent) {
-            crate::popover_anchor::point_plain(
-                p,
-                &gdk::Rectangle::new(b.x() as i32, b.y() as i32, 1, b.height() as i32),
-            );
-        }
-        if p.is_visible() {
-            p.present();
-        } else {
-            p.popup();
-        }
-    }
-
-    /// Make `edit`, then show the list for where it leaves the cursor. The
-    /// delete and the insert each fire `changed` (and the cursor moves):
-    /// the list isn't asked about the text in between, which would query
-    /// the vault and pop the popover up and down mid-edit.
-    fn apply(&self, edit: &TextEdit) {
+    /// The delete and the insert each fire `changed` (and the cursor
+    /// moves): the list isn't asked about the text in between, which would
+    /// query the vault and pop the popover up and down mid-edit.
+    fn replace(&self, range: Range<usize>, text: &str, cursor: usize) {
+        let edit = char_edit(&self.entry.text(), range, text, cursor);
         self.applying.set(true);
         if edit.from < edit.to {
             self.entry.delete_text(edit.from as i32, edit.to as i32);
@@ -251,178 +136,99 @@ impl State {
         self.update();
     }
 
-    fn apply_splice(&self, s: &Fill) {
-        let text = self.entry.text().to_string();
-        self.apply(&splice_edit(&text, s));
+    fn set_cursor(&self, col: usize) {
+        let text = self.entry.text();
+        self.entry
+            .set_position(chars_in(&text[..col.min(text.len())]) as i32);
     }
 
-    fn selected_entry(&self) -> Option<Entry> {
-        self.entries.borrow().get(self.selected.get()).cloned()
+    fn mark(&self, col: usize, left: bool) -> EntryMark {
+        let text = self.entry.text();
+        let col = col.min(text.len());
+        if left {
+            EntryMark::FromStart(chars_in(&text[..col]))
+        } else {
+            EntryMark::FromEnd(chars_in(&text[col..]))
+        }
     }
 
-    fn waiting(&self) -> bool {
-        matches!(self.selected_entry(), Some(Entry::Waiting))
-    }
-
-    /// Write the selected row and close. False if nothing was written.
-    fn choose(&self) -> bool {
-        let (Some(entry), Some(ctx)) = (self.selected_entry(), self.link()) else {
-            self.hide();
-            return false;
+    fn mark_col(&self, mark: &EntryMark) -> Option<usize> {
+        let text = self.entry.text();
+        let n = chars_in(&text);
+        let at = match *mark {
+            EntryMark::FromStart(i) => i,
+            EntryMark::FromEnd(i) => n.checked_sub(i)?,
         };
-        let chosen = self
-            .host
-            .lookup()
-            .and_then(|l| chosen_text(&l.links, entry));
-        self.hide();
-        let Some((insert, alias)) = chosen else {
-            return false;
-        };
-        self.apply_splice(&splice_choice(&ctx, &insert, alias.as_deref()));
-        // The cursor is after the link now: the list stays closed.
-        self.hide();
-        true
+        (at <= n).then(|| byte_at(&text, at))
     }
 
-    /// Tab: fill the selected result in and stay in the link.
-    fn tab(&self) {
-        let Some(Entry::Item(s)) = self.selected_entry() else {
+    fn move_mark(&self, mark: &mut EntryMark, col: usize) {
+        *mark = self.mark(col, matches!(mark, EntryMark::FromStart(_)));
+    }
+
+    fn code_at(&self, _col: usize) -> bool {
+        false
+    }
+
+    /// The entry's start, under its text.
+    fn anchor(&self) -> Option<gdk::Rectangle> {
+        let b = self
+            .entry
+            .compute_bounds(&self.links.ui.popover.parent()?)?;
+        Some(gdk::Rectangle::new(
+            b.x() as i32,
+            b.y() as i32,
+            1,
+            b.height() as i32,
+        ))
+    }
+
+    fn with_source<R>(&self, f: impl FnOnce(&Source) -> R) -> Option<R> {
+        self.host.lookup().map(|l| f(&l.links))
+    }
+
+    fn close(&self) {
+        self.links.close();
+    }
+}
+
+impl State {
+    fn link(&self) -> Option<Context> {
+        if !(self.enabled)() || self.preedit.composing() {
+            return None;
+        }
+        let (text, at) = self.cursor_line()?;
+        context(&text, at)
+    }
+
+    /// Re-read the link the cursor is in and show, move or hide the list.
+    fn update(&self) {
+        if self.applying.get() {
+            return;
+        }
+        self.links.keep_closer(self);
+        let Some(ctx) = self.link() else {
+            self.links.forget_dismissed();
+            self.links.hide();
             return;
         };
-        if let Some(ctx) = self.link() {
-            self.apply_splice(&splice_tab(&ctx, &s.insert, s.alias.as_deref()));
+        if ctx.stage == Stage::Alias || self.links.dismissed_at(self, &ctx) {
+            self.links.hide();
+            return;
         }
+        self.links.forget_dismissed();
+        self.links.show(self, &ctx, || self.entries_for(&ctx));
     }
 
-    fn selected_target(&self) -> Option<String> {
-        match self.selected_entry()? {
-            Entry::Item(s) => Some(s.insert),
-            _ => None,
+    fn entries_for(&self, ctx: &Context) -> Vec<Entry> {
+        // `[[#` in a value names this note's headings, which the block
+        // doesn't hold: no rows.
+        if ctx.stage == Stage::Heading && ctx.target.trim().is_empty() {
+            return Vec::new();
         }
-    }
-
-    /// `|` over a target: complete it and move on to the alias.
-    fn pipe(&self) -> bool {
-        let (Some(ctx), Some(target)) = (self.link(), self.selected_target()) else {
-            return false;
-        };
-        let Some((_, at)) = self.text_and_cursor() else {
-            return false;
-        };
-        let Some(s) = splice_pipe(&ctx, &target, at) else {
-            return false;
-        };
-        self.apply_splice(&s);
-        self.hide();
-        true
-    }
-
-    /// `#` over a target that doesn't name a note yet: complete it first.
-    fn hash(&self) -> bool {
-        let Some(ctx) = self.link() else { return false };
-        if ctx.stage != Stage::Target || ctx.query.trim().is_empty() {
-            return false;
-        }
-        let names_a_note = self
-            .host
-            .lookup()
-            .is_some_and(|l| (l.links.resolves)(ctx.query.trim()));
-        if names_a_note {
-            return false;
-        }
-        let Some(target) = self.selected_target() else {
-            return false;
-        };
-        match splice_hash(&ctx, &target) {
-            Some(s) => {
-                self.apply_splice(&s);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> KeyOutcome {
-        let mods = mods & gtk::accelerator_get_default_mod_mask();
-        if !(self.enabled)() || self.preedit.composing() {
-            return KeyOutcome::Pass;
-        }
-        if self.is_open() && mods.is_empty() {
-            let nav = Nav::of(key, mods);
-            match (nav, key) {
-                (_, gdk::Key::Escape) => {
-                    self.dismissed.set(self.link().map(|c| c.start));
-                    self.hide();
-                    return KeyOutcome::Took;
-                }
-                (Some(n @ (Nav::Up | Nav::Down)), _) => {
-                    let count = self.entries.borrow().len();
-                    if !self.waiting()
-                        && let Some(to) = keys::step(Some(self.selected.get()), n.by(), count)
-                    {
-                        self.ui.select(to);
-                    }
-                    return KeyOutcome::Took;
-                }
-                (Some(Nav::Enter), _) | (_, gdk::Key::Tab) => {
-                    // While the vault is indexing there is nothing to
-                    // choose: close, and the key does what it always does.
-                    if self.waiting() {
-                        self.hide();
-                        return KeyOutcome::Pass;
-                    }
-                    if key == gdk::Key::Tab {
-                        self.tab();
-                        return KeyOutcome::Took;
-                    }
-                    return if self.choose() {
-                        KeyOutcome::Chose
-                    } else {
-                        KeyOutcome::Took
-                    };
-                }
-                _ => {}
-            }
-        }
-        // Shift makes `|` and `#` on most layouts; nothing else may be held.
-        if !(mods - gdk::ModifierType::SHIFT_MASK).is_empty() {
-            return KeyOutcome::Pass;
-        }
-        let Some((text, _)) = self.text_and_cursor() else {
-            return KeyOutcome::Pass;
-        };
-        let cursor = self.entry.position().max(0) as usize;
-        let took = match (key, key.to_unicode()) {
-            (gdk::Key::BackSpace, _) if mods.is_empty() => match backspace_pair(&text, cursor) {
-                Some(edit) => {
-                    self.apply(&edit);
-                    true
-                }
-                None => false,
-            },
-            (_, Some('[')) => match open_brackets(&text, cursor) {
-                Some(edit) => {
-                    self.dismissed.set(None);
-                    self.apply(&edit);
-                    true
-                }
-                None => false,
-            },
-            (_, Some(']')) => match step_over(&text, cursor) {
-                Some(to) => {
-                    self.entry.set_position(to as i32);
-                    true
-                }
-                None => false,
-            },
-            (_, Some('|')) if self.is_open() => self.pipe(),
-            (_, Some('#')) if self.is_open() => self.hash(),
-            _ => false,
-        };
-        if took {
-            KeyOutcome::Took
-        } else {
-            KeyOutcome::Pass
+        match self.host.lookup() {
+            Some(l) => vault_entries(&l.links, ctx),
+            None => Vec::new(),
         }
     }
 }
@@ -443,16 +249,10 @@ impl EntryLinks {
         enabled: impl Fn() -> bool + 'static,
         on_click: impl Fn() + 'static,
     ) -> Self {
-        let ui = LinkPopover::new();
-        ui.popover.set_parent(parent);
         let links = Self(Rc::new(State {
             entry: entry.clone(),
-            ui,
+            links: Links::new(parent),
             host,
-            entries: RefCell::default(),
-            selected: Cell::new(0),
-            key: RefCell::default(),
-            dismissed: Cell::new(None),
             preedit,
             applying: Cell::new(false),
             enabled: Box::new(enabled),
@@ -465,55 +265,42 @@ impl EntryLinks {
     fn connect(&self) {
         let st = &self.0;
         let weak = Rc::downgrade(st);
-        st.ui.list.connect_row_selected(move |_, row| {
-            let (Some(st), Some(row)) = (weak.upgrade(), row) else {
-                return;
-            };
-            let n = row.index().max(0) as usize;
-            st.selected.set(n);
-            // Focus stays in the entry, so the choice is announced (ED-16).
-            let spoken = st.entries.borrow().get(n).map(Entry::spoken);
-            if let Some(s) = spoken {
-                st.ui
-                    .popover
-                    .announce(&s, gtk::AccessibleAnnouncementPriority::Medium);
+        st.links.ui.list.connect_row_selected(move |_, row| {
+            if let (Some(st), Some(row)) = (weak.upgrade(), row) {
+                st.links.row_selected(row.index().max(0) as usize);
             }
         });
         let weak = Rc::downgrade(st);
-        st.ui.list.connect_row_activated(move |_, row| {
+        st.links.ui.list.connect_row_activated(move |_, row| {
             let Some(st) = weak.upgrade() else { return };
-            st.selected.set(row.index().max(0) as usize);
             st.entry.grab_focus_without_selecting();
-            if st.choose() {
+            if st.links.row_activated(&*st, row.index().max(0) as usize) {
                 (st.on_click)();
             }
         });
         // The entry says it has a list open.
-        for (signal, open) in [("map", true), ("unmap", false)] {
-            let entry = st.entry.downgrade();
-            st.ui.popover.connect_local(signal, false, move |_| {
-                if let Some(e) = entry.upgrade() {
-                    e.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
-                }
-                None
-            });
-        }
+        st.links.expand_on(&st.entry);
         // The list follows the cursor once it is open: leaving the link
-        // closes it.
+        // closes it. The `]]` that `[[` added is only stepped over while
+        // the cursor is in its link, or at it.
         let weak = Rc::downgrade(st);
         st.entry
             .connect_notify_local(Some("cursor-position"), move |_, _| {
-                if let Some(st) = weak.upgrade()
-                    && st.is_open()
-                {
+                let Some(st) = weak.upgrade() else { return };
+                if st.applying.get() {
+                    return;
+                }
+                if st.links.is_open() {
                     st.update();
+                } else {
+                    st.links.keep_closer(&*st);
                 }
             });
         let focus = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(st);
         focus.connect_leave(move |_| {
             if let Some(st) = weak.upgrade() {
-                st.hide();
+                st.links.close();
             }
         });
         st.entry.add_controller(focus);
@@ -526,7 +313,7 @@ impl EntryLinks {
 
     /// A key on the entry, before the entry and its owner see it.
     pub fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> KeyOutcome {
-        self.0.key(key, mods)
+        self.0.links.key(&*self.0, key, mods)
     }
 
     /// The cursor is inside a `[[…` the list is for: other suggestions keep
@@ -537,13 +324,14 @@ impl EntryLinks {
 
     /// The list, for the entry's accessible relations.
     pub fn list(&self) -> gtk::ListBox {
-        self.0.ui.list.clone()
+        self.0.links.ui.list.clone()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::complete::splice_choice;
 
     fn applied(text: &str, e: &TextEdit) -> (String, usize) {
         let mut chars: Vec<char> = text.chars().collect();
@@ -551,33 +339,8 @@ mod tests {
         (chars.into_iter().collect(), e.cursor)
     }
 
-    #[test]
-    fn the_second_bracket_closes_the_link() {
-        let e = open_brackets("See [", 5).unwrap();
-        assert_eq!(applied("See [", &e), ("See [[]]".into(), 6));
-        // Not after `[[`, nor before a `]]` already there, nor after one `[`
-        // that isn't just before the cursor.
-        assert_eq!(open_brackets("[[", 2), None);
-        assert_eq!(open_brackets("[]]", 1), None);
-        assert_eq!(open_brackets("a", 1), None);
-        // Characters, not bytes.
-        let e = open_brackets("é[", 2).unwrap();
-        assert_eq!(applied("é[", &e), ("é[[]]".into(), 3));
-    }
-
-    #[test]
-    fn a_bracket_steps_over_the_closer() {
-        assert_eq!(step_over("[[a]]", 3), Some(4));
-        assert_eq!(step_over("[[a]]", 4), Some(5));
-        assert_eq!(step_over("[[a]] x", 5), None);
-        assert_eq!(step_over("a]", 1), None);
-    }
-
-    #[test]
-    fn backspace_in_empty_brackets_removes_both_pairs() {
-        let e = backspace_pair("x [[]] y", 4).unwrap();
-        assert_eq!(applied("x [[]] y", &e), ("x  y".into(), 2));
-        assert_eq!(backspace_pair("[[a]]", 3), None);
+    fn fill_edit(text: &str, s: &crate::editor::complete::Fill) -> TextEdit {
+        char_edit(text, s.splice.range.clone(), &s.splice.text, s.cursor)
     }
 
     #[test]
@@ -585,12 +348,21 @@ mod tests {
         let text = "é [[Wee]]";
         let ctx = context(text, text.find("]]").unwrap()).unwrap();
         let s = splice_choice(&ctx, "Weekly review", None);
-        let e = splice_edit(text, &s);
+        let e = fill_edit(text, &s);
         assert_eq!(applied(text, &e), ("é [[Weekly review]]".into(), 19));
         // An open link gets its `]]`.
         let text = "[[Wee";
         let ctx = context(text, text.len()).unwrap();
-        let e = splice_edit(text, &splice_choice(&ctx, "Weekly review", None));
+        let e = fill_edit(text, &splice_choice(&ctx, "Weekly review", None));
         assert_eq!(applied(text, &e), ("[[Weekly review]]".into(), 17));
+    }
+
+    #[test]
+    fn a_bracket_pair_becomes_a_character_edit() {
+        // `[]]` after `é[`: byte column 3 is character 2.
+        let e = char_edit("é[", 3..3, "[]]", 4);
+        assert_eq!(applied("é[", &e), ("é[[]]".into(), 3));
+        let e = char_edit("x [[]] y", 2..6, "", 2);
+        assert_eq!(applied("x [[]] y", &e), ("x  y".into(), 2));
     }
 }

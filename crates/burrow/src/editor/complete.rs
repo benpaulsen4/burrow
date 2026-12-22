@@ -15,11 +15,16 @@
 //! there. Typing `[[`, or editing a link that is there already, starts a
 //! session tied to that one link; it ends on a choice, Esc, the cursor
 //! leaving that link (into another one too), or focus leaving the view.
+//!
+//! The keys, the bracket rules and the choices (`Links`) are written over
+//! `LinkText`, the text and cursor they work on: the editor's buffer here,
+//! a property value's entry in `properties/link_entry.rs`.
 
 use super::{Inner, LiveEditor, to_pos, view};
 use crate::i18n::gettext;
 use crate::ui::keys::{self, Nav};
 use crate::ui::suggest::{Entry, row_for};
+use burrow_core::edit::Splice;
 pub use burrow_core::links::complete::{
     Context, Fill, MAX_RESULTS, Stage, Suggestion, context, rank_headings, splice_choice,
     splice_hash, splice_pipe, splice_tab,
@@ -30,6 +35,7 @@ use burrow_core::markdown::{Pos, Style};
 use relm4::gtk::{self, gdk, glib, prelude::*};
 use relm4::view;
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 
 /// The notes that match what is typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -57,22 +63,16 @@ pub struct Source {
     pub create: CreateFn,
 }
 
-/// The popover and what it shows. Built with the view; wired to the editor
-/// by `Inner::install_completion`.
+/// The editor's autocomplete: the controller, and the session it keeps
+/// around it. Built with the view; wired to the editor by
+/// `Inner::install_completion`.
 pub(super) struct Completion {
-    ui: LinkPopover,
-    /// The popover and its list, from `ui`.
-    popover: gtk::Popover,
-    list: gtk::ListBox,
+    links: Links<gtk::TextMark>,
     source: RefCell<Option<Source>>,
     /// A session is on: `[[` was typed and the cursor hasn't left it.
     active: Cell<bool>,
-    shown: RefCell<Shown>,
     /// An idle update is queued.
     pending: Cell<bool>,
-    /// Where the `]]` this session added starts; `]` steps over it only
-    /// there (ED-16).
-    closer: RefCell<Option<gtk::TextMark>>,
     /// The key being handled can edit the text (a character, Backspace,
     /// Delete): a change it makes counts as the user's edit.
     edit_key: Cell<bool>,
@@ -82,10 +82,6 @@ pub(super) struct Completion {
     /// Just after the `[[` of the link this session started in: a choice
     /// may only rewrite that link.
     anchor: RefCell<Option<gtk::TextMark>>,
-    /// Just after the `[[` of the link Esc closed the list in: edits there
-    /// leave it closed until the user edits somewhere else. A mark, so it
-    /// stays with the link when lines come and go above it.
-    dismissed: RefCell<Option<gtk::TextMark>>,
 }
 
 #[derive(Default)]
@@ -97,8 +93,6 @@ struct Shown {
 }
 
 /// The popover itself: the result list and the footer of key hints (B3).
-/// The editor's autocomplete and the property values' (`properties/
-/// link_entry.rs`) show the same one.
 pub(crate) struct LinkPopover {
     pub popover: gtk::Popover,
     pub list: gtk::ListBox,
@@ -276,23 +270,548 @@ pub(crate) fn chosen_text(src: &Source, entry: Entry) -> Option<(String, Option<
     }
 }
 
+/// What a key did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyOutcome {
+    /// Not the autocomplete's: the text and its owner handle it.
+    Pass,
+    /// Handled here.
+    Took,
+    /// Enter wrote a choice, and the popover closed.
+    Chose,
+}
+
+/// A place `LinkText` keeps in its text for `Links`.
+pub(crate) trait LinkMark: Clone {
+    /// Take it out of the text.
+    fn delete(self);
+}
+
+impl LinkMark for gtk::TextMark {
+    fn delete(self) {
+        if let Some(b) = self.buffer() {
+            b.delete_mark(&self);
+        }
+    }
+}
+
+/// The text a link is completed in, with its cursor: the editor's buffer
+/// and view, or a property value's entry. `Links` works through it.
+/// Columns are bytes of the cursor's line.
+pub(crate) trait LinkText {
+    type Mark: LinkMark;
+    /// The keys are the controller's: no input method is composing, and
+    /// the text completes links now.
+    fn completes(&self) -> bool;
+    /// The bracket rules may edit the text.
+    fn editable(&self) -> bool;
+    /// The cursor's line (an entry's whole text) and the cursor's column in
+    /// it. `None` while text is selected.
+    fn cursor_line(&self) -> Option<(String, usize)>;
+    /// The cursor's column; the editor gives it while text is selected too
+    /// (its closer is kept then), an entry doesn't.
+    fn cursor_col(&self) -> Option<usize> {
+        self.cursor_line().map(|(_, col)| col)
+    }
+    /// The link the list is for, while the cursor is in it.
+    fn list_link(&self) -> Option<Context>;
+    /// Replace `range` of the cursor's line with `text`, as one undo step,
+    /// and put the cursor at `cursor`.
+    fn replace(&self, range: Range<usize>, text: &str, cursor: usize);
+    /// Put the cursor at `col` of its line.
+    fn set_cursor(&self, col: usize);
+    /// A mark at `col` of the cursor's line. `left`: text typed right at it
+    /// goes after it, so it stays put.
+    fn mark(&self, col: usize, left: bool) -> Self::Mark;
+    /// The mark's column, if it is on the cursor's line.
+    fn mark_col(&self, mark: &Self::Mark) -> Option<usize>;
+    /// Move the mark to `col` of the cursor's line.
+    fn move_mark(&self, mark: &mut Self::Mark, col: usize);
+    /// Is `col` in code? No pairs there (ED-16).
+    fn code_at(&self, col: usize) -> bool;
+    /// Where the popover points, in its parent's coordinates.
+    fn anchor(&self) -> Option<gdk::Rectangle>;
+    /// Ask the vault; `None` if nothing can be asked.
+    fn with_source<R>(&self, f: impl FnOnce(&Source) -> R) -> Option<R>;
+    /// End the list, and whatever the text keeps with it. It must call
+    /// `Links::close`, which drops the closer.
+    fn close(&self);
+    /// Before `Links::key` handles a key.
+    fn before_key(&self, _key: gdk::Key, _mods: gdk::ModifierType) {}
+    /// `[[` was typed: the list is for the link the cursor is in now.
+    fn started(&self) {}
+}
+
+/// The second `[` of `[[`, typed at `col` of `line`: `[]]` goes in, with
+/// the cursor inside the link. Not after `[[`, nor before a `]]` already
+/// there.
+fn open_pair(line: &str, col: usize) -> Option<Fill> {
+    let (before, after) = (line.get(..col)?, &line[col..]);
+    if !before.ends_with('[') || before.ends_with("[[") || after.starts_with("]]") {
+        return None;
+    }
+    Some(Fill {
+        splice: Splice::new(col..col, "[]]"),
+        cursor: col + 1,
+    })
+}
+
+/// Backspace at `col` of `line`, just after `[[` and before `]]`: both
+/// pairs go.
+fn backspace_pair(line: &str, col: usize) -> Option<Fill> {
+    let (before, after) = (line.get(..col)?, &line[col..]);
+    (before.ends_with("[[") && after.starts_with("]]")).then(|| Fill {
+        splice: Splice::new(col - 2..col + 2, ""),
+        cursor: col - 2,
+    })
+}
+
+/// The wikilink autocomplete of one text: the popover and its rows, the
+/// keys while it is open, the bracket rules, and the choices (ED-16). The
+/// editor's view and a property value's entry each have one, and drive it
+/// through `LinkText`.
+pub(crate) struct Links<M> {
+    pub(crate) ui: LinkPopover,
+    shown: RefCell<Shown>,
+    /// Where the `]]` added by `[[` starts: `]` steps over it only there,
+    /// never over brackets the user wrote (ED-16, §20).
+    closer: RefCell<Option<M>>,
+    /// Just after the `[[` of the link Esc closed the list in: edits there
+    /// leave it closed until the user edits somewhere else.
+    dismissed: RefCell<Option<M>>,
+}
+
+/// Take a mark out of its slot and out of the text.
+fn drop_mark<M: LinkMark>(slot: &RefCell<Option<M>>) {
+    let mark = slot.borrow_mut().take();
+    if let Some(m) = mark {
+        m.delete();
+    }
+}
+
+impl<M: LinkMark> Links<M> {
+    /// With the popover parented to `parent`.
+    pub(crate) fn new(parent: &impl IsA<gtk::Widget>) -> Self {
+        let ui = LinkPopover::new();
+        ui.popover.set_parent(parent);
+        Self {
+            ui,
+            shown: RefCell::default(),
+            closer: RefCell::new(None),
+            dismissed: RefCell::new(None),
+        }
+    }
+
+    /// `owner` says whether it has the list open (accessibility).
+    pub(crate) fn expand_on(&self, owner: &impl IsA<gtk::Widget>) {
+        for (signal, open) in [("map", true), ("unmap", false)] {
+            let w = owner.as_ref().downgrade();
+            self.ui.popover.connect_local(signal, false, move |_| {
+                if let Some(w) = w.upgrade() {
+                    w.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+                }
+                None
+            });
+        }
+    }
+
+    /// Before the popover's parent goes: a popover left parented to it
+    /// would warn.
+    pub(crate) fn dispose(&self) {
+        drop_mark(&self.closer);
+        drop_mark(&self.dismissed);
+        if self.ui.popover.parent().is_some() {
+            self.ui.popover.popdown();
+            self.ui.popover.unparent();
+        }
+    }
+
+    /// The popover is on screen.
+    pub(crate) fn is_open(&self) -> bool {
+        self.ui.popover.is_visible()
+    }
+
+    pub(crate) fn hide(&self) {
+        if self.ui.popover.is_visible() {
+            self.ui.popover.popdown();
+        }
+        *self.shown.borrow_mut() = Shown::default();
+    }
+
+    /// The list is done, and so is the `]]` it could step over.
+    pub(crate) fn close(&self) {
+        self.hide();
+        drop_mark(&self.closer);
+    }
+
+    /// The rows are stale: the next `show` makes them again.
+    pub(crate) fn forget_rows(&self) {
+        self.shown.borrow_mut().key = None;
+    }
+
+    /// There is a `]]` that `]` can step over.
+    pub(crate) fn has_closer(&self) -> bool {
+        self.closer.borrow().is_some()
+    }
+
+    /// The cursor is where the `]]` added by `[[` starts (or, after one
+    /// `]`, between its two).
+    pub(crate) fn at_closer(&self, t: &impl LinkText<Mark = M>) -> bool {
+        let closer = self.closer.borrow();
+        let (Some(m), Some(col)) = (closer.as_ref(), t.cursor_col()) else {
+            return false;
+        };
+        t.mark_col(m) == Some(col)
+    }
+
+    /// Keep the closer only while the cursor is in the link it closes, or
+    /// at it.
+    pub(crate) fn keep_closer(&self, t: &impl LinkText<Mark = M>) {
+        let kept = {
+            let closer = self.closer.borrow();
+            let Some(m) = closer.as_ref() else { return };
+            let at = t.mark_col(m);
+            at.zip(t.cursor_line()).is_some_and(|(at, (line, col))| {
+                at == col || context(&line, col).is_some_and(|c| c.close == Some(at))
+            })
+        };
+        if !kept {
+            drop_mark(&self.closer);
+        }
+    }
+
+    /// Esc closed the list in the link `ctx`, and it stays closed there.
+    pub(crate) fn dismissed_at(&self, t: &impl LinkText<Mark = M>, ctx: &Context) -> bool {
+        (self.dismissed.borrow().as_ref()).is_some_and(|m| t.mark_col(m) == Some(ctx.start))
+    }
+
+    pub(crate) fn forget_dismissed(&self) {
+        drop_mark(&self.dismissed);
+    }
+
+    /// Show the rows for the link `ctx` (`rows` makes them, unless they are
+    /// on show already) and point the popover at the text. No rows: it
+    /// hides, but typing on may bring some.
+    pub(crate) fn show(
+        &self,
+        t: &impl LinkText<Mark = M>,
+        ctx: &Context,
+        rows: impl FnOnce() -> Vec<Entry>,
+    ) {
+        let key = (ctx.stage, ctx.query.clone());
+        if self.shown.borrow().key.as_ref() != Some(&key) {
+            let entries = rows();
+            if entries.is_empty() {
+                self.hide();
+                return;
+            }
+            let first = self.ui.fill(&entries);
+            *self.shown.borrow_mut() = Shown {
+                entries,
+                selected: first,
+                key: Some(key),
+            };
+            self.ui.select(first);
+        } else if self.shown.borrow().entries.is_empty() {
+            return;
+        }
+        self.ui.set_stage(ctx.stage);
+        let p = &self.ui.popover;
+        if let Some(r) = t.anchor() {
+            crate::popover_anchor::point_plain(p, &r);
+        }
+        if p.is_visible() {
+            p.present();
+        } else {
+            p.popup();
+        }
+    }
+
+    /// Row `n` is selected: the focus stays in the text, so it is announced
+    /// (ED-16, accessibility).
+    pub(crate) fn row_selected(&self, n: usize) {
+        let spoken = {
+            let mut shown = self.shown.borrow_mut();
+            shown.selected = n;
+            shown.entries.get(n).map(Entry::spoken)
+        };
+        if let Some(s) = spoken {
+            self.ui
+                .popover
+                .announce(&s, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+    }
+
+    /// Row `n` was clicked: choose it. False if nothing was written.
+    pub(crate) fn row_activated(&self, t: &impl LinkText<Mark = M>, n: usize) -> bool {
+        self.shown.borrow_mut().selected = n;
+        self.choose(t)
+    }
+
+    /// A key on the text, before the text sees it.
+    pub(crate) fn key(
+        &self,
+        t: &impl LinkText<Mark = M>,
+        key: gdk::Key,
+        mods: gdk::ModifierType,
+    ) -> KeyOutcome {
+        use KeyOutcome::{Pass, Took};
+        let mods = mods & gtk::accelerator_get_default_mod_mask();
+        // An input method is composing (Japanese and the like): Enter, Esc
+        // and the arrows are its own until it commits.
+        if !t.completes() {
+            return Pass;
+        }
+        t.before_key(key, mods);
+        if self.is_open() && mods.is_empty() {
+            match (Nav::of(key, mods), key) {
+                (_, gdk::Key::Escape) => {
+                    // Closes it and leaves the text as it is; edits in this
+                    // link don't open it again.
+                    let here = t
+                        .cursor_line()
+                        .and_then(|(line, col)| context(&line, col))
+                        .map(|ctx| t.mark(ctx.start, true));
+                    drop_mark(&self.dismissed);
+                    *self.dismissed.borrow_mut() = here;
+                    t.close();
+                    return Took;
+                }
+                (Some(n @ (Nav::Up | Nav::Down)), _) => {
+                    self.step(n.by());
+                    return Took;
+                }
+                (Some(Nav::Enter), _) | (_, gdk::Key::Tab) => {
+                    // While the vault is indexing there is nothing to
+                    // choose: close, and the key does what it always does.
+                    if self.waiting() {
+                        t.close();
+                        return Pass;
+                    }
+                    if key == gdk::Key::Tab {
+                        self.tab(t);
+                        return Took;
+                    }
+                    return if self.choose(t) {
+                        KeyOutcome::Chose
+                    } else {
+                        Took
+                    };
+                }
+                _ => {}
+            }
+        }
+        // Shift makes `|` and `#` on most layouts; nothing else may be held.
+        if !(mods - gdk::ModifierType::SHIFT_MASK).is_empty() || !t.editable() {
+            return Pass;
+        }
+        let Some((line, col)) = t.cursor_line() else {
+            return Pass;
+        };
+        let took = match (key, key.to_unicode()) {
+            (gdk::Key::BackSpace, _) if mods.is_empty() => self.backspace_pairs(t, &line, col),
+            (_, Some('[')) => self.open_brackets(t, &line, col),
+            (_, Some(']')) => self.step_over(t, &line, col),
+            (_, Some('|')) => self.pipe(t, &line, col),
+            (_, Some('#')) => self.hash(t, &line, col),
+            _ => false,
+        };
+        if took { Took } else { Pass }
+    }
+
+    /// Move the selection by `by` rows, wrapping (§20).
+    fn step(&self, by: i32) {
+        if self.waiting() {
+            return;
+        }
+        let (at, n) = {
+            let shown = self.shown.borrow();
+            (shown.selected, shown.entries.len())
+        };
+        if let Some(to) = keys::step(Some(at), by, n) {
+            self.ui.select(to);
+        }
+    }
+
+    fn selected(&self) -> Option<Entry> {
+        let shown = self.shown.borrow();
+        shown.entries.get(shown.selected).cloned()
+    }
+
+    /// The selected row is the "Indexing the vault…" one.
+    fn waiting(&self) -> bool {
+        matches!(self.selected(), Some(Entry::Waiting))
+    }
+
+    /// The selected note's link target, for `|` and `#`.
+    fn selected_target(&self) -> Option<String> {
+        match self.selected()? {
+            Entry::Item(s) => Some(s.insert),
+            _ => None,
+        }
+    }
+
+    fn apply(&self, t: &impl LinkText<Mark = M>, s: &Fill) {
+        t.replace(s.splice.range.clone(), &s.splice.text, s.cursor);
+    }
+
+    /// Write the selected row and close. False if nothing was written.
+    fn choose(&self, t: &impl LinkText<Mark = M>) -> bool {
+        let Some(entry) = self.selected() else {
+            return false;
+        };
+        let Some(ctx) = t.list_link() else {
+            t.close();
+            return false;
+        };
+        if entry == Entry::Waiting {
+            return false;
+        }
+        let Some((insert, alias)) = t.with_source(|s| chosen_text(s, entry)).flatten() else {
+            // A note that couldn't be made.
+            t.close();
+            return false;
+        };
+        self.apply(t, &splice_choice(&ctx, &insert, alias.as_deref()));
+        t.close();
+        true
+    }
+
+    /// Tab: fill the selected result in and stay in the link with the list
+    /// open (`splice_tab`), as one undo step. On "Create note" the typed
+    /// text stays as it is.
+    fn tab(&self, t: &impl LinkText<Mark = M>) {
+        let Some(Entry::Item(s)) = self.selected() else {
+            return;
+        };
+        let Some(ctx) = t.list_link() else {
+            t.close();
+            return;
+        };
+        // The update after the edit lists what the link now says.
+        self.apply(t, &splice_tab(&ctx, &s.insert, s.alias.as_deref()));
+    }
+
+    /// The second `[` of `[[`: close the link and open the popover.
+    fn open_brackets(&self, t: &impl LinkText<Mark = M>, line: &str, col: usize) -> bool {
+        let Some(fill) = open_pair(line, col) else {
+            return false;
+        };
+        if t.code_at(col) {
+            return false;
+        }
+        // The list before this one is over; this link isn't dismissed.
+        t.close();
+        drop_mark(&self.dismissed);
+        self.apply(t, &fill);
+        *self.closer.borrow_mut() = Some(t.mark(fill.cursor, false));
+        t.started();
+        true
+    }
+
+    /// `]` over the `]]` that `[[` added, and only that one (ED-16, §20):
+    /// step over it. The first `]` moves the mark along, the second ends it.
+    fn step_over(&self, t: &impl LinkText<Mark = M>, line: &str, col: usize) -> bool {
+        if !self.at_closer(t) || !line[col..].starts_with(']') {
+            return false;
+        }
+        if line[col + 1..].starts_with(']') {
+            // The mark first: the cursor's move asks where it is.
+            let mut mark = self.closer.borrow_mut().take();
+            if let Some(m) = mark.as_mut() {
+                t.move_mark(m, col + 1);
+            }
+            *self.closer.borrow_mut() = mark;
+            t.set_cursor(col + 1);
+        } else {
+            t.set_cursor(col + 1);
+            t.close();
+        }
+        true
+    }
+
+    /// Backspace straight after `[[` and before `]]` removes both pairs.
+    fn backspace_pairs(&self, t: &impl LinkText<Mark = M>, line: &str, col: usize) -> bool {
+        let Some(fill) = backspace_pair(line, col) else {
+            return false;
+        };
+        self.apply(t, &fill);
+        t.close();
+        true
+    }
+
+    /// `|`: complete the selected target and move on to the alias.
+    fn pipe(&self, t: &impl LinkText<Mark = M>, line: &str, col: usize) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let Some(ctx) = context(line, col) else {
+            return false;
+        };
+        let Some(target) = self.selected_target() else {
+            // Create is selected (or nothing): the typed text stays.
+            return false;
+        };
+        let Some(s) = splice_pipe(&ctx, &target, col) else {
+            return false;
+        };
+        self.apply(t, &s);
+        // The alias is free text: the popover has nothing for it.
+        t.close();
+        true
+    }
+
+    /// `#`: after a complete target, list its headings. A target that isn't
+    /// complete yet is completed to the selected note first (as `|` does).
+    fn hash(&self, t: &impl LinkText<Mark = M>, line: &str, col: usize) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let Some(ctx) = context(line, col) else {
+            return false;
+        };
+        // `[[#` is the note's own headings: nothing to complete first.
+        if ctx.stage != Stage::Target || ctx.query.trim().is_empty() {
+            return false;
+        }
+        if t.with_source(|s| (s.resolves)(ctx.query.trim())) == Some(true) {
+            // The typed text names a note: just type the `#`.
+            return false;
+        }
+        let Some(target) = self.selected_target() else {
+            return false;
+        };
+        match splice_hash(&ctx, &target) {
+            Some(s) => {
+                self.apply(t, &s);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The rows on show (what a screen reader would read) and the selected
+    /// one.
+    #[cfg(feature = "dev")]
+    pub(crate) fn rows(&self) -> (Vec<String>, usize) {
+        let shown = self.shown.borrow();
+        (
+            shown.entries.iter().map(Entry::spoken).collect(),
+            shown.selected,
+        )
+    }
+}
+
 impl Completion {
     pub(super) fn new(view: &gtk::TextView) -> Self {
-        let ui = LinkPopover::new();
-        ui.popover.set_parent(view);
         Self {
-            popover: ui.popover.clone(),
-            list: ui.list.clone(),
-            ui,
+            links: Links::new(view),
             source: RefCell::new(None),
             active: Cell::new(false),
-            shown: RefCell::default(),
             pending: Cell::new(false),
-            closer: RefCell::new(None),
             edit_key: Cell::new(false),
             edited: Cell::new(false),
             anchor: RefCell::default(),
-            dismissed: RefCell::default(),
         }
     }
 
@@ -306,54 +825,148 @@ impl Completion {
 
     /// The rows are stale: the next update makes them again.
     pub(super) fn forget_rows(&self) {
-        self.shown.borrow_mut().key = None;
+        self.links.forget_rows();
     }
 
     pub(super) fn popover(&self) -> &gtk::Popover {
-        &self.popover
+        &self.links.ui.popover
     }
 
     /// The popover is on screen.
     pub(super) fn is_open(&self) -> bool {
-        self.popover.is_visible()
+        self.links.is_open()
     }
 
     /// Before the view goes: a popover left parented to it would warn.
     pub(super) fn dispose(&self) {
-        drop_mark(&self.closer);
         drop_mark(&self.anchor);
-        drop_mark(&self.dismissed);
-        self.popover.popdown();
-        self.popover.unparent();
+        self.links.dispose();
     }
 
     pub(super) fn close(&self) {
         self.stop();
-        drop_mark(&self.closer);
+        self.links.close();
     }
 
     /// The session is over, but the `]]` it added can still be stepped over.
     fn stop(&self) {
         self.active.set(false);
         drop_mark(&self.anchor);
-        self.hide();
-    }
-
-    fn hide(&self) {
-        if self.popover.is_visible() {
-            self.popover.popdown();
-        }
-        *self.shown.borrow_mut() = Shown::default();
+        self.links.hide();
     }
 }
 
-/// Take a mark out of its slot and out of the buffer.
-fn drop_mark(slot: &RefCell<Option<gtk::TextMark>>) {
-    let mark = slot.borrow_mut().take();
-    if let Some(m) = mark
-        && let Some(b) = m.buffer()
-    {
-        b.delete_mark(&m);
+/// The editor's text for its autocomplete: the buffer at the cursor's line.
+impl LinkText for Inner {
+    type Mark = gtk::TextMark;
+
+    fn completes(&self) -> bool {
+        !self.preedit.composing()
+    }
+
+    fn editable(&self) -> bool {
+        self.view.is_editable()
+    }
+
+    fn cursor_line(&self) -> Option<(String, usize)> {
+        let b = &self.buffer;
+        let cur = b.iter_at_mark(&b.get_insert());
+        (cur == b.iter_at_mark(&b.selection_bound()))
+            .then(|| (view::line_str(&cur).to_string(), cur.line_index() as usize))
+    }
+
+    fn cursor_col(&self) -> Option<usize> {
+        let b = &self.buffer;
+        Some(b.iter_at_mark(&b.get_insert()).line_index() as usize)
+    }
+
+    fn list_link(&self) -> Option<Context> {
+        self.session_link().map(|(ctx, _)| ctx)
+    }
+
+    /// §6.1 G3: columns are clamped by `iter_at`. A replace that would write
+    /// what is there only moves the cursor, so it adds no empty undo step.
+    fn replace(&self, range: Range<usize>, text: &str, cursor: usize) {
+        let b = &self.buffer;
+        let cur = b.iter_at_mark(&b.get_insert());
+        let line = cur.line();
+        if view::line_str(&cur).get(range.clone()) == Some(text) {
+            self.set_cursor(cursor);
+            return;
+        }
+        b.begin_user_action();
+        let mut from = self.view.iter_at(Pos::new(line, range.start as i32));
+        let mut to = self.view.iter_at(Pos::new(line, range.end as i32));
+        if from != to {
+            b.delete(&mut from, &mut to);
+        }
+        let mut at = self.view.iter_at(Pos::new(line, range.start as i32));
+        b.insert(&mut at, text);
+        b.end_user_action();
+        b.place_cursor(&self.view.iter_at(Pos::new(line, cursor as i32)));
+    }
+
+    fn set_cursor(&self, col: usize) {
+        let b = &self.buffer;
+        let line = b.iter_at_mark(&b.get_insert()).line();
+        b.place_cursor(&self.view.iter_at(Pos::new(line, col as i32)));
+    }
+
+    fn mark(&self, col: usize, left: bool) -> gtk::TextMark {
+        let b = &self.buffer;
+        let line = b.iter_at_mark(&b.get_insert()).line();
+        b.create_mark(None, &self.view.iter_at(Pos::new(line, col as i32)), left)
+    }
+
+    fn mark_col(&self, mark: &gtk::TextMark) -> Option<usize> {
+        let b = &self.buffer;
+        let it = b.iter_at_mark(mark);
+        (it.line() == b.iter_at_mark(&b.get_insert()).line()).then(|| it.line_index() as usize)
+    }
+
+    fn move_mark(&self, mark: &mut gtk::TextMark, col: usize) {
+        let b = &self.buffer;
+        let line = b.iter_at_mark(&b.get_insert()).line();
+        b.move_mark(mark, &self.view.iter_at(Pos::new(line, col as i32)));
+    }
+
+    fn code_at(&self, col: usize) -> bool {
+        let b = &self.buffer;
+        let line = b.iter_at_mark(&b.get_insert()).line();
+        self.in_code(Pos::new(line, col as i32))
+    }
+
+    /// The cursor's own location (§6.1 G1), never `iter_location`.
+    fn anchor(&self) -> Option<gdk::Rectangle> {
+        let b = &self.buffer;
+        let r = self.view.pos_rect(&b.iter_at_mark(&b.get_insert()));
+        let (x, y) = self
+            .view
+            .buffer_to_window_coords(gtk::TextWindowType::Widget, r.x(), r.y());
+        Some(gdk::Rectangle::new(x, y, 1, r.height()))
+    }
+
+    fn with_source<R>(&self, f: impl FnOnce(&Source) -> R) -> Option<R> {
+        self.complete.source.borrow().as_ref().map(f)
+    }
+
+    fn close(&self) {
+        self.complete.close();
+    }
+
+    fn before_key(&self, key: gdk::Key, mods: gdk::ModifierType) {
+        self.note_edit_key(key, mods);
+        self.leave_moved_session();
+    }
+
+    fn started(&self) {
+        let c = &self.complete;
+        let b = &self.buffer;
+        let cur = b.iter_at_mark(&b.get_insert());
+        drop_mark(&c.anchor);
+        *c.anchor.borrow_mut() = Some(b.create_mark(None, &cur, true));
+        c.active.set(true);
+        self.schedule_completion();
     }
 }
 
@@ -361,30 +974,19 @@ impl Inner {
     /// Wire the popover to this editor: row clicks, selection, focus, and
     /// the key controller. Called once, after the editor is in its `Rc`.
     pub(super) fn install_completion(self: &std::rc::Rc<Self>) {
+        let list = &self.complete.links.ui.list;
         let w = std::rc::Rc::downgrade(self);
-        self.complete.list.connect_row_activated(move |_, row| {
+        list.connect_row_activated(move |_, row| {
             if let Some(i) = w.upgrade() {
-                i.complete.shown.borrow_mut().selected = row.index().max(0) as usize;
-                i.complete_choose();
+                i.complete
+                    .links
+                    .row_activated(&*i, row.index().max(0) as usize);
             }
         });
         let w = std::rc::Rc::downgrade(self);
-        self.complete.list.connect_row_selected(move |_, row| {
-            let (Some(i), Some(row)) = (w.upgrade(), row) else {
-                return;
-            };
-            let n = row.index().max(0) as usize;
-            let spoken = {
-                let mut shown = i.complete.shown.borrow_mut();
-                shown.selected = n;
-                shown.entries.get(n).map(Entry::spoken)
-            };
-            // The focus stays in the editor, so the selection is announced
-            // (ED-16, accessibility).
-            if let Some(s) = spoken {
-                i.complete
-                    .popover
-                    .announce(&s, gtk::AccessibleAnnouncementPriority::Medium);
+        list.connect_row_selected(move |_, row| {
+            if let (Some(i), Some(row)) = (w.upgrade(), row) {
+                i.complete.links.row_selected(row.index().max(0) as usize);
             }
         });
         // Keys: capture phase, so the popover sees them before the view.
@@ -408,24 +1010,10 @@ impl Inner {
         self.view.add_controller(focus);
         // Accessibility: the view says it has a list open, and which.
         self.view
-            .update_relation(&[gtk::accessible::Relation::Controls(&[self
-                .complete
-                .list
-                .upcast_ref()])]);
+            .update_relation(&[gtk::accessible::Relation::Controls(&[list.upcast_ref()])]);
         self.view
             .update_state(&[gtk::accessible::State::Expanded(Some(false))]);
-        let w = self.view.downgrade();
-        self.complete.popover.connect_map(move |_| {
-            if let Some(v) = w.upgrade() {
-                v.update_state(&[gtk::accessible::State::Expanded(Some(true))]);
-            }
-        });
-        let w = self.view.downgrade();
-        self.complete.popover.connect_unmap(move |_| {
-            if let Some(v) = w.upgrade() {
-                v.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
-            }
-        });
+        self.complete.links.expand_on(&self.view);
         // The popover stays at the cursor when the view scrolls or rewraps:
         // the scroll position and the content's height change.
         let w = std::rc::Rc::downgrade(self);
@@ -480,8 +1068,7 @@ impl Inner {
     /// rectangle is right.
     pub(super) fn schedule_completion(&self) {
         let c = &self.complete;
-        if (!c.active.get() && c.closer.borrow().is_none() && !c.edited.get())
-            || c.pending.replace(true)
+        if (!c.active.get() && !c.links.has_closer() && !c.edited.get()) || c.pending.replace(true)
         {
             return;
         }
@@ -507,25 +1094,11 @@ impl Inner {
         Some((context(line.as_str(), at.col as usize)?, at))
     }
 
-    /// A mark just after the `[[` of the link at `ctx` on the cursor's line.
-    /// Left gravity: text typed right there goes after it, so it stays put.
-    fn link_mark(&self, ctx: &Context, at: Pos) -> gtk::TextMark {
-        let it = self.view.iter_at(Pos::new(at.line, ctx.start as i32));
-        self.buffer.create_mark(None, &it, true)
-    }
-
-    /// Does `mark` stand just after the `[[` of the link at `ctx`?
-    fn marks_link(&self, mark: &gtk::TextMark, ctx: &Context, at: Pos) -> bool {
-        let it = self.buffer.iter_at_mark(mark);
-        it.line() == at.line && it.line_index() as usize == ctx.start
-    }
-
     /// The link the cursor is in, if it is the one this session started in.
     fn session_link(&self) -> Option<(Context, Pos)> {
         let (ctx, at) = self.link_context()?;
         let anchor = self.complete.anchor.borrow();
-        self.marks_link(anchor.as_ref()?, &ctx, at)
-            .then_some((ctx, at))
+        (self.mark_col(anchor.as_ref()?) == Some(ctx.start)).then_some((ctx, at))
     }
 
     /// End a session whose cursor has left its link. Keys check this too:
@@ -535,7 +1108,7 @@ impl Inner {
         if !c.active.get() || self.session_link().is_some() {
             return;
         }
-        if self.cursor_at_closer() {
+        if c.links.at_closer(self) {
             // Between the two `]` of a step: the list is done, the second
             // `]` may still step over (ED-16).
             c.stop();
@@ -555,23 +1128,18 @@ impl Inner {
             return;
         }
         let Some((ctx, at)) = self.link_context() else {
-            drop_mark(&c.dismissed);
+            c.links.forget_dismissed();
             return;
         };
-        let held = c
-            .dismissed
-            .borrow()
-            .as_ref()
-            .is_some_and(|m| self.marks_link(m, &ctx, at));
-        if held {
+        if c.links.dismissed_at(self, &ctx) {
             return;
         }
-        drop_mark(&c.dismissed);
+        c.links.forget_dismissed();
         if ctx.close.is_none() || ctx.stage == Stage::Alias || self.in_code(at) {
             return;
         }
         drop_mark(&c.anchor);
-        *c.anchor.borrow_mut() = Some(self.link_mark(&ctx, at));
+        *c.anchor.borrow_mut() = Some(self.mark(ctx.start, true));
         c.active.set(true);
     }
 
@@ -581,14 +1149,14 @@ impl Inner {
         self.leave_moved_session();
         self.open_on_edit();
         if !c.active.get() {
-            c.hide();
+            c.links.hide();
             // The closer is only good for the `]` typed right at it.
-            if !self.cursor_at_closer() {
+            if !c.links.at_closer(self) {
                 c.close();
             }
             return;
         }
-        let Some((ctx, at)) = self.session_link() else {
+        let Some((ctx, _)) = self.session_link() else {
             c.close();
             return;
         };
@@ -596,20 +1164,7 @@ impl Inner {
             c.close();
             return;
         }
-        let key = (ctx.stage, ctx.query.clone());
-        if c.shown.borrow().key.as_ref() != Some(&key) {
-            let entries = self.entries_for(&ctx);
-            if entries.is_empty() {
-                // No results: nothing to show, but typing on may bring some.
-                c.hide();
-                return;
-            }
-            self.show_entries(entries, key);
-        } else if c.shown.borrow().entries.is_empty() {
-            return;
-        }
-        c.ui.set_stage(ctx.stage);
-        self.point_popover(at);
+        c.links.show(self, &ctx, || self.entries_for(&ctx));
     }
 
     /// The rows for what is typed.
@@ -634,128 +1189,6 @@ impl Inner {
         vault_entries(src, ctx)
     }
 
-    fn show_entries(&self, entries: Vec<Entry>, key: (Stage, String)) {
-        let c = &self.complete;
-        let first = c.ui.fill(&entries);
-        *c.shown.borrow_mut() = Shown {
-            entries,
-            selected: first,
-            key: Some(key),
-        };
-        c.ui.select(first);
-    }
-
-    /// Point the popover at the cursor (§6.1 G1: the cursor's own location,
-    /// never `iter_location`) and show it.
-    fn point_popover(&self, at: Pos) {
-        let it = self.view.iter_at(at);
-        let r = self.view.pos_rect(&it);
-        let (x, y) = self
-            .view
-            .buffer_to_window_coords(gtk::TextWindowType::Widget, r.x(), r.y());
-        let p = &self.complete.popover;
-        crate::popover_anchor::point_plain(p, &gdk::Rectangle::new(x, y, 1, r.height()));
-        if p.is_visible() {
-            p.present();
-        } else {
-            p.popup();
-        }
-    }
-
-    /// Move the selection by `by` rows, wrapping, over the selectable ones.
-    fn complete_move(&self, by: i32) {
-        let c = &self.complete;
-        let n = c.shown.borrow().entries.len();
-        let waiting = matches!(c.shown.borrow().entries.first(), Some(Entry::Waiting));
-        if waiting {
-            return;
-        }
-        let at = c.shown.borrow().selected;
-        let Some(to) = keys::step(Some(at), by, n) else {
-            return;
-        };
-        if let Some(row) = c.list.row_at_index(to as i32) {
-            c.list.select_row(Some(&row));
-        }
-    }
-
-    /// Choose the selected row.
-    fn complete_choose(&self) {
-        let (entry, ctx) = {
-            let shown = self.complete.shown.borrow();
-            let Some(entry) = shown.entries.get(shown.selected).cloned() else {
-                return;
-            };
-            drop(shown);
-            let Some((ctx, _)) = self.session_link() else {
-                self.complete.close();
-                return;
-            };
-            (entry, ctx)
-        };
-        if entry == Entry::Waiting {
-            return;
-        }
-        let chosen = {
-            let src = self.complete.source.borrow();
-            src.as_ref().and_then(|s| chosen_text(s, entry))
-        };
-        let Some((insert, alias)) = chosen else {
-            // A note that couldn't be made.
-            self.complete.close();
-            return;
-        };
-        self.apply_splice(&splice_choice(&ctx, &insert, alias.as_deref()));
-        self.complete.close();
-    }
-
-    /// Tab: fill the selected result in and stay in the link with the list
-    /// open (`splice_tab`), as one undo step. On "Create note" the typed
-    /// text stays as it is.
-    fn complete_tab(&self) {
-        let suggestion = {
-            let shown = self.complete.shown.borrow();
-            match shown.entries.get(shown.selected) {
-                Some(Entry::Item(s)) => Some(s.clone()),
-                _ => None,
-            }
-        };
-        let Some(s) = suggestion else { return };
-        let Some((ctx, _)) = self.session_link() else {
-            self.complete.close();
-            return;
-        };
-        // The update after the edit lists what the link now says.
-        self.apply_splice(&splice_tab(&ctx, &s.insert, s.alias.as_deref()));
-    }
-
-    /// Replace the columns a splice names on the cursor's line, as one
-    /// undo step, and put the cursor where it says (§6.1 G3: columns are
-    /// clamped by `iter_at`). A splice that would write what is there only
-    /// moves the cursor, so it adds no empty undo step.
-    fn apply_splice(&self, s: &Fill) {
-        let b = &self.buffer;
-        let line = b.iter_at_mark(&b.get_insert()).line();
-        if s.changes_nothing(&self.cursor_line().0) {
-            b.place_cursor(&self.view.iter_at(Pos::new(line, s.cursor as i32)));
-            return;
-        }
-        b.begin_user_action();
-        let mut from = self
-            .view
-            .iter_at(Pos::new(line, s.splice.range.start as i32));
-        let mut to = self.view.iter_at(Pos::new(line, s.splice.range.end as i32));
-        if from != to {
-            b.delete(&mut from, &mut to);
-        }
-        let mut at = self
-            .view
-            .iter_at(Pos::new(line, s.splice.range.start as i32));
-        b.insert(&mut at, &s.splice.text);
-        b.end_user_action();
-        b.place_cursor(&self.view.iter_at(Pos::new(line, s.cursor as i32)));
-    }
-
     /// Is `p` inside inline code or a code block? (ED-16: no auto-brackets
     /// there.)
     pub(super) fn in_code(&self, p: Pos) -> bool {
@@ -772,85 +1205,15 @@ impl Inner {
             })
     }
 
-    /// The text of the cursor's line and the cursor's byte column.
-    fn cursor_line(&self) -> (String, usize) {
-        let b = &self.buffer;
-        let cur = b.iter_at_mark(&b.get_insert());
-        (view::line_str(&cur).to_string(), cur.line_index() as usize)
-    }
-
-    fn collapsed(&self) -> bool {
-        let b = &self.buffer;
-        b.iter_at_mark(&b.get_insert()) == b.iter_at_mark(&b.selection_bound())
-    }
-
     /// The link popup's result list (the view's `Controls` relation names
     /// it with the callout picker's, ED-23).
     pub(super) fn complete_list(&self) -> &gtk::ListBox {
-        &self.complete.list
+        &self.complete.links.ui.list
     }
 
     /// A key on the view. True if the popover or a bracket rule took it.
     pub(super) fn complete_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
-        let mods = mods & gtk::accelerator_get_default_mod_mask();
-        // An input method is composing (Japanese and the like): Enter, Esc
-        // and the arrows are its own until it commits.
-        if self.preedit.composing() {
-            return false;
-        }
-        self.note_edit_key(key, mods);
-        self.leave_moved_session();
-        if self.complete.is_open() && mods.is_empty() {
-            match (Nav::of(key, mods), key) {
-                (_, gdk::Key::Escape) => {
-                    // Closes it and leaves the text as it is; edits in this
-                    // link don't open it again (`open_on_edit`).
-                    let here = self
-                        .link_context()
-                        .map(|(ctx, at)| self.link_mark(&ctx, at));
-                    drop_mark(&self.complete.dismissed);
-                    *self.complete.dismissed.borrow_mut() = here;
-                    self.complete.close();
-                    return true;
-                }
-                (Some(n @ (Nav::Up | Nav::Down)), _) => {
-                    self.complete_move(n.by());
-                    return true;
-                }
-                (Some(Nav::Enter), _) | (_, gdk::Key::Tab) => {
-                    // While the vault is indexing there is nothing to
-                    // choose: close, and the key does what it always does.
-                    if self.waiting() {
-                        self.complete.close();
-                        return false;
-                    }
-                    if key == gdk::Key::Tab {
-                        self.complete_tab();
-                    } else {
-                        self.complete_choose();
-                    }
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        // Shift makes `|` and `#` on most layouts; nothing else may be held.
-        if !(mods - gdk::ModifierType::SHIFT_MASK).is_empty()
-            || !self.view.is_editable()
-            || !self.collapsed()
-        {
-            return false;
-        }
-        if key == gdk::Key::BackSpace && mods.is_empty() {
-            return self.backspace_pairs();
-        }
-        match key.to_unicode() {
-            Some('[') => self.open_brackets(),
-            Some(']') => self.step_over(),
-            Some('|') => self.complete_pipe(),
-            Some('#') => self.complete_hash(),
-            _ => false,
-        }
+        self.complete.links.key(self, key, mods) != KeyOutcome::Pass
     }
 
     /// Remember that the key being handled can edit the text, until GTK is
@@ -873,154 +1236,6 @@ impl Inner {
                 i.complete.edit_key.set(false);
             }
         });
-    }
-
-    /// The second `[` of `[[`: close the link and open the popover.
-    fn open_brackets(&self) -> bool {
-        let (line, col) = self.cursor_line();
-        let (before, after) = (&line[..col], &line[col..]);
-        if !before.ends_with('[') || before.ends_with("[[") || after.starts_with("]]") {
-            return false;
-        }
-        let at = to_pos(&self.buffer.iter_at_mark(&self.buffer.get_insert()));
-        if self.in_code(at) {
-            return false;
-        }
-        let b = &self.buffer;
-        b.begin_user_action();
-        b.insert_at_cursor("[]]");
-        b.end_user_action();
-        let mut cur = b.iter_at_mark(&b.get_insert());
-        cur.backward_chars(2);
-        b.place_cursor(&cur);
-        self.complete.close();
-        drop_mark(&self.complete.dismissed);
-        *self.complete.closer.borrow_mut() = Some(b.create_mark(None, &cur, false));
-        *self.complete.anchor.borrow_mut() = Some(b.create_mark(None, &cur, true));
-        self.complete.active.set(true);
-        self.schedule_completion();
-        true
-    }
-
-    /// The cursor is where the `]]` this session added starts (or, after
-    /// one `]`, between its two).
-    fn cursor_at_closer(&self) -> bool {
-        let mark = self.complete.closer.borrow();
-        let Some(m) = mark.as_ref() else {
-            return false;
-        };
-        let b = &self.buffer;
-        b.iter_at_mark(m) == b.iter_at_mark(&b.get_insert())
-    }
-
-    /// `]` over the `]]` the editor added, and only that one (ED-16): step
-    /// over it. The first `]` moves the mark along, the second ends it.
-    fn step_over(&self) -> bool {
-        if !self.cursor_at_closer() {
-            return false;
-        }
-        let b = &self.buffer;
-        let mut cur = b.iter_at_mark(&b.get_insert());
-        if cur.char() != ']' {
-            return false;
-        }
-        cur.forward_char();
-        b.place_cursor(&cur);
-        let mark = self.complete.closer.borrow().clone();
-        if let Some(m) = mark {
-            if cur.char() == ']' {
-                b.move_mark(&m, &cur);
-            } else {
-                self.complete.close();
-            }
-        }
-        true
-    }
-
-    /// The selected row is the "Indexing the vault…" one.
-    fn waiting(&self) -> bool {
-        let shown = self.complete.shown.borrow();
-        matches!(shown.entries.get(shown.selected), Some(Entry::Waiting))
-    }
-
-    /// Backspace straight after `[[` and before `]]` removes both pairs.
-    fn backspace_pairs(&self) -> bool {
-        let (line, col) = self.cursor_line();
-        if !(line[..col].ends_with("[[") && line[col..].starts_with("]]")) {
-            return false;
-        }
-        let b = &self.buffer;
-        let n = Pos::new(b.iter_at_mark(&b.get_insert()).line(), col as i32);
-        b.begin_user_action();
-        let mut from = self.view.iter_at(Pos::new(n.line, n.col - 2));
-        let mut to = self.view.iter_at(Pos::new(n.line, n.col + 2));
-        b.delete(&mut from, &mut to);
-        b.end_user_action();
-        self.complete.close();
-        true
-    }
-
-    /// The selected note's link target, for `|` and `#`.
-    fn selected_target(&self) -> Option<String> {
-        let shown = self.complete.shown.borrow();
-        match shown.entries.get(shown.selected)? {
-            Entry::Item(s) => Some(s.insert.clone()),
-            _ => None,
-        }
-    }
-
-    /// `|`: complete the selected target and move on to the alias.
-    fn complete_pipe(&self) -> bool {
-        if !self.complete.is_open() {
-            return false;
-        }
-        let Some((ctx, at)) = self.link_context() else {
-            return false;
-        };
-        let Some(target) = self.selected_target() else {
-            // Create is selected (or nothing): the typed text stays.
-            return false;
-        };
-        let Some(s) = splice_pipe(&ctx, &target, at.col as usize) else {
-            return false;
-        };
-        self.apply_splice(&s);
-        // The alias is free text: the popover has nothing for it.
-        self.complete.close();
-        true
-    }
-
-    /// `#`: after a complete target, list its headings. A target that isn't
-    /// complete yet is completed to the selected note first (as `|` does).
-    fn complete_hash(&self) -> bool {
-        if !self.complete.is_open() {
-            return false;
-        }
-        let Some((ctx, _)) = self.link_context() else {
-            return false;
-        };
-        // `[[#` is the note's own headings: nothing to complete first.
-        if ctx.stage != Stage::Target || ctx.query.trim().is_empty() {
-            return false;
-        }
-        let complete = {
-            let src = self.complete.source.borrow();
-            src.as_ref().is_some_and(|s| (s.resolves)(ctx.query.trim()))
-        };
-        if complete {
-            // The typed text names a note: just type the `#`.
-            return false;
-        }
-        let Some(target) = self.selected_target() else {
-            return false;
-        };
-        match splice_hash(&ctx, &target) {
-            Some(s) => {
-                self.apply_splice(&s);
-                true
-            }
-            None => false,
-        }
     }
 }
 
@@ -1063,7 +1278,7 @@ impl LiveEditor {
     /// Run the popover's queued update now.
     pub fn flush_completion(&self) {
         let c = &self.inner.complete;
-        if c.pending.replace(false) || c.active.get() || c.closer.borrow().is_some() {
+        if c.pending.replace(false) || c.active.get() || c.links.has_closer() {
             self.inner.update_completion();
         }
     }
@@ -1072,14 +1287,7 @@ impl LiveEditor {
     /// the selected one; `None` when the popover is closed.
     pub fn completion_rows(&self) -> Option<(Vec<String>, usize)> {
         let c = &self.inner.complete;
-        if !c.is_open() {
-            return None;
-        }
-        let shown = c.shown.borrow();
-        Some((
-            shown.entries.iter().map(Entry::spoken).collect(),
-            shown.selected,
-        ))
+        c.is_open().then(|| c.links.rows())
     }
 
     /// An input method's preedit, as GTK reports it (an empty
@@ -1092,6 +1300,38 @@ impl LiveEditor {
 
     /// The popover, to screenshot or measure.
     pub fn completion_popover(&self) -> gtk::Popover {
-        self.inner.complete.popover.clone()
+        self.inner.complete.popover().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn applied(line: &str, f: &Fill) -> (String, usize) {
+        let mut s = line.to_string();
+        f.splice.apply(&mut s);
+        (s, f.cursor)
+    }
+
+    #[test]
+    fn the_second_bracket_closes_the_link() {
+        let f = open_pair("See [", 5).unwrap();
+        assert_eq!(applied("See [", &f), ("See [[]]".into(), 6));
+        // Not after `[[`, nor before a `]]` already there, nor after one `[`
+        // that isn't just before the cursor.
+        assert_eq!(open_pair("[[", 2), None);
+        assert_eq!(open_pair("[]]", 1), None);
+        assert_eq!(open_pair("a", 1), None);
+        // Byte columns.
+        let f = open_pair("é[", 3).unwrap();
+        assert_eq!(applied("é[", &f), ("é[[]]".into(), 4));
+    }
+
+    #[test]
+    fn backspace_in_empty_brackets_removes_both_pairs() {
+        let f = backspace_pair("x [[]] y", 4).unwrap();
+        assert_eq!(applied("x [[]] y", &f), ("x  y".into(), 2));
+        assert_eq!(backspace_pair("[[a]]", 3), None);
     }
 }
