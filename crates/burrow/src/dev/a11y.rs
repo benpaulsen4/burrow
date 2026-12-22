@@ -35,7 +35,7 @@
 
 use super::harness::{StepQueue, all, find};
 use crate::app::vault::{Vault, WinId};
-use crate::app::window::{MoveMsg, TrashMsg, WinMsg};
+use crate::app::window::{MoveMsg, SideMsg, TrashMsg, WinMsg};
 use crate::i18n::gettext;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
@@ -1077,12 +1077,12 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "search",
-            |c| c.send(WinMsg::SearchFor("server".into())),
+            |c| c.send(WinMsg::Side(SideMsg::SearchFor("server".into()))),
             nothing,
         ),
         screen(
             "tag filter",
-            |c| c.send(WinMsg::ShowTag("homelab".into())),
+            |c| c.send(WinMsg::Side(SideMsg::ShowTag("homelab".into()))),
             |c| {
                 c.send(WinMsg::Sidebar(crate::app::sidebar::SidebarEvent::Open(
                     PathBuf::from(NOTE),
@@ -1232,7 +1232,7 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "compact search",
-            |c| c.send(WinMsg::SearchFor("server".into())),
+            |c| c.send(WinMsg::Side(SideMsg::SearchFor("server".into()))),
             nothing,
         ),
         screen(

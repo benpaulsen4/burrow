@@ -16,13 +16,14 @@
 //! or the popover is open.
 
 use super::harness::{Report, StepQueue, Stream, all, find};
+use crate::app::list_page;
 use crate::app::quick_switcher::Choice;
-use crate::app::search_view::{self, SearchOut};
+use crate::app::search_view::SearchOut;
 use crate::app::sidebar::SidebarEvent;
 use crate::app::tag_view::TagOut;
 use crate::app::vault::{Vault, WinId};
 use crate::app::window::pane::Goto;
-use crate::app::window::{HistoryMsg, TrashMsg, WinMsg};
+use crate::app::window::{HistoryMsg, SideMsg, TrashMsg, WinMsg};
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::{adw, gtk};
@@ -423,7 +424,7 @@ fn steps() -> Vec<Step> {
             c.pages() == "note",
             || c.pages().into(),
         );
-        c.send(WinMsg::SearchFor("restic".into()));
+        c.send(WinMsg::Side(SideMsg::SearchFor("restic".into())));
     }));
     step(Box::new(|c, r| {
         r.check(
@@ -436,7 +437,7 @@ fn steps() -> Vec<Step> {
             c.sidebar_shown_saved() == Some(true),
             || format!("{:?}", c.sidebar_shown_saved()),
         );
-        c.send(WinMsg::SearchToggled(false));
+        c.send(WinMsg::Side(SideMsg::SearchToggled(false)));
         c.send(WinMsg::ToggleSidebar);
     }));
     step(Box::new(|c, r| {
@@ -445,7 +446,7 @@ fn steps() -> Vec<Step> {
             c.pages() == "note",
             || c.pages().into(),
         );
-        c.send(WinMsg::ShowTag("homelab".into()));
+        c.send(WinMsg::Side(SideMsg::ShowTag("homelab".into())));
     }));
     step(Box::new(|c, r| {
         r.check(
@@ -453,7 +454,9 @@ fn steps() -> Vec<Step> {
             c.pages() == "sidebar",
             || c.pages().into(),
         );
-        c.send(WinMsg::TagEvent(crate::app::tag_view::TagOut::Close));
+        c.send(WinMsg::Side(SideMsg::TagEvent(
+            crate::app::tag_view::TagOut::Close,
+        )));
         c.send(WinMsg::Sidebar(SidebarEvent::Open(PathBuf::from(NOTE))));
     }));
     // C1 (§20): Esc from the search, the tag filter or the quick switcher
@@ -462,13 +465,13 @@ fn steps() -> Vec<Step> {
     let esc_cases: [(&str, Act, Act); 3] = [
         (
             "search",
-            |c| c.send(WinMsg::SearchFor("restic".into())),
-            |c| c.send(WinMsg::SearchEvent(SearchOut::Close)),
+            |c| c.send(WinMsg::Side(SideMsg::SearchFor("restic".into()))),
+            |c| c.send(WinMsg::Side(SideMsg::SearchEvent(SearchOut::Close))),
         ),
         (
             "the tag filter",
-            |c| c.send(WinMsg::ShowTag("homelab".into())),
-            |c| c.send(WinMsg::TagEvent(TagOut::Close)),
+            |c| c.send(WinMsg::Side(SideMsg::ShowTag("homelab".into()))),
+            |c| c.send(WinMsg::Side(SideMsg::TagEvent(TagOut::Close))),
         ),
         (
             "the quick switcher",
@@ -602,14 +605,16 @@ fn steps() -> Vec<Step> {
             c.pages() == "note" && c.focus_in_note(),
             || format!("{} {}", c.pages(), c.focus_in_note()),
         );
-        c.send(WinMsg::SearchFor("restic".into()));
+        c.send(WinMsg::Side(SideMsg::SearchFor("restic".into())));
     }));
     step(Box::new(|c, _| {
-        c.send(WinMsg::SearchEvent(SearchOut::Open(search_view::Open {
-            path: PathBuf::from(NOTE),
-            to: Goto::Top,
-            new_window: false,
-        })));
+        c.send(WinMsg::Side(SideMsg::SearchEvent(SearchOut::Open(
+            list_page::Open {
+                path: PathBuf::from(NOTE),
+                to: Goto::Top,
+                new_window: false,
+            },
+        ))));
     }));
     step(Box::new(|c, r| {
         r.check(
@@ -617,7 +622,7 @@ fn steps() -> Vec<Step> {
             c.pages() == "note",
             || c.pages().into(),
         );
-        c.send(WinMsg::SearchEvent(SearchOut::Close));
+        c.send(WinMsg::Side(SideMsg::SearchEvent(SearchOut::Close)));
     }));
     step(Box::new(|c, r| {
         r.check(

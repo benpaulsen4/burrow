@@ -12,19 +12,18 @@ mod history;
 mod moves;
 pub mod notice;
 pub mod pane;
+mod side;
 mod trash;
 
 use super::context_menu::{self, WinGroup};
 use super::follow::{self, Plan};
 use super::launch::launch_done;
+use super::list_page;
 use super::paths::tilde;
 use super::quick_switcher::{self, Choice, QuickSwitcher};
-use super::search_service::Found;
-use super::search_view::{self, SearchMsg, SearchOut, SearchView};
 use super::sidebar::{Sidebar, SidebarEvent, SidebarInit, SidebarView};
 use super::suggest;
 use super::switcher::{Switcher, SwitcherInit};
-use super::tag_view::{self, TagMsg, TagOut, TagView};
 use super::vault::{MIN_WINDOW, MoveError, Vault, WinId, failure_text, restored_size};
 use super::vault_index::Status;
 use crate::editor::links::Follow as Followed;
@@ -32,8 +31,6 @@ use crate::i18n::{gettext, gettext_f};
 use burrow_core::history::History;
 use burrow_core::index::Index;
 use burrow_core::markdown::Pos;
-use burrow_core::search::Query;
-use burrow_core::tags::tag_key;
 use burrow_core::title::{self, of_path};
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
@@ -46,6 +43,8 @@ use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
 use relm4::prelude::*;
 use relm4::{adw, gtk};
+pub use side::SideMsg;
+use side::{Side, SideInit, SidePage, SideView};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -265,46 +264,8 @@ pub enum WinMsg {
     /// LINK-03: the index took changes to these paths (debounced 150 ms):
     /// the backlinks may differ.
     IndexChanged(std::sync::Arc<[PathBuf]>),
-    /// NAV-05, NAV-06: the answer to this window's `Vault::search` or
-    /// `Vault::tagged` (only the newest it asked of each kind arrives).
-    Found(Found),
-    /// NAV-05: Ctrl+Shift+F (`win.search`): the search page, its entry
-    /// focused.
-    Search,
-    /// NAV-05: the header's search toggle was pressed (on or off).
-    SearchToggled(bool),
-    /// What the search page asks for.
-    SearchEvent(SearchOut),
-    /// Open the search with this text (the leak probe).
-    #[cfg_attr(
-        not(feature = "dev"),
-        expect(dead_code, reason = "only the developer harness sends it")
-    )]
-    SearchFor(String),
-    /// NAV-05: a search result was chosen: open the note there.
-    OpenResult(search_view::Open),
-    /// NAV-05: another window chose a result in note `path`, which this
-    /// window shows (or opened it here, in a new window): if it still
-    /// shows it, go there and show `query`'s
-    /// matches until the note is edited or replaced, or `from`'s search
-    /// (that window, at that search generation) closes or changes.
-    Reveal {
-        path: PathBuf,
-        to: Goto,
-        query: Option<String>,
-        from: (WinId, u64),
-    },
-    /// NAV-05: window `from`'s search closed or changed: matches it put
-    /// here at a generation before `before` go.
-    ForgetReveal {
-        from: WinId,
-        before: u64,
-    },
-    /// NAV-06, ED-10: a tag (no `#`) was clicked in the shown note's text
-    /// or its properties, or Alt+Entered: the tag filter for it.
-    ShowTag(String),
-    /// What the tag filter page asks for.
-    TagEvent(TagOut),
+    /// NAV-05, NAV-06: the search page and the tag filter (`side`).
+    Side(SideMsg),
     /// ED-21: Ctrl+F (`win.find`): the find bar, its entry focused.
     Find,
     /// Open the find bar with this text (the leak probe).
@@ -343,35 +304,6 @@ impl Layout {
     fn paged(self) -> bool {
         self != Layout::Wide
     }
-}
-
-/// What the sidebar shows under its header (NAV-01, NAV-05, NAV-06). The
-/// tree stays in the stack, so its state survives each swap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
-    /// The tree and its Tags section.
-    Tree,
-    /// The search page, in place of both.
-    Search,
-    /// The tag filter, in place of both.
-    Tag,
-}
-
-impl Side {
-    fn name(self) -> &'static str {
-        match self {
-            Side::Tree => "tree",
-            Side::Search => "search",
-            Side::Tag => "tag",
-        }
-    }
-}
-
-/// NAV-05: whether matches another window put here (`by`: that window and
-/// its search generation then) go when window `from` says its searches
-/// before generation `before` are over.
-fn reveal_forgotten(by: Option<(WinId, u64)>, from: WinId, before: u64) -> bool {
-    by.is_some_and(|(win, generation)| win == from && generation < before)
 }
 
 pub struct NoteWindow {
@@ -419,7 +351,8 @@ pub struct NoteWindow {
     /// The sidebar tree's handle (`SidebarView::sidebar`).
     sidebar: Sidebar,
     /// NAV-01: the sidebar tree, whose events come in as `WinMsg::Sidebar`.
-    sidebar_view: Controller<SidebarView>,
+    /// Held to keep it running; the side panel places its widget.
+    _sidebar_view: Controller<SidebarView>,
     rename: gio::SimpleAction,
     /// ED-13: `win.insert`, Insert…: on while the note shown is one Burrow
     /// edits (the live editor, not read-only).
@@ -447,33 +380,10 @@ pub struct NoteWindow {
     quick: Option<Controller<QuickSwitcher>>,
     /// Moves and renames.
     moves: MoveFlow,
-    /// NAV-05: the sidebar's search page.
-    search: Controller<SearchView>,
-    /// NAV-06: the sidebar's tag filter page.
-    tags: Controller<TagView>,
-    /// Which page of the sidebar shows.
+    /// NAV-05, NAV-06: the side panel's handle (`SideView::side`): the
+    /// tree, or the search page or the tag filter in its place.
     side: Side,
-    /// The newest tag lookup's generation, and its tag as shown (empty: no
-    /// filter). Answers for any other generation are dropped.
-    tag_gen: u64,
-    tag_name: String,
-    /// NAV-01: the tag list the Tags section shows (`Vault::tags`).
-    tags_shown: Option<Rc<Vec<(String, usize)>>>,
-    /// The last question generation this window used, for searches and tag
-    /// lookups alike (`next_generation`), so `Found::Indexing` names one
-    /// question.
-    generation: u64,
-    /// The generation of the newest search asked, and its query (empty: no
-    /// search). Answers for any other generation are dropped.
-    search_gen: u64,
-    search_query: String,
-    /// NAV-05: the windows this window's search put matches in (a result
-    /// opened there): told to forget them when the search closes or its
-    /// query changes.
-    revealed: std::collections::BTreeSet<WinId>,
-    /// The window (and its search generation) whose search put the shown
-    /// note's matches here, if another's did.
-    revealed_by: Option<(WinId, u64)>,
+    side_view: Controller<SideView>,
 }
 
 /// Focus to give once the widgets have caught up with the model.
@@ -733,9 +643,9 @@ impl Component for NoteWindow {
                                             set_focus_on_click: false,
                                             #[watch]
                                             #[block_signal(search_toggled)]
-                                            set_active: model.side == Side::Search,
+                                            set_active: model.side.page() == SidePage::Search,
                                             connect_toggled[sender] => move |b| {
-                                                sender.input_sender().send(WinMsg::SearchToggled(b.is_active())).ok();
+                                                sender.input_sender().send(WinMsg::Side(SideMsg::SearchToggled(b.is_active()))).ok();
                                             } @search_toggled,
                                         },
                                         set_title_widget: Some(model.switcher.widget()),
@@ -743,14 +653,7 @@ impl Component for NoteWindow {
                                     // The tree and its Tags section, or the search
                                     // page (NAV-05) or the tag filter (NAV-06) in
                                     // their place; the tree keeps its state meanwhile.
-                                    #[wrap(Some)]
-                                    set_content = &gtk::Stack {
-                                        add_named[Some(Side::Tree.name())] = &model.sidebar_view.widget().clone() {},
-                                        add_named[Some(Side::Search.name())] = &model.search.widget().clone() {},
-                                        add_named[Some(Side::Tag.name())] = &model.tags.widget().clone() {},
-                                        #[watch]
-                                        set_visible_child_name: model.side.name(),
-                                    },
+                                    set_content: Some(model.side_view.widget()),
                                 },
                             },
 
@@ -953,7 +856,7 @@ impl Component for NoteWindow {
         action("quick-switcher", || WinMsg::QuickSwitcher);
         // Ctrl+Shift+F (NAV-05, §14): an application accelerator; no widget
         // in the window binds the key (§6.1 G16).
-        action("search", || WinMsg::Search);
+        action("search", || WinMsg::Side(SideMsg::Search));
         action("retry-save", || WinMsg::RetrySave);
         // Ctrl+? (§14): the Keyboard Shortcuts dialog, over this window.
         let shortcuts = gio::SimpleAction::new("shortcuts", None);
@@ -1100,12 +1003,13 @@ impl Component for NoteWindow {
         let backlinks = backlinks::Backlinks::builder()
             .launch((init.vault.clone(), sheet.clone()))
             .forward(sender.input_sender(), WinMsg::OpenBacklink);
-        let search = SearchView::builder()
-            .launch(())
-            .forward(sender.input_sender(), WinMsg::SearchEvent);
-        let tags = TagView::builder()
-            .launch(())
-            .forward(sender.input_sender(), WinMsg::TagEvent);
+        let side_view = SideView::builder()
+            .launch(SideInit {
+                tree: sidebar_view.widget().clone().upcast(),
+                tx: sender.input_sender().clone(),
+            })
+            .detach();
+        let side = side_view.model().side().clone();
         let toasts = adw::ToastOverlay::new();
         // `view!` places these by reference (`local_ref`).
         let (sheet, split) = (&sheet, &split);
@@ -1130,7 +1034,7 @@ impl Component for NoteWindow {
             save_toast: Rc::default(),
             autosave: Rc::default(),
             sidebar,
-            sidebar_view,
+            _sidebar_view: sidebar_view,
             rename,
             insert,
             find,
@@ -1144,21 +1048,12 @@ impl Component for NoteWindow {
             backlinks,
             quick: None,
             moves: MoveFlow::default(),
-            search,
-            tags,
-            side: Side::Tree,
-            tag_gen: 0,
-            tag_name: String::new(),
-            tags_shown: None,
-            generation: 0,
-            search_gen: 0,
-            search_query: String::new(),
-            revealed: Default::default(),
-            revealed_by: None,
+            side,
+            side_view,
         };
         let mut widgets = view_output!();
         // NAV-01: the Tags section, if the index is there already.
-        model.refresh_tags(None);
+        model.side.refresh_tags(&model.vault, &model.sidebar, None);
         match init.note {
             Some(rel) if model.show(rel.clone()) => {}
             _ => model.show_empty(),
@@ -1198,11 +1093,10 @@ impl Component for NoteWindow {
             WinMsg::Open(rel) | WinMsg::Sidebar(SidebarEvent::Open(rel)) => {
                 self.open(rel);
             }
-            WinMsg::Sidebar(SidebarEvent::Tag(tag)) | WinMsg::ShowTag(tag) => {
-                self.show_tag(tag, root);
+            WinMsg::Sidebar(SidebarEvent::Tag(tag)) => {
+                side::update(SideMsg::ShowTag(tag), self, root);
             }
-            WinMsg::TagEvent(TagOut::Open(o)) => self.open_result(o),
-            WinMsg::TagEvent(TagOut::Close) => self.close_tag(),
+            WinMsg::Side(msg) => side::update(msg, self, root),
             WinMsg::Sidebar(SidebarEvent::Rename(rel)) => {
                 self.move_update(MoveMsg::RenameRow(rel), root);
             }
@@ -1269,9 +1163,7 @@ impl Component for NoteWindow {
                 // NAV-05: the search runs again on the finished index (a
                 // rescan's refill names no paths).
                 if ready {
-                    self.rerun_search();
-                    self.rerun_tag();
-                    self.refresh_tags(None);
+                    side::index_changed(self, None);
                 }
                 if let Some(p) = self.shown.borrow().as_ref() {
                     p.links_changed();
@@ -1296,53 +1188,7 @@ impl Component for NoteWindow {
                     .send(backlinks::Msg::Changed(paths.clone()))
                     .ok();
                 // NAV-05, NAV-06: what the notes say changed: ask again.
-                self.rerun_search();
-                self.rerun_tag();
-                self.refresh_tags(Some(&paths));
-            }
-            WinMsg::Found(found) => self.found(found),
-            // NAV-05: not behind a dialog either, as Find (the toggle goes
-            // back off: it follows `side`).
-            WinMsg::Search | WinMsg::SearchToggled(true) | WinMsg::SearchFor(_)
-                if self.behind_dialog(root) => {}
-            WinMsg::Search => self.open_search(root),
-            WinMsg::SearchToggled(true) => self.open_search(root),
-            WinMsg::SearchToggled(false) => self.close_search(),
-            WinMsg::SearchEvent(SearchOut::Query(q)) => self.ask_search(q),
-            WinMsg::SearchEvent(SearchOut::Open(o)) | WinMsg::OpenResult(o) => {
-                self.open_result(o);
-            }
-            WinMsg::SearchEvent(SearchOut::Close) => self.close_search(),
-            WinMsg::SearchFor(text) => {
-                self.open_search(root);
-                self.search.sender().send(SearchMsg::SetText(text)).ok();
-            }
-            WinMsg::Reveal {
-                path,
-                to,
-                query,
-                from,
-            } => {
-                // Only for the note it was meant for: an `Open` queued
-                // before it may have replaced it.
-                if let Some(p) = self.shown.borrow().as_ref().filter(|p| p.rel() == path) {
-                    if let Some(q) = query {
-                        p.set_search(Some(&Query::parse(&q)));
-                        self.revealed_by = Some(from);
-                    }
-                    p.go_to(to);
-                }
-            }
-            WinMsg::ForgetReveal { from, before } => {
-                if reveal_forgotten(self.revealed_by, from, before) {
-                    self.revealed_by = None;
-                    // This window's own search, if it has one, shows again.
-                    let own = Query::parse(&self.search_query);
-                    let own = (self.side == Side::Search && !own.is_empty()).then_some(&own);
-                    if let Some(p) = self.shown.borrow().as_ref() {
-                        p.set_search(own);
-                    }
-                }
+                side::index_changed(self, Some(&paths));
             }
             WinMsg::ShowBacklinks => {
                 self.backlinks.sender().send(backlinks::Msg::Popup).ok();
@@ -1441,8 +1287,7 @@ impl Component for NoteWindow {
                 // NAV-05: this window's search closes with it, so the
                 // matches it put in other windows go: a generation past
                 // every one they were put at.
-                self.search_gen = self.next_generation();
-                self.forget_reveals();
+                side::window_closed(self);
                 // NOTE-03: an empty note doesn't outlive its window.
                 let blank = self.blank_current();
                 *self.shown.borrow_mut() = None;
@@ -1495,11 +1340,11 @@ impl NoteWindow {
             }),
             Some(Goto::Heading(h)) => WinMsg::OpenAt(again, Some(h)),
             Some(to @ (Goto::Top | Goto::Front(_) | Goto::After(_))) => {
-                WinMsg::OpenResult(search_view::Open {
+                WinMsg::Side(SideMsg::OpenResult(list_page::Open {
                     path: again,
                     to,
                     new_window: false,
-                })
+                }))
             }
             None => WinMsg::OpenAt(again, None),
         }) {
@@ -1516,270 +1361,6 @@ impl NoteWindow {
             return true;
         }
         false
-    }
-
-    /// A new question generation, for a search or a tag lookup
-    /// (they share it): `Found::Indexing { generation }` names one question.
-    fn next_generation(&mut self) -> u64 {
-        self.generation += 1;
-        self.generation
-    }
-
-    /// NAV-05: Ctrl+Shift+F or the toggle: the search page in place of the
-    /// tree (the sidebar shows if it was hidden), its entry focused. Again
-    /// while it is open: the entry takes focus, its text selected.
-    fn open_search(&mut self, root: &adw::ApplicationWindow) {
-        self.reveal_sidebar(root);
-        // The search takes the tag filter's place: the filter closes.
-        if self.side == Side::Tag {
-            self.close_tag();
-            self.focus = PendingFocus::None;
-        }
-        self.side = Side::Search;
-        self.search.sender().send(SearchMsg::Focus).ok();
-    }
-
-    /// NAV-05 Closing: the toggle again, or Esc: the search clears, the
-    /// tree is back, the matches go from the note, and the note takes focus.
-    fn close_search(&mut self) {
-        if self.side != Side::Search {
-            return;
-        }
-        self.side = Side::Tree;
-        self.search.sender().send(SearchMsg::Clear).ok();
-        // A late answer is for a search that is gone.
-        self.search_gen = self.next_generation();
-        self.search_query.clear();
-        self.forget_reveals();
-        if let Some(p) = self.shown.borrow().as_ref() {
-            p.set_search(None);
-        }
-        if self.page == Page::Note {
-            self.focus = PendingFocus::Body;
-        }
-    }
-
-    /// The search page asks for `q` (empty: no search): a new generation,
-    /// and the note's matches follow the query at once (they are found in
-    /// the pane's own text, `Pane::set_search`).
-    fn ask_search(&mut self, q: String) {
-        self.search_gen = self.next_generation();
-        // Another query: the matches the old one put in other windows go.
-        self.forget_reveals();
-        self.search_query = q;
-        let query = Query::parse(&self.search_query);
-        if let Some(p) = self.shown.borrow().as_ref() {
-            p.set_search((!query.is_empty()).then_some(&query));
-        }
-        if !query.is_empty() {
-            self.vault
-                .search(self.id, self.search_gen, &self.search_query);
-        }
-    }
-
-    /// NAV-05 "until the search closes": every window this search put
-    /// matches in forgets those from before the current generation.
-    fn forget_reveals(&mut self) {
-        for id in std::mem::take(&mut self.revealed) {
-            self.vault.send(
-                id,
-                WinMsg::ForgetReveal {
-                    from: self.id,
-                    before: self.search_gen,
-                },
-            );
-        }
-    }
-
-    /// NAV-05 live updates: the open search asks again (the page keeps its
-    /// selection). The note's matches stay as they are: an edit cleared
-    /// them, and only a new query or an opened result brings them back.
-    fn rerun_search(&mut self) {
-        if self.side == Side::Search && !self.search_query.is_empty() {
-            self.search_gen = self.next_generation();
-            self.vault
-                .search(self.id, self.search_gen, &self.search_query);
-        }
-    }
-
-    /// An answer from the search service: the newest search's goes to the
-    /// page; anything else is stale (or the tag lookup's).
-    fn found(&mut self, found: Found) {
-        if !answer_is_current(&found, self.side, self.search_gen, self.tag_gen) {
-            return;
-        }
-        match found {
-            Found::Search { query, results, .. } => {
-                self.search
-                    .sender()
-                    .send(SearchMsg::Found { query, results })
-                    .ok();
-            }
-            Found::Indexing { .. } if self.side == Side::Search => {
-                self.search
-                    .sender()
-                    .send(SearchMsg::Indexing(self.search_query.clone()))
-                    .ok();
-            }
-            Found::Tagged { tag, notes, .. } => {
-                self.tags.sender().send(TagMsg::Found { tag, notes }).ok();
-            }
-            Found::Indexing { .. } => {
-                self.tags.sender().send(TagMsg::Indexing).ok();
-            }
-            Found::Unavailable { .. } if self.side == Side::Search => {
-                self.search
-                    .sender()
-                    .send(SearchMsg::Unavailable(self.search_query.clone()))
-                    .ok();
-            }
-            Found::Unavailable { .. } => {
-                self.tags.sender().send(TagMsg::Unavailable).ok();
-            }
-        }
-    }
-
-    /// NAV-01: the Tags section lists the index's tags; while the index
-    /// builds (or if it failed) there is none, and the section hides.
-    /// `changed`: the notes an index change touched (`None`: any). The vault
-    /// makes the list again only if their tags changed (`Vault::tags`), and
-    /// an unchanged list leaves the section alone.
-    fn refresh_tags(&mut self, changed: Option<&[PathBuf]>) {
-        let tags = self.vault.tags(changed);
-        let same = match (&tags, &self.tags_shown) {
-            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return;
-        }
-        let entries = tags.as_deref().cloned().unwrap_or_default();
-        self.sidebar.set_tags(tag_view::entries(entries));
-        self.tags_shown = tags;
-    }
-
-    /// NAV-06: the tag filter for `tag` (no `#`) in place of the tree, or of
-    /// the search, which closes (Back and Esc return to the tree, as NAV-06
-    /// says). The sidebar shows if it was hidden, and the filter takes
-    /// keyboard focus, so Enter opens its first note and Esc closes it.
-    fn show_tag(&mut self, tag: String, root: &adw::ApplicationWindow) {
-        let tag = tag
-            .trim_start_matches('#')
-            .trim_end_matches('/')
-            .to_string();
-        if tag.is_empty() {
-            return;
-        }
-        self.reveal_sidebar(root);
-        if self.side == Side::Search {
-            self.close_search();
-        }
-        // The pill shows the tag as the vault first wrote it (LINK-04),
-        // matched as the index matches tags (`tag_key`).
-        let wanted = tag_key(&tag);
-        let shown = self
-            .vault
-            .tags(Some(&[]))
-            .and_then(|all| {
-                all.iter()
-                    .find(|(name, _)| tag_key(name) == wanted)
-                    .map(|(name, _)| name.clone())
-            })
-            .unwrap_or(tag);
-        self.side = Side::Tag;
-        self.focus = PendingFocus::None;
-        self.tag_name = shown.clone();
-        self.tag_gen = self.next_generation();
-        self.tags
-            .sender()
-            .send(TagMsg::Show {
-                tag: shown,
-                focus: true,
-            })
-            .ok();
-        self.vault.tagged(self.id, self.tag_gen, &self.tag_name);
-    }
-
-    /// NAV-06 Closing: Back or Esc: the tree is back, and the note takes
-    /// focus.
-    fn close_tag(&mut self) {
-        if self.side != Side::Tag {
-            return;
-        }
-        self.side = Side::Tree;
-        // A late answer is for a filter that is gone.
-        self.tag_gen = self.next_generation();
-        self.tag_name.clear();
-        if self.page == Page::Note {
-            self.focus = PendingFocus::Body;
-        }
-    }
-
-    /// NAV-06 live updates: the open filter asks again (the page keeps its
-    /// selection, and its rows until the answer).
-    fn rerun_tag(&mut self) {
-        if self.side == Side::Tag && !self.tag_name.is_empty() {
-            self.tag_gen = self.next_generation();
-            self.vault.tagged(self.id, self.tag_gen, &self.tag_name);
-        }
-    }
-
-    /// NAV-05: a result was chosen. The note opens here (saving the one
-    /// shown first), or the window that has it comes forward (WIN-01), or a
-    /// new window opens it; it scrolls to the match, and every match of the
-    /// query in it is highlighted. Keyboard focus stays on the search page,
-    /// so the next result is a key away.
-    fn open_result(&mut self, o: search_view::Open) {
-        let search_view::Open {
-            path,
-            to,
-            new_window,
-        } = o;
-        let query = (!self.search_query.is_empty()).then(|| self.search_query.clone());
-        let from = (self.id, self.search_gen);
-        let target = path.clone();
-        let reveal = |vault: &Vault, id: WinId| {
-            vault.send(
-                id,
-                WinMsg::Reveal {
-                    path: target.clone(),
-                    to: to.clone(),
-                    query: query.clone(),
-                    from,
-                },
-            );
-        };
-        match self.route(&path, new_window) {
-            Route::NewWindow => {
-                let id = self.vault.new_window(Some(path));
-                reveal(&self.vault, id);
-                self.revealed.extend(query.is_some().then_some(id));
-            }
-            Route::Here => {
-                // Shown here: the matches again (an edit may have cleared
-                // them).
-                self.show_note_page();
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    if let Some(q) = &query {
-                        p.set_search(Some(&Query::parse(q)));
-                    }
-                    p.go_to(to);
-                }
-            }
-            Route::Owner(owner) => {
-                self.vault.present(owner);
-                reveal(&self.vault, owner);
-                self.revealed.extend(query.is_some().then_some(owner));
-            }
-            Route::Open => {
-                if self.open_at(path, Some(to)) {
-                    // `show` gave the note its matches; focus stays in the
-                    // list.
-                    self.focus = PendingFocus::None;
-                }
-            }
-        }
     }
 
     fn toast(&self, title: String) {
@@ -2443,7 +2024,7 @@ impl NoteWindow {
             on_toast: say(tx, WinMsg::Toast),
             on_follow: say(tx, move |f| WinMsg::Follow(serial, f)),
             // NAV-06: a tag clicked in the note's text or properties.
-            on_tag: say(tx, WinMsg::ShowTag),
+            on_tag: say(tx, |t| WinMsg::Side(SideMsg::ShowTag(t))),
             note_folder: Rc::new(move || {
                 weak.upgrade()
                     .map(|v| new_note_folder(&v, &sidebar))
@@ -2500,12 +2081,9 @@ impl NoteWindow {
                 return false;
             }
         };
-        // NAV-05: matches another window put in the old note went with it.
-        self.revealed_by = None;
-        // NAV-05: while the search is open, the note shown shows its
-        // matches, whichever way it was opened.
-        if self.side == Side::Search && !self.search_query.is_empty() {
-            pane.set_search(Some(&Query::parse(&self.search_query)));
+        // NAV-05: the open search's matches, whichever way it was opened.
+        if let Some(q) = self.side.new_note_shown() {
+            pane.set_search(Some(&q));
         }
         // WIN-04: below 500 sp the properties fold to their summary row.
         pane.set_compact(self.acted == Layout::Compact, None);
@@ -2645,21 +2223,7 @@ impl NoteWindow {
         if kept {
             return;
         }
-        match self.side {
-            Side::Tree => {
-                self.sidebar.grab_focus();
-            }
-            Side::Search => {
-                self.search
-                    .widget()
-                    .child_focus(gtk::DirectionType::TabForward);
-            }
-            Side::Tag => {
-                self.tags
-                    .widget()
-                    .child_focus(gtk::DirectionType::TabForward);
-            }
-        }
+        self.side.focus_page(&self.sidebar);
     }
 
     /// F9 in a wide window. The widgets follow `sidebar_shown`; a back
@@ -2765,6 +2329,18 @@ trait WinCtx: history::Nav {
     fn set_focus(&mut self, focus: PendingFocus);
     /// `from` is now `to`: this window's note and history follow.
     fn apply_renamed(&mut self, renames: &[(PathBuf, PathBuf)]);
+    /// The side panel's handle.
+    fn side(&self) -> &Side;
+    /// Whether the quick switcher or a dialog is up over this window.
+    fn behind_dialog(&self, root: &adw::ApplicationWindow) -> bool;
+    /// The search or the tag filter opens: the sidebar shows.
+    fn reveal_sidebar(&mut self, root: &adw::ApplicationWindow);
+    /// The content stack shows a note (not an empty state).
+    fn note_on_page(&self) -> bool;
+    /// WIN-04: a narrow window shows the note page.
+    fn show_note_page(&mut self);
+    /// `open`, then scroll to `to` once the note has loaded.
+    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>) -> bool;
 
     fn toast(&self, title: String) {
         add_toast(self.toasts(), title);
@@ -2828,6 +2404,30 @@ impl WinCtx for NoteWindow {
 
     fn apply_renamed(&mut self, renames: &[(PathBuf, PathBuf)]) {
         NoteWindow::apply_renamed(self, renames);
+    }
+
+    fn side(&self) -> &Side {
+        &self.side
+    }
+
+    fn behind_dialog(&self, root: &adw::ApplicationWindow) -> bool {
+        NoteWindow::behind_dialog(self, root)
+    }
+
+    fn reveal_sidebar(&mut self, root: &adw::ApplicationWindow) {
+        NoteWindow::reveal_sidebar(self, root);
+    }
+
+    fn note_on_page(&self) -> bool {
+        self.page == Page::Note
+    }
+
+    fn show_note_page(&mut self) {
+        NoteWindow::show_note_page(self);
+    }
+
+    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>) -> bool {
+        NoteWindow::open_at(self, rel, to)
     }
 }
 
@@ -2935,21 +2535,6 @@ fn new_note_folder(vault: &Vault, sidebar: &Sidebar) -> PathBuf {
     }
 }
 
-/// Whether the sidebar still wants `found`: it is the newest question of
-/// the page now showing (the one place a stale answer is dropped; a search
-/// that closed, or a newer query, moved the generation on).
-fn answer_is_current(found: &Found, side: Side, search_gen: u64, tag_gen: u64) -> bool {
-    match found {
-        Found::Search { generation, .. } => side == Side::Search && *generation == search_gen,
-        Found::Tagged { generation, .. } => side == Side::Tag && *generation == tag_gen,
-        Found::Indexing { generation } | Found::Unavailable { generation } => match side {
-            Side::Search => *generation == search_gen,
-            Side::Tag => *generation == tag_gen,
-            Side::Tree => false,
-        },
-    }
-}
-
 /// A callback that sends the window the message `msg` makes of what it is
 /// given.
 fn say<T: 'static>(
@@ -2989,43 +2574,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_stale_answer_is_never_shown() {
-        let search = |generation| Found::Search {
-            generation,
-            query: "apple".into(),
-            results: Default::default(),
-        };
-        let tagged = |generation| Found::Tagged {
-            generation,
-            tag: "t".into(),
-            notes: Vec::new().into(),
-        };
-        let indexing = |generation| Found::Indexing { generation };
-        let unavailable = |generation| Found::Unavailable { generation };
-        // The window asked again (generation 2) before the first answer
-        // reached it.
-        assert!(!answer_is_current(&search(1), Side::Search, 2, 0));
-        assert!(answer_is_current(&search(2), Side::Search, 2, 0));
-        assert!(!answer_is_current(&indexing(1), Side::Search, 2, 0));
-        assert!(answer_is_current(&indexing(2), Side::Search, 2, 0));
-        // A search that closed (generation moved on, side back to the tree).
-        assert!(!answer_is_current(&search(2), Side::Tree, 3, 0));
-        assert!(!answer_is_current(&indexing(2), Side::Tree, 2, 2));
-        // A tag's answer, and a search's, never cross.
-        assert!(answer_is_current(&tagged(5), Side::Tag, 2, 5));
-        assert!(!answer_is_current(&tagged(4), Side::Tag, 2, 5));
-        assert!(!answer_is_current(&tagged(5), Side::Search, 5, 5));
-        assert!(!answer_is_current(&search(2), Side::Tag, 2, 2));
-        assert!(answer_is_current(&indexing(5), Side::Tag, 2, 5));
-        // "Unavailable" is a question's answer like any other.
-        assert!(answer_is_current(&unavailable(2), Side::Search, 2, 0));
-        assert!(!answer_is_current(&unavailable(1), Side::Search, 2, 0));
-        assert!(answer_is_current(&unavailable(5), Side::Tag, 2, 5));
-        assert!(!answer_is_current(&unavailable(2), Side::Tag, 2, 5));
-        assert!(!answer_is_current(&unavailable(2), Side::Tree, 2, 2));
-    }
-
     // WIN-01: one rule for results, links, backlinks and renames; each row
     // is a case the four copies were checked against.
     #[test]
@@ -3063,20 +2611,5 @@ mod tests {
             "Notes / Projects / 2026"
         );
         assert_eq!(crumbs(None), "Notes");
-    }
-
-    #[test]
-    fn revealed_matches_go_with_the_search_that_put_them() {
-        let (a, b) = (WinId(1), WinId(2));
-        // Put by window 1's search at generation 3; window 1 moved on to 4.
-        assert!(reveal_forgotten(Some((a, 3)), a, 4));
-        // A later search of window 1 put them: they stay.
-        assert!(!reveal_forgotten(Some((a, 4)), a, 4));
-        // Another window's search, or none: they stay.
-        assert!(!reveal_forgotten(Some((b, 3)), a, 4));
-        assert!(!reveal_forgotten(None, a, 4));
-        // Window 1 closed at generation 4: closing takes the next one, so
-        // even what its current search put goes.
-        assert!(reveal_forgotten(Some((a, 4)), a, 5));
     }
 }

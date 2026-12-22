@@ -20,7 +20,7 @@
 //! - **Opening** is the window's (`SearchOut::Open`): the note opens at the
 //!   row's match, and keyboard focus stays on this page.
 
-use crate::app::list_page::{self, ListPage, Page, PageRow, keep_selection, key_mods};
+use crate::app::list_page::{self, ListPage, Open, Page, PageRow, keep_selection, key_mods};
 use crate::app::window::pane::Goto;
 use crate::editor::palette;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
@@ -38,9 +38,6 @@ use relm4::{adw, gtk, view};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-// What the window opens, as the tag filter's: `list_page`'s.
-pub use crate::app::list_page::Open;
 
 /// NAV-05: searching waits this long after the last keystroke.
 pub const DEBOUNCE_MS: u32 = 150;
