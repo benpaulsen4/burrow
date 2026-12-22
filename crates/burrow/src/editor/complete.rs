@@ -308,6 +308,11 @@ pub(crate) trait LinkText {
     /// The cursor's line (an entry's whole text) and the cursor's column in
     /// it. `None` while text is selected.
     fn cursor_line(&self) -> Option<(String, usize)>;
+    /// The cursor's column; the editor gives it while text is selected too
+    /// (its closer is kept then), an entry doesn't.
+    fn cursor_col(&self) -> Option<usize> {
+        self.cursor_line().map(|(_, col)| col)
+    }
     /// The link the list is for, while the cursor is in it.
     fn list_link(&self) -> Option<Context>;
     /// Replace `range` of the cursor's line with `text`, as one undo step,
@@ -328,7 +333,8 @@ pub(crate) trait LinkText {
     fn anchor(&self) -> Option<gdk::Rectangle>;
     /// Ask the vault; `None` if nothing can be asked.
     fn with_source<R>(&self, f: impl FnOnce(&Source) -> R) -> Option<R>;
-    /// End the list: `Links::close`, and whatever the text keeps with it.
+    /// End the list, and whatever the text keeps with it. It must call
+    /// `Links::close`, which drops the closer.
     fn close(&self);
     /// Before `Links::key` handles a key.
     fn before_key(&self, _key: gdk::Key, _mods: gdk::ModifierType) {}
@@ -452,7 +458,7 @@ impl<M: LinkMark> Links<M> {
     /// `]`, between its two).
     pub(crate) fn at_closer(&self, t: &impl LinkText<Mark = M>) -> bool {
         let closer = self.closer.borrow();
-        let (Some(m), Some((_, col))) = (closer.as_ref(), t.cursor_line()) else {
+        let (Some(m), Some(col)) = (closer.as_ref(), t.cursor_col()) else {
             return false;
         };
         t.mark_col(m) == Some(col)
@@ -867,6 +873,11 @@ impl LinkText for Inner {
         let cur = b.iter_at_mark(&b.get_insert());
         (cur == b.iter_at_mark(&b.selection_bound()))
             .then(|| (view::line_str(&cur).to_string(), cur.line_index() as usize))
+    }
+
+    fn cursor_col(&self) -> Option<usize> {
+        let b = &self.buffer;
+        Some(b.iter_at_mark(&b.get_insert()).line_index() as usize)
     }
 
     fn list_link(&self) -> Option<Context> {

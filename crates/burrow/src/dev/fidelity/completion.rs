@@ -310,6 +310,23 @@ pub(super) fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("existing {old:?}, after Esc {:?}", text()),
     );
 
+    // A selection whose cursor end is at the closer keeps it (ED-16).
+    fresh("");
+    ed.type_text("[[Wee");
+    let at = |col| ed.view().iter_at(Pos::new(0, col));
+    b.place_cursor(&at(4));
+    ed.flush_completion();
+    b.select_range(&at(5), &at(4));
+    ed.flush_completion();
+    b.place_cursor(&at(5));
+    ed.flush_completion();
+    ed.type_text("]]");
+    r.check(
+        "completion: ] steps over the closer after a selection that ended at it",
+        text() == "[[Wee]]",
+        || format!("text {:?}", text()),
+    );
+
     // Undo of the auto-inserted pair.
     fresh("a ");
     ed.type_text("[[");

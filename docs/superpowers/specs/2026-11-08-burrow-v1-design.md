@@ -2979,7 +2979,7 @@ with rabbit ears, in `design/icon/`).
   Ben, 2026-12-22): the editor's rule, now in the property link entry too.
   There `]` used to step over any `]]` that ended the link. A `]` typed
   before brackets the user wrote is inserted, and so is one after Esc, a
-  choice, `|` or focus leaving the entry ended the list. The editor and the
+  choice that failed, `|` or focus leaving the entry ended the list. The editor and the
   entry share one wikilink controller.
 - **A text property's edit is refused when its value changed meanwhile.**
   A text field that kept typed text across a change to the note on disk
