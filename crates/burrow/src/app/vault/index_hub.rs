@@ -242,9 +242,10 @@ impl Vault {
     }
 
     /// NAV-05: run `query` over the vault's text on the search worker
-    /// (PERF-05). The answer goes to `win` as `WinMsg::Found(Found::Search)`;
-    /// before the text is read, `Found::Indexing` goes at once and the
-    /// answer follows. A newer search from the same window makes older
+    /// (PERF-05). The answer goes to `win` as
+    /// `WinMsg::Side(SideMsg::Found(Found::Search))`; before the text is
+    /// read, `Found::Indexing` goes at once and the answer follows. A newer
+    /// search from the same window makes older
     /// answers stale: they are never sent. A window should use one counter
     /// for `generation` across `search` and `tagged`, so `Indexing { generation }` names
     /// the question it is about.
@@ -287,7 +288,8 @@ impl Vault {
     }
 
     /// NAV-06: the notes using `tag` (or a tag nested under it), in path
-    /// order, with their titles and lines, as `WinMsg::Found(Found::Tagged)`.
+    /// order, with their titles and lines, as
+    /// `WinMsg::Side(SideMsg::Found(Found::Tagged))`.
     /// Which notes is the index's answer (`Index::notes_with_tag`, here);
     /// their lines are found on the search worker. While the index builds
     /// or the text is being read, `Found::Indexing` goes at once and the

@@ -196,7 +196,10 @@ impl Component for MoveDialog {
             set_title: &title,
             set_content_width: 380,
             set_content_height: 480,
-            connect_closed => Msg::Closed,
+            // As `row-selected` below: nobody may be left to tell.
+            connect_closed[sender] => move |_| {
+                sender.input_sender().send(Msg::Closed).ok();
+            },
 
             #[wrap(Some)]
             set_child = &adw::ToolbarView {
@@ -342,12 +345,14 @@ impl Component for MoveDialog {
                 }
             }
             Msg::Confirm => {
-                if !widgets.move_button.is_sensitive() {
-                    return;
-                }
+                // Not the button's sensitivity: `Selected` updates it a
+                // message after the choice changes.
                 let Some(folder) = self.chosen(&widgets.list).map(|t| t.folder.clone()) else {
                     return;
                 };
+                if (self.taken)(&folder) {
+                    return;
+                }
                 root.close();
                 sender.output(Output::Chosen(folder)).ok();
             }

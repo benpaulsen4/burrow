@@ -409,7 +409,10 @@ impl Component for QuickSwitcher {
                     None => glib::Propagation::Proceed,
                 },
             },
-            connect_closed => Msg::Closed,
+            // The window may have dropped the controller by then.
+            connect_closed[sender] => move |_| {
+                sender.input_sender().send(Msg::Closed).ok();
+            },
 
             #[wrap(Some)]
             set_child = &gtk::Box {
