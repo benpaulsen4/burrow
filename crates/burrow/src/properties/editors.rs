@@ -1,6 +1,6 @@
 //! The value editors of a property row (PROP-02): an inline entry for text,
 //! numbers and values that don't fit their type, a checkbox, chips for lists
-//! (`chips.rs`) and the date picker for dates and date-times (`date.rs`).
+//! (`chips.rs`) and the date picker for dates and date-times (`date/`).
 //!
 //! An entry commits on Enter and when focus leaves it, and Esc restores the
 //! value (§20). A commit is a [`PropEdit`] the block turns into one undo step.
