@@ -765,6 +765,7 @@ impl Component for NoteWindow {
             return;
         }
         self.update_view(widgets, sender.clone());
+        self.side.show_page();
         // After `set_collapsed`: only a collapsed split view has pages.
         if let Some(content) = self.want_content.take() {
             self.split.set_show_content(content);

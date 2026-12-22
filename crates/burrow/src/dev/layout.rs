@@ -459,6 +459,50 @@ fn steps() -> Vec<Step> {
         )));
         c.send(WinMsg::Sidebar(SidebarEvent::Open(PathBuf::from(NOTE))));
     }));
+    // NAV-05, NAV-06: the search takes the tag filter's place, and the
+    // filter the search's, in one switch of the side panel's stack: never
+    // through the tree, whose rows would take the focus (and be announced)
+    // on the way.
+    let side_pages: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen = side_pages.clone();
+    step(Box::new(move |c, _| {
+        let stack = all(c.sidebar_page().upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Stack>().ok())
+            .find(|s| s.child_by_name("tag").is_some())
+            .expect("the side panel's stack");
+        stack.connect_visible_child_name_notify(move |s| {
+            let name = s.visible_child_name().unwrap_or_default();
+            seen.borrow_mut().push(name.into());
+        });
+        c.send(WinMsg::Side(SideMsg::ShowTag("homelab".into())));
+    }));
+    let seen = side_pages.clone();
+    step(Box::new(move |c, _| {
+        seen.borrow_mut().clear();
+        c.send(WinMsg::Side(SideMsg::Search));
+    }));
+    let seen = side_pages.clone();
+    step(Box::new(move |c, r| {
+        let pages = seen.take();
+        r.check(
+            "the search replaces the tag filter without the tree",
+            pages == ["search"],
+            || format!("{pages:?}"),
+        );
+        c.send(WinMsg::Side(SideMsg::ShowTag("homelab".into())));
+    }));
+    let seen = side_pages;
+    step(Box::new(move |c, r| {
+        let pages = seen.take();
+        r.check(
+            "the tag filter replaces the search without the tree",
+            pages == ["tag"],
+            || format!("{pages:?}"),
+        );
+        c.send(WinMsg::Side(SideMsg::TagEvent(TagOut::Close)));
+        c.send(WinMsg::Sidebar(SidebarEvent::Open(PathBuf::from(NOTE))));
+    }));
     // C1 (§20): Esc from the search, the tag filter or the quick switcher
     // on a narrow window's sidebar page stays there, focus on that page;
     // typing never reaches the hidden note.

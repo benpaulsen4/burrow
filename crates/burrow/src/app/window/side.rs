@@ -143,9 +143,20 @@ impl Side {
         self.state.borrow().page
     }
 
+    /// The page to show. The stack follows once the update is done
+    /// (`show_page`), so closing one page on the way to another never
+    /// shows the tree in between.
     fn set_page(&self, page: SidePage) {
         self.state.borrow_mut().page = page;
-        self.stack.set_visible_child_name(page.name());
+    }
+
+    /// The stack shows the page the update settled on: one switch per
+    /// update, as `view!`'s `#[watch]` made it (`NoteWindow::update_with_view`).
+    pub(super) fn show_page(&self) {
+        let name = self.page().name();
+        if self.stack.visible_child_name().as_deref() != Some(name) {
+            self.stack.set_visible_child_name(name);
+        }
     }
 
     /// NAV-05: while the search is open, the note shown shows its matches,
