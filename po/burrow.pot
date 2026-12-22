@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: burrow\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-22 17:58+1000\n"
+"POT-Creation-Date: 2026-12-22 17:59+1000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1050,7 +1050,7 @@ msgid "Property type: {type}"
 msgstr ""
 
 #: crates/burrow/src/properties/row.rs:404
-#: crates/burrow/src/properties/date.rs:414
+#: crates/burrow/src/properties/date/mod.rs:226
 #, rust-format
 msgid "{key}: {value}"
 msgstr ""
@@ -1151,76 +1151,76 @@ msgstr ""
 msgid "“{item}” is already in the list"
 msgstr ""
 
+#: crates/burrow/src/properties/date/mod.rs:45
+msgid "Selected, today"
+msgstr ""
+
+#: crates/burrow/src/properties/date/mod.rs:46
+msgid "Selected"
+msgstr ""
+
+#: crates/burrow/src/properties/date/mod.rs:47
+#: crates/burrow/src/properties/date/mod.rs:482
+msgid "Today"
+msgstr ""
+
+#: crates/burrow/src/properties/date/mod.rs:149
+msgid "This isn’t a time"
+msgstr ""
+
+#: crates/burrow/src/properties/date/mod.rs:481
+msgid "Previous Month"
+msgstr ""
+
+#: crates/burrow/src/properties/date/mod.rs:481
+msgid "Next Month"
+msgstr ""
+
+#: crates/burrow/src/properties/date/mod.rs:482
+msgid "Time"
+msgstr ""
+
+#: crates/burrow/src/properties/date/mod.rs:482
+msgid "Clear"
+msgstr ""
+
 #. Translators: a date as GLib's g_date_time_format writes it, "14 Nov 2026".
-#: crates/burrow/src/properties/date.rs:29
+#: crates/burrow/src/properties/date/locale.rs:15
 msgid "%-e %b %Y"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:102
-#: crates/burrow/src/properties/date.rs:132
+#: crates/burrow/src/properties/date/locale.rs:88
+#: crates/burrow/src/properties/date/locale.rs:118
 #, rust-format
 msgid "{date}, {time}"
 msgstr ""
 
 #. Translators: a short date as GLib's g_date_time_format writes it,
 #. "14 Nov", in the narrow window's properties summary.
-#: crates/burrow/src/properties/date.rs:117
+#: crates/burrow/src/properties/date/locale.rs:103
 msgid "%-e %b"
 msgstr ""
 
 #. Translators: a 12-hour clock's morning and afternoon, for a language
 #. whose locale has no words of its own: "4:45 AM", "4:45 PM".
-#: crates/burrow/src/properties/date.rs:158
+#: crates/burrow/src/properties/date/locale.rs:144
 msgid "AM"
 msgstr ""
 
-#: crates/burrow/src/properties/date.rs:158
+#: crates/burrow/src/properties/date/locale.rs:144
 msgid "PM"
 msgstr ""
 
 #. Translators: a day in the date picker as a screen reader reads it, as
 #. GLib's g_date_time_format writes it: "Saturday 14 November 2026".
-#: crates/burrow/src/properties/date.rs:220
+#: crates/burrow/src/properties/date/locale.rs:197
 msgid "%A %-e %B %Y"
 msgstr ""
 
 #. Translators: the date picker's month and year, as GLib's
 #. g_date_time_format writes them: "November 2026".
-#: crates/burrow/src/properties/date.rs:227
+#: crates/burrow/src/properties/date/locale.rs:204
 msgid "%B %Y"
-msgstr ""
-
-#: crates/burrow/src/properties/date.rs:233
-msgid "Selected, today"
-msgstr ""
-
-#: crates/burrow/src/properties/date.rs:234
-msgid "Selected"
-msgstr ""
-
-#: crates/burrow/src/properties/date.rs:235
-#: crates/burrow/src/properties/date.rs:670
-msgid "Today"
-msgstr ""
-
-#: crates/burrow/src/properties/date.rs:337
-msgid "This isn’t a time"
-msgstr ""
-
-#: crates/burrow/src/properties/date.rs:669
-msgid "Previous Month"
-msgstr ""
-
-#: crates/burrow/src/properties/date.rs:669
-msgid "Next Month"
-msgstr ""
-
-#: crates/burrow/src/properties/date.rs:670
-msgid "Time"
-msgstr ""
-
-#: crates/burrow/src/properties/date.rs:670
-msgid "Clear"
 msgstr ""
 
 #: crates/burrow/src/properties/suggest.rs:126

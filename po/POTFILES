@@ -38,7 +38,8 @@ crates/burrow/src/properties/add.rs
 crates/burrow/src/properties/types_menu.rs
 crates/burrow/src/properties/editors.rs
 crates/burrow/src/properties/chips.rs
-crates/burrow/src/properties/date.rs
+crates/burrow/src/properties/date/mod.rs
+crates/burrow/src/properties/date/locale.rs
 crates/burrow/src/properties/suggest.rs
 crates/burrow/src/app/window/find_bar.rs
 crates/burrow/src/editor/attach.rs
