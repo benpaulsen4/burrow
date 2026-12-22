@@ -1874,7 +1874,9 @@ with rabbit ears, in `design/icon/`).
   link follows it. Tab and Shift+Tab from the entry leave the row; from a
   chip, Tab goes to the entry first. A click on a chip beside its link
   selects it; chips aren't edited in place.
-- **Nothing is preselected in a list's suggestions** (Ben). Enter adds the
+- **Nothing is preselected in a list's suggestions** (Ben). Down selects
+  the top row and Up the bottom one, and from there they wrap (R6, below);
+  Up from the top no longer clears the selection. Enter adds the
   text as typed unless the user arrowed to a suggestion; Tab takes the
   arrowed one, else the top one. A new tag that partly matches an existing
   one never silently becomes it. Focus leaving the row adds what was typed.
@@ -2961,6 +2963,17 @@ with rabbit ears, in `design/icon/`).
   everywhere". Ben confirmed it on 2026-12-22.
 
 **Decided for the rectification sweep (R6, 2026-12-22):**
+- **Up and Down wrap in every list** (ED-13, ED-15, ED-16, NAV-04; Ben,
+  2026-12-22): wikilink completion, the Insert menu, the Callout Type
+  picker, the property link entry, the property and Add property
+  suggestions, the quick switcher and Move To…. Down on the last row goes to
+  the first and Up on the first to the last. With nothing selected, Down
+  selects the first row and Up the last; property suggestions still start
+  with nothing selected. This replaces "Up from the top clears the
+  selection" for property suggestions, and the quick switcher's and Move
+  To…'s stop at either end. Spell suggestions are GTK's menu, so its keys
+  are GTK's. Every Enter key (Return, the keypad's Enter, ISO_Enter) does
+  what Enter does, and the keypad's arrows are arrows, in every handler.
 - **A text property's edit is refused when its value changed meanwhile.**
   A text field that kept typed text across a change to the note on disk
   used to overwrite the newer value when it committed. It is now refused as

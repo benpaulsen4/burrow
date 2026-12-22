@@ -1,6 +1,7 @@
 use crate::dev::harness::{Report, settle};
 use crate::editor::LiveEditor;
 use burrow_core::markdown::Pos;
+use relm4::gtk;
 use sourceview5::prelude::*;
 
 /// ED-19: clicking a checkbox changes exactly one character, and one undo
@@ -55,6 +56,22 @@ pub(super) fn stale_task_toggles(ed: &LiveEditor, r: &mut Report) {
         "Ctrl+Enter toggles the cursor's task, one undo restores it, and a plain line ignores it",
         toggled && after == "- [x] a\n- [x] b\nplain\n" && undone && plain,
         || format!("toggled {toggled}, text {after:?}, undone {undone}, plain line {plain}"),
+    );
+
+    // Ctrl with the keypad's Enter or ISO_Enter, through the editor's keys.
+    let mut toggled = Vec::new();
+    for key in [gtk::gdk::Key::KP_Enter, gtk::gdk::Key::ISO_Enter] {
+        ed.load(note);
+        ed.place_cursor(Pos::new(0, 7));
+        let took = ed.key_press(key, gtk::gdk::ModifierType::CONTROL_MASK);
+        toggled.push((took, ed.text()));
+    }
+    r.check(
+        "Ctrl+keypad Enter and Ctrl+ISO_Enter toggle the cursor's task",
+        toggled
+            .iter()
+            .all(|(took, t)| *took && t == "- [x] a\n- [x] b\nplain\n"),
+        || format!("{toggled:?}"),
     );
 
     // A new line above the tasks, then Ctrl+Enter with no re-parse between.

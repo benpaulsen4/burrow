@@ -12,6 +12,7 @@ use crate::editor::find::{Count, Finder};
 use crate::editor::{LiveEditor, WeakEditor};
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use crate::properties::{PropertiesBlock, WeakBlock};
+use crate::ui::keys::Nav;
 use relm4::gtk::{self, gdk, glib, prelude::*};
 use relm4::view;
 use std::rc::Rc;
@@ -141,10 +142,7 @@ impl FindBar {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let previous = with(|b| b.step(false));
         keys.connect_key_pressed(move |_, key, _, mods| {
-            let enter = matches!(
-                key,
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-            );
+            let enter = Nav::key(key) == Some(Nav::Enter);
             if enter && key_mods(mods) == gdk::ModifierType::SHIFT_MASK {
                 previous();
                 return glib::Propagation::Stop;

@@ -23,6 +23,7 @@ use crate::app::vault::Vault;
 use crate::app::vault_index::Status;
 use crate::editor::palette;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
+use crate::ui::keys::Nav;
 use crate::ui::snippet::{chipped, snippet_attrs};
 use burrow_core::index::Backlink;
 use burrow_core::markdown::Pos;
@@ -435,10 +436,7 @@ impl SimpleComponent for Backlinks {
                             add_controller = gtk::EventControllerKey {
                                 set_propagation_phase: gtk::PropagationPhase::Capture,
                                 connect_key_pressed[sender] => move |_, key, _, mods| {
-                                    let enter = matches!(
-                                        key,
-                                        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-                                    );
+                                    let enter = Nav::key(key) == Some(Nav::Enter);
                                     if enter && mods.contains(gdk::ModifierType::SHIFT_MASK) {
                                         sender.input_sender().send(Msg::NewWindowFocused).ok();
                                         return glib::Propagation::Stop;

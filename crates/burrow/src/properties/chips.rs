@@ -21,6 +21,7 @@ use super::suggest::{MAX_SUGGESTIONS, SuggestList, Take, rank};
 use super::{Host, PropEdit};
 use crate::entry::{mark_entry_invalid, set_entry_invalid};
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::keys::{Nav, Preedit};
 use burrow_core::frontmatter::PropType;
 use burrow_core::frontmatter::edit::is_line_break;
 use relm4::adw;
@@ -336,8 +337,9 @@ struct ChipState {
     values: RefCell<Option<Rc<Values>>>,
     /// The user has typed since the program last set the text.
     touched: Cell<bool>,
-    /// An input method is composing text in the entry.
-    preedit: Cell<bool>,
+    /// An input method composing text in the entry; the link list asks the
+    /// same one.
+    preedit: Preedit,
     ty: PropType,
     programmatic: Cell<bool>,
     index: usize,
@@ -618,11 +620,11 @@ impl ChipState {
                     st.entry.grab_focus_without_selecting();
                 }
                 // NAV-06 (§20): Enter on a tag chip opens the tag filter.
-                gdk::Key::Return | gdk::Key::KP_Enter if tag.is_some() => {
+                _ if Nav::key(key) == Some(Nav::Enter) && tag.is_some() => {
                     st.host.tag(tag.as_deref().unwrap_or_default());
                 }
                 // ED-10's keyboard follow, for a chip that is a link.
-                gdk::Key::Return | gdk::Key::KP_Enter => {
+                _ if Nav::key(key) == Some(Nav::Enter) => {
                     let link: Option<ValueLink> = chip.text().first_link();
                     match link {
                         Some(link) => st.host.follow(&link, ctrl),
@@ -653,15 +655,15 @@ impl ChipState {
         // An input method composing text owns the keys until it commits:
         // the preedit isn't in the entry's text, so it would look empty
         // (as in `editor/complete.rs`).
-        if !mods.is_empty() || self.preedit.get() {
+        if !mods.is_empty() || self.preedit.composing() {
             return false;
         }
         let empty = self.entry.text().is_empty();
+        let nav = Nav::of(key, mods);
         if self.suggest.is_open() {
-            match key {
-                gdk::Key::Up | gdk::Key::KP_Up => self.suggest.step(-1),
-                gdk::Key::Down | gdk::Key::KP_Down => self.suggest.step(1),
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+            match (nav, key) {
+                (Some(n @ (Nav::Up | Nav::Down)), _) => self.suggest.step(n.by()),
+                (Some(Nav::Enter), _) => {
                     // §20: Enter takes a suggestion only if the user arrowed
                     // to it; otherwise it adds the text as typed.
                     match self.suggest.take(Take::Enter) {
@@ -672,8 +674,8 @@ impl ChipState {
                         }
                     }
                 }
-                gdk::Key::Tab => self.take_suggestion(self.suggest.take(Take::Tab)),
-                gdk::Key::Escape => self.suggest.close(),
+                (_, gdk::Key::Tab) => self.take_suggestion(self.suggest.take(Take::Tab)),
+                (_, gdk::Key::Escape) => self.suggest.close(),
                 _ => return false,
             }
             return true;
@@ -681,7 +683,7 @@ impl ChipState {
         let at_start = self.entry.position() == 0 && self.entry.selection_bounds().is_none();
         let last = self.chips.borrow().len().checked_sub(1);
         match (key, last) {
-            (gdk::Key::Down | gdk::Key::KP_Down, _) => {
+            _ if nav == Some(Nav::Down) => {
                 self.update_suggestions();
                 true
             }
@@ -700,7 +702,7 @@ impl ChipState {
             // Enter adds what is typed. Handled here rather than left to
             // the entry's `activate`, so nothing between the key and the
             // entry (an input method) can swallow it.
-            (gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter, _) => {
+            _ if nav == Some(Nav::Enter) => {
                 self.commit(Commit::Enter);
                 true
             }
@@ -740,6 +742,7 @@ impl ChipField {
             }
         }
         entry.update_property(&[gtk::accessible::Property::Label(&model.label)]);
+        let preedit = Preedit::entry(&entry);
         let suggest = SuggestList::new();
         suggest.popover.set_parent(&root);
         let field = Self(Rc::new(ChipState {
@@ -752,7 +755,7 @@ impl ChipField {
             values: RefCell::default(),
             tags: model.ty == PropType::Tags,
             touched: Cell::new(false),
-            preedit: Cell::new(false),
+            preedit,
             ty: model.ty,
             programmatic: Cell::new(false),
             index: model.index,
@@ -765,6 +768,7 @@ impl ChipField {
             let weak = Rc::downgrade(&field.0);
             let links = EntryLinks::new(
                 &field.0.entry,
+                field.0.preedit.clone(),
                 &field.0.root,
                 field.0.host.clone(),
                 || true,
@@ -861,15 +865,6 @@ fn connect_insert_text(st: &Rc<ChipState>) {
             on_insert_text(&st, ed, text, pos);
         }
     });
-    // GtkText reports an input method's composition.
-    if let Ok(text) = delegate.downcast::<gtk::Text>() {
-        let weak = Rc::downgrade(st);
-        text.connect_preedit_changed(move |_, preedit| {
-            if let Some(st) = weak.upgrade() {
-                st.preedit.set(!preedit.is_empty());
-            }
-        });
-    }
 }
 
 fn on_insert_text(st: &ChipState, ed: &gtk::Editable, text: &str, pos: &mut i32) {

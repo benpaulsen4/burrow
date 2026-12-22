@@ -16,6 +16,8 @@
 
 use crate::app::click::{OpenKind, open_kind};
 use crate::app::window::pane::Goto;
+use crate::ui::keys::Nav;
+pub(crate) use crate::ui::keys::key_mods;
 use relm4::adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::{gdk, gio, glib};
@@ -30,19 +32,6 @@ pub struct Open {
     pub new_window: bool,
 }
 
-/// A key's modifiers that count: Caps Lock (and Num Lock) don't.
-pub(crate) fn key_mods(mods: gdk::ModifierType) -> gdk::ModifierType {
-    // GTK's default modifier mask (`accelerator_get_default_mod_mask`),
-    // spelled out so it needs no initialised GTK.
-    use gdk::ModifierType as M;
-    mods & (M::SHIFT_MASK
-        | M::CONTROL_MASK
-        | M::ALT_MASK
-        | M::SUPER_MASK
-        | M::HYPER_MASK
-        | M::META_MASK)
-}
-
 /// Whether `key` with `mods` held is Esc alone: the page closes.
 pub fn closes(key: gdk::Key, mods: gdk::ModifierType) -> bool {
     key == gdk::Key::Escape && key_mods(mods).is_empty()
@@ -52,10 +41,7 @@ pub fn closes(key: gdk::Key, mods: gdk::ModifierType) -> bool {
 /// Shift+Enter (a new window); anything else is not ours.
 pub fn enter_opens(key: gdk::Key, mods: gdk::ModifierType) -> Option<bool> {
     let mods = key_mods(mods);
-    let enter = matches!(
-        key,
-        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-    );
+    let enter = Nav::key(key) == Some(Nav::Enter);
     (enter && (mods.is_empty() || mods == gdk::ModifierType::SHIFT_MASK))
         .then_some(!mods.is_empty())
 }

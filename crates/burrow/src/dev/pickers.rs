@@ -184,8 +184,8 @@ fn switcher(steps: &mut Vec<Step>) {
         );
         type_into(w, "e");
     }));
-    // Arrows: the first result is chosen; Down and Up move; the last row
-    // (Create) holds at the end.
+    // Arrows: the first result is chosen; Down and Up move, and wrap at
+    // either end (§20).
     steps.push(Box::new(|_, w, r| {
         let Some(d) = dialog(w) else { return };
         let all_rows = rows(&d);
@@ -216,17 +216,15 @@ fn switcher(steps: &mut Vec<Step>) {
         );
         press(&d, gdk::Key::Up, none);
         r.check(
-            "quick switcher: Up at the top stays on the first row",
-            chosen(&d) == Some(0),
-            || format!("{:?}", chosen(&d)),
-        );
-        for _ in 0..n + 2 {
-            press(&d, gdk::Key::Down, none);
-        }
-        r.check(
-            "quick switcher: Down at the end stays on Create note",
+            "quick switcher: Up at the top wraps to Create note",
             chosen(&d) == Some(n - 1) && chosen_text(&d).is_some_and(|t| t.contains("Create")),
             || format!("{:?} {:?}", chosen(&d), chosen_text(&d)),
+        );
+        press(&d, gdk::Key::KP_Down, none);
+        r.check(
+            "quick switcher: Down at the end wraps to the first row",
+            chosen(&d) == Some(0),
+            || format!("{:?}", chosen(&d)),
         );
         // Esc closes it and the focus goes back to the note.
         let esc = press(&d, gdk::Key::Escape, gdk::ModifierType::empty());
@@ -504,7 +502,13 @@ fn move_to(steps: &mut Vec<Step>) {
         emit(&d, "next-match");
         emit(&d, "next-match");
         r.check(
-            "move: Down at the end stays",
+            "move: Down at the end wraps to the first folder that shows",
+            chosen_text(&d).is_some_and(|t| t == "Work"),
+            || format!("{:?}", chosen_text(&d)),
+        );
+        emit(&d, "previous-match");
+        r.check(
+            "move: Up at the top wraps to the last folder that shows",
             chosen_text(&d).is_some_and(|t| t == "Work/Clients/Acme Corporation"),
             || format!("{:?}", chosen_text(&d)),
         );

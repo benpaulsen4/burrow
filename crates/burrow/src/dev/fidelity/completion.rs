@@ -110,6 +110,22 @@ pub(super) fn completion(ed: &LiveEditor, original: &str, r: &mut Report) {
         || format!("after one undo: {:?}", text()),
     );
 
+    // The keypad's Enter and ISO_Enter are Enter.
+    let mut entered = Vec::new();
+    for key in [Key::KP_Enter, Key::ISO_Enter] {
+        fresh("See ");
+        ed.type_text("[[Net");
+        ed.flush_completion();
+        entered.push((press(key), text(), rows().is_none()));
+    }
+    r.check(
+        "completion: keypad Enter and ISO_Enter insert the target as Enter does",
+        entered
+            .iter()
+            .all(|(took, t, closed)| *took && t == "See [[Network notes]]" && *closed),
+        || format!("{entered:?}"),
+    );
+
     // Tab fills the target in and stays in the link with the list open
     // (ED-16); `#` then lists the headings, and Enter
     // finishes. Each Tab is one undo step.

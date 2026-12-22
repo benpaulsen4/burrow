@@ -13,7 +13,7 @@
 use super::suggest::{self, creatable, folder_of};
 use crate::editor::complete::Suggestion;
 use crate::i18n::{gettext, gettext_f};
-use crate::ui::picker;
+use crate::ui::keys::{self, Nav};
 use crate::ui::suggest::{Entry, row_for};
 use burrow_core::index::Index;
 use burrow_core::title::{fold, of_path};
@@ -218,17 +218,13 @@ pub enum KeyAction {
 fn key_action(key: gdk::Key, mods: gdk::ModifierType) -> Option<KeyAction> {
     let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
     let new_window = mods.contains(gdk::ModifierType::SHIFT_MASK);
-    match key {
-        gdk::Key::Up | gdk::Key::KP_Up => Some(KeyAction::Step { down: false }),
-        gdk::Key::Down | gdk::Key::KP_Down => Some(KeyAction::Step { down: true }),
-        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter if ctrl => {
-            Some(KeyAction::CreateTyped { new_window })
-        }
-        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
-            Some(KeyAction::Choose { new_window })
-        }
-        gdk::Key::Escape => Some(KeyAction::Close),
-        _ => None,
+    match Nav::key(key) {
+        Some(Nav::Up) => Some(KeyAction::Step { down: false }),
+        Some(Nav::Down) => Some(KeyAction::Step { down: true }),
+        Some(Nav::Enter) if ctrl => Some(KeyAction::CreateTyped { new_window }),
+        Some(Nav::Enter) => Some(KeyAction::Choose { new_window }),
+        None if key == gdk::Key::Escape => Some(KeyAction::Close),
+        None => None,
     }
 }
 
@@ -251,13 +247,13 @@ fn chosen_after(lines: &[Line], chosen: Option<&Line>) -> Option<usize> {
 }
 
 /// The row Up or Down moves to from the row at index `at`, among the rows
-/// that can be chosen.
+/// that can be chosen, wrapping at the ends (§20).
 fn step(lines: &[Line], at: Option<usize>, down: bool) -> Option<usize> {
     let can: Vec<usize> = (0..lines.len())
         .filter(|&i| lines[i] != Line::Waiting)
         .collect();
     let at = at.and_then(|r| can.iter().position(|&i| i == r));
-    picker::step(can.len(), at, down).map(|i| can[i])
+    keys::step(at, if down { 1 } else { -1 }, can.len()).map(|i| can[i])
 }
 
 /// The open dialog. The window keeps its `Controller` while it is open and
@@ -925,21 +921,21 @@ mod tests {
     }
 
     #[test]
-    fn up_and_down_skip_the_spinner_and_stop_at_the_ends() {
+    fn up_and_down_skip_the_spinner_and_wrap_at_the_ends() {
         let lines = [
             Line::Waiting,
             note("a.md"),
             note("b.md"),
             Line::Create("x".into()),
         ];
-        // Nothing chosen: the first row that can be, either way.
+        // Nothing chosen: Down the first row that can be, Up the last.
         assert_eq!(step(&lines, None, true), Some(1));
-        assert_eq!(step(&lines, None, false), Some(1));
+        assert_eq!(step(&lines, None, false), Some(3));
         assert_eq!(step(&lines, Some(1), true), Some(2));
         assert_eq!(step(&lines, Some(2), true), Some(3));
-        assert_eq!(step(&lines, Some(3), true), Some(3));
+        assert_eq!(step(&lines, Some(3), true), Some(1));
         assert_eq!(step(&lines, Some(3), false), Some(2));
-        assert_eq!(step(&lines, Some(1), false), Some(1));
+        assert_eq!(step(&lines, Some(1), false), Some(3));
         // The spinner can't be chosen: from it, as from nothing.
         assert_eq!(step(&lines, Some(0), true), Some(1));
         assert_eq!(step(&[Line::Waiting], None, true), None);

@@ -26,6 +26,7 @@
 
 use super::attach::Spot;
 use super::{Inner, to_pos, view};
+use crate::ui::keys::Nav;
 use burrow_core::edit::{self, LineSplice, Marker, Splice};
 use burrow_core::markdown::{ElementKind, Pos, Style};
 use relm4::gtk::{self, gdk, glib, prelude::*};
@@ -439,7 +440,7 @@ impl Inner {
         use gdk::ModifierType as M;
         let mods = mods & gtk::accelerator_get_default_mod_mask();
         // An input method's composition owns its keys until it commits.
-        if !self.view.is_editable() || self.complete.composing() {
+        if !self.view.is_editable() || self.preedit.composing() {
             return false;
         }
         // Tables (ED-14) take their keys first, ahead of the lists.
@@ -471,7 +472,7 @@ impl Inner {
             // `change-number`, which edits the text.
             return true;
         }
-        let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter) && mods.is_empty();
+        let enter = Nav::of(key, mods) == Some(Nav::Enter);
         let tab = matches!(key, Key::Tab | Key::KP_Tab | Key::ISO_Left_Tab)
             && (mods.is_empty() || mods == M::SHIFT_MASK);
         let back = key == Key::ISO_Left_Tab || mods == M::SHIFT_MASK;
@@ -576,16 +577,11 @@ impl Inner {
     /// `|` isn't taken as a table's, so other lines don't re-parse here.
     fn table_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> Option<bool> {
         use gdk::Key;
-        if !matches!(
+        let tab_or_esc = matches!(
             key,
-            Key::Tab
-                | Key::KP_Tab
-                | Key::ISO_Left_Tab
-                | Key::Return
-                | Key::KP_Enter
-                | Key::ISO_Enter
-                | Key::Escape
-        ) {
+            Key::Tab | Key::KP_Tab | Key::ISO_Left_Tab | Key::Escape
+        );
+        if !tab_or_esc && Nav::key(key) != Some(Nav::Enter) {
             return None;
         }
         let b = &self.buffer;
