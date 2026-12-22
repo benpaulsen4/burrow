@@ -156,7 +156,7 @@ mod tests {
         ("editor/insert_menu.rs", "point_span"),
         ("editor/callout.rs", "point_span"),
         ("properties/add.rs", "point_rect, MenuButton"),
-        ("properties/date.rs", "point_rect, MenuButton"),
+        ("properties/date/mod.rs", "point_rect, MenuButton"),
         ("properties/rename.rs", "point_at"),
         ("properties/suggest.rs", "arrowless, point_plain"),
     ];

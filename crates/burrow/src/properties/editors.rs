@@ -1,6 +1,6 @@
 //! The value editors of a property row (PROP-02): an inline entry for text,
 //! numbers and values that don't fit their type, a checkbox, chips for lists
-//! (`chips.rs`) and the date picker for dates and date-times (`date.rs`).
+//! (`chips.rs`) and the date picker for dates and date-times (`date/`).
 //!
 //! An entry commits on Enter and when focus leaves it, and Esc restores the
 //! value (§20). A commit is a [`PropEdit`] the block turns into one undo step.
@@ -151,6 +151,9 @@ struct FieldState {
     shown: LinkText,
     /// The value the note holds; Esc and a refusal go back to it.
     base: RefCell<String>,
+    /// The note's value when the user began typing: what the edit is made
+    /// against, so a value that changed since is not overwritten (PROP-03).
+    from: RefCell<String>,
     mode: Cell<Mode>,
     /// The user has changed the text since the program last set it. Only
     /// then can the field commit, so a row nobody touched is never written
@@ -246,14 +249,18 @@ impl FieldState {
             // Still the user's text, and still to be committed.
             self.touched.set(true);
         }
-        self.host.edit(PropEdit::Set {
+        let went_in = self.host.edit(PropEdit::Set {
             index: self.index,
             key: self.key.clone(),
             value,
+            base: Some(self.from.borrow().clone()),
         });
         // A commit that went in has moved the base here. A refusal has said
-        // why in a toast, and the note keeps its value.
-        if how == Commit::Leave && self.dirty() {
+        // why in a toast, and the note keeps its value. If that value is not
+        // the one the typing began from, the edit was stale: the field shows
+        // the newer value, not the text it was made against.
+        let stale = *self.from.borrow() != *self.base.borrow();
+        if self.dirty() && (how == Commit::Leave || (!went_in && stale)) {
             self.restore();
         }
     }
@@ -300,6 +307,7 @@ impl TextField {
             entry,
             shown,
             base: RefCell::new(value.to_string()),
+            from: RefCell::new(value.to_string()),
             mode: Cell::new(mode),
             touched: Cell::new(false),
             programmatic: Cell::new(false),
@@ -345,7 +353,9 @@ impl TextField {
         st.entry.connect_changed(move |e| {
             let Some(st) = weak.upgrade() else { return };
             if !st.programmatic.get() {
-                st.touched.set(true);
+                if !st.touched.replace(true) {
+                    *st.from.borrow_mut() = st.base.borrow().clone();
+                }
                 if let Some(links) = st.links() {
                     links.edited();
                 }
@@ -516,6 +526,7 @@ impl CheckField {
                 index,
                 key: key.clone(),
                 value: NewValue::Bool(c.is_active()),
+                base: None,
             });
             // A refused edit has said why: the box shows what the note holds.
             if c.is_active() != st.on.get() {
