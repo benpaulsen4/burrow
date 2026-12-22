@@ -35,7 +35,7 @@
 
 use super::harness::{StepQueue, all, find};
 use crate::app::vault::{Vault, WinId};
-use crate::app::window::WinMsg;
+use crate::app::window::{MoveMsg, SideMsg, TrashMsg, WinMsg};
 use crate::i18n::gettext;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
@@ -901,12 +901,16 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "rename folder",
-            |c| c.send(WinMsg::RenameFolder(PathBuf::from("Homelab"))),
+            |c| {
+                c.send(WinMsg::Move(MoveMsg::RenameFolder(PathBuf::from(
+                    "Homelab",
+                ))))
+            },
             close_over,
         ),
         screen(
             "new folder",
-            |c| c.send(WinMsg::NewFolder(PathBuf::new())),
+            |c| c.send(WinMsg::Move(MoveMsg::NewFolder(PathBuf::new()))),
             close_over,
         ),
         screen(
@@ -1073,12 +1077,12 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "search",
-            |c| c.send(WinMsg::SearchFor("server".into())),
+            |c| c.send(WinMsg::Side(SideMsg::SearchFor("server".into()))),
             nothing,
         ),
         screen(
             "tag filter",
-            |c| c.send(WinMsg::ShowTag("homelab".into())),
+            |c| c.send(WinMsg::Side(SideMsg::ShowTag("homelab".into()))),
             |c| {
                 c.send(WinMsg::Sidebar(crate::app::sidebar::SidebarEvent::Open(
                     PathBuf::from(NOTE),
@@ -1100,12 +1104,16 @@ fn screens() -> Vec<Screen> {
         screen("preferences vault", |c| preferences_page(c, 1), close_over),
         screen(
             "move to",
-            |c| c.send(WinMsg::MoveTo(PathBuf::from("Homelab/NAS.md"))),
+            |c| {
+                c.send(WinMsg::Move(MoveMsg::MoveTo(PathBuf::from(
+                    "Homelab/NAS.md",
+                ))))
+            },
             close_over,
         ),
         screen(
             "trash folder",
-            |c| c.send(WinMsg::Trash(PathBuf::from("Work"))),
+            |c| c.send(WinMsg::Trash(TrashMsg::Request(PathBuf::from("Work")))),
             close_over,
         ),
         screen(
@@ -1132,7 +1140,11 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "toast",
-            |c| c.send(WinMsg::Trash(PathBuf::from("Gift ideas.md"))),
+            |c| {
+                c.send(WinMsg::Trash(TrashMsg::Request(PathBuf::from(
+                    "Gift ideas.md",
+                ))))
+            },
             nothing,
         ),
         // VLT-08's conflict banner: an unsaved edit, and the file changed
@@ -1220,7 +1232,7 @@ fn screens() -> Vec<Screen> {
         ),
         screen(
             "compact search",
-            |c| c.send(WinMsg::SearchFor("server".into())),
+            |c| c.send(WinMsg::Side(SideMsg::SearchFor("server".into()))),
             nothing,
         ),
         screen(

@@ -19,6 +19,13 @@ up() {
       "$IMAGE" sleep infinity >/dev/null
     podman exec "$C" sh -c 'mkdir -p /root/.config/gtk-4.0 && printf "[Settings]\ngtk-decoration-layout=:close\n" > /root/.config/gtk-4.0/settings.ini'
   fi
+  # The container keeps the checkout it was created from: in another
+  # worktree it would build and run that checkout's code, not this one's.
+  src=$(podman inspect -f '{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}' "$C")
+  if [ "$src" != "$PWD" ]; then
+    echo "burrow: container $C runs $src, not $PWD; set BURROW_XVFB_CONTAINER to a name of its own" >&2
+    exit 1
+  fi
   if [ "$(podman inspect -f '{{.State.Running}}' "$C")" != true ]; then
     podman start "$C" >/dev/null
   fi

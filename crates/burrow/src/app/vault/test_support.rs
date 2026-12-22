@@ -1,11 +1,17 @@
 //! Fixtures shared by the vault service's tests.
 
 use super::effects::{self, LocalBoxFuture};
+use super::index_hub::IndexMsg;
 use super::moving::MoveUndo;
 use super::trashing::TrashEnd;
 use super::*;
+use crate::app::search_service::{Found, Job, Reply, SearchService};
+use crate::app::vault_index::{self as vix, Status};
+use crate::app::window::{HistoryMsg, MoveMsg, SideMsg, TrashMsg};
+use burrow_core::index::Index;
 use std::any::Any;
 use std::cell::Cell;
+use std::time::Instant;
 
 /// The one place a test vault is opened. It gets a `FakeEffects`
 /// (`Vault::fake_effects`), so no test touches the real trash or waits for
@@ -157,7 +163,8 @@ impl FakeEffects {
 }
 
 /// The `WinMsg`s the tests inspect, with the rest as `Other` (`WinMsg`
-/// isn't `Clone`). `Sent::of` names every `WinMsg` variant, so a new or
+/// isn't `Clone`). `Sent::of` names every `WinMsg` variant and every variant
+/// of the enums it groups (`Move`, `Trash`, `Side`, `History`), so a new or
 /// renamed one fails to compile here instead of going unnoticed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Sent {
@@ -185,35 +192,39 @@ impl Sent {
             | WinMsg::QuickSwitcher
             | WinMsg::QuickChoice { .. }
             | WinMsg::QuickClosed
-            | WinMsg::PathRenamed { .. }
-            | WinMsg::PathsRenamed { .. }
-            | WinMsg::PathRemoved { .. }
-            | WinMsg::Title { .. }
+            | WinMsg::Move(
+                MoveMsg::Title(..)
+                | MoveMsg::TitleMoved { .. }
+                | MoveMsg::RenameRow(_)
+                | MoveMsg::RenameItem(_)
+                | MoveMsg::RenameFolder(_)
+                | MoveMsg::NewFolder(_)
+                | MoveMsg::MoveTo(_)
+                | MoveMsg::MoveToClosed
+                | MoveMsg::Into { .. }
+                | MoveMsg::Done { .. }
+                | MoveMsg::Slow
+                | MoveMsg::Held
+                | MoveMsg::PathRenamed { .. }
+                | MoveMsg::PathsRenamed(_),
+            )
             | WinMsg::DiskRetry { .. }
             | WinMsg::Notice { .. }
             | WinMsg::Sidebar { .. }
-            | WinMsg::Back
-            | WinMsg::Forward
+            | WinMsg::History(HistoryMsg::Back | HistoryMsg::Forward | HistoryMsg::Removed(_))
             | WinMsg::ToggleSidebar
             | WinMsg::SetRaw { .. }
             | WinMsg::PropertyTypesChanged
             | WinMsg::RenameNote
-            | WinMsg::RenameFolder { .. }
-            | WinMsg::MoveTo { .. }
-            | WinMsg::NewFolder { .. }
-            | WinMsg::MoveInto { .. }
-            | WinMsg::MoveDone { .. }
-            | WinMsg::TitleMoved { .. }
-            | WinMsg::MoveHeld
-            | WinMsg::MoveSlow
-            | WinMsg::Trash { .. }
-            | WinMsg::TrashConfirmed { .. }
-            | WinMsg::FolderCounted { .. }
-            | WinMsg::DeleteConfirmed { .. }
-            | WinMsg::Trashed { .. }
-            | WinMsg::TrashUndone { .. }
+            | WinMsg::Trash(
+                TrashMsg::Request(_)
+                | TrashMsg::Counted(..)
+                | TrashMsg::Confirmed(..)
+                | TrashMsg::DeleteConfirmed(..)
+                | TrashMsg::Trashed(_)
+                | TrashMsg::Undone { .. },
+            )
             | WinMsg::NewNoteIn { .. }
-            | WinMsg::RenameItem { .. }
             | WinMsg::ShowInFiles { .. }
             | WinMsg::CopyLink { .. }
             | WinMsg::Autosave
@@ -224,16 +235,18 @@ impl Sent {
             | WinMsg::IndexReady
             | WinMsg::CatalogChanged
             | WinMsg::IndexChanged { .. }
-            | WinMsg::Found { .. }
-            | WinMsg::Search
-            | WinMsg::SearchToggled { .. }
-            | WinMsg::SearchEvent { .. }
-            | WinMsg::SearchFor { .. }
-            | WinMsg::OpenResult { .. }
-            | WinMsg::Reveal { .. }
-            | WinMsg::ForgetReveal { .. }
-            | WinMsg::ShowTag { .. }
-            | WinMsg::TagEvent { .. }
+            | WinMsg::Side(
+                SideMsg::Found(_)
+                | SideMsg::Search
+                | SideMsg::SearchToggled(_)
+                | SideMsg::SearchEvent(_)
+                | SideMsg::SearchFor(_)
+                | SideMsg::OpenResult(_)
+                | SideMsg::Reveal { .. }
+                | SideMsg::ForgetReveal { .. }
+                | SideMsg::ShowTag(_)
+                | SideMsg::TagEvent(_),
+            )
             | WinMsg::Find
             | WinMsg::FindFor { .. }
             | WinMsg::FindStep { .. }
@@ -295,7 +308,7 @@ impl Effects for FakeEffects {
 
     fn sending(&self, win: WinId, msg: &WinMsg) {
         self.sent.borrow_mut().push((win, Sent::of(msg)));
-        if let WinMsg::Found(f) = msg {
+        if let WinMsg::Side(SideMsg::Found(f)) = msg {
             self.found.borrow_mut().push((win, f.clone()));
         }
     }
@@ -366,12 +379,15 @@ impl Vault {
 
     /// Pretend a move is (or isn't) running.
     pub(crate) fn hold_for_tests(&self, on: bool) {
-        self.0.borrow_mut().moving = on.then(|| moving::MoveHold {
-            from: PathBuf::new(),
-            to: PathBuf::new(),
-            open: BTreeSet::new(),
-            _app: None,
-        });
+        self.0
+            .borrow_mut()
+            .moves
+            .set_hold(on.then(|| moving::MoveHold {
+                from: PathBuf::new(),
+                to: PathBuf::new(),
+                open: BTreeSet::new(),
+                _app: None,
+            }));
     }
 }
 
@@ -414,7 +430,7 @@ pub(crate) fn finish_build(v: &Vault) {
 
 /// `finish_build` for a file list taken earlier than the disk is now.
 pub(crate) fn finish_build_of(v: &Vault, files: &[PathBuf]) {
-    let build = v.0.borrow().index.current();
+    let build = v.0.borrow().hub.index.current();
     let ix = Index::build(&v.root(), files);
     let auto = v.0.borrow().state.auto_titled.clone();
     let fixes = vix::fixed_by_links(&ix, &auto);
@@ -492,7 +508,7 @@ impl Searcher {
 /// `start_indexing`'s search half, with no thread: the fill is queued.
 pub(crate) fn start_search(v: &Vault) -> Searcher {
     let (s, jobs) = SearchService::detached();
-    v.0.borrow_mut().search = Some(s);
+    v.0.borrow_mut().hub.search = Some(s);
     v.begin_fill();
     Searcher {
         jobs,

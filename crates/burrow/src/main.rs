@@ -15,6 +15,7 @@ mod note_header;
 mod popover_anchor;
 mod properties;
 mod settings;
+mod ui;
 
 #[cfg(feature = "dev")]
 use relm4::prelude::*;

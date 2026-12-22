@@ -326,18 +326,49 @@ fn plain_go(v: &gtk::TextView, to: &Goto) {
     b.delete_mark(&mark);
 }
 
+/// Where the note is: its path from the vault's root, the one copy there is.
+/// The editor's and the properties block's resolvers share it and read it at
+/// every question, so a rename (`set`) reaches them.
+struct NotePath {
+    root: PathBuf,
+    rel: Rc<RefCell<PathBuf>>,
+}
+
+impl NotePath {
+    fn new(root: PathBuf, rel: &Path) -> Self {
+        NotePath {
+            root,
+            rel: Rc::new(RefCell::new(rel.to_path_buf())),
+        }
+    }
+
+    /// The path the resolvers share.
+    fn shared(&self) -> &Rc<RefCell<PathBuf>> {
+        &self.rel
+    }
+
+    fn rel(&self) -> PathBuf {
+        self.rel.borrow().clone()
+    }
+
+    fn full(&self) -> PathBuf {
+        self.root.join(&*self.rel.borrow())
+    }
+
+    /// Relative wikilinks resolve from the note's folder (LINK-01).
+    fn set(&self, rel: &Path) {
+        *self.rel.borrow_mut() = rel.to_path_buf();
+    }
+}
+
 pub struct Pane {
-    rel: PathBuf,
-    /// The note's path as the editor's resolvers see it: they outlive a
-    /// rename (`set_rel` updates it).
-    link_from: Rc<RefCell<PathBuf>>,
+    path: NotePath,
     /// Where to scroll to once the note has loaded (LINK-01, LINK-03).
     heading: Rc<RefCell<Option<Goto>>>,
     /// NAV-05: the search matches shown in the note.
     search: Rc<RefCell<SearchHits>>,
     /// ED-21: the find bar; none for a plain, too-large note (§20).
     find: Option<FindBar>,
-    full: PathBuf,
     doc: Rc<RefCell<NoteDoc>>,
     body: Body,
     header: NoteHeader,
@@ -365,24 +396,39 @@ pub struct Pane {
     /// looked at the auto-title (NOTE-03): the title follows what is on disk,
     /// never a buffer that failed to save.
     retitle: Option<String>,
-    hooks: Rc<RefCell<LoadHooks>>,
-    /// Where a note made from the autocomplete goes (NOTE-02): the window
-    /// knows (it has the sidebar).
-    note_folder: NoteFolder,
-    /// Where a link followed in a property value goes (ED-10): the window's
-    /// handler, once `connect_follow` gives it.
-    follow: FollowSlot,
-    /// Where a tag clicked in a property value goes (NAV-06): the window's
-    /// handler, once `connect_tag` gives it.
-    tag: TagSlot,
+    load_hooks: Rc<RefCell<LoadHooks>>,
 }
 
-type FollowSlot = Rc<RefCell<Option<Rc<dyn Fn(Follow)>>>>;
-type TagSlot = Rc<RefCell<Option<Rc<dyn Fn(String)>>>>;
+/// Every callback a window gives its pane, given once at `Pane::open`. The
+/// editor, the title field, the properties block and the banner each call
+/// the one they need; the pane keeps no other way to reach the window.
+#[derive(Clone)]
+pub struct PaneHooks {
+    /// After every edit the user makes (the autosave timer, FILE-02).
+    pub on_edit: Rc<dyn Fn()>,
+    /// What the title field asks for (NOTE-01).
+    pub on_title: Rc<dyn Fn(TitleEvent)>,
+    /// The disk banner's buttons (VLT-08).
+    pub on_notice: Rc<dyn Fn(NoticeAction)>,
+    /// A message about a property or an attachment, for the window's toast.
+    pub on_toast: Rc<dyn Fn(String)>,
+    /// ED-10: the user follows a link in the note's text or in a property
+    /// value (§20).
+    pub on_follow: Rc<dyn Fn(Follow)>,
+    /// NAV-06: the user clicks a tag in the note's text or a tag chip, or
+    /// presses Alt+Enter in a tag (ED-10, §20).
+    pub on_tag: Rc<dyn Fn(String)>,
+    /// NOTE-02: where a note made from the autocomplete goes: the window
+    /// knows (it has the sidebar).
+    pub note_folder: NoteFolder,
+    /// ED-13: whether Insert… works here, whenever the note becomes, or
+    /// stops being, one Burrow edits (a reload, VLT-08).
+    pub on_can_insert: Rc<dyn Fn(bool)>,
+}
 
 impl Drop for Pane {
     fn drop(&mut self) {
-        self.hooks.borrow_mut().disconnect();
+        self.load_hooks.borrow_mut().disconnect();
     }
 }
 
@@ -447,9 +493,9 @@ fn install_attach(
     editor.connect_attach_notice(move |text| toast(text));
 }
 
-/// NOTE-02: asks the window where a new note goes. Set after the pane is
-/// made; until then (and if the window is gone) the vault root.
-type NoteFolder = Rc<RefCell<Option<Box<dyn Fn() -> PathBuf>>>>;
+/// NOTE-02: asks the window where a new note goes (the vault root if the
+/// window is gone).
+pub type NoteFolder = Rc<dyn Fn() -> PathBuf>;
 
 /// ED-16: the autocomplete asks the vault's index for notes, headings and
 /// whether a target resolves, and can make a note. Until the index is built
@@ -499,8 +545,7 @@ fn completion_source(vault: &Vault, from: &Rc<RefCell<PathBuf>>, folder: &NoteFo
             let follow::Plan::Create { folder: dir, title } = plan else {
                 return None;
             };
-            let dir =
-                dir.unwrap_or_else(|| folder.borrow().as_ref().map(|f| f()).unwrap_or_default());
+            let dir = dir.unwrap_or_else(|| folder());
             match vault.new_named_note(&dir, &title) {
                 Ok(_) => {}
                 // The index was behind the disk: the note is there.
@@ -523,15 +568,14 @@ fn install_property_lookup(
     block: &PropertiesBlock,
     vault: &Vault,
     from: &Rc<RefCell<PathBuf>>,
-    follow: &FollowSlot,
-    tag: &TagSlot,
+    follow: &Rc<dyn Fn(Follow)>,
+    tag: &Rc<dyn Fn(String)>,
     folder: &NoteFolder,
 ) {
     let (w1, n1) = (vault.downgrade(), from.clone());
     let w2 = vault.downgrade();
     let (w3, w4, w5) = (vault.downgrade(), vault.downgrade(), vault.downgrade());
-    let slot = follow.clone();
-    let tag_slot = tag.clone();
+    let (follow, tag) = (follow.clone(), tag.clone());
     block.set_lookup(Lookup {
         resolves: Box::new(move |target| {
             let Some(vault) = w1.upgrade() else {
@@ -549,18 +593,8 @@ fn install_property_lookup(
                 _ => ix.property_values(key),
             })
         }),
-        follow: Box::new(move |f| {
-            let handler = slot.borrow().clone();
-            if let Some(h) = handler {
-                h(f);
-            }
-        }),
-        tag: Box::new(move |name| {
-            let handler = tag_slot.borrow().clone();
-            if let Some(h) = handler {
-                h(name);
-            }
-        }),
+        follow: Box::new(move |f| follow(f)),
+        tag: Box::new(move |name| tag(name)),
         names: Box::new(move || {
             let vault = w3.upgrade();
             vault
@@ -636,71 +670,218 @@ fn disk_hash(path: &Path) -> io::Result<Option<ContentHash>> {
     }
 }
 
+/// The note's text area, and the text view that shows it, with the editor
+/// wired to the vault (resolvers, completion, attachments, settings) and to
+/// the window (edits, followed links and tags, whether Insert… works).
+fn build_body(
+    vault: &Vault,
+    path: &NotePath,
+    doc: &Rc<RefCell<NoteDoc>>,
+    loaded: &Rc<Cell<bool>>,
+    read_only: Option<ReadOnly>,
+    hooks: &PaneHooks,
+) -> (Body, gtk::TextView) {
+    if read_only == Some(ReadOnly::TooLarge) {
+        let view = gtk::TextView::builder()
+            .editable(false)
+            .cursor_visible(false)
+            .monospace(true)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .left_margin(24)
+            .right_margin(24)
+            .build();
+        return (Body::Plain(view.clone()), view);
+    }
+    let editor = LiveEditor::new(path.full().parent().map(PathBuf::from).unwrap_or_default());
+    install_resolvers(&editor, vault, path.shared());
+    editor.set_completion(completion_source(vault, path.shared(), &hooks.note_folder));
+    // ED-22, §12: the app's settings (borrowed, then released).
+    let settings = vault.app_settings();
+    editor.enable_spell_check(&settings);
+    editor.follow_preferences(&settings);
+    let view: gtk::TextView = editor.view().clone().upcast();
+    if read_only.is_some() {
+        view.set_editable(false);
+    }
+    let (d, l, on_edit) = (doc.clone(), loaded.clone(), hooks.on_edit.clone());
+    editor.buffer().connect_changed(move |_| {
+        // The load's own `set_text` is not an edit.
+        if l.get() {
+            d.borrow_mut().edited();
+            on_edit();
+        }
+    });
+    let on_follow = hooks.on_follow.clone();
+    editor.connect_follow(move |link| on_follow(link));
+    let on_tag = hooks.on_tag.clone();
+    editor.connect_tag(move |name| on_tag(name));
+    let on_can_insert = hooks.on_can_insert.clone();
+    view.connect_editable_notify(move |v| on_can_insert(v.is_editable()));
+    (Body::Live(editor), view)
+}
+
+/// PROP-01: the note's front matter, shown in the header now and kept in
+/// step with the text, in the block that takes the title's focus.
+fn show_properties(
+    editor: &LiveEditor,
+    vault: &Vault,
+    header: &NoteHeader,
+    properties: &PropertiesBlock,
+    text: &str,
+) {
+    // Shown now, not at the load: the block is in the first frame, so the
+    // body's top margin never jumps (ED-24, §6.1 G17).
+    let weak = vault.downgrade();
+    properties.show(&frontmatter::parse(text), &|key| stored_type(&weak, key));
+    let (block, margin) = (properties.clone(), header.clone());
+    editor.connect_front_matter(move |parsed| {
+        block.show(parsed, &|key| stored_type(&weak, key));
+        margin.sync_top_margin_for(parsed);
+    });
+    properties.set_title_widget(header.title());
+    // Weak: the header holds this handler, and the block lives in it.
+    let block = properties.downgrade();
+    header.connect_active(move |on| {
+        if let Some(b) = block.upgrade() {
+            b.set_header_active(on);
+        }
+    });
+}
+
+/// The block's and the editor's questions to the vault (§20, ED-18), and
+/// what the user does in the block told to the window: a followed link, a
+/// clicked tag, an edit, a message for the toast.
+fn wire_properties(
+    editor: &LiveEditor,
+    vault: &Vault,
+    path: &NotePath,
+    properties: &PropertiesBlock,
+    loaded: &Rc<Cell<bool>>,
+    hooks: &PaneHooks,
+) {
+    install_attach(editor, vault, path.shared(), &hooks.on_toast);
+    install_property_lookup(
+        properties,
+        vault,
+        path.shared(),
+        &hooks.on_follow,
+        &hooks.on_tag,
+        &hooks.note_folder,
+    );
+    let toast = hooks.on_toast.clone();
+    properties.connect_notice(move |text| toast(text));
+    // Weak: the editor's handler above holds the block.
+    let (ed, block, l) = (editor.downgrade(), properties.downgrade(), loaded.clone());
+    let on_toast = hooks.on_toast.clone();
+    properties.connect_edit(move |edit| {
+        let Some(ed) = ed.upgrade().filter(|_| l.get()) else {
+            // Not loaded yet, or gone: an edit is never dropped silently.
+            on_toast(properties::refusal_text(&Refusal::Stale, &edit));
+            return false;
+        };
+        if let Err(refusal) = apply_property_edit(&ed, &edit) {
+            on_toast(properties::refusal_text(&refusal, &edit));
+            if let (Refusal::Core(EditError::BadInput), PropEdit::Set { index, .. }) =
+                (refusal, &edit)
+                && let Some(block) = block.upgrade()
+            {
+                block.mark_refused(*index);
+            }
+            return false;
+        }
+        true
+    });
+}
+
+/// ED-21: find works in a read-only note that shows live, not in a plain
+/// one (§20). An edit clears the search's matches (NAV-05).
+fn wire_find(
+    editor: &LiveEditor,
+    properties: &PropertiesBlock,
+    search: &Rc<RefCell<SearchHits>>,
+    loaded: &Rc<Cell<bool>>,
+) -> FindBar {
+    let find = FindBar::new(editor, properties);
+    SearchHits::clear_on_change(search, editor.buffer(), properties, loaded);
+    find
+}
+
+/// The leak probe (BURROW_LEAK_PROBE): weak handles on what must die.
+#[cfg(feature = "dev")]
+fn track_for_probe(
+    body: &Body,
+    view: &gtk::TextView,
+    scroller: &gtk::ScrolledWindow,
+    header: &NoteHeader,
+    properties: &PropertiesBlock,
+    find: Option<&FindBar>,
+) {
+    if probe::requested().is_none() {
+        return;
+    }
+    let p = properties.downgrade();
+    let (b, v, s, h) = (
+        view.buffer().downgrade(),
+        view.downgrade(),
+        scroller.downgrade(),
+        header.widget().downgrade(),
+    );
+    let mut items: Vec<probe::Tracked> = vec![
+        ("buffer", Box::new(move || b.upgrade().is_some())),
+        ("view", Box::new(move || v.upgrade().is_some())),
+        ("scroller", Box::new(move || s.upgrade().is_some())),
+        ("header", Box::new(move || h.upgrade().is_some())),
+        ("properties", Box::new(move || p.upgrade().is_some())),
+    ];
+    if let Body::Live(e) = body {
+        let w = e.downgrade();
+        items.push(("editor", Box::new(move || w.upgrade().is_some())));
+    }
+    if let Some(f) = find {
+        let w = f.widget().downgrade();
+        items.push(("find bar", Box::new(move || w.upgrade().is_some())));
+    }
+    probe::track(items);
+}
+
+/// What the pane shows, top to bottom: the banner for a note Burrow won't
+/// edit, the disk banner, the find bar (above the title and the text, as in
+/// GNOME Text Editor, ED-21) and the header.
+fn build_root(
+    read_only: Option<ReadOnly>,
+    hooks: &PaneHooks,
+    find: Option<&FindBar>,
+    header: &NoteHeader,
+) -> (gtk::Box, adw::Banner, DiskNotice) {
+    let banner = adw::Banner::builder().revealed(false).build();
+    show_read_only(&banner, read_only);
+    let on_notice = hooks.on_notice.clone();
+    let notice = DiskNotice::new(move |a| on_notice(a));
+    let root = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    root.append(&banner);
+    root.append(notice.widget());
+    if let Some(f) = find {
+        root.append(f.widget());
+    }
+    root.append(header.widget());
+    (root, banner, notice)
+}
+
 impl Pane {
     /// Read the note and build its pane, without loading the text yet (G17).
     /// `Err` if the file can't be read; the caller keeps what it had.
-    /// `on_edit` runs after every edit the user makes (the autosave timer);
-    /// `on_title` gets what the title field asks for (NOTE-01); `on_notice`
-    /// gets the disk banner's buttons (VLT-08); `on_toast` shows a message
-    /// about a property edit.
-    pub fn open(
-        vault: &Vault,
-        rel: &Path,
-        raw: bool,
-        on_edit: impl Fn() + 'static,
-        on_title: impl Fn(TitleEvent) + 'static,
-        on_notice: impl Fn(NoticeAction) + 'static,
-        on_toast: impl Fn(String) + 'static,
-    ) -> io::Result<Pane> {
+    pub fn open(vault: &Vault, rel: &Path, raw: bool, hooks: PaneHooks) -> io::Result<Pane> {
         let t0 = Instant::now();
-        let full = vault.root().join(rel);
-        let opened = open_note(&full)?;
-        let doc = Rc::new(RefCell::new(NoteDoc::new(full.clone(), &opened)));
+        let path = NotePath::new(vault.root(), rel);
+        let opened = open_note(&path.full())?;
+        let doc = Rc::new(RefCell::new(NoteDoc::new(path.full(), &opened)));
         let loaded = Rc::new(Cell::new(false));
         let raw = Rc::new(Cell::new(raw));
-        let link_from = Rc::new(RefCell::new(rel.to_path_buf()));
-        let note_folder = NoteFolder::default();
-        let follow = FollowSlot::default();
-        let tag = TagSlot::default();
         let search = Rc::new(RefCell::new(SearchHits::default()));
-        let mut find = None;
 
-        // The text area. A fresh editor, empty until the first paint.
-        let (body, view): (Body, gtk::TextView) = match opened.read_only {
-            Some(ReadOnly::TooLarge) => {
-                let view = gtk::TextView::builder()
-                    .editable(false)
-                    .cursor_visible(false)
-                    .monospace(true)
-                    .wrap_mode(gtk::WrapMode::WordChar)
-                    .left_margin(24)
-                    .right_margin(24)
-                    .build();
-                (Body::Plain(view.clone()), view)
-            }
-            read_only => {
-                let editor = LiveEditor::new(full.parent().map(PathBuf::from).unwrap_or_default());
-                install_resolvers(&editor, vault, &link_from);
-                editor.set_completion(completion_source(vault, &link_from, &note_folder));
-                // ED-22, §12: the app's settings (borrowed, then released).
-                let settings = vault.app_settings();
-                editor.enable_spell_check(&settings);
-                editor.follow_preferences(&settings);
-                let view: gtk::TextView = editor.view().clone().upcast();
-                if read_only.is_some() {
-                    view.set_editable(false);
-                }
-                let (d, l) = (doc.clone(), loaded.clone());
-                editor.buffer().connect_changed(move |_| {
-                    // The load's own `set_text` is not an edit.
-                    if l.get() {
-                        d.borrow_mut().edited();
-                        on_edit();
-                    }
-                });
-                (Body::Live(editor), view)
-            }
-        };
+        let (body, view) = build_body(vault, &path, &doc, &loaded, opened.read_only, &hooks);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -708,111 +889,27 @@ impl Pane {
             .build();
         let header = NoteHeader::new(&scroller, &view);
         header.set_title(&of_path(rel), vault.is_auto_titled(rel));
-        header.connect_title(on_title);
+        let on_title = hooks.on_title.clone();
+        header.connect_title(move |ev| on_title(ev));
         let properties = PropertiesBlock::new();
         header.append_row(properties.widget());
         properties.set_hidden_for_raw(raw.get());
+        let mut find = None;
         if let Body::Live(editor) = &body {
-            // Shown now, not at the load: the block is in the first frame,
-            // so the body's top margin never jumps (ED-24, §6.1 G17).
-            let weak = vault.downgrade();
-            properties.show(&frontmatter::parse(&opened.text), &|key| {
-                stored_type(&weak, key)
-            });
-            let (block, margin) = (properties.clone(), header.clone());
-            let w = weak.clone();
-            editor.connect_front_matter(move |parsed| {
-                block.show(parsed, &|key| stored_type(&w, key));
-                margin.sync_top_margin_for(parsed);
-            });
-            let on_toast: Rc<dyn Fn(String)> = Rc::new(on_toast);
-            install_attach(editor, vault, &link_from, &on_toast);
-            install_property_lookup(&properties, vault, &link_from, &follow, &tag, &note_folder);
-            properties.set_title_widget(header.title());
-            // Weak: the header holds this handler, and the block lives in it.
-            let block = properties.downgrade();
-            header.connect_active(move |on| {
-                if let Some(b) = block.upgrade() {
-                    b.set_header_active(on);
-                }
-            });
+            show_properties(editor, vault, &header, &properties, &opened.text);
+            wire_properties(editor, vault, &path, &properties, &loaded, &hooks);
             properties.set_editable(opened.read_only.is_none());
-            // ED-21: find works in a read-only note that shows live, not in
-            // a plain one (§20).
-            find = Some(FindBar::new(editor, &properties));
-            SearchHits::clear_on_change(&search, editor.buffer(), &properties, &loaded);
-            let toast = on_toast.clone();
-            properties.connect_notice(move |text| toast(text));
-            // Weak: the editor's handler above holds the block.
-            let (ed, block, l) = (editor.downgrade(), properties.downgrade(), loaded.clone());
-            properties.connect_edit(move |edit| {
-                let Some(ed) = ed.upgrade().filter(|_| l.get()) else {
-                    // Not loaded yet, or gone: an edit is never dropped silently.
-                    on_toast(properties::refusal_text(&Refusal::Stale, &edit));
-                    return false;
-                };
-                if let Err(refusal) = apply_property_edit(&ed, &edit) {
-                    on_toast(properties::refusal_text(&refusal, &edit));
-                    if let (Refusal::Core(EditError::BadInput), PropEdit::Set { index, .. }) =
-                        (refusal, &edit)
-                        && let Some(block) = block.upgrade()
-                    {
-                        block.mark_refused(*index);
-                    }
-                    return false;
-                }
-                true
-            });
+            find = Some(wire_find(editor, &properties, &search, &loaded));
         }
         #[cfg(feature = "dev")]
-        if probe::requested().is_some() {
-            // The leak probe (BURROW_LEAK_PROBE): weak handles on what must die.
-            let p = properties.downgrade();
-            let (b, v, s, h) = (
-                view.buffer().downgrade(),
-                view.downgrade(),
-                scroller.downgrade(),
-                header.widget().downgrade(),
-            );
-            let mut items: Vec<probe::Tracked> = vec![
-                ("buffer", Box::new(move || b.upgrade().is_some())),
-                ("view", Box::new(move || v.upgrade().is_some())),
-                ("scroller", Box::new(move || s.upgrade().is_some())),
-                ("header", Box::new(move || h.upgrade().is_some())),
-                ("properties", Box::new(move || p.upgrade().is_some())),
-            ];
-            if let Body::Live(e) = &body {
-                let w = e.downgrade();
-                items.push(("editor", Box::new(move || w.upgrade().is_some())));
-            }
-            if let Some(f) = &find {
-                let w = f.widget().downgrade();
-                items.push(("find bar", Box::new(move || w.upgrade().is_some())));
-            }
-            probe::track(items);
-        }
+        track_for_probe(&body, &view, &scroller, &header, &properties, find.as_ref());
 
-        let banner = adw::Banner::builder().revealed(false).build();
-        show_read_only(&banner, opened.read_only);
-        let notice = DiskNotice::new(on_notice);
-        let root = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .build();
-        root.append(&banner);
-        root.append(notice.widget());
-        // ED-21: above the title and the text, as in GNOME Text Editor.
-        if let Some(f) = &find {
-            root.append(f.widget());
-        }
-        root.append(header.widget());
-
+        let (root, banner, notice) = build_root(opened.read_only, &hooks, find.as_ref(), &header);
         let pane = Pane {
-            rel: rel.to_path_buf(),
-            link_from,
+            path,
             heading: Rc::default(),
             search,
             find,
-            full,
             doc,
             body,
             header,
@@ -827,19 +924,16 @@ impl Pane {
             held: false,
             discarded: false,
             retitle: None,
-            hooks: Rc::new(RefCell::new(LoadHooks::default())),
-            note_folder,
-            follow,
-            tag,
+            load_hooks: Rc::new(RefCell::new(LoadHooks::default())),
         };
-        pane.defer_load(opened, t0);
+        pane.start_load(opened, t0);
         Ok(pane)
     }
 
     /// G17: load once the empty view has been laid out and painted. The pane
     /// isn't in a window yet, so this waits for it to be mapped, then for the
     /// frame clock's next paint.
-    fn defer_load(&self, opened: Opened, t0: Instant) {
+    fn start_load(&self, opened: Opened, t0: Instant) {
         let job = Rc::new(RefCell::new(Some(LoadJob {
             text: opened.text,
             ending: opened.ending,
@@ -852,11 +946,11 @@ impl Pane {
             heading: self.heading.clone(),
             search: self.search.clone(),
             block: self.properties.downgrade(),
-            rel: self.rel.clone(),
+            rel: self.path.shared().clone(),
             header: self.header.widget().downgrade(),
             t0,
         })));
-        let hooks = self.hooks.clone();
+        let hooks = self.load_hooks.clone();
         let arm = {
             let hooks = hooks.clone();
             move |w: &gtk::Widget| {
@@ -892,34 +986,8 @@ impl Pane {
         self.root.upcast_ref()
     }
 
-    pub fn rel(&self) -> &Path {
-        &self.rel
-    }
-
-    /// ED-10: `f` runs when the user follows a link in the note, in its
-    /// text or in a property value (§20).
-    pub fn connect_follow(&self, f: impl Fn(Follow) + 'static) {
-        let f: Rc<dyn Fn(Follow)> = Rc::new(f);
-        *self.follow.borrow_mut() = Some(f.clone());
-        if let Body::Live(e) = &self.body {
-            e.connect_follow(move |link| f(link));
-        }
-    }
-
-    /// NAV-06: `f` runs with a tag's name when the user clicks a tag in the
-    /// note's text or a tag chip, or presses Alt+Enter in a tag (ED-10,
-    /// §20).
-    pub fn connect_tag(&self, f: impl Fn(String) + 'static) {
-        let f: Rc<dyn Fn(String)> = Rc::new(f);
-        *self.tag.borrow_mut() = Some(f.clone());
-        if let Body::Live(e) = &self.body {
-            e.connect_tag(move |name| f(name));
-        }
-    }
-
-    /// NOTE-02: `f` says where a note made from the autocomplete goes.
-    pub fn set_note_folder(&self, f: impl Fn() -> PathBuf + 'static) {
-        *self.note_folder.borrow_mut() = Some(Box::new(f));
+    pub fn rel(&self) -> PathBuf {
+        self.path.rel()
     }
 
     /// WIN-04: the window is below 500 sp: the properties block folds to
@@ -1028,7 +1096,7 @@ impl Pane {
 
     /// The note's name: its file name without `.md`.
     pub fn name(&self) -> String {
-        of_path(&self.rel)
+        of_path(&self.path.rel.borrow())
     }
 
     pub fn header(&self) -> &NoteHeader {
@@ -1052,15 +1120,6 @@ impl Pane {
         matches!(&self.body, Body::Live(e) if e.view().is_editable())
     }
 
-    /// ED-13: `f` hears whether Insert… works here whenever the note
-    /// becomes, or stops being, one Burrow edits (a reload, VLT-08).
-    pub fn connect_can_insert(&self, f: impl Fn(bool) + 'static) {
-        if let Body::Live(e) = &self.body {
-            e.view()
-                .connect_editable_notify(move |v| f(v.is_editable()));
-        }
-    }
-
     /// ED-13: Insert… in the main menu: the insert menu at the cursor, the
     /// editor focused. Once the note has loaded.
     pub fn open_insert_menu(&self) {
@@ -1073,16 +1132,14 @@ impl Pane {
 
     /// The note was renamed or moved, here or outside Burrow.
     pub fn set_rel(&mut self, vault: &Vault, rel: &Path) {
-        self.rel = rel.to_path_buf();
-        // Relative wikilinks resolve from the note's folder (LINK-01).
-        *self.link_from.borrow_mut() = rel.to_path_buf();
-        self.full = vault.root().join(rel);
+        self.path.set(rel);
+        let full = self.path.full();
         if let Body::Live(e) = &self.body {
             // Images found without the index are looked for next to the note.
-            e.set_base_dir(self.full.parent().map(PathBuf::from).unwrap_or_default());
+            e.set_base_dir(full.parent().map(PathBuf::from).unwrap_or_default());
             e.links_changed();
         }
-        self.doc.borrow_mut().set_path(self.full.clone());
+        self.doc.borrow_mut().set_path(full);
         self.header
             .set_title(&of_path(rel), vault.is_auto_titled(rel));
     }
@@ -1172,13 +1229,13 @@ impl Pane {
     /// after a Discard. If the file can't be read the discard is withdrawn,
     /// so the unsaved changes are asked about again.
     pub fn reload_from_disk(&mut self) {
-        match open_note(&self.full) {
+        match open_note(&self.path.full()) {
             Ok(opened) => {
                 self.reload(opened);
                 self.notice.hide();
             }
             Err(e) => {
-                eprintln!("burrow: can't reload {}: {e}", self.full.display());
+                eprintln!("burrow: can't reload {}: {e}", self.path.full().display());
                 self.discarded = false;
             }
         }
@@ -1230,14 +1287,14 @@ impl Pane {
             // load is stale. The caller asks again shortly.
             return DiskOutcome::NotReady;
         }
-        let opened = match open_note(&self.full) {
+        let opened = match open_note(&self.path.full()) {
             Ok(o) => o,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.disk_deleted();
                 return DiskOutcome::Gone;
             }
             Err(e) => {
-                eprintln!("burrow: can't read {}: {e}", self.full.display());
+                eprintln!("burrow: can't read {}: {e}", self.path.full().display());
                 return DiskOutcome::Failed;
             }
         };
@@ -1295,7 +1352,7 @@ impl Pane {
     pub fn reload_undoable(&mut self) -> bool {
         // A value still being typed goes into the step Ctrl+Z brings back.
         self.properties.commit_pending();
-        match open_note(&self.full) {
+        match open_note(&self.path.full()) {
             Ok(opened) => {
                 self.reload_with(opened, Reload::Undoable);
                 self.notice.hide();
@@ -1306,7 +1363,7 @@ impl Pane {
                 false
             }
             Err(e) => {
-                eprintln!("burrow: can't reload {}: {e}", self.full.display());
+                eprintln!("burrow: can't reload {}: {e}", self.path.full().display());
                 false
             }
         }
@@ -1349,10 +1406,10 @@ impl Pane {
         let Some(text) = self.text_to_save() else {
             return SaveOutcome::Clean;
         };
-        let disk = match disk_hash(&self.full) {
+        let disk = match disk_hash(&self.path.full()) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("burrow: can't read {}: {e}", self.full.display());
+                eprintln!("burrow: can't read {}: {e}", self.path.full().display());
                 self.doc.borrow_mut().write_failed();
                 return SaveOutcome::Failed;
             }
@@ -1418,7 +1475,7 @@ impl Pane {
     /// clears `held`.
     fn hold(&mut self, vault: &Vault) -> Option<SaveOutcome> {
         self.held = false;
-        if !vault.save_held(&self.rel) {
+        if !vault.save_held(&self.path.rel.borrow()) {
             return None;
         }
         if self.doc.borrow().is_dirty() {
@@ -1452,19 +1509,19 @@ impl Pane {
     }
 
     fn write(&mut self, vault: &Vault, text: &str, hash: ContentHash) -> SaveOutcome {
-        match write_note(&self.full, text) {
+        match write_note(&self.path.full(), text) {
             Ok(()) => {
                 self.doc.borrow_mut().wrote(hash);
                 // Before the watcher can see the write (VLT-08).
-                vault.note_written(&self.rel, hash);
+                vault.note_written(&self.path.rel.borrow(), hash);
                 // The index follows the saved text (VLT-08, LINK-05, NOTE-03).
-                vault.note_saved(&self.rel, text);
+                vault.note_saved(&self.path.rel.borrow(), text);
                 self.stuck = false;
                 self.retitle = Some(text.to_string());
                 SaveOutcome::Saved
             }
             Err(e) => {
-                eprintln!("burrow: can't save {}: {e}", self.full.display());
+                eprintln!("burrow: can't save {}: {e}", self.path.full().display());
                 self.doc.borrow_mut().write_failed();
                 SaveOutcome::Failed
             }
@@ -1487,7 +1544,7 @@ struct LoadJob {
     heading: Rc<RefCell<Option<Goto>>>,
     search: Rc<RefCell<SearchHits>>,
     block: properties::WeakBlock,
-    rel: PathBuf,
+    rel: Rc<RefCell<PathBuf>>,
     /// The header's overlay, for the trace's clearance check.
     header: glib::WeakRef<gtk::Overlay>,
     t0: Instant,
@@ -1524,7 +1581,7 @@ impl LoadJob {
     fn run(self, clock: &gdk::FrameClock) {
         let t_load = Instant::now();
         if trace_open() {
-            trace_clearance(&self.rel, FIRST_FRAME, &self.header);
+            trace_clearance(&self.rel.borrow(), FIRST_FRAME, &self.header);
         }
         match &self.body {
             WeakBody::Live(e) => {
@@ -1585,7 +1642,7 @@ impl LoadJob {
         self.loaded.set(true);
         if trace_open() {
             // PERF-03: the text is on screen at the next frame's paint.
-            let (t0, rel, header) = (self.t0, self.rel, self.header);
+            let (t0, rel, header) = (self.t0, self.rel.borrow().clone(), self.header);
             let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
             let id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
             let id2 = id.clone();
@@ -1613,6 +1670,7 @@ impl LoadJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::vault::test_support::built_vault_of;
 
     #[test]
     fn disk_hash_tells_changed_from_gone() {
@@ -1640,5 +1698,25 @@ mod tests {
         assert_eq!(first_after(&hits, 9), Pos::new(14, 1));
         // None after it (the note changed): the next line.
         assert_eq!(first_after(&hits, 14), Pos::new(15, 0));
+    }
+
+    #[test]
+    fn a_renamed_note_resolves_its_links_from_the_new_folder() {
+        let (dir, vault) = built_vault_of(&[
+            ("a/n.md", ""),
+            ("a/near-a.md", ""),
+            ("b/m.md", ""),
+            ("b/near-b.md", ""),
+        ]);
+        let at = NotePath::new(vault.root(), Path::new("a/n.md"));
+        // Made before the rename, as the editor's are.
+        let source = completion_source(&vault, at.shared(), &(Rc::new(PathBuf::new) as NoteFolder));
+        assert!((source.resolves)("./near-a"));
+        assert!(!(source.resolves)("./near-b"));
+        at.set(Path::new("b/m.md"));
+        assert!((source.resolves)("./near-b"));
+        assert!(!(source.resolves)("./near-a"));
+        assert_eq!(at.rel(), Path::new("b/m.md"));
+        assert_eq!(at.full(), dir.path().join("b/m.md"));
     }
 }

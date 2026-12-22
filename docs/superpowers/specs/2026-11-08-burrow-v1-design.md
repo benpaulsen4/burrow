@@ -2919,9 +2919,9 @@ with rabbit ears, in `design/icon/`).
   (`burrow_core::snippet`) builds them from the parser's model, and the app
   shows what it is given. In detail:
   - **Some snippets now show more than before** (decided while building
-    R4, as a reading of Ben's rule; awaiting his confirmation). Taking "as
-    the editor shows it" literally, what the editor shows as text stays in the
-    snippet, where search, backlinks and the tag filter used to strip it:
+    R4, as a reading of Ben's rule; Ben confirmed it on 2026-12-21). Taking
+    "as the editor shows it" literally, what the editor shows as text stays
+    in the snippet, where search, backlinks and the tag filter used to strip it:
     an ordered list's number (`12. restic init`), a note embed
     (`![[Note]]`, so a backlink from one now reads `![[Note]]`), an image
     or embed in the middle of a line (`![alt](p.png)`), a block reference
@@ -2943,8 +2943,22 @@ with rabbit ears, in `design/icon/`).
     shows less around the highlight than the whole line would.
   - Runs of whitespace become one space. The cut puts the highlight first,
     a third of the room left before it, with "…" at each cut. With no
-    highlight (the tag filter) the line is cut from its start (decided
-    while building R4; awaiting Ben's confirmation).
+    highlight (the tag filter) the cut centres on the first tag left out
+    of the line in the same way: the tag's place first, then a third of the
+    room before it. A line cut from its start was R4's first reading; Ben
+    chose this on 2026-12-21.
+
+**Decided for the rectification sweep (R5, 2026-12-21):**
+- **Show in Files fails the same way everywhere.** The vault switcher's
+  and Preferences' Show in Files (the app-level action) used to only log a
+  failure. They now say "Couldn’t open Files" in a toast, the same words as
+  the sidebar menus' Show in Files, on the window the action came from
+  (over Preferences, in its own toast, since that dialog covers the
+  window's). A dismissed portal dialog stays silent in all of them. The
+  welcome window has no Show in Files, so it has nothing to say. Ben
+  decided this for the vault switcher on 2026-12-21; extending it to
+  Preferences was decided while building R5, as part of "the same way
+  everywhere", and is awaiting his confirmation.
 
 ## 21. Revision history
 

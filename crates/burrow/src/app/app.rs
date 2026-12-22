@@ -1,9 +1,11 @@
 //! Application lifecycle (VLT-03, VLT-04): startup, activation, quit, and
 //! which window shows when.
 
+use super::launch::launch_done;
 use super::preferences::{Preferences, PrefsInit};
 use super::vault::{GioEffects, Vault};
 use super::welcome::{Welcome, WelcomeMsg, pick_folder};
+use super::window::{add_toast, toast_overlay};
 use crate::i18n::gettext;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
@@ -177,6 +179,25 @@ impl App {
         self.preferences = Some(ctl);
     }
 
+    /// A toast where the user is looking: over Preferences while it is
+    /// open, else on the active window.
+    fn toast(&self, text: String) {
+        if let Some(ctl) = &self.preferences
+            && ctl.widget().root().is_some()
+        {
+            ctl.widget()
+                .add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        } else if let Some(toasts) = relm4::main_application()
+            .active_window()
+            .as_ref()
+            .and_then(toast_overlay)
+        {
+            add_toast(&toasts, text);
+        } else {
+            eprintln!("burrow: no window to say: {text}");
+        }
+    }
+
     /// The open vault's folder, if one is open.
     pub fn vault_root(&self) -> Option<PathBuf> {
         self.vault.as_ref().map(Vault::root)
@@ -252,14 +273,14 @@ fn vault_actions(app: &adw::Application) {
     let files = gio::SimpleAction::new("show-in-files", None);
     files.connect_activate(|_, _| {
         if let Some(root) = with_app(|a| a.vault_root()) {
+            // NAV-02: a failure says so, as the window's Show in Files does.
+            let done = launch_done("show the vault in Files".into(), || {
+                with_app(|a| a.toast(gettext("Couldn’t open Files")));
+            });
             gtk::FileLauncher::new(Some(&gio::File::for_path(root))).launch(
                 relm4::main_application().active_window().as_ref(),
-                None::<&gio::Cancellable>,
-                |r| {
-                    if let Err(e) = r {
-                        eprintln!("burrow: can't show the vault in Files: {e}");
-                    }
-                },
+                gio::Cancellable::NONE,
+                done,
             );
         }
     });

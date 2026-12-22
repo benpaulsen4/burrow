@@ -10,14 +10,14 @@
 //!   from outside. Undo takes it out of the queue and runs the same scan
 //!   again, which brings it all back. Nothing needs filtering at the reader.
 //! - **The watcher** sees the item on disk the whole time. Events for hidden
-//!   paths are ignored (`Inner::is_hidden`), so the tree never flickers it
+//!   paths are ignored (`TrashState::hides`), so the tree never flickers it
 //!   back; an outside rename of a pending item remaps the queue
 //!   (`pending_renamed`); the removal event after the real trash finds
 //!   nothing to do.
 //! - **Committing** is `gio::File::trash`, run asynchronously (`start_commits`)
 //!   for the timer and for a second deletion, and blocking only for quit and
 //!   for a name conflict, which need the name free now. While an async commit
-//!   runs the item sits in `Inner::committing`, still hidden, and the
+//!   runs the item sits in `TrashState::committing`, still hidden, and the
 //!   application is held so it can't exit halfway. A move waits for it
 //!   (`trash_committing`).
 //! - **Names.** A pending item's name counts as free in every "taken" check
@@ -32,13 +32,15 @@
 //!   deleted permanently without it; at quit the item is left on disk.
 //! - **Undo tokens of moves.** A trashed item's name can be taken by another
 //!   note before Undo of an earlier move runs, so the trash is logged in
-//!   `Inner::renames` (as a rename to a name that can't exist) and
+//!   `MoveState::renames` (as a rename to a name that can't exist) and
 //!   `renamed_since` voids those tokens.
 
 use super::*;
 use crate::app::paths::ident;
+use crate::app::window::TrashMsg;
 use crate::i18n::{gettext, gettext_f};
-use burrow_core::trash::Pending;
+use burrow_core::trash::{Pending, TrashQueue};
+use std::time::Instant;
 
 /// Why a trash or a permanent delete didn't start.
 #[derive(Debug)]
@@ -126,6 +128,139 @@ impl Meta {
     }
 }
 
+/// NOTE-07: what waits for the trash and what is on its way there.
+pub(super) struct TrashState {
+    /// Items waiting to be trashed. Hidden everywhere (tree, index, name
+    /// checks, history) but still on disk.
+    queue: TrashQueue,
+    /// What each pending item took out of `state.json`, for Undo.
+    meta: Vec<Meta>,
+    /// Items on their way to the trash (or being deleted) on a worker: out
+    /// of the queue, still on disk, still hidden.
+    committing: Vec<(u64, PathBuf)>,
+    commit_seq: u64,
+    /// The window that asked for each commit (by key), for its question.
+    commit_win: HashMap<u64, WinId>,
+    /// The queue id of each commit that came from the queue (by key), so an
+    /// Undo can tell "on its way" from "done".
+    commit_ids: HashMap<u64, u64>,
+    /// Undos asked for during a move, run when it is over.
+    undo_requested: Vec<DeferredUndo>,
+}
+
+impl TrashState {
+    pub(super) fn new() -> Self {
+        TrashState {
+            queue: TrashQueue::new(),
+            meta: Vec::new(),
+            committing: Vec::new(),
+            commit_seq: 0,
+            commit_win: HashMap::new(),
+            commit_ids: HashMap::new(),
+            undo_requested: Vec::new(),
+        }
+    }
+
+    /// The path is, or is under, an item waiting to be trashed or on its
+    /// way to the trash.
+    pub(super) fn hides(&self, rel: &Path) -> bool {
+        self.queue.hides(rel) || self.committing.iter().any(|(_, p)| rel.starts_with(p))
+    }
+
+    /// The path is, or is under, an item waiting to be trashed (not one on
+    /// its way): its name counts as free.
+    pub(super) fn pending(&self, rel: &Path) -> bool {
+        self.queue.hides(rel)
+    }
+
+    /// Queue `rel`, with what it takes out of `state`. Returns its id and
+    /// what the queue let go of (an earlier item, to commit now).
+    fn push(
+        &mut self,
+        win: WinId,
+        rel: &Path,
+        now: Instant,
+        state: &VaultState,
+    ) -> (u64, Vec<Pending>) {
+        let (id, committed) = self.queue.push(rel.to_path_buf(), now);
+        self.meta.push(Meta::of(id, win, state, rel));
+        (id, committed)
+    }
+
+    /// Items just taken out of the queue are on their way: hidden until
+    /// they are gone (or restored). Returns them with their keys.
+    fn begin(&mut self, items: Vec<Pending>) -> Vec<(u64, PathBuf)> {
+        items
+            .into_iter()
+            .map(|p| {
+                let win = self
+                    .meta
+                    .iter()
+                    .position(|m| m.id == p.id)
+                    .map(|i| self.meta.remove(i).win);
+                let key = self.next_key(p.path.clone());
+                self.commit_ids.insert(key, p.id);
+                if let Some(w) = win {
+                    self.commit_win.insert(key, w);
+                }
+                (key, p.path)
+            })
+            .collect()
+    }
+
+    /// A permanent delete that `win` asked for is on its way. Returns its
+    /// key.
+    fn begin_delete(&mut self, win: WinId, rel: &Path) -> u64 {
+        let key = self.next_key(rel.to_path_buf());
+        self.commit_win.insert(key, win);
+        key
+    }
+
+    fn next_key(&mut self, rel: PathBuf) -> u64 {
+        self.commit_seq += 1;
+        let key = self.commit_seq;
+        self.committing.push((key, rel));
+        key
+    }
+
+    /// The commit `key` ended, one way or another.
+    fn end(&mut self, key: u64) {
+        self.committing.retain(|(k, _)| *k != key);
+        self.commit_win.remove(&key);
+        self.commit_ids.remove(&key);
+    }
+
+    /// Undo of the item `id`: out of the queue, with what it took given
+    /// back to `state`.
+    fn undo(&mut self, id: u64, state: &mut VaultState) -> Result<Pending, UndoError> {
+        let Some(pending) = self.queue.undo(id) else {
+            return Err(if self.commit_ids.values().any(|i| *i == id) {
+                UndoError::Committing
+            } else {
+                UndoError::Committed
+            });
+        };
+        if let Some(i) = self.meta.iter().position(|m| m.id == id) {
+            let meta = self.meta.remove(i);
+            meta.restore(state);
+        }
+        Ok(pending)
+    }
+
+    /// `from` was renamed to `to`: a pending item at or under it follows.
+    pub(super) fn remap(&mut self, from: &Path, to: &Path) {
+        self.queue.remap(from, to);
+        for m in &mut self.meta {
+            m.remap(from, to);
+        }
+    }
+
+    /// The window that asked for the commit `key`, if it said.
+    fn window_of(&self, key: u64) -> Option<WinId> {
+        self.commit_win.get(&key).copied()
+    }
+}
+
 /// What a worker commit does when the trash says "not supported".
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -151,11 +286,10 @@ impl Vault {
         let now = self.fx().now();
         let (id, committed) = {
             let mut b = self.0.borrow_mut();
-            let (id, committed) = b.trash.push(rel.to_path_buf(), now);
-            let meta = Meta::of(id, win, &b.state, rel);
-            b.trash_meta.push(meta);
+            let b = &mut *b;
+            let (id, committed) = b.trash.push(win, rel, now, &b.state);
             // The trash is a path change for the Undo tokens of moves.
-            b.log_removed(rel);
+            b.moves.log_removed(rel);
             (id, committed)
         };
         // Out of the queue means "on its way": hidden all the same.
@@ -173,11 +307,8 @@ impl Vault {
         self.check_deletable(rel)?;
         let items = {
             let mut b = self.0.borrow_mut();
-            b.log_removed(rel);
-            b.commit_seq += 1;
-            let key = b.commit_seq;
-            b.committing.push((key, rel.to_path_buf()));
-            b.commit_win.insert(key, win);
+            b.moves.log_removed(rel);
+            let key = b.trash.begin_delete(win, rel);
             vec![(key, rel.to_path_buf())]
         };
         self.hide(Some(win), rel);
@@ -192,7 +323,7 @@ impl Vault {
             return Err(TrashError::Busy);
         }
         if rel.as_os_str().is_empty()
-            || self.0.borrow().is_hidden(rel)
+            || self.0.borrow().trash.hides(rel)
             || std::fs::symlink_metadata(self.root().join(rel)).is_err()
         {
             return Err(TrashError::Missing);
@@ -210,18 +341,9 @@ impl Vault {
         }
         let pending = {
             let mut b = self.0.borrow_mut();
-            let Some(pending) = b.trash.undo(id) else {
-                return Err(if b.commit_ids.values().any(|i| *i == id) {
-                    UndoError::Committing
-                } else {
-                    UndoError::Committed
-                });
-            };
-            if let Some(i) = b.trash_meta.iter().position(|m| m.id == id) {
-                let meta = b.trash_meta.remove(i);
-                meta.restore(&mut b.state);
-            }
-            b.log_restored(&pending.path);
+            let b = &mut *b;
+            let pending = b.trash.undo(id, &mut b.state)?;
+            b.moves.log_restored(&pending.path);
             pending
         };
         self.resync(&pending.path);
@@ -236,6 +358,7 @@ impl Vault {
         if self.move_running() {
             self.0
                 .borrow_mut()
+                .trash
                 .undo_requested
                 .push((id, Box::new(done)));
         } else {
@@ -245,7 +368,7 @@ impl Vault {
 
     /// The move is over: the Undos asked for meanwhile run.
     pub(super) fn run_requested_undos(&self) {
-        let asked = std::mem::take(&mut self.0.borrow_mut().undo_requested);
+        let asked = std::mem::take(&mut self.0.borrow_mut().trash.undo_requested);
         for (id, done) in asked {
             done(self.undo_trash(id));
         }
@@ -255,7 +378,7 @@ impl Vault {
     /// could run under it. (Watcher batches don't wait: hidden paths are
     /// ignored by `apply`.)
     pub(super) fn trash_committing(&self) -> bool {
-        !self.0.borrow().committing.is_empty()
+        !self.0.borrow().trash.committing.is_empty()
     }
 
     /// NOTE-07: something is about to take the name `rel`. A pending trash of
@@ -265,7 +388,7 @@ impl Vault {
     pub(super) fn commit_conflicting(&self, rel: &Path) -> io::Result<()> {
         let items = {
             let mut b = self.0.borrow_mut();
-            let taken = b.trash.take_conflicting(rel);
+            let taken = b.trash.queue.take_conflicting(rel);
             drop(b);
             self.begin_commit(taken)
         };
@@ -293,7 +416,7 @@ impl Vault {
     pub fn commit_all_now(&self) {
         let items = {
             let mut b = self.0.borrow_mut();
-            let all = b.trash.drain();
+            let all = b.trash.queue.drain();
             drop(b);
             self.begin_commit(all)
         };
@@ -313,25 +436,7 @@ impl Vault {
     /// Items just taken out of the queue are on their way: hidden until they
     /// are gone (or restored). Returns them with their keys.
     fn begin_commit(&self, items: Vec<Pending>) -> Vec<(u64, PathBuf)> {
-        let mut b = self.0.borrow_mut();
-        items
-            .into_iter()
-            .map(|p| {
-                let win = b
-                    .trash_meta
-                    .iter()
-                    .position(|m| m.id == p.id)
-                    .map(|i| b.trash_meta.remove(i).win);
-                b.commit_seq += 1;
-                let key = b.commit_seq;
-                b.committing.push((key, p.path.clone()));
-                b.commit_ids.insert(key, p.id);
-                if let Some(w) = win {
-                    b.commit_win.insert(key, w);
-                }
-                (key, p.path)
-            })
-            .collect()
+        self.0.borrow_mut().trash.begin(items)
     }
 
     /// Run the commits of items from the queue: on a worker, asynchronously.
@@ -373,10 +478,10 @@ impl Vault {
         // The window that deleted the item, else any.
         let win = {
             let b = self.0.borrow();
-            b.commit_win
-                .get(&key)
-                .and_then(|id| b.windows.get(id))
-                .or_else(|| b.windows.values().next())
+            b.trash
+                .window_of(key)
+                .and_then(|id| b.wins.windows.get(&id))
+                .or_else(|| b.wins.windows.values().next())
                 .map(|e| e.ctl.widget().clone())
         };
         let fx = self.fx();
@@ -384,10 +489,7 @@ impl Vault {
     }
 
     fn end_commit(&self, key: u64) {
-        let mut b = self.0.borrow_mut();
-        b.committing.retain(|(k, _)| *k != key);
-        b.commit_win.remove(&key);
-        b.commit_ids.remove(&key);
+        self.0.borrow_mut().trash.end(key);
     }
 
     /// A commit ended. The item is gone (nothing to do: the watcher's
@@ -417,7 +519,7 @@ impl Vault {
             return;
         }
         let now = self.fx().now();
-        let due = self.0.borrow_mut().trash.due(now);
+        let due = self.0.borrow_mut().trash.queue.due(now);
         let items = self.begin_commit(due);
         self.start_commits(items);
     }
@@ -441,17 +543,18 @@ impl Vault {
     /// Hide `rel`: nobody has it open, the other windows are told, and the
     /// scan finds it gone.
     fn hide(&self, win: Option<WinId>, rel: &Path) {
-        self.0.borrow_mut().claims.removed_under(rel);
+        self.0.borrow_mut().wins.claims.removed_under(rel);
         let others: Vec<WinId> = self
             .0
             .borrow()
+            .wins
             .windows
             .keys()
             .copied()
             .filter(|id| Some(*id) != win)
             .collect();
         for id in others {
-            self.send(id, WinMsg::Trashed(rel.to_path_buf()));
+            self.send(id, WinMsg::Trash(TrashMsg::Trashed(rel.to_path_buf())));
         }
         self.resync(rel);
     }
@@ -468,53 +571,16 @@ impl Vault {
 
     /// A pending item was renamed from outside: the queue follows it.
     pub(super) fn pending_renamed(&self, from: &Path, to: &Path) {
-        let mut b = self.0.borrow_mut();
-        b.trash.remap(from, to);
-        for m in &mut b.trash_meta {
-            m.remap(from, to);
-        }
+        self.0.borrow_mut().trash.remap(from, to);
     }
 
     /// Say something in a window (any): a failure with nobody to ask.
     fn say(&self, text: String) {
         let msg = WinMsg::Toast(text);
         self.fx().sending(WinId(0), &msg);
-        let first = self.0.borrow().windows.keys().next().copied();
+        let first = self.0.borrow().wins.windows.keys().next().copied();
         if let Some(id) = first {
             self.send(id, msg);
-        }
-    }
-}
-
-impl Inner {
-    /// Log the removal of `rel` as a rename to a name that can't exist (one
-    /// per removal), so a move's Undo token that touches it is void
-    /// (`renamed_since`).
-    fn log_removed(&mut self, rel: &Path) {
-        let gone = PathBuf::from(format!(".burrow-trashed-{}", self.rename_gen + 1));
-        self.log_path_change(rel.to_path_buf(), gone);
-    }
-
-    /// An Undo of a trash: the last removal of `rel` is reversed, so a
-    /// move's Undo finds the note again (`renamed_after`).
-    fn log_restored(&mut self, rel: &Path) {
-        let gone = self
-            .renames
-            .iter()
-            .rev()
-            .find(|(_, f, t)| f == rel && t.to_string_lossy().starts_with(".burrow-trashed-"))
-            .map(|(_, _, t)| t.clone());
-        if let Some(gone) = gone {
-            self.log_path_change(gone, rel.to_path_buf());
-        }
-    }
-
-    fn log_path_change(&mut self, from: PathBuf, to: PathBuf) {
-        self.rename_gen += 1;
-        let gen_ = self.rename_gen;
-        self.renames.push_back((gen_, from, to));
-        if self.renames.len() > 256 {
-            self.renames.pop_front();
         }
     }
 }
@@ -552,7 +618,7 @@ mod tests {
         run_until(&v, || !dir.path().join("a.md").exists());
         assert_eq!(fx.asked_delete_permanently(), ["a"]);
         assert!(!v.knows(Path::new("a.md")));
-        assert!(v.0.borrow().committing.is_empty());
+        assert!(v.0.borrow().trash.committing.is_empty());
     }
 
     #[test]
@@ -568,7 +634,7 @@ mod tests {
         assert!(dir.path().join("a.md").exists());
         assert!(v.knows(Path::new("a.md")), "back in the vault");
         assert!(v.tree().contains(Path::new("a.md")));
-        assert!(v.0.borrow().committing.is_empty());
+        assert!(v.0.borrow().trash.committing.is_empty());
     }
 
     #[test]
@@ -657,7 +723,7 @@ mod tests {
         assert_eq!(trashed(&v), [dir.path().join("A.md")]);
         assert!(!dir.path().join("A.md").exists());
         assert!(dir.path().join("B.md").exists());
-        assert!(v.0.borrow().committing.is_empty());
+        assert!(v.0.borrow().trash.committing.is_empty());
     }
 
     #[test]
@@ -821,7 +887,7 @@ mod tests {
         v.trash_item(WinId(1), Path::new("A.md")).unwrap();
         v.fake_effects().set_trash_supported(false);
         let e = v.rename_note(Path::new("B.md"), "A").unwrap_err();
-        assert!(matches!(e, RenameFailure::Io(_)));
+        assert!(matches!(e, RenameFailure::Move(MoveError::Rename(_))));
         // Nothing was deleted: A is back in the vault, B untouched.
         assert!(v.knows(Path::new("A.md")));
         assert!(dir.path().join("A.md").exists() && dir.path().join("B.md").exists());
@@ -861,7 +927,7 @@ mod tests {
         // The timer's commit failed (as `commit_done` is told by the worker).
         let key = {
             let mut b = v.0.borrow_mut();
-            let due = b.trash.drain();
+            let due = b.trash.queue.drain();
             drop(b);
             v.begin_commit(due)[0].0
         };
@@ -881,7 +947,10 @@ mod tests {
             Err(TrashError::Busy)
         ));
         assert_eq!(v.undo_trash(id), Err(UndoError::Busy));
-        assert!(v.0.borrow().trash.hides(Path::new("A.md")), "still pending");
+        assert!(
+            v.0.borrow().trash.pending(Path::new("A.md")),
+            "still pending"
+        );
         v.hold_for_tests(false);
         v.undo_trash(id).unwrap();
     }
@@ -999,7 +1068,7 @@ mod tests {
                 .unwrap()
         );
         // Restored, it is indexed again from the disk, not from the stray save.
-        let id = v.0.borrow().trash_meta[0].id;
+        let id = v.0.borrow().trash.meta[0].id;
         v.undo_trash(id).unwrap();
         assert!(
             v.with_index(|ix| ix.note(Path::new("A.md")).is_some())
@@ -1012,7 +1081,7 @@ mod tests {
         let (dir, v) = built_vault_of(&[("A.md", "a"), ("F/A.md", "old"), ("G/B.md", "b")]);
         v.trash_item(WinId(1), Path::new("F/A.md")).unwrap();
         // The index isn't ready: the move is refused after the name checks.
-        v.0.borrow_mut().index.retire();
+        v.0.borrow_mut().hub.index.retire();
         let e = v.move_item_now(Path::new("A.md"), Path::new("F/A.md"));
         assert!(e.is_err());
         assert!(trashed(&v).is_empty(), "a refusal commits nothing");
@@ -1056,6 +1125,7 @@ mod tests {
         let due =
             v.0.borrow_mut()
                 .trash
+                .queue
                 .due(Instant::now() + TrashQueue::DELAY * 2);
         let items = v.begin_commit(due);
         assert_eq!(v.undo_trash(id), Err(UndoError::Committing));

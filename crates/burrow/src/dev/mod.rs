@@ -15,6 +15,7 @@ pub mod insert_menu;
 pub mod layout;
 pub mod leak_probe;
 pub mod nav;
+pub mod pickers;
 pub mod popovers;
 pub mod prefs;
 pub mod spell;

@@ -459,13 +459,43 @@ mod tests {
     }
 
     #[test]
-    fn a_long_line_is_cut_from_its_start() {
+    fn a_long_line_is_cut_around_its_tag() {
+        let room = crate::snippet::CHARS;
+        let cut = |text: &str| tag_lines(text, "a")[0].snippet.text.clone();
+        // The tag's place first, then a third of the room before it.
         let text = format!("{} #a {}", "x".repeat(400), "y".repeat(400));
-        // No mark: cut from the start, to `snippet::CHARS` characters.
-        let s = &tag_lines(&text, "a")[0].snippet.text;
-        assert_eq!(*s, format!("{}…", "x".repeat(crate::snippet::CHARS)));
+        let before = room / 3;
+        assert_eq!(
+            cut(&text),
+            format!("…{} {}…", "x".repeat(before), "y".repeat(room - before - 1))
+        );
+        // A tag near the end of a long line: the words before it, "…" first.
+        let near_end = format!("{} #a end", "word ".repeat(80));
+        let s = cut(&near_end);
+        assert!(s.starts_with('…') && s.contains(" word word "), "{s}");
+        assert!(s.ends_with("word end"), "{s}");
+        assert!(!s.contains("#a"), "{s}");
+        assert_eq!(s.chars().count(), room + 1);
+        // A tag at the end with nothing after it fills the room before it.
         let short = format!("{} #a", "é".repeat(350));
-        let s = &tag_lines(&short, "a")[0].snippet.text;
-        assert!(!s.starts_with('…') && s.ends_with('…'));
+        let s = cut(&short);
+        assert_eq!(s, format!("…{}", "é".repeat(room)));
+        // A tag at the start: the line is cut from its start.
+        let start = format!("#a {}", "x".repeat(400));
+        assert_eq!(cut(&start), format!("{}…", "x".repeat(room)));
+        // The first tag of several centres the cut.
+        let two = format!(
+            "{} #a {} #a {}",
+            "x".repeat(300),
+            "y".repeat(300),
+            "z".repeat(300)
+        );
+        let s = cut(&two);
+        assert!(
+            s.starts_with("…x") && s.contains(" y") && !s.contains('z'),
+            "{s}"
+        );
+        // A line that fits is shown whole.
+        assert_eq!(cut("a short line #a here"), "a short line here");
     }
 }
