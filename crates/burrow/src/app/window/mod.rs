@@ -5,13 +5,18 @@
 //! The note is a `pane::Pane`: it loads after its first frame, autosaves
 //! (FILE-02) and is saved before the window or the note goes (FILE-04).
 
+mod actions;
 pub mod backlinks;
 pub mod breadcrumb;
+mod ctx;
 pub mod find_bar;
 mod history;
+mod layout;
 mod moves;
 pub mod notice;
+mod open;
 pub mod pane;
+mod saving;
 mod side;
 mod trash;
 
@@ -34,10 +39,13 @@ use burrow_core::markdown::Pos;
 use burrow_core::title::{self, of_path};
 use burrow_core::vault::state::{NewNotesIn, WindowState};
 use burrow_core::vault::watch::remap;
+use ctx::WinCtx;
 pub use history::HistoryMsg;
+use layout::{COMPACT_SP, Layout, LayoutCells, NARROW_SP, breakpoint};
 use moves::MoveFlow;
 pub use moves::MoveMsg;
 use notice::{NoticeAction, NoticeKind};
+use open::{Route, new_note_folder};
 use pane::{DiskOutcome, Goto, Pane, PaneHooks, PaneSlot, SaveOutcome};
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
@@ -54,119 +62,6 @@ pub use trash::TrashMsg;
 
 /// NAV-01: the sidebar is 272 px wide.
 const SIDEBAR_WIDTH: f64 = 272.0;
-
-/// WIN-04: below this width the sidebar and the note are separate pages
-/// (G1, G3).
-const NARROW_SP: f64 = 600.0;
-/// WIN-04: below this width backlinks open in a bottom sheet (G5) and the
-/// properties block folds to its summary row (G1).
-const COMPACT_SP: f64 = 500.0;
-
-/// WIN-04: the breakpoint for widths under `sp`. As it applies or goes it
-/// sets its half of `layout` (`set`) and sends `WinMsg::Layout`. With
-/// `split`, it also collapses the split view as it applies, before the next
-/// frame, and libadwaita restores it as it goes.
-///
-/// The 600 sp breakpoint is the window's; the 500 sp one is a breakpoint
-/// bin's inside it. A window applies only one breakpoint at a time, and two
-/// on the window would hand over at 500 sp, expanding the split view for a
-/// moment, which moves the note page and loses the focus.
-fn breakpoint(
-    sp: f64,
-    set: fn(&LayoutCells, bool),
-    split: Option<&adw::NavigationSplitView>,
-    layout: &Rc<LayoutCells>,
-    sender: &ComponentSender<NoteWindow>,
-) -> adw::Breakpoint {
-    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        sp,
-        adw::LengthUnit::Sp,
-    ));
-    if let Some(split) = split {
-        bp.add_setter(split, "collapsed", Some(&true.to_value()));
-    }
-    // The 500 sp bin's breakpoint drops the focus inside the bin (to the
-    // bottom sheet's own handle) as it applies or goes. The focus is still
-    // in place here: note it, and `layout_changed` gives it back.
-    let keep_focus = split.is_none();
-    for applied in [true, false] {
-        let (l, s) = (layout.clone(), sender.input_sender().clone());
-        let on = move |_: &adw::Breakpoint| {
-            if keep_focus {
-                l.note_focus();
-            }
-            set(&l, applied);
-            s.send(WinMsg::Layout).ok();
-        };
-        if applied {
-            bp.connect_apply(on);
-        } else {
-            bp.connect_unapply(on);
-        }
-    }
-    bp
-}
-
-/// WIN-04: what the breakpoints say, set as they apply, so `view!` never
-/// sees a stale value.
-#[derive(Debug)]
-pub struct LayoutCells {
-    narrow: Cell<bool>,
-    compact: Cell<bool>,
-    /// The window whose breakpoints these are. Weak: the window owns them.
-    window: glib::WeakRef<gtk::Window>,
-    /// The focus as the 500 sp breakpoint applied or went, to give back.
-    focus: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
-}
-
-impl LayoutCells {
-    fn new(window: &impl IsA<gtk::Window>) -> Self {
-        LayoutCells {
-            narrow: Cell::new(false),
-            compact: Cell::new(false),
-            window: window.upcast_ref::<gtk::Window>().downgrade(),
-            focus: RefCell::new(None),
-        }
-    }
-
-    /// Note this window's focus, active or not: a window that isn't active
-    /// crosses a breakpoint too (restored narrow, or resized by a tiling
-    /// extension). The first one noted holds until `take_focus`.
-    fn note_focus(&self) {
-        if self.focus.borrow().is_some() {
-            return;
-        }
-        let focus = self
-            .window
-            .upgrade()
-            .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
-        *self.focus.borrow_mut() = focus.map(|f| f.downgrade());
-    }
-
-    fn take_focus(&self) -> Option<gtk::Widget> {
-        self.focus.take().and_then(|w| w.upgrade())
-    }
-
-    fn set_narrow(&self, on: bool) {
-        self.narrow.set(on);
-    }
-
-    fn set_compact(&self, on: bool) {
-        self.compact.set(on);
-    }
-
-    /// The window's width class now.
-    pub fn get(&self) -> Layout {
-        if self.compact.get() {
-            Layout::Compact
-        } else if self.narrow.get() {
-            Layout::Narrow
-        } else {
-            Layout::Wide
-        }
-    }
-}
 
 pub struct WinInit {
     pub vault: Vault,
@@ -285,25 +180,6 @@ pub enum WinMsg {
     /// WIN-04: the focus the 500 sp breakpoint dropped couldn't go back:
     /// the shown page's own focus takes it (`focus_fallback`).
     FocusFallback,
-}
-
-/// WIN-04: the window's width class, from its breakpoints.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Layout {
-    /// 600 sp and wider: the sidebar beside the note (or hidden with F9).
-    #[default]
-    Wide,
-    /// Below 600 sp: the sidebar and the note are separate pages (G1, G3).
-    Narrow,
-    /// Below 500 sp: pages, and the backlinks sheet (G5) and the properties
-    /// summary row (G1).
-    Compact,
-}
-
-impl Layout {
-    fn paged(self) -> bool {
-        self != Layout::Wide
-    }
 }
 
 pub struct NoteWindow {
@@ -426,40 +302,6 @@ fn item_name(rel: &Path) -> String {
         rel.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
-    }
-}
-
-/// Where opening a note goes (WIN-01): a note is open in one window only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Route {
-    /// It is the note shown here.
-    Here,
-    /// Another window has it: that one comes forward.
-    Owner(WinId),
-    /// A new window opens it (or comes forward, if one has it).
-    NewWindow,
-    /// No window has it: it opens here.
-    Open,
-}
-
-/// The rule behind `NoteWindow::route`, over what it reads: the note shown
-/// here, the window that has `path` and this window's id (`me`). A note this
-/// window has is never "another window's".
-fn route_for(
-    shown: Option<&Path>,
-    owner: Option<WinId>,
-    me: WinId,
-    path: &Path,
-    new_window: bool,
-) -> Route {
-    if new_window {
-        Route::NewWindow
-    } else if shown == Some(path) {
-        Route::Here
-    } else if let Some(owner) = owner.filter(|o| *o != me) {
-        Route::Owner(owner)
-    } else {
-        Route::Open
     }
 }
 
@@ -836,167 +678,12 @@ impl Component for NoteWindow {
             })
             .detach();
 
-        // Window actions. Their accelerators are set once, app-wide
-        // (`app::run`).
-        let action = |name: &str, msg: fn() -> WinMsg| {
-            let act = gio::SimpleAction::new(name, None);
-            let s = sender.clone();
-            act.connect_activate(move |_, _| {
-                s.input_sender().send(msg()).ok();
-            });
-            root.add_action(&act);
-            act
-        };
-        action("toggle-sidebar", || WinMsg::ToggleSidebar);
-        action("back", || WinMsg::History(HistoryMsg::Back));
-        action("forward", || WinMsg::History(HistoryMsg::Forward));
-        action("new-note", || WinMsg::NewNote);
-        // Ctrl+O (NAV-04, §14): an application accelerator; GtkTextView
-        // has no Ctrl+O binding (§6.1 G16).
-        action("quick-switcher", || WinMsg::QuickSwitcher);
-        // Ctrl+Shift+F (NAV-05, §14): an application accelerator; no widget
-        // in the window binds the key (§6.1 G16).
-        action("search", || WinMsg::Side(SideMsg::Search));
-        action("retry-save", || WinMsg::RetrySave);
-        // Ctrl+? (§14): the Keyboard Shortcuts dialog, over this window.
-        let shortcuts = gio::SimpleAction::new("shortcuts", None);
-        // Weak: the window owns the action, so a strong capture would keep
-        // every closed window alive.
-        let w = root.downgrade();
-        shortcuts.connect_activate(move |_, _| {
-            if let Some(w) = w.upgrade() {
-                crate::app::shortcuts::present(&w);
-            }
-        });
-        root.add_action(&shortcuts);
-        // On while a note shows.
-        let rename = action("rename-note", || WinMsg::RenameNote);
-        rename.set_enabled(false);
-        // ED-13: on while a note Burrow edits shows (`show_note`).
-        let insert = action("insert", || WinMsg::Insert);
-        insert.set_enabled(false);
-        // Ctrl+F (ED-21, §14): an application accelerator; no widget in the
-        // window binds it (docs/editor-notes.md, binding audit). Ctrl+G and
-        // Ctrl+Shift+G are also every GtkSearchEntry's own next and previous
-        // match (Move To…'s folder list steps with them), so they are a
-        // bubble-phase window shortcut, as F2 is: a focused search entry
-        // handles them first, where an application accelerator would run
-        // before it (§6.1 G16).
-        let find = [
-            action("find", || WinMsg::Find),
-            action("find-next", || WinMsg::FindStep(true)),
-            action("find-previous", || WinMsg::FindStep(false)),
-        ];
-        for a in &find {
-            a.set_enabled(false);
-        }
-        // F2 is window-wide, and also the tree's own key (NAV-03), so it is
-        // a bubble-phase shortcut: the focused tree sees it first and
-        // handles it, where an application accelerator would run before it
-        // (§6.1 G16).
-        let f2 = gtk::ShortcutController::new();
-        f2.set_propagation_phase(gtk::PropagationPhase::Bubble);
-        f2.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("F2"),
-            Some(gtk::NamedAction::new("win.rename-note")),
-        ));
-        root.add_controller(f2);
-        let steps = gtk::ShortcutController::new();
-        steps.set_propagation_phase(gtk::PropagationPhase::Bubble);
-        for (keys, action) in [
-            ("<Control>g", "win.find-next"),
-            ("<Control><Shift>g", "win.find-previous"),
-        ] {
-            steps.add_shortcut(gtk::Shortcut::new(
-                gtk::ShortcutTrigger::parse_string(keys),
-                Some(gtk::NamedAction::new(action)),
-            ));
-        }
-        root.add_controller(steps);
-        // The row actions the sidebar's context menus call (NAV-02: D1, D2,
-        // D5; `context_menu`). Their names and parameter are fixed: a string,
-        // the item's vault-relative path (empty for the vault root or, for
-        // `copy-link`, the open note).
-        let item_action = |name: &str, msg: fn(PathBuf) -> WinMsg| {
-            let act = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
-            let s = sender.clone();
-            act.connect_activate(move |_, param| {
-                let rel = param.and_then(|p| p.get::<String>()).unwrap_or_default();
-                s.input_sender().send(msg(PathBuf::from(rel))).ok();
-            });
-            root.add_action(&act);
-        };
-        item_action("rename-folder", |rel| {
-            WinMsg::Move(MoveMsg::RenameFolder(rel))
-        });
-        item_action("move-to", |rel| WinMsg::Move(MoveMsg::MoveTo(rel)));
-        item_action("new-folder", |rel| WinMsg::Move(MoveMsg::NewFolder(rel)));
-        item_action("copy-link", WinMsg::CopyLink);
-        item_action("open-in-new-window", WinMsg::OpenInNewWindow);
-        item_action("rename-item", |rel| WinMsg::Move(MoveMsg::RenameItem(rel)));
-        item_action("show-in-files", WinMsg::ShowInFiles);
-        item_action("trash", |rel| WinMsg::Trash(TrashMsg::Request(rel)));
-        item_action("new-note-in", WinMsg::NewNoteIn);
-        // Alt+Left and Alt+Right (NAV-07) are also GtkSourceView's
-        // `move-words`: the focused view would take them. A capture-phase
-        // window shortcut sees them first (not an app accelerator, which
-        // §6.1 G16 keeps for keys the widgets don't want) and the editor
-        // never moves the cursor (docs/editor-notes.md, binding audit).
-        let nav = gtk::ShortcutController::new();
-        nav.set_propagation_phase(gtk::PropagationPhase::Capture);
-        for (keys, action) in [
-            ("<Alt>Left|<Alt>KP_Left", "win.back"),
-            ("<Alt>Right|<Alt>KP_Right", "win.forward"),
-        ] {
-            nav.add_shortcut(gtk::Shortcut::new(
-                gtk::ShortcutTrigger::parse_string(keys),
-                Some(gtk::NamedAction::new(action)),
-            ));
-        }
-        root.add_controller(nav);
-        // Ctrl+Shift+B (LINK-03): an application accelerator, like the other
-        // window actions: no widget in the window uses the key (§6.1 G16).
-        action("backlinks", || WinMsg::ShowBacklinks);
-        // ED-18: the Xvfb runs' paste and drop hooks (BURROW_DEV_HOOKS=1).
-        crate::hooks::install_window_hooks(&root);
-        let new_window = gio::SimpleAction::new("new-window", None);
-        let v = init.vault.clone();
-        new_window.connect_activate(move |_, _| {
-            v.new_window_on_recent();
-        });
-        root.add_action(&new_window);
-        // Ctrl+M is per window; the setting only says what a window starts
-        // with.
-        let raw = gio::SimpleAction::new_stateful(
-            "show-syntax",
-            None,
-            &init
-                .vault
-                .app_settings()
-                .boolean("show-markdown-syntax")
-                .to_variant(),
-        );
-        let s = sender.clone();
-        raw.connect_activate(move |a, _| {
-            let on = !a.state().and_then(|v| v.get::<bool>()).unwrap_or(false);
-            a.set_state(&on.to_variant());
-            s.input_sender().send(WinMsg::SetRaw(on)).ok();
-        });
-        root.add_action(&raw);
-        let s = sender.clone();
-        let (v, id) = (init.vault.clone(), init.id);
-        root.connect_close_request(move |_| {
-            // FILE-04: save first, and ask if that fails. The window closes
-            // from `Close` once that is settled.
-            let (s, v) = (s.clone(), v.clone());
-            glib::spawn_future_local(async move {
-                // `false` is Cancel, or another confirmation is already open.
-                if v.confirm_leave(Some(&[id])).await {
-                    s.input_sender().send(WinMsg::Close).ok();
-                }
-            });
-            glib::Propagation::Stop
-        });
+        let actions::Actions {
+            rename,
+            insert,
+            find,
+            raw,
+        } = actions::install(&root, &sender, &init.vault, init.id);
 
         let sheet = adw::BottomSheet::new();
         let split = adw::NavigationSplitView::new();
@@ -1090,105 +777,32 @@ impl Component for NoteWindow {
             return;
         }
         match msg {
-            WinMsg::Open(rel) | WinMsg::Sidebar(SidebarEvent::Open(rel)) => {
+            WinMsg::Open(rel) => {
                 self.open(rel);
             }
-            WinMsg::Sidebar(SidebarEvent::Tag(tag)) => {
-                side::update(SideMsg::ShowTag(tag), self, root);
+            WinMsg::OpenInNewWindow(rel) => {
+                self.vault.new_window(Some(rel));
             }
+            WinMsg::Sidebar(ev) => self.sidebar_event(ev, root),
             WinMsg::Side(msg) => side::update(msg, self, root),
-            WinMsg::Sidebar(SidebarEvent::Rename(rel)) => {
-                self.move_update(MoveMsg::RenameRow(rel), root);
-            }
-            WinMsg::Sidebar(SidebarEvent::Trash(rel)) => {
-                self.trash_update(TrashMsg::Request(rel));
-            }
             WinMsg::Trash(msg) => self.trash_update(msg),
             WinMsg::Toast(text) => self.toast(text),
             WinMsg::NewNoteIn(folder) => self.new_note(Some(folder)),
             WinMsg::ShowInFiles(rel) => self.show_in_files(rel, root),
             WinMsg::RenameNote => self.focus_title(),
-            // ED-21: not behind a dialog (the quick switcher, Move To…,
-            // Unsaved Changes), as `quick_switcher`.
-            WinMsg::Find | WinMsg::FindFor(_) | WinMsg::FindStep(_) if self.behind_dialog(root) => {
-            }
-            // Ctrl+F is about the note: a narrow window shows its page
-            // first (§20), so the find bar opens where it can be seen.
-            WinMsg::Find => {
-                self.reveal_note_page();
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.find();
-                }
-            }
-            WinMsg::FindFor(text) => {
-                self.reveal_note_page();
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.find_for(&text);
-                }
-            }
-            WinMsg::FindStep(forward) => {
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.find_step(forward);
-                }
-            }
-            // ED-13: not behind a dialog, as find.
-            WinMsg::Insert if self.behind_dialog(root) => {}
-            WinMsg::Insert => {
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.open_insert_menu();
-                }
-            }
-            WinMsg::Sidebar(SidebarEvent::RenameFolder(rel)) => {
-                self.tx.send(WinMsg::Move(MoveMsg::RenameFolder(rel))).ok();
-            }
-            WinMsg::Sidebar(SidebarEvent::MoveInto { from, into }) => {
-                self.move_update(MoveMsg::Into { from, into }, root);
-            }
+            msg @ (WinMsg::Find
+            | WinMsg::FindFor(_)
+            | WinMsg::FindStep(_)
+            | WinMsg::Insert
+            | WinMsg::GoToHeading(_)
+            | WinMsg::GoTo(_)
+            | WinMsg::SetRaw(_)
+            | WinMsg::PropertyTypesChanged) => self.pane_command(msg, root),
             WinMsg::Move(msg) => self.move_update(msg, root),
             WinMsg::CopyLink(rel) => self.copy_link(rel, root),
-            WinMsg::Sidebar(SidebarEvent::ExpandedChanged) => {
-                self.vault.set_expanded(self.sidebar.expanded());
-            }
-            WinMsg::TreeChanged => {
-                self.sidebar.reapply_expanded();
-                self.sidebar.select(self.shown_rel().as_deref());
-                // WIN-05: "No Notes Yet" is only true while the vault is empty.
-                if self.shown.borrow().is_none() {
-                    self.show_empty();
-                }
-            }
-            // VLT-07, LINK-05: links resolve against something else now.
-            WinMsg::IndexReady | WinMsg::CatalogChanged => {
-                let ready = matches!(msg, WinMsg::IndexReady);
-                // NAV-05: the search runs again on the finished index (a
-                // rescan's refill names no paths).
-                if ready {
-                    side::index_changed(self, None);
-                }
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.links_changed();
-                }
-                // NAV-04: the switcher's rows match against the index.
-                if let Some(q) = &self.quick {
-                    q.sender().send(quick_switcher::Msg::Refresh).ok();
-                }
-                // The spinner goes, and the count appears (VLT-07).
-                if ready {
-                    self.backlinks.sender().send(backlinks::Msg::Refresh).ok();
-                }
-            }
-            WinMsg::PropertyTypesChanged => {
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.property_types_changed();
-                }
-            }
-            WinMsg::IndexChanged(paths) => {
-                self.backlinks
-                    .sender()
-                    .send(backlinks::Msg::Changed(paths.clone()))
-                    .ok();
-                // NAV-05, NAV-06: what the notes say changed: ask again.
-                side::index_changed(self, Some(&paths));
+            WinMsg::TreeChanged => self.tree_changed(),
+            msg @ (WinMsg::IndexReady | WinMsg::CatalogChanged | WinMsg::IndexChanged(_)) => {
+                self.index_changed(msg);
             }
             WinMsg::ShowBacklinks => {
                 self.backlinks.sender().send(backlinks::Msg::Popup).ok();
@@ -1197,108 +811,20 @@ impl Component for NoteWindow {
                 self.open_at(rel, heading.map(Goto::Heading));
             }
             WinMsg::OpenBacklink(o) => self.open_backlink(o),
-            WinMsg::GoToHeading(heading) => {
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.go_to(Goto::Heading(heading));
-                }
-            }
-            WinMsg::GoTo(at) => {
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.go_to(Goto::Pos(at));
-                }
-            }
             WinMsg::Follow(serial, f) if serial == self.serial => self.follow(f, root),
             WinMsg::Follow(..) => {}
-            WinMsg::OpenInNewWindow(rel) | WinMsg::Sidebar(SidebarEvent::OpenInNewWindow(rel)) => {
-                self.vault.new_window(Some(rel));
-            }
-            WinMsg::SetRaw(on) => {
-                if let Some(p) = self.shown.borrow().as_ref() {
-                    p.set_raw(on);
-                }
-            }
             WinMsg::NewNote => self.new_note(None),
             WinMsg::QuickSwitcher => self.quick_switcher(root),
             WinMsg::QuickChoice(choice) => self.quick_choice(choice),
-            WinMsg::QuickClosed => {
-                self.quick = None;
-                // Focus goes back to the note (a choice that opened one
-                // focuses it too).
-                if self.page == Page::Note {
-                    self.focus = PendingFocus::Body;
-                }
-            }
+            WinMsg::QuickClosed => self.quick_closed(),
             WinMsg::History(msg) => history::update(msg, self),
-            // F9: a narrow window switches pages; a wide one shows or hides
-            // its sidebar (§20).
-            WinMsg::ToggleSidebar if self.narrow() => {
-                self.want_content = Some(!self.split.shows_content());
-            }
-            WinMsg::ToggleSidebar => self.set_sidebar_shown(!self.sidebar_shown, root),
+            WinMsg::ToggleSidebar => self.toggle_sidebar(root),
             WinMsg::Layout => self.layout_changed(),
             WinMsg::FocusFallback => self.focus_fallback(root),
             WinMsg::Edited => self.restart_autosave(),
             WinMsg::Autosave => self.save_shown(Pane::autosave),
-            WinMsg::RetrySave => {
-                // The toast is being dismissed by its own button: drop it
-                // here, so a second failure always shows a fresh one.
-                let toast = self.save_toast.borrow_mut().take();
-                if let Some(t) = toast {
-                    t.dismiss();
-                }
-                self.save_current();
-            }
-            WinMsg::Close => {
-                // Everything was settled before this message (the close
-                // request and `Vault::confirm_leave` ask about failed
-                // saves), so this save is the last, quiet one.
-                if let Some(id) = self.autosave.take() {
-                    id.remove();
-                }
-                let unsaved = self.shown.borrow_mut().as_mut().is_some_and(|p| {
-                    p.save(&self.vault);
-                    p.needs_decision()
-                });
-                // A move that began after the close was settled: the window
-                // stays until it is done (§20), and closes when asked again.
-                if self.move_holds_shown() {
-                    self.toast_busy();
-                    return;
-                }
-                if !unsaved {
-                    // NOTE-03: the title follows the last edit.
-                    self.retitle();
-                }
-                if unsaved {
-                    // The final save failed (after the question, or with none
-                    // asked): never close silently. Ask again; the window
-                    // closes when that is settled.
-                    let (vault, id) = (self.vault.clone(), self.id);
-                    let s = self.tx.clone();
-                    glib::spawn_future_local(async move {
-                        // `false` is Cancel, or another confirmation is open.
-                        if vault.confirm_leave(Some(&[id])).await {
-                            s.send(WinMsg::Close).ok();
-                        }
-                    });
-                    return;
-                }
-                self.closed = true;
-                // NAV-05: this window's search closes with it, so the
-                // matches it put in other windows go: a generation past
-                // every one they were put at.
-                side::window_closed(self);
-                // NOTE-03: an empty note doesn't outlive its window.
-                let blank = self.blank_current();
-                *self.shown.borrow_mut() = None;
-                if let Some(rel) = blank {
-                    self.vault.delete_empty_note(&rel);
-                }
-                self.vault
-                    .set_window_geometry(self.id, root.default_size(), self.sidebar_shown);
-                root.destroy();
-                self.vault.window_closed(self.id);
-            }
+            WinMsg::RetrySave => self.retry_save(),
+            WinMsg::Close => self.close(root),
             WinMsg::ChangedOnDisk(rel) => self.disk_changed(rel, 0),
             WinMsg::DiskRetry(rel, tries) => self.disk_changed(rel, tries),
             WinMsg::DeletedOnDisk(rel) => self.disk_deleted(rel),
@@ -1311,56 +837,107 @@ impl Component for NoteWindow {
 }
 
 impl NoteWindow {
+    /// What the shown note's pane is asked to do: find (ED-21), Insert…
+    /// (ED-13), a heading or a position to go to (LINK-01, LINK-03), Ctrl+M
+    /// (ED-06), and the vault's property types (PROP-03).
+    fn pane_command(&mut self, msg: WinMsg, root: &adw::ApplicationWindow) {
+        // ED-21, ED-13: not behind a dialog (the quick switcher, Move To…,
+        // Unsaved Changes), as `quick_switcher`.
+        if matches!(
+            msg,
+            WinMsg::Find | WinMsg::FindFor(_) | WinMsg::FindStep(_) | WinMsg::Insert
+        ) && self.behind_dialog(root)
+        {
+            return;
+        }
+        // Ctrl+F is about the note: a narrow window shows its page first
+        // (§20), so the find bar opens where it can be seen.
+        if matches!(msg, WinMsg::Find | WinMsg::FindFor(_)) {
+            self.reveal_note_page();
+        }
+        let shown = self.shown.borrow();
+        let Some(p) = shown.as_ref() else { return };
+        match msg {
+            WinMsg::Find => p.find(),
+            WinMsg::FindFor(text) => p.find_for(&text),
+            WinMsg::FindStep(forward) => p.find_step(forward),
+            WinMsg::Insert => p.open_insert_menu(),
+            WinMsg::GoToHeading(heading) => p.go_to(Goto::Heading(heading)),
+            WinMsg::GoTo(at) => p.go_to(Goto::Pos(at)),
+            WinMsg::SetRaw(on) => p.set_raw(on),
+            WinMsg::PropertyTypesChanged => p.property_types_changed(),
+            _ => {}
+        }
+    }
+
+    /// The vault's tree changed: the sidebar re-opens its folders and finds
+    /// the open note again.
+    fn tree_changed(&mut self) {
+        self.sidebar.reapply_expanded();
+        self.sidebar.select(self.shown_rel().as_deref());
+        // WIN-05: "No Notes Yet" is only true while the vault is empty.
+        if self.shown.borrow().is_none() {
+            self.show_empty();
+        }
+    }
+
+    /// VLT-07, LINK-05, LINK-03: the index is built, what links resolve
+    /// against changed, or the index took changes to some paths.
+    fn index_changed(&mut self, msg: WinMsg) {
+        if let WinMsg::IndexChanged(paths) = msg {
+            self.backlinks
+                .sender()
+                .send(backlinks::Msg::Changed(paths.clone()))
+                .ok();
+            // NAV-05, NAV-06: what the notes say changed: ask again.
+            side::index_changed(self, Some(&paths));
+            return;
+        }
+        let ready = matches!(msg, WinMsg::IndexReady);
+        // NAV-05: the search runs again on the finished index (a rescan's
+        // refill names no paths).
+        if ready {
+            side::index_changed(self, None);
+        }
+        if let Some(p) = self.shown.borrow().as_ref() {
+            p.links_changed();
+        }
+        // NAV-04: the switcher's rows match against the index.
+        if let Some(q) = &self.quick {
+            q.sender().send(quick_switcher::Msg::Refresh).ok();
+        }
+        // The spinner goes, and the count appears (VLT-07).
+        if ready {
+            self.backlinks.sender().send(backlinks::Msg::Refresh).ok();
+        }
+    }
+
+    /// The sidebar tree's events.
+    fn sidebar_event(&mut self, ev: SidebarEvent, root: &adw::ApplicationWindow) {
+        match ev {
+            SidebarEvent::Open(rel) => {
+                self.open(rel);
+            }
+            SidebarEvent::OpenInNewWindow(rel) => {
+                self.vault.new_window(Some(rel));
+            }
+            SidebarEvent::Tag(tag) => side::update(SideMsg::ShowTag(tag), self, root),
+            SidebarEvent::Rename(rel) => self.move_update(MoveMsg::RenameRow(rel), root),
+            SidebarEvent::RenameFolder(rel) => {
+                self.tx.send(WinMsg::Move(MoveMsg::RenameFolder(rel))).ok();
+            }
+            SidebarEvent::MoveInto { from, into } => {
+                self.move_update(MoveMsg::Into { from, into }, root);
+            }
+            SidebarEvent::ExpandedChanged => self.vault.set_expanded(self.sidebar.expanded()),
+            SidebarEvent::Trash(rel) => self.trash_update(TrashMsg::Request(rel)),
+        }
+    }
+}
+
+impl NoteWindow {
     fn shown_rel(&self) -> Option<PathBuf> {
         self.shown.borrow().as_ref().map(|p| p.rel())
-    }
-
-    /// Open `rel` in this window, as a step in its history (NAV-07). False if
-    /// it didn't open (already shown, blocked, or open in another window).
-    fn open(&mut self, rel: PathBuf) -> bool {
-        self.open_at(rel, None)
-    }
-
-    /// `open`, then scroll to `heading` (LINK-01) once the note has loaded.
-    /// A followed link takes the same path as a sidebar click (FILE-04: the
-    /// note being left is saved first).
-    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>) -> bool {
-        let cur = self.shown_rel();
-        if cur.as_ref() == Some(&rel) {
-            // Picked again from the sidebar page: its page (WIN-04).
-            self.show_note_page();
-            return false;
-        }
-        let (again, goto) = (rel.clone(), to.clone());
-        if !self.leave_ok(move || match goto {
-            Some(Goto::Pos(at)) => WinMsg::OpenBacklink(backlinks::Open {
-                path: again,
-                at,
-                new_window: false,
-            }),
-            Some(Goto::Heading(h)) => WinMsg::OpenAt(again, Some(h)),
-            Some(to @ (Goto::Top | Goto::Front(_) | Goto::After(_))) => {
-                WinMsg::Side(SideMsg::OpenResult(list_page::Open {
-                    path: again,
-                    to,
-                    new_window: false,
-                }))
-            }
-            None => WinMsg::OpenAt(again, None),
-        }) {
-            // The sidebar already moved its selection to the row clicked.
-            self.sidebar.select(cur.as_deref());
-            return false;
-        }
-        if self.show(rel) {
-            self.history.visit(cur.as_deref());
-            self.show_note_page();
-            if let (Some(to), Some(p)) = (to, self.shown.borrow().as_ref()) {
-                p.go_to(to);
-            }
-            return true;
-        }
-        false
     }
 
     fn toast(&self, title: String) {
@@ -1391,477 +968,6 @@ impl NoteWindow {
     /// up over this window: what the window's own shortcuts leave alone.
     fn behind_dialog(&self, root: &adw::ApplicationWindow) -> bool {
         self.quick.is_some() || root.visible_dialog().is_some()
-    }
-
-    /// ED-10: the user followed a link in the shown note.
-    fn follow(&mut self, f: Followed, root: &adw::ApplicationWindow) {
-        let Some(from) = self.shown_rel() else { return };
-        let plan = match self.vault.with_index(|ix| follow::plan(ix, &from, &f.link)) {
-            Some(plan) => plan,
-            // VLT-07: the index isn't there, so nothing is resolved: only a
-            // web link can be followed (acting on "unresolved" would make
-            // notes that exist).
-            None => match follow::plan(&Index::default(), &from, &f.link) {
-                plan @ Plan::Web(_) => plan,
-                _ => {
-                    self.toast(match self.vault.index_status() {
-                        Status::Failed => gettext("Links can’t be followed in this vault"),
-                        _ => gettext("Still indexing this vault. Try again in a moment."),
-                    });
-                    return;
-                }
-            },
-        };
-        match plan {
-            Plan::Web(url) => {
-                let done = self.open_done(&url);
-                gtk::UriLauncher::new(&url).launch(Some(root), gio::Cancellable::NONE, done);
-            }
-            Plan::File(rel) => {
-                let file = gio::File::for_path(self.vault.root().join(&rel));
-                let name = rel
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let done = self.open_done(&name);
-                gtk::FileLauncher::new(Some(&file)).launch(
-                    Some(root),
-                    gio::Cancellable::NONE,
-                    done,
-                );
-            }
-            Plan::Missing(url) => {
-                self.toast(gettext_f("Couldn’t find “{name}”", &[("name", &url)]));
-            }
-            Plan::Note { path, heading } => self.follow_note(path, heading, f.new_window),
-            Plan::Create { folder, title } => {
-                let (serial, new_window) = (self.serial, f.new_window);
-                self.follow_create(folder, title, new_window, move || WinMsg::Follow(serial, f));
-            }
-            Plan::Outside(target) => {
-                self.toast(gettext_f(
-                    "“{name}” is outside this vault",
-                    &[("name", &target)],
-                ));
-            }
-        }
-    }
-
-    /// The callback for handing a URL or file to the default app (ED-10):
-    /// a failure is a toast.
-    fn open_done(&self, name: &str) -> impl FnOnce(Result<(), glib::Error>) + 'static {
-        let toasts = self.toasts.clone();
-        let text = gettext_f("Couldn’t open “{name}”", &[("name", name)]);
-        launch_done(format!("open {name}"), move || add_toast(&toasts, text))
-    }
-
-    /// A link to a note (ED-10, WIN-01, LINK-01).
-    fn follow_note(&mut self, path: PathBuf, heading: Option<String>, new_window: bool) {
-        let go = |vault: &Vault, id: WinId, heading: Option<String>| {
-            if let Some(h) = heading {
-                vault.send(id, WinMsg::GoToHeading(h));
-            }
-        };
-        match self.route(&path, new_window) {
-            Route::NewWindow => {
-                // `new_window` presents the window that has the note already.
-                let id = self.vault.new_window(Some(path));
-                go(&self.vault, id, heading);
-            }
-            Route::Here => go(&self.vault, self.id, heading),
-            Route::Owner(owner) => {
-                // WIN-01: a note is open in one window only: that one comes
-                // forward.
-                self.vault.present(owner);
-                go(&self.vault, owner, heading);
-            }
-            Route::Open => {
-                self.open_at(path, heading.map(Goto::Heading));
-            }
-        }
-    }
-
-    /// LINK-03: a backlink was chosen: the linking note opens here (or in a
-    /// new window for Ctrl+click), scrolled to the link. As a followed link
-    /// does (WIN-01): a note open in another window brings that one forward.
-    fn open_backlink(&mut self, o: backlinks::Open) {
-        let backlinks::Open {
-            path,
-            at,
-            new_window,
-        } = o;
-        let go = |vault: &Vault, id: WinId| vault.send(id, WinMsg::GoTo(at));
-        match self.route(&path, new_window) {
-            Route::NewWindow => {
-                let id = self.vault.new_window(Some(path));
-                go(&self.vault, id);
-            }
-            Route::Here => go(&self.vault, self.id),
-            Route::Owner(owner) => {
-                self.vault.present(owner);
-                go(&self.vault, owner);
-            }
-            Route::Open => {
-                self.open_at(path, Some(Goto::Pos(at)));
-            }
-        }
-    }
-
-    /// WIN-01: where opening `path` goes, for a result, a link, a backlink
-    /// or a rename: the caller sends its own follow-up.
-    fn route(&self, path: &Path, new_window: bool) -> Route {
-        route_for(
-            self.shown_rel().as_deref(),
-            self.vault.owner_of(path),
-            self.id,
-            path,
-            new_window,
-        )
-    }
-
-    /// An unresolved wikilink makes its note, fixed, and opens it (ED-10,
-    /// NOTE-03): at the vault path the link names, folders and all, or for a
-    /// bare name where new notes go (NOTE-02). `redo` is sent to try again
-    /// once an Unsaved Changes question is settled.
-    fn follow_create(
-        &mut self,
-        folder: Option<PathBuf>,
-        title: String,
-        new_window: bool,
-        redo: impl FnOnce() -> WinMsg,
-    ) {
-        if !follow::can_name_a_note(&title)
-            || folder
-                .as_deref()
-                .is_some_and(|d| !follow::can_name_folders(d))
-        {
-            self.toast(gettext("Couldn’t create a note"));
-            return;
-        }
-        // §20: no note is made while a move runs.
-        if self.vault.move_running() {
-            self.toast_busy();
-            return;
-        }
-        if !new_window {
-            // FILE-04: the note being left is saved first, and if it can't
-            // be, the question comes before anything is made.
-            if !self.leave_ok(redo) {
-                return;
-            }
-        }
-        let folder = folder.unwrap_or_else(|| self.new_note_folder());
-        let rel = match self.vault.new_named_note(&folder, &title) {
-            Ok(rel) => rel,
-            // The index was behind the disk: the note is there, so open it.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                folder.join(title::file_name(&title))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {
-                self.toast_busy();
-                return;
-            }
-            Err(e) => {
-                eprintln!("burrow: can't create {title}: {e}");
-                self.toast(gettext("Couldn’t create a note"));
-                return;
-            }
-        };
-        if new_window {
-            self.vault.new_window(Some(rel));
-        } else {
-            self.open_at(rel, None);
-        }
-    }
-
-    /// NAV-04: the quick switcher, over this window. Not over another
-    /// dialog (Unsaved Changes, Move To…), and not twice.
-    fn quick_switcher(&mut self, root: &adw::ApplicationWindow) {
-        if self.behind_dialog(root) {
-            return;
-        }
-        let (weak, here) = (self.vault.downgrade(), self.shown_rel());
-        self.quick = Some(QuickSwitcher::present(
-            root,
-            quick_switcher::Init {
-                lookup: Box::new(move |query| {
-                    let Some(vault) = weak.upgrade() else {
-                        return quick_switcher::Results::default();
-                    };
-                    // Recents are stat'ed for an empty query only; the note
-                    // list is read only while the index builds.
-                    let recent = if query.trim().is_empty() {
-                        vault.recent()
-                    } else {
-                        Vec::new()
-                    };
-                    let (name, here) = (vault.name(), here.as_deref());
-                    vault
-                        .with_index(|ix| {
-                            quick_switcher::results(Some(ix), &recent, &[], here, query, &name)
-                        })
-                        .unwrap_or_else(|| {
-                            let notes = vault.notes();
-                            quick_switcher::results(None, &recent, &notes, here, query, &name)
-                        })
-                }),
-            },
-            &self.tx,
-            |out| match out {
-                quick_switcher::Output::Chosen(c) => WinMsg::QuickChoice(c),
-                quick_switcher::Output::Closed => WinMsg::QuickClosed,
-            },
-        ));
-    }
-
-    /// NAV-04: open the chosen note as a followed link does (WIN-01: the
-    /// window that has it comes forward), or make the typed one as an
-    /// unresolved link does (NOTE-02's folder, fixed title); a name that
-    /// turns out to exist opens.
-    fn quick_choice(&mut self, choice: Choice) {
-        match choice {
-            Choice::Open { path, new_window } => {
-                self.follow_note(path, None, new_window);
-            }
-            Choice::Create { name, new_window } => {
-                let from = self.shown_rel().unwrap_or_default();
-                let link = suggest::wiki_link(&name);
-                // VLT-07: before the index is built, a note whose file name
-                // (or vault path) is the typed name opens, wherever it is,
-                // so no second note of that name is made; aliases need the
-                // index. Otherwise the name is made.
-                let plan = self
-                    .vault
-                    .with_index(|ix| follow::plan(ix, &from, &link))
-                    .unwrap_or_else(|| {
-                        let notes = self.vault.notes();
-                        match quick_switcher::named_note(&notes, &name) {
-                            Some(path) if self.vault.visible(path) => Plan::Note {
-                                path: path.to_path_buf(),
-                                heading: None,
-                            },
-                            _ => follow::plan(&Index::default(), &from, &link),
-                        }
-                    });
-                match plan {
-                    Plan::Note { path, .. } => self.follow_note(path, None, new_window),
-                    Plan::Create { folder, title } => {
-                        // After an Unsaved Changes question, the same choice
-                        // again (not a followed link, which would need the
-                        // index).
-                        let again = Choice::Create { name, new_window };
-                        self.follow_create(folder, title, new_window, move || {
-                            WinMsg::QuickChoice(again)
-                        });
-                    }
-                    _ => self.toast(gettext("Couldn’t create a note")),
-                }
-            }
-        }
-    }
-
-    /// NOTE-02: where a new note goes: the sidebar's folder, or the root.
-    fn new_note_folder(&self) -> PathBuf {
-        new_note_folder(&self.vault, &self.sidebar)
-    }
-
-    /// FILE-02: opening another note saves this one first. True when the
-    /// pane can be replaced: it's saved, clean, or absent. False when it has
-    /// changes that couldn't be written (a failed save, FILE-04): the
-    /// Unsaved Changes dialog is then up, and `redo()` is sent when the user
-    /// has settled it with Discard or a successful Try Again.
-    fn leave_ok(&mut self, redo: impl FnOnce() -> WinMsg) -> bool {
-        self.save_current();
-        // A running move affects this note (it is renaming it, or rewriting
-        // its links in the buffer): it can't be left until the move is done,
-        // saved or not, or the move's edits to it would be lost (§20).
-        if self.move_holds_shown() {
-            self.toast_busy();
-            return false;
-        }
-        let stuck = self
-            .shown
-            .borrow()
-            .as_ref()
-            .is_some_and(Pane::needs_decision);
-        if !stuck {
-            return true;
-        }
-        let (vault, id, msg) = (self.vault.clone(), self.id, redo());
-        let s = self.tx.clone();
-        glib::spawn_future_local(async move {
-            // `false` is Cancel, or another confirmation is already open.
-            if vault.confirm_leave(Some(&[id])).await {
-                s.send(msg).ok();
-            }
-        });
-        false
-    }
-
-    /// FILE-02: save the shown note now, and show or clear the failed-save
-    /// toast (FILE-04).
-    fn save_current(&mut self) {
-        self.save_shown(Pane::save);
-    }
-
-    /// Save the shown note with `save`, and settle the failed-save toast.
-    fn save_shown(&mut self, save: fn(&mut Pane, &Vault) -> SaveOutcome) {
-        // The timer is spent or no longer needed.
-        if let Some(id) = self.autosave.take() {
-            id.remove();
-        }
-        let outcome = self
-            .shown
-            .borrow_mut()
-            .as_mut()
-            .map(|p| (p.name(), save(p, &self.vault)));
-        match outcome {
-            Some((name, SaveOutcome::Failed)) => self.show_save_failed(&name),
-            Some((_, SaveOutcome::Saved | SaveOutcome::Clean)) => self.clear_save_toast(),
-            // Held by a move: silent; the autosave is re-armed when it ends.
-            // The pane has put up its disk banner (VLT-08).
-            _ => {}
-        }
-        self.retitle();
-    }
-
-    /// Dismiss the failed-save toast, if it is up.
-    fn clear_save_toast(&self) {
-        // Taken first: `dismiss` runs the toast's own handler, which borrows
-        // the slot too.
-        let toast = self.save_toast.borrow_mut().take();
-        if let Some(t) = toast {
-            t.dismiss();
-        }
-    }
-
-    /// VLT-08: the shown note's file changed. With no unsaved edits the
-    /// pane reloads silently; with edits it puts up the conflict banner.
-    fn disk_changed(&mut self, rel: PathBuf, tries: u32) {
-        if self.shown_rel().as_ref() != Some(&rel) {
-            return;
-        }
-        let outcome = self.shown.borrow_mut().as_mut().map(Pane::disk_changed);
-        // At most 50 tries (5 s): a pane that never loads isn't chased for ever.
-        if outcome == Some(DiskOutcome::NotReady) && tries < 50 {
-            let s = self.tx.clone();
-            glib::timeout_add_local_once(Duration::from_millis(100), move || {
-                s.send(WinMsg::DiskRetry(rel, tries + 1)).ok();
-            });
-        }
-    }
-
-    /// VLT-08: the shown note's file is gone.
-    fn disk_deleted(&mut self, rel: PathBuf) {
-        if self.shown_rel().as_ref() != Some(&rel) {
-            return;
-        }
-        if let Some(p) = self.shown.borrow_mut().as_mut()
-            && p.notice_kind() != Some(NoticeKind::Deleted)
-        {
-            p.disk_deleted();
-        }
-    }
-
-    /// VLT-08: a button of the disk banner.
-    fn notice_action(&mut self, action: NoticeAction) {
-        match action {
-            NoticeAction::KeepMine => self.keep_mine(),
-            NoticeAction::Reload => {
-                // The buffer is replaced as one undo step (E1).
-                let ok = self
-                    .shown
-                    .borrow_mut()
-                    .as_mut()
-                    .is_some_and(Pane::reload_undoable);
-                if ok {
-                    self.focus = PendingFocus::Body;
-                }
-            }
-            NoticeAction::CloseNote => self.close_note(),
-        }
-    }
-
-    /// Keep Mine (both banners): the buffer goes to disk now, over whatever
-    /// is there or re-creating the file.
-    fn keep_mine(&mut self) {
-        if let Some(id) = self.autosave.take() {
-            id.remove();
-        }
-        let outcome = self
-            .shown
-            .borrow_mut()
-            .as_mut()
-            .map(|p| (p.name(), p.rel(), p.save_forced(&self.vault)));
-        match outcome {
-            Some((_, rel, SaveOutcome::Saved)) => {
-                self.clear_save_toast();
-                // A deleted note left the recent list.
-                self.vault.note_viewed(&rel);
-                self.retitle();
-                if self.shown.borrow().is_some() {
-                    self.focus = PendingFocus::Body;
-                }
-            }
-            Some((name, _, SaveOutcome::Failed)) => self.show_save_failed(&name),
-            _ => {}
-        }
-    }
-
-    /// Close Note on the deleted banner: the most recent note that isn't open
-    /// elsewhere, or the empty state. The buffer's text is given up.
-    fn close_note(&mut self) {
-        if let Some(id) = self.autosave.take() {
-            id.remove();
-        }
-        self.clear_save_toast();
-        history::show_next_or_empty(self);
-    }
-
-    /// NOTE-03: the note was written, so an auto-titled note's name follows
-    /// its first line. Silent: no toast, no links to rewrite. Never touches
-    /// a fixed note, and does nothing unless a save wrote the file.
-    fn retitle(&mut self) {
-        // §20: no rename while a move runs. The text stays pending, so the
-        // autosave that follows the move (`release_move`) retitles.
-        if self.vault.move_running() {
-            return;
-        }
-        // From the text the save wrote, never the buffer: a later save that
-        // failed leaves text on screen that isn't on disk.
-        let (rel, text) = {
-            let mut shown = self.shown.borrow_mut();
-            let Some(p) = shown.as_mut() else { return };
-            let Some(text) = p.take_retitle() else { return };
-            (p.rel(), text)
-        };
-        if !self.vault.is_auto_titled(&rel) {
-            return;
-        }
-        let Ok(siblings) = self.vault.siblings(&rel) else {
-            return;
-        };
-        let want = title::auto_title(&text, &siblings);
-        if want == of_path(&rel) {
-            return;
-        }
-        match self.vault.rename_note(&rel, &want) {
-            Ok(to) => self.apply_renamed(&[(rel, to)]),
-            Err(e) => eprintln!("burrow: can't retitle {}: {e:?}", rel.display()),
-        }
-    }
-
-    /// Whether a running move affects the shown note: it holds its saves,
-    /// and the pane can't be left or closed meanwhile (§20).
-    fn move_holds_shown(&self) -> bool {
-        self.shown_rel().is_some_and(|r| self.vault.save_held(&r))
-    }
-
-    /// The shown note when it is an auto-titled one with nothing in it
-    /// (NOTE-03): the one to delete when it goes.
-    fn blank_current(&self) -> Option<PathBuf> {
-        let shown = self.shown.borrow();
-        let p = shown.as_ref()?;
-        (p.is_blank() && self.vault.is_auto_titled(&p.rel())).then(|| p.rel())
     }
 
     /// `from` is now `to` (the vault has moved everything else): this
@@ -1957,52 +1063,6 @@ impl NoteWindow {
         };
         let text = self.vault.link_text(&rel);
         root.clipboard().set_text(&text);
-    }
-
-    /// FILE-04: a persistent toast with Retry. One at a time.
-    fn show_save_failed(&self, name: &str) {
-        if self.save_toast.borrow().is_some() {
-            return;
-        }
-        let toast = adw::Toast::builder()
-            .title(gettext_f("Couldn’t save “{name}”", &[("name", name)]))
-            .use_markup(false)
-            .button_label(gettext("Retry"))
-            .action_name("win.retry-save")
-            .timeout(0)
-            .build();
-        let slot = self.save_toast.clone();
-        toast.connect_dismissed(move |_| {
-            slot.borrow_mut().take();
-        });
-        self.toasts.add_toast(toast.clone());
-        *self.save_toast.borrow_mut() = Some(toast);
-    }
-
-    /// FILE-02: one second after the last edit.
-    fn restart_autosave(&mut self) {
-        if let Some(id) = self.autosave.take() {
-            id.remove();
-        }
-        let (slot, s) = (self.autosave.clone(), self.tx.clone());
-        let id = glib::timeout_add_local_once(Duration::from_secs(1), move || {
-            // Gone from the slot before the message is handled, so no later
-            // restart removes a source that has already run.
-            slot.take();
-            s.send(WinMsg::Autosave).ok();
-        });
-        self.autosave.set(Some(id));
-    }
-
-    /// The open that followed a Discard didn't happen: the pane stays, so it
-    /// goes back to what is on disk instead of holding text that was given up
-    /// (the next keystroke would save it).
-    fn keep_current(&self) {
-        if let Some(p) = self.shown.borrow_mut().as_mut()
-            && p.is_discarded()
-        {
-            p.reload_from_disk();
-        }
     }
 
     /// What a pane calls back on: this window's messages, tagged with the
@@ -2152,387 +1212,6 @@ impl NoteWindow {
             .ok();
         self.title = rel.map(of_path).unwrap_or_else(|| gettext("Burrow"));
     }
-
-    /// Runs once the widgets have caught up with the model.
-    fn after_update(&mut self, root: &adw::ApplicationWindow) {
-        // Only when it differs: set_title notifies even for the same text.
-        if root.title().as_deref() != Some(self.title.as_str()) {
-            root.set_title(Some(&self.title));
-        }
-        let focus = std::mem::replace(&mut self.focus, PendingFocus::None);
-        // WIN-04: the focus the 500 sp breakpoint dropped goes back, if
-        // nothing else wants it.
-        if let Some(w) = self.refocus.take()
-            && focus == PendingFocus::None
-        {
-            let s = self.tx.clone();
-            give_back_focus(root, &w, move || {
-                s.send(WinMsg::FocusFallback).ok();
-            });
-        }
-        // WIN-04 (§20): a narrow window's note page may be off screen. Its
-        // editor never takes the focus then: what was typed would go into a
-        // note the user can't see, and be saved. The sidebar page keeps the
-        // focus it has, or its list takes it.
-        if focus != PendingFocus::None && self.narrow() && !self.split.shows_content() {
-            self.focus_sidebar_page(root);
-            return;
-        }
-        if let Some(p) = self.shown.borrow().as_ref() {
-            match focus {
-                PendingFocus::None => {}
-                PendingFocus::Body => p.grab_focus(),
-                PendingFocus::Title => {
-                    p.header().title().grab_focus();
-                    p.header().title().select_region(0, -1);
-                }
-            }
-        }
-    }
-
-    /// WIN-04: the focus the 500 sp breakpoint dropped couldn't go back
-    /// (its widget stayed off screen: the summary row as the window widened,
-    /// a page that went). If nothing has taken it since, the shown page's
-    /// own focus takes it: a narrow window's sidebar page as
-    /// `focus_sidebar_page` says, else the note's body (only while the note
-    /// page is on screen, §20), else the tree.
-    fn focus_fallback(&self, root: &adw::ApplicationWindow) {
-        if self.closed || !focus_dropped(root) {
-            return;
-        }
-        if self.narrow() && !self.split.shows_content() {
-            self.focus_sidebar_page(root);
-            return;
-        }
-        let note_shown = self.split.content().is_some_and(|p| p.is_mapped());
-        match self.shown.borrow().as_ref() {
-            Some(p) if note_shown => p.grab_focus(),
-            _ => {
-                self.sidebar.grab_focus();
-            }
-        }
-    }
-
-    /// WIN-04: the focus for a narrow window's sidebar page, which shows.
-    /// A focused widget on it stays (the quick switcher gives the focus back
-    /// where it was); else the tree, or the search or tag page's first stop.
-    fn focus_sidebar_page(&self, root: &adw::ApplicationWindow) {
-        let page = self.split.sidebar();
-        let kept = gtk::prelude::GtkWindowExt::focus(root)
-            .is_some_and(|f| f.is_mapped() && page.as_ref().is_some_and(|p| f.is_ancestor(p)));
-        if kept {
-            return;
-        }
-        self.side.focus_page(&self.sidebar);
-    }
-
-    /// F9 in a wide window. The widgets follow `sidebar_shown`; a back
-    /// button would open the sidebar full-width (that is the narrow layout,
-    /// WIN-04), so the toggle stands in for it, and the content page shows
-    /// again (`update_with_view`).
-    fn set_sidebar_shown(&mut self, shown: bool, root: &adw::ApplicationWindow) {
-        self.sidebar_shown = shown;
-        self.want_content = Some(true);
-        self.vault
-            .set_window_geometry(self.id, root.default_size(), shown);
-    }
-
-    /// WIN-04: a note was picked (the tree, the switcher, search, the tag
-    /// filter, a link, history) or its title asked for: a narrow window
-    /// shows the note page. A wide one has the note in view already.
-    fn show_note_page(&mut self) {
-        self.want_content = Some(true);
-    }
-
-    /// A narrow window shows its note page now, before something on it takes
-    /// the focus in this update (find in note). A note must be shown.
-    fn reveal_note_page(&mut self) {
-        if self.narrow() && self.shown.borrow().is_some() && !self.split.shows_content() {
-            self.split.set_show_content(true);
-        }
-    }
-
-    /// The search or the tag filter opens: the sidebar shows. A narrow
-    /// window shows its sidebar page and leaves the wide choice alone; a
-    /// wide one shows its sidebar if F9 hid it.
-    fn reveal_sidebar(&mut self, root: &adw::ApplicationWindow) {
-        if self.narrow() {
-            self.want_content = Some(false);
-        } else if !self.sidebar_shown {
-            self.set_sidebar_shown(true, root);
-        }
-    }
-
-    /// WIN-04: the window crossed a breakpoint (§20).
-    /// - Crossing 600 sp: narrowing shows the note page if a note is open,
-    ///   else the sidebar page; that is also what a window opened narrow
-    ///   shows, as its breakpoint applies once it has a size. Widening goes
-    ///   back to the wide choice: with the sidebar hidden, the note fills the
-    ///   window again.
-    /// - Crossing 500 sp: the backlinks and the properties block follow.
-    fn layout_changed(&mut self) {
-        let (now, before) = (self.layout.get(), self.acted);
-        // Given back in `after_update`, once the pages are settled.
-        if let Some(lost) = self.layout.take_focus() {
-            self.refocus = Some(lost);
-        }
-        if now == before {
-            return;
-        }
-        self.acted = now;
-        if now.paged() != before.paged() {
-            self.want_content = Some(!now.paged() || self.shown.borrow().is_some());
-        }
-        let compact = now == Layout::Compact;
-        if compact != (before == Layout::Compact) {
-            if let Some(p) = self.shown.borrow().as_ref() {
-                p.set_compact(compact, self.refocus.as_ref());
-            }
-            self.backlinks
-                .sender()
-                .send(backlinks::Msg::Compact(compact))
-                .ok();
-        }
-    }
-
-    /// The window is below 600 sp: separate pages.
-    fn narrow(&self) -> bool {
-        self.layout.get().paged()
-    }
-}
-
-/// What the window's controllers (`trash`, `moves`, `side`) need from it.
-/// Each is taken out of the window for its call (`trash_update`), so none
-/// of these reaches back into the controller being run.
-trait WinCtx: history::Nav {
-    fn vault(&self) -> &Vault;
-    fn id(&self) -> WinId;
-    /// This window's input, for workers, timers and dialogs to answer.
-    fn tx(&self) -> &relm4::Sender<WinMsg>;
-    fn toasts(&self) -> &adw::ToastOverlay;
-    fn sidebar(&self) -> &Sidebar;
-    /// Open `rel` here, as a step in the history (NAV-07); false if it
-    /// didn't open.
-    fn open(&mut self, rel: PathBuf) -> bool;
-    /// The shown note's pane.
-    fn shown(&self) -> &PaneSlot;
-    /// The shown pane's serial: messages from an older pane are ignored.
-    fn serial(&self) -> u32;
-    /// The other notes' names in the shown note's folder, read when the
-    /// title field takes focus and used while it is typed in.
-    fn siblings(&mut self) -> &mut Option<(PathBuf, Vec<String>)>;
-    /// WIN-01: where opening `path` goes.
-    fn route(&self, path: &Path, new_window: bool) -> Route;
-    /// F2 and Rename Note…: the title field takes focus, selected.
-    fn focus_title(&mut self);
-    /// Focus to give once the widgets have caught up.
-    fn set_focus(&mut self, focus: PendingFocus);
-    /// `from` is now `to`: this window's note and history follow.
-    fn apply_renamed(&mut self, renames: &[(PathBuf, PathBuf)]);
-    /// The side panel's handle.
-    fn side(&self) -> &Side;
-    /// Whether the quick switcher or a dialog is up over this window.
-    fn behind_dialog(&self, root: &adw::ApplicationWindow) -> bool;
-    /// The search or the tag filter opens: the sidebar shows.
-    fn reveal_sidebar(&mut self, root: &adw::ApplicationWindow);
-    /// The content stack shows a note (not an empty state).
-    fn note_on_page(&self) -> bool;
-    /// WIN-04: a narrow window shows the note page.
-    fn show_note_page(&mut self);
-    /// `open`, then scroll to `to` once the note has loaded.
-    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>) -> bool;
-
-    fn toast(&self, title: String) {
-        add_toast(self.toasts(), title);
-    }
-
-    /// "Still updating links": what every mutating operation says while a
-    /// move runs (§20).
-    fn toast_busy(&self) {
-        self.toast(failure_text(&MoveError::Busy, "", false));
-    }
-}
-
-impl WinCtx for NoteWindow {
-    fn vault(&self) -> &Vault {
-        &self.vault
-    }
-
-    fn id(&self) -> WinId {
-        self.id
-    }
-
-    fn tx(&self) -> &relm4::Sender<WinMsg> {
-        &self.tx
-    }
-
-    fn toasts(&self) -> &adw::ToastOverlay {
-        &self.toasts
-    }
-
-    fn sidebar(&self) -> &Sidebar {
-        &self.sidebar
-    }
-
-    fn open(&mut self, rel: PathBuf) -> bool {
-        NoteWindow::open(self, rel)
-    }
-
-    fn shown(&self) -> &PaneSlot {
-        &self.shown
-    }
-
-    fn serial(&self) -> u32 {
-        self.serial
-    }
-
-    fn siblings(&mut self) -> &mut Option<(PathBuf, Vec<String>)> {
-        &mut self.siblings
-    }
-
-    fn route(&self, path: &Path, new_window: bool) -> Route {
-        NoteWindow::route(self, path, new_window)
-    }
-
-    fn focus_title(&mut self) {
-        NoteWindow::focus_title(self);
-    }
-
-    fn set_focus(&mut self, focus: PendingFocus) {
-        self.focus = focus;
-    }
-
-    fn apply_renamed(&mut self, renames: &[(PathBuf, PathBuf)]) {
-        NoteWindow::apply_renamed(self, renames);
-    }
-
-    fn side(&self) -> &Side {
-        &self.side
-    }
-
-    fn behind_dialog(&self, root: &adw::ApplicationWindow) -> bool {
-        NoteWindow::behind_dialog(self, root)
-    }
-
-    fn reveal_sidebar(&mut self, root: &adw::ApplicationWindow) {
-        NoteWindow::reveal_sidebar(self, root);
-    }
-
-    fn note_on_page(&self) -> bool {
-        self.page == Page::Note
-    }
-
-    fn show_note_page(&mut self) {
-        NoteWindow::show_note_page(self);
-    }
-
-    fn open_at(&mut self, rel: PathBuf, to: Option<Goto>) -> bool {
-        NoteWindow::open_at(self, rel, to)
-    }
-}
-
-impl history::Nav for NoteWindow {
-    fn history(&mut self) -> &mut History {
-        &mut self.history
-    }
-
-    fn shown_rel(&self) -> Option<PathBuf> {
-        NoteWindow::shown_rel(self)
-    }
-
-    fn confirming(&self) -> bool {
-        self.vault.is_confirming()
-    }
-
-    fn visible(&self, rel: &Path) -> bool {
-        self.vault.visible(rel)
-    }
-
-    fn open_elsewhere(&self, rel: &Path) -> bool {
-        self.vault.open_elsewhere(self.id, rel)
-    }
-
-    fn show(&mut self, rel: &Path) -> bool {
-        NoteWindow::show(self, rel.to_path_buf())
-    }
-
-    fn leave_ok(&mut self, redo: WinMsg) -> bool {
-        NoteWindow::leave_ok(self, || redo)
-    }
-
-    fn narrow(&self) -> bool {
-        NoteWindow::narrow(self)
-    }
-
-    fn note_page_shows(&self) -> bool {
-        self.split.shows_content()
-    }
-
-    fn want_content(&mut self, content: bool) {
-        self.want_content = Some(content);
-    }
-
-    fn discard_shown(&mut self) {
-        if let Some(id) = self.autosave.take() {
-            id.remove();
-        }
-        self.clear_save_toast();
-        if let Some(p) = self.shown.borrow_mut().as_mut() {
-            p.discard();
-        }
-    }
-
-    fn recent_unopened(&self) -> Option<PathBuf> {
-        self.vault.recent_unopened()
-    }
-
-    fn show_empty(&mut self) {
-        NoteWindow::show_empty(self);
-    }
-}
-
-/// How many frames `give_back_focus` waits for its widget to be on screen.
-const REFOCUS_FRAMES: u32 = 10;
-
-/// WIN-04: as the 500 sp breakpoint bin applies a breakpoint, it unmaps its
-/// contents for a frame, and the focus falls to the bottom sheet's handle.
-/// Once `w` is mapped again, it takes the focus back, unless something
-/// else has taken it meanwhile. If `w` is still off screen after
-/// `REFOCUS_FRAMES` frames (the summary row as the window widened, a page
-/// that went, C1), `fallback` runs instead.
-fn give_back_focus(root: &adw::ApplicationWindow, w: &gtk::Widget, fallback: impl Fn() + 'static) {
-    let (weak, win) = (w.downgrade(), root.downgrade());
-    let frames = Cell::new(0);
-    root.add_tick_callback(move |_, _| {
-        frames.set(frames.get() + 1);
-        let Some(win) = win.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        match weak.upgrade() {
-            Some(w) if w.is_mapped() => {
-                if focus_dropped(&win) {
-                    w.grab_focus();
-                }
-            }
-            _ if frames.get() < REFOCUS_FRAMES => return glib::ControlFlow::Continue,
-            _ => fallback(),
-        }
-        glib::ControlFlow::Break
-    });
-}
-
-/// The window's focus was dropped: none, or the bottom sheet's handle (a
-/// gizmo) where the breakpoint bin left it.
-fn focus_dropped(win: &adw::ApplicationWindow) -> bool {
-    gtk::prelude::GtkWindowExt::focus(win).is_none_or(|f| f.type_().name() == "AdwGizmo")
-}
-
-/// NOTE-02: where a new note goes: the sidebar's folder, or the root.
-fn new_note_folder(vault: &Vault, sidebar: &Sidebar) -> PathBuf {
-    match vault.settings().new_notes_in {
-        NewNotesIn::VaultRoot => PathBuf::new(),
-        NewNotesIn::CurrentFolder => sidebar.selected_folder().unwrap_or_default(),
-    }
 }
 
 /// A callback that sends the window the message `msg` makes of what it is
@@ -2572,33 +1251,6 @@ mod tests {
                 ],
             ]
         );
-    }
-
-    // WIN-01: one rule for results, links, backlinks and renames; each row
-    // is a case the four copies were checked against.
-    #[test]
-    fn opening_a_note_goes_where_the_one_rule_says() {
-        let (me, other) = (WinId(1), WinId(2));
-        let (a, b) = (Path::new("a.md"), Path::new("b.md"));
-        let route = |shown, owner, new_window| route_for(shown, owner, me, a, new_window);
-        // The note shown here: stay.
-        assert_eq!(route(Some(a), Some(me), false), Route::Here);
-        // Another window has it: that one comes forward.
-        assert_eq!(route(Some(b), Some(other), false), Route::Owner(other));
-        assert_eq!(route(None, Some(other), false), Route::Owner(other));
-        // Nobody has it: it opens here, from a note or from none.
-        assert_eq!(route(Some(b), None, false), Route::Open);
-        assert_eq!(route(None, None, false), Route::Open);
-        // A new window is asked for first, whatever the rest says (the vault
-        // presents the window that has the note already).
-        assert_eq!(route(Some(a), Some(me), true), Route::NewWindow);
-        assert_eq!(route(Some(b), Some(other), true), Route::NewWindow);
-        assert_eq!(route(Some(b), None, true), Route::NewWindow);
-        // Of the four callers only the rename one used to leave out this
-        // window's own claim from "another window has it"; here all do. The
-        // vault keeps a window's claim and its shown note the same, so the
-        // case below is not reached.
-        assert_eq!(route(Some(b), Some(me), false), Route::Open);
     }
 
     #[test]

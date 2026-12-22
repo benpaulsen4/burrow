@@ -7,6 +7,8 @@ crates/burrow/src/app/dialogs.rs
 crates/burrow/src/app/window/backlinks.rs
 crates/burrow/src/app/window/mod.rs
 crates/burrow/src/app/window/moves.rs
+crates/burrow/src/app/window/open.rs
+crates/burrow/src/app/window/saving.rs
 crates/burrow/src/app/window/trash.rs
 crates/burrow/src/app/window/pane.rs
 crates/burrow/src/app/sidebar/mod.rs

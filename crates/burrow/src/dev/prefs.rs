@@ -260,7 +260,7 @@ fn editor_page(
     );
 
     // Show Markdown Syntax is what new windows start with;
-    // a window reads it only when it opens (`window/mod.rs`).
+    // a window reads it only when it opens (`window/actions.rs`).
     w.show_syntax.set_active(true);
     pump(100);
     r.check(
