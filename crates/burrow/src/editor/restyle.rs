@@ -25,6 +25,7 @@ use burrow_core::markdown::{
 };
 use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -157,6 +158,19 @@ fn rows(spans: impl Iterator<Item = (i32, i32)> + Clone, lines: i32) -> (Vec<u32
         }
     }
     (off, items)
+}
+
+/// What was measured in the view's font, measured again when it changes.
+#[derive(Default)]
+pub(super) struct Measured {
+    /// Measured table grid heights, by (rows hash, column width).
+    pub(super) table_heights: RefCell<std::collections::HashMap<(u64, i32), i32>>,
+    /// Width of a space in the body font, with the font and scale it was
+    /// measured at; remeasured when either changes (or the monospace font does).
+    pub(super) space_width: RefCell<Option<(String, f32)>>,
+    /// The view's font and scale the code tab stops were measured for
+    /// (empty: measure again).
+    pub(super) code_tab_key: RefCell<String>,
 }
 
 impl LineIndex {
@@ -389,19 +403,19 @@ impl Inner {
                     i.apply_palette();
                 }
             });
-            self.style_handlers.borrow_mut().push(h);
+            self.handlers.style.borrow_mut().push(h);
         }
         // THEME-03: the system monospace font changed.
         let w = Rc::downgrade(self);
         let h = sm.connect_notify_local(Some("monospace-font-name"), move |_, _| {
             if let Some(i) = w.upgrade() {
                 i.tags.set_monospace(&tags::monospace_family());
-                *i.space_width.borrow_mut() = None;
-                i.code_tab_key.borrow_mut().clear();
+                *i.measured.space_width.borrow_mut() = None;
+                i.measured.code_tab_key.borrow_mut().clear();
                 i.sync_code_tabs();
             }
         });
-        self.style_handlers.borrow_mut().push(h);
+        self.handlers.style.borrow_mut().push(h);
         // §12, THEME-03: the editor font (or the system's) changed: what was
         // measured in the old font is measured again, and the note restyled.
         let w = Rc::downgrade(self);
@@ -895,9 +909,9 @@ impl Inner {
     /// width and code's tab stops were measured in the old one. Called from
     /// inside an allocation, so the restyle waits for an idle.
     pub(super) fn font_changed(&self) {
-        self.table_heights.borrow_mut().clear();
-        self.code_tab_key.borrow_mut().clear();
-        *self.space_width.borrow_mut() = None;
+        self.measured.table_heights.borrow_mut().clear();
+        self.measured.code_tab_key.borrow_mut().clear();
+        *self.measured.space_width.borrow_mut() = None;
         self.state.borrow_mut().full_restyle = true;
         if let Some(me) = self.me.borrow().upgrade() {
             Inner::schedule(&me);
@@ -1224,10 +1238,10 @@ impl Inner {
             return;
         };
         let key = format!("{fd}@{}", self.view.scale_factor());
-        if *self.code_tab_key.borrow() == key {
+        if *self.measured.code_tab_key.borrow() == key {
             return;
         }
-        *self.code_tab_key.borrow_mut() = key;
+        *self.measured.code_tab_key.borrow_mut() = key;
         fd.set_family(&tags::monospace_family());
         let size = (fd.size() as f64 * Tags::CODE_SCALE).round() as i32;
         if fd.is_size_absolute() {
@@ -1250,7 +1264,7 @@ impl Inner {
             .map(|d| d.to_string())
             .unwrap_or_default();
         let key = format!("{font}@{}", self.view.scale_factor());
-        if let Some((k, w)) = &*self.space_width.borrow()
+        if let Some((k, w)) = &*self.measured.space_width.borrow()
             && *k == key
         {
             return *w;
@@ -1258,7 +1272,7 @@ impl Inner {
         let layout = self.view.create_pango_layout(Some(" "));
         let w = layout.pixel_size().0 as f32;
         let w = if w >= 1.0 { w } else { view::SPACE_WIDTH };
-        *self.space_width.borrow_mut() = Some((key, w));
+        *self.measured.space_width.borrow_mut() = Some((key, w));
         w
     }
 

@@ -11,6 +11,7 @@ use super::{Inner, LiveEditor, State, to_pos, view};
 use burrow_core::frontmatter::{self, Parsed};
 use burrow_core::markdown::{ElementKind, Model, Pos, Range};
 use relm4::gtk::{self, prelude::*};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Hears what the note's front matter says now (PROP-01).
@@ -22,11 +23,49 @@ fn cursor_in_block(block: Range, cursor: Pos, at_buffer_end: bool) -> bool {
     cursor < block.end || (cursor == block.end && at_buffer_end)
 }
 
+/// The front matter as the last re-parse saw it.
+#[derive(Default)]
+pub(super) struct FrontState {
+    /// The front matter's text at the last re-parse, through its closing
+    /// fence, and what it parsed to: parsed again only when it changes, so
+    /// typing in the body costs nothing (PERF-01).
+    pub(super) text: Option<String>,
+    pub(super) parsed: Option<Rc<Parsed>>,
+    /// The front matter's range at the last re-parse, hidden or not.
+    pub(super) range: Option<Range>,
+    /// The front matter shows as text and ED-05 doesn't guard it: it isn't
+    /// valid (PROP-06), or the user is typing in it. Valid front matter stays
+    /// open until the cursor leaves the block (§20).
+    pub(super) open: bool,
+    /// The pane hasn't heard about the latest front matter: valid text that
+    /// is still being typed waits until the cursor leaves.
+    pub(super) held: bool,
+    /// An undo or redo ran since the last re-parse: a block it brought back
+    /// wasn't typed.
+    pub(super) undid: bool,
+    /// Burrow itself changed the text since the last re-parse (a property
+    /// edit or a link rewrite, through `apply_edits`): front matter it
+    /// wrote or changed was never typed, so it closes as usual and the pane
+    /// hears about it at once (ED-05, ED-24, §20).
+    pub(super) burrow_edit: bool,
+}
+
+/// What the front matter shows outside the text.
+pub(super) struct FrontUi {
+    /// PROP-01: called when the front matter's text changes.
+    pub(super) on_change: RefCell<Option<FrontMatterHandler>>,
+    /// PROP-06: the warning at the end of the opening line of front matter
+    /// that isn't valid.
+    pub(super) warning: gtk::Image,
+    /// Where the warning was last moved to.
+    pub(super) warning_at: Cell<Option<(i32, i32)>>,
+}
+
 impl LiveEditor {
     /// PROP-01: `f` runs whenever the front matter's text has changed, after
     /// the re-parse that found it.
     pub fn connect_front_matter(&self, f: impl Fn(&Parsed) + 'static) {
-        *self.inner.on_front_matter.borrow_mut() = Some(Rc::new(f));
+        *self.inner.front_ui.on_change.borrow_mut() = Some(Rc::new(f));
     }
 
     /// ED-05: the front matter's range while it is hidden (the properties
@@ -43,10 +82,10 @@ impl LiveEditor {
     pub fn close_front_matter(&self) {
         {
             let mut st = self.inner.state.borrow_mut();
-            if !st.front_open {
+            if !st.front.open {
                 return;
             }
-            st.burrow_edit = true;
+            st.front.burrow_edit = true;
         }
         self.inner.reparse_now();
         self.inner.leave_front_matter();
@@ -67,7 +106,7 @@ impl Inner {
                     if let Some(i) = w.upgrade() {
                         let mut st = i.state.borrow_mut();
                         st.undoing = !after;
-                        st.undid = true;
+                        st.front.undid = true;
                     }
                     None
                 });
@@ -96,7 +135,7 @@ impl Inner {
         let st = self.state.borrow();
         // §20: an open block is judged again only at a re-parse, never in
         // the middle of the edit that is changing it.
-        if st.raw || st.undoing || st.front_open {
+        if st.raw || st.undoing || st.front.open {
             return None;
         }
         if !st.scheduled {
@@ -126,25 +165,26 @@ impl Inner {
         let cursor = b.iter_at_mark(&b.get_insert());
         let inside = range.is_some_and(|r| cursor_in_block(r, to_pos(&cursor), cursor.is_end()));
         let mut st = self.state.borrow_mut();
-        let changed = st.front_text != text;
+        let changed = st.front.text != text;
         // Burrow's own edit is never typing: it closes a block the user had
         // open, and a block it wrote from nothing (Add property on an empty
         // note) isn't open either.
-        let burrow_edit = std::mem::take(&mut st.burrow_edit);
+        let burrow_edit = std::mem::take(&mut st.front.burrow_edit);
         // Typed, not loaded or brought back by an undo.
-        let appeared = st.front_text.is_none() && text.is_some() && !st.full_restyle && !st.undid;
+        let appeared =
+            st.front.text.is_none() && text.is_some() && !st.full_restyle && !st.front.undid;
         if changed {
-            st.front_parsed = text.as_deref().map(|t| Rc::new(frontmatter::parse(t)));
-            st.front_text = text;
+            st.front.parsed = text.as_deref().map(|t| Rc::new(frontmatter::parse(t)));
+            st.front.text = text;
         }
-        st.undid = false;
-        let invalid = matches!(st.front_parsed.as_deref(), Some(Parsed::Invalid { .. }));
-        let typing = inside && !burrow_edit && (st.front_open || appeared);
+        st.front.undid = false;
+        let invalid = matches!(st.front.parsed.as_deref(), Some(Parsed::Invalid { .. }));
+        let typing = inside && !burrow_edit && (st.front.open || appeared);
         let open = range.is_some() && (invalid || typing);
         // Every line of the block changes between hidden and shown.
-        st.full_restyle |= open != st.front_open;
-        st.front_open = open;
-        st.front_range = range;
+        st.full_restyle |= open != st.front.open;
+        st.front.open = open;
+        st.front.range = range;
         if open {
             model.front_matter = None;
             for el in &mut model.elements {
@@ -153,10 +193,10 @@ impl Inner {
                 }
             }
         }
-        st.front_held |= changed;
-        let tell = st.front_held && (!open || invalid);
+        st.front.held |= changed;
+        let tell = st.front.held && (!open || invalid);
         if tell {
-            st.front_held = false;
+            st.front.held = false;
         }
         tell
     }
@@ -164,19 +204,20 @@ impl Inner {
     /// §20: the cursor has left open front matter that is valid now, so
     /// ED-05 applies to it again.
     pub(super) fn left_open_front_matter(&self, st: &State) -> bool {
-        let valid = !matches!(st.front_parsed.as_deref(), Some(Parsed::Invalid { .. }));
+        let valid = !matches!(st.front.parsed.as_deref(), Some(Parsed::Invalid { .. }));
         let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
-        st.front_open
+        st.front.open
             && valid
             && st
-                .front_range
+                .front
+                .range
                 .is_some_and(|r| !cursor_in_block(r, to_pos(&cursor), cursor.is_end()))
     }
 
     /// Tell the pane what the front matter says now.
     pub(super) fn emit_front_matter(&self) {
-        let handler = self.on_front_matter.borrow().clone();
-        let parsed = self.state.borrow().front_parsed.clone();
+        let handler = self.front_ui.on_change.borrow().clone();
+        let parsed = self.state.borrow().front.parsed.clone();
         if let Some(f) = handler {
             f(parsed.as_deref().unwrap_or(&Parsed::None));
         }

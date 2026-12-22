@@ -40,14 +40,14 @@ impl Inner {
             if let Some(i) = w.upgrade() {
                 match event.event_type() {
                     gtk::gdk::EventType::ButtonPress => {
-                        i.press_at.set(event.position());
+                        i.links.press_at.set(event.position());
                         i.set_pointer_down(true);
                     }
                     gtk::gdk::EventType::ButtonRelease => {
                         i.set_pointer_down(false);
                         // ED-10: a click on a link follows it on release.
                         if let Some(b) = event.downcast_ref::<gtk::gdk::ButtonEvent>() {
-                            i.link_released(b.button(), i.press_at.get(), event.position());
+                            i.link_released(b.button(), i.links.press_at.get(), event.position());
                         }
                     }
                     _ => {}

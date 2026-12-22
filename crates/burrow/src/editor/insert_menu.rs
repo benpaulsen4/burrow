@@ -697,7 +697,7 @@ impl Inner {
     /// Is `line` in a code block or the front matter (shown or hidden)?
     fn code_or_front(&self, line: i32) -> bool {
         let k = self.line_kind(line);
-        let front = self.state.borrow().front_range.is_some_and(|r| {
+        let front = self.state.borrow().front.range.is_some_and(|r| {
             r.start.line <= line && (line < r.end.line || r.end.col > 0 && line == r.end.line)
         });
         k.plain || front

@@ -27,18 +27,14 @@ pub mod tags;
 pub mod view;
 mod writing;
 
-use crate::ui::debounce::Debounce;
 use crate::ui::keys::{Nav, Preedit};
-use burrow_core::frontmatter::Parsed;
 use burrow_core::fs::LineEnding;
 use burrow_core::markdown::{Edit, LineSpan, Model, Pos, Range};
 use burrow_core::search::{self, MatchGroup, Query};
-use front_guard::FrontMatterHandler;
 use relm4::adw;
 use relm4::gtk::{self, glib, prelude::*};
 use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
@@ -96,32 +92,28 @@ struct State {
     highlight_all: bool,
     /// How long the last `load` took, in µs (PERF-03).
     load_us: u128,
-    /// The front matter's text at the last re-parse, through its closing
-    /// fence, and what it parsed to: parsed again only when it changes, so
-    /// typing in the body costs nothing (PERF-01).
-    front_text: Option<String>,
-    front_parsed: Option<Rc<Parsed>>,
-    /// The front matter's range at the last re-parse, hidden or not.
-    front_range: Option<Range>,
-    /// The front matter shows as text and ED-05 doesn't guard it: it isn't
-    /// valid (PROP-06), or the user is typing in it. Valid front matter stays
-    /// open until the cursor leaves the block (§20).
-    front_open: bool,
-    /// The pane hasn't heard about the latest front matter: valid text that
-    /// is still being typed waits until the cursor leaves.
-    front_held: bool,
-    /// An undo or redo ran since the last re-parse: a block it brought back
-    /// wasn't typed.
-    undid: bool,
-    /// Burrow itself changed the text since the last re-parse (a property
-    /// edit or a link rewrite, through `apply_edits`): front matter it
-    /// wrote or changed was never typed, so it closes as usual and the pane
-    /// hears about it at once (ED-05, ED-24, §20).
-    burrow_edit: bool,
+    /// The front matter as the last re-parse saw it (ED-05, PROP-01).
+    front: front_guard::FrontState,
     /// Each line's text hash at the last re-parse (debug builds check that
     /// lines outside a recorded edit didn't change).
     #[cfg(debug_assertions)]
     line_hashes: Vec<u64>,
+}
+
+/// Handlers on objects that outlive the editor, disconnected on drop.
+#[derive(Default)]
+struct Handlers {
+    /// Handlers on the app-wide `adw::StyleManager`, which outlives every
+    /// editor: disconnected on drop, or each note switch leaks two (spike
+    /// findings §6).
+    style: RefCell<Vec<glib::SignalHandlerId>>,
+    /// Handlers on the app's settings (`follow_preferences`), which outlive
+    /// every editor: disconnected on drop.
+    prefs: RefCell<Option<(gtk::gio::Settings, Vec<glib::SignalHandlerId>)>>,
+    /// The `value-changed` and `changed` handlers on the scroller's
+    /// vertical adjustment, which the editor does not own: disconnected on
+    /// drop and when the adjustment is replaced (spike findings §6).
+    adjustment: RefCell<Vec<(glib::WeakRef<gtk::Adjustment>, glib::SignalHandlerId)>>,
 }
 
 struct Inner {
@@ -132,76 +124,33 @@ struct Inner {
     base_dir: RefCell<PathBuf>,
     state: RefCell<State>,
     overlays: RefCell<overlays::Pools>,
-    /// Decoded images by path (ED-11).
-    textures: RefCell<std::collections::HashMap<PathBuf, overlays::Cached>>,
-    /// Bumped when the vault's files change (`links_changed`): a texture
-    /// cached before is decoded again on its next use, and a decode started
-    /// before doesn't put its (maybe stale) result back.
-    texture_generation: Cell<u64>,
+    /// Decoded images (ED-11).
+    images: overlays::TextureCache,
     /// Space-reserving tags, one per (above?, height) (§6.1 G4, G11).
     space_tags: RefCell<std::collections::HashMap<(bool, i32), gtk::TextTag>>,
-    /// Measured table grid heights, by (rows hash, column width).
-    table_heights: RefCell<std::collections::HashMap<(u64, i32), i32>>,
-    /// Width of a space in the body font, with the font and scale it was
-    /// measured at; remeasured when either changes (or the monospace font does).
-    space_width: RefCell<Option<(String, f32)>>,
-    /// The view's font and scale the code tab stops were measured for
-    /// (empty: measure again).
-    code_tab_key: RefCell<String>,
+    /// What was measured in the view's font (§12, THEME-03).
+    measured: restyle::Measured,
     /// An idle overlay-positioning pass is queued.
     position_pending: Cell<bool>,
     /// An idle restyle-chunk handler is queued.
     chunks_pending: Cell<bool>,
-    /// An idle code-highlighting handler is queued (ED-20).
-    highlight_idle: Cell<bool>,
-    /// The wait for typing to pause before that.
-    highlight_wait: Debounce,
-    /// The hidden buffer that highlights code blocks; made on first use.
-    highlighter: RefCell<Option<highlight::Highlighter>>,
+    /// Code highlighting's idle and its pause (ED-20).
+    hl: highlight::Highlighting,
     /// Overlays moved or newly placed so far (bench: PERF-02).
     moved: Cell<usize>,
     me: RefCell<Weak<Inner>>,
-    /// Handlers on the app-wide `adw::StyleManager`, which outlives every
-    /// editor: disconnected on drop, or each note switch leaks two (spike
-    /// findings §6).
-    style_handlers: RefCell<Vec<glib::SignalHandlerId>>,
-    /// Handlers on the app's settings (`follow_preferences`), which outlive
-    /// every editor: disconnected on drop.
-    pref_handlers: RefCell<Option<(gtk::gio::Settings, Vec<glib::SignalHandlerId>)>>,
-    /// The `value-changed` and `changed` handlers on the scroller's
-    /// vertical adjustment, which the editor does not own: disconnected on
-    /// drop and when the adjustment is replaced (spike findings §6).
-    adj_handlers: RefCell<Vec<(glib::WeakRef<gtk::Adjustment>, glib::SignalHandlerId)>>,
+    /// Handlers on objects that outlive the editor.
+    handlers: Handlers,
     /// FILE-01: the line ending that typed and pasted text is converted to.
     /// `None` leaves text as it comes (a load, and the developer modes).
     ending: Cell<Option<LineEnding>>,
-    /// ED-07: asks whether a wikilink resolves (the app supplies it).
-    link_resolver: RefCell<Option<links::LinkResolver>>,
-    /// ED-11: asks where an image is.
-    image_resolver: RefCell<Option<links::ImageResolver>>,
-    /// What the resolver said, by wikilink target: the state the restyle
-    /// applies, kept until `links_changed` (LINK-05).
-    link_states: RefCell<HashMap<String, links::LinkState>>,
-    /// Where each image source was found, kept the same way.
-    image_located: RefCell<HashMap<burrow_core::markdown::ImageSource, images::Located>>,
-    /// ED-10: called when a link is followed.
-    on_follow: RefCell<Option<links::FollowHandler>>,
-    /// NAV-06: where a clicked tag goes (`LiveEditor::connect_tag`).
-    on_tag: RefCell<Option<links::TagHandler>>,
-    /// A press on a link that its release will follow (ED-10).
-    press: RefCell<Option<links::Press>>,
-    /// Where the last button went down, on the surface, to tell a click
-    /// from a drag.
-    press_at: Cell<Option<(f64, f64)>>,
+    /// Links and images: how they resolve, and what a click does (ED-07,
+    /// ED-10, ED-11).
+    links: links::LinkHooks,
     /// ED-16: the wikilink autocomplete popover.
     complete: complete::Completion,
-    /// PROP-01: called when the front matter's text changes.
-    on_front_matter: RefCell<Option<FrontMatterHandler>>,
-    /// PROP-06: the warning at the end of the opening line of front matter
-    /// that isn't valid.
-    front_warning: gtk::Image,
-    /// Where the warning was last moved to.
-    front_warning_at: Cell<Option<(i32, i32)>>,
+    /// The properties pane's hook and the invalid-front-matter warning.
+    front_ui: front_guard::FrontUi,
     /// ED-21: find in note owns the matches drawn: it moves them with the
     /// edits and finds them again, so an edit doesn't clear them.
     find_active: Cell<bool>,
@@ -283,10 +232,10 @@ impl Drop for Inner {
         self.callouts.dispose();
         self.insert_menu.dispose();
         let sm = adw::StyleManager::default();
-        for h in self.style_handlers.take() {
+        for h in self.handlers.style.take() {
             sm.disconnect(h);
         }
-        if let Some((settings, handlers)) = self.pref_handlers.take() {
+        if let Some((settings, handlers)) = self.handlers.prefs.take() {
             for h in handlers {
                 settings.disconnect(h);
             }
@@ -346,35 +295,23 @@ impl LiveEditor {
             base_dir: RefCell::new(base_dir),
             state: RefCell::default(),
             overlays: RefCell::default(),
-            textures: RefCell::default(),
-            texture_generation: Cell::new(0),
+            images: overlays::TextureCache::default(),
             space_tags: RefCell::default(),
-            table_heights: RefCell::default(),
-            space_width: RefCell::new(None),
-            code_tab_key: RefCell::new(String::new()),
+            measured: restyle::Measured::default(),
             position_pending: Cell::new(false),
             chunks_pending: Cell::new(false),
-            highlight_idle: Cell::new(false),
-            highlight_wait: Debounce::default(),
-            highlighter: RefCell::new(None),
+            hl: highlight::Highlighting::default(),
             moved: Cell::new(0),
             me: RefCell::default(),
-            style_handlers: RefCell::default(),
-            pref_handlers: RefCell::default(),
-            adj_handlers: RefCell::default(),
+            handlers: Handlers::default(),
             ending: Cell::new(None),
-            link_resolver: RefCell::default(),
-            image_resolver: RefCell::default(),
-            link_states: RefCell::default(),
-            image_located: RefCell::default(),
-            on_follow: RefCell::default(),
-            on_tag: RefCell::default(),
-            press: RefCell::default(),
-            press_at: Cell::new(None),
+            links: links::LinkHooks::default(),
             complete,
-            on_front_matter: RefCell::new(None),
-            front_warning,
-            front_warning_at: Cell::new(None),
+            front_ui: front_guard::FrontUi {
+                on_change: RefCell::new(None),
+                warning: front_warning,
+                warning_at: Cell::new(None),
+            },
             find_active: Cell::new(false),
             attach: attach::Attach::default(),
             spell: RefCell::default(),
@@ -428,7 +365,8 @@ impl LiveEditor {
         let h = settings.connect_changed(Some("line-width"), move |s, _| apply(s));
         let old = self
             .inner
-            .pref_handlers
+            .handlers
+            .prefs
             .replace(Some((settings.clone(), vec![h])));
         if let Some((s, hs)) = old {
             for h in hs {
@@ -511,7 +449,7 @@ impl LiveEditor {
             let mut st = self.inner.state.borrow_mut();
             st.full_restyle = true;
             st.highlight_all = true;
-            st.front_open = false;
+            st.front.open = false;
         }
         // §6.1 G8: replacing tagged text is pathologically slow in GTK (17 s
         // for a fully styled 1 MB note, measured for the plan); clearing the
@@ -592,7 +530,7 @@ impl LiveEditor {
         {
             let mut st = self.inner.state.borrow_mut();
             st.undoing = false;
-            st.burrow_edit = true;
+            st.front.burrow_edit = true;
         }
         self.inner.reparse_now();
         self.inner.leave_front_matter();
@@ -626,7 +564,7 @@ impl LiveEditor {
             let mut st = self.inner.state.borrow_mut();
             st.full_restyle = true;
             st.highlight_all = true;
-            st.front_open = false;
+            st.front.open = false;
         }
         // §6.1 G8: replacing tagged text is slow, so clear the tags first.
         b.remove_all_tags(&b.start_iter(), &b.end_iter());
@@ -711,7 +649,7 @@ impl LiveEditor {
             st.raw = raw;
             st.full_restyle = true;
             st.highlight_all = true;
-            st.front_open = false;
+            st.front.open = false;
         }
         self.inner.reparse_now();
         self.inner.leave_front_matter();

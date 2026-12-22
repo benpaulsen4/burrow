@@ -17,9 +17,11 @@
 
 use super::Inner;
 use super::restyle::outside;
+use crate::ui::debounce::Debounce;
 use burrow_core::markdown::{Deco, LineSpan, Model, Pos, merge_spans};
 use relm4::gtk::{self, gdk::RGBA, glib, prelude::*};
 use sourceview5 as sv;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Instant;
 use sv::prelude::*;
@@ -313,6 +315,17 @@ pub(super) fn blocks(m: &Model) -> Vec<Block> {
         .collect()
 }
 
+/// Highlighting code blocks, after typing pauses (ED-20).
+#[derive(Default)]
+pub(super) struct Highlighting {
+    /// An idle code-highlighting handler is queued (ED-20).
+    pub(super) idle: Cell<bool>,
+    /// The wait for typing to pause before that.
+    pub(super) wait: Debounce,
+    /// The hidden buffer that highlights code blocks; made on first use.
+    pub(super) highlighter: RefCell<Option<Highlighter>>,
+}
+
 impl Inner {
     /// After a re-parse: queue the code blocks the edit touched for
     /// highlighting (`full`: every block; a load drops the tags with the
@@ -368,7 +381,7 @@ impl Inner {
         if debounce {
             // Each edit restarts the wait: only the newest timer acts.
             let w = self.me.borrow().clone();
-            self.highlight_wait.arm(HIGHLIGHT_DELAY, move || {
+            self.hl.wait.arm(HIGHLIGHT_DELAY, move || {
                 if let Some(i) = w.upgrade() {
                     i.schedule_highlight(false);
                 }
@@ -376,8 +389,8 @@ impl Inner {
             return;
         }
         // Not waiting any more: a timer still out is void.
-        self.highlight_wait.cancel();
-        if self.highlight_idle.replace(true) {
+        self.hl.wait.cancel();
+        if self.hl.idle.replace(true) {
             return;
         }
         let w = self.me.borrow().clone();
@@ -389,7 +402,7 @@ impl Inner {
             if i.highlight_one().is_some() {
                 glib::ControlFlow::Continue
             } else {
-                i.highlight_idle.set(false);
+                i.hl.idle.set(false);
                 glib::ControlFlow::Break
             }
         });
@@ -500,6 +513,7 @@ impl Inner {
         // here (hidden ones too, so offsets line up).
         let code = self.buffer.text(s, e, true);
         let tokens = self
+            .hl
             .highlighter
             .borrow_mut()
             .get_or_insert_with(Highlighter::new)

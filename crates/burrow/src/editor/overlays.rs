@@ -29,6 +29,7 @@ use crate::i18n::gettext;
 use burrow_core::links::percent_decode;
 use burrow_core::markdown::{ElementKind, ImageSource, Model, Pos, Widget};
 use relm4::gtk::{self, gdk, glib, graphene, prelude::*};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -205,6 +206,17 @@ fn table_inset(m: &Model, element: usize) -> i32 {
     0
 }
 
+/// Decoded images by path, and their generation.
+#[derive(Default)]
+pub(super) struct TextureCache {
+    /// Decoded images by path (ED-11).
+    pub(super) textures: RefCell<std::collections::HashMap<PathBuf, Cached>>,
+    /// Bumped when the vault's files change (`links_changed`): a texture
+    /// cached before is decoded again on its next use, and a decode started
+    /// before doesn't put its (maybe stale) result back.
+    pub(super) generation: Cell<u64>,
+}
+
 impl Inner {
     /// §6.1 G5: the capture-phase click that routes presses to overlays,
     /// callout icons and links, and moves the cursor for the spelling menu.
@@ -289,7 +301,7 @@ impl Inner {
                     }
                 });
                 if let Some(i) = w.upgrade() {
-                    let mut hs = i.adj_handlers.borrow_mut();
+                    let mut hs = i.handlers.adjustment.borrow_mut();
                     hs.push((adj.downgrade(), a));
                     hs.push((adj.downgrade(), b));
                 }
@@ -297,7 +309,7 @@ impl Inner {
     }
 
     pub(super) fn disconnect_adjustment(&self) {
-        for (adj, id) in self.adj_handlers.take() {
+        for (adj, id) in self.handlers.adjustment.take() {
             if let Some(adj) = adj.upgrade() {
                 adj.disconnect(id);
             }
@@ -336,7 +348,11 @@ impl Inner {
 
     /// The texture for `path` if one is cached, without starting a load.
     fn cached_texture(&self, path: &PathBuf) -> Option<Texture> {
-        self.textures.borrow().get(path).map(|c| c.texture.clone())
+        self.images
+            .textures
+            .borrow()
+            .get(path)
+            .map(|c| c.texture.clone())
     }
 
     /// An image widget's display size, and whether it's a decoded picture
@@ -374,6 +390,7 @@ impl Inner {
             Widget::Table { element, rows, .. } => {
                 let column = self.column_width() - 2 * table_inset(m, *element);
                 let measured = self
+                    .measured
                     .table_heights
                     .borrow()
                     .get(&(hash_rows(rows), column))
@@ -690,9 +707,9 @@ impl Inner {
     /// vault's files last changed is decoded again, and shows as it was
     /// until then, so the page doesn't jump.
     fn texture(&self, path: &PathBuf) -> Texture {
-        let generation = self.texture_generation.get();
+        let generation = self.images.generation.get();
         let shown = {
-            let mut textures = self.textures.borrow_mut();
+            let mut textures = self.images.textures.borrow_mut();
             match textures.get_mut(path) {
                 Some(c) if c.generation == generation => return c.texture.clone(),
                 Some(c) => {
@@ -721,11 +738,11 @@ impl Inner {
             if let Some(i) = w.upgrade() {
                 // The vault's files changed while this decoded: what it read
                 // may be stale, and the next use decodes again.
-                if i.texture_generation.get() != generation {
+                if i.images.generation.get() != generation {
                     return;
                 }
                 let texture = tex.map_or(Texture::Failed, Texture::Ready);
-                i.textures.borrow_mut().insert(
+                i.images.textures.borrow_mut().insert(
                     path.clone(),
                     Cached {
                         texture,
@@ -839,8 +856,8 @@ impl Inner {
         let mut resized = Vec::new();
         // A cache keyed by width grows with every width a window drag passes
         // through: start again past 256, once per pass.
-        if self.table_heights.borrow().len() > 256 {
-            self.table_heights.borrow_mut().clear();
+        if self.measured.table_heights.borrow().len() > 256 {
+            self.measured.table_heights.borrow_mut().clear();
         }
         {
             let st = self.state.borrow();
@@ -861,13 +878,13 @@ impl Inner {
                             s.grid.set_size_request(column, -1);
                         }
                         let key = (hash_rows(rows), column);
-                        if !self.table_heights.borrow().contains_key(&key) {
+                        if !self.measured.table_heights.borrow().contains_key(&key) {
                             // A hidden widget measures as 0: show it first. It
                             // isn't placed, so the pass below positions it
                             // before anything is drawn.
                             s.grid.set_visible(true);
                             let (_, nat, _, _) = s.grid.measure(gtk::Orientation::Vertical, column);
-                            self.table_heights.borrow_mut().insert(key, nat);
+                            self.measured.table_heights.borrow_mut().insert(key, nat);
                         }
                         // Every table with this key gets the measured height,
                         // not only the one measured: the others (bound now or
@@ -967,12 +984,12 @@ impl Inner {
     /// that isn't valid, in normal and raw mode alike. It is an overlay, so
     /// the text (and the file) has nothing added to it.
     fn place_front_warning(&self, st: &super::State) {
-        let icon = &self.front_warning;
+        let icon = &self.front_ui.warning;
         let invalid = matches!(
-            st.front_parsed.as_deref(),
+            st.front.parsed.as_deref(),
             Some(burrow_core::frontmatter::Parsed::Invalid { .. })
         );
-        if !(invalid && st.front_range.is_some()) {
+        if !(invalid && st.front.range.is_some()) {
             icon.set_visible(false);
             return;
         }
@@ -983,7 +1000,7 @@ impl Inner {
         let y = rect.y() + (rect.height() - FRONT_WARNING_SIZE) / 2;
         // Moving an overlay queues an allocation: only when it moved
         // (PERF-02), as `place` does.
-        if self.front_warning_at.replace(Some((x, y))) != Some((x, y)) {
+        if self.front_ui.warning_at.replace(Some((x, y))) != Some((x, y)) {
             self.view.move_overlay(icon, x, y);
         }
         icon.set_visible(true);
