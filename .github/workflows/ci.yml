@@ -51,14 +51,8 @@ jobs:
       - name: Check
         run: make container-check CONTAINER=docker
 
-      # The editor's fidelity checks, on a virtual display.
-      - name: Fidelity
-        run: make container-fidelity CONTAINER=docker
-
-      # The adaptive-layout probe (WIN-04), which fails on its exit status.
-      - name: Layout
-        run: make container-layout CONTAINER=docker
-
-      # The accessibility audit (ED-23), on the AT-SPI tree.
-      - name: Accessibility
-        run: make container-a11y CONTAINER=docker
+      # The app checks, side by side on virtual displays: the editor's
+      # fidelity checks, the adaptive-layout probe (WIN-04) and the
+      # accessibility audit (ED-23).
+      - name: App checks
+        run: make container-ui CONTAINER=docker

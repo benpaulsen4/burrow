@@ -108,6 +108,7 @@ Or skip the setup and use the pinned build image (needs Podman):
 ```
 make container-check     # build and run the checks in the image
 make container-fidelity  # the editor's fidelity checks under Xvfb
+make container-ui        # those, plus the layout and accessibility checks
 ```
 
 To build the Flatpak, install `flatpak-builder` and these from Flathub, then
