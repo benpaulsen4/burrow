@@ -1,7 +1,7 @@
 //! The chip editor of a List, Tags or Aliases value (PROP-02, board A1):
 //! each item is a chip, and an entry after the last chip adds items, with
 //! suggestions from the vault (§20). Every add or remove is one
-//! `PropEdit::Set` with the whole new list, so one undo step; the core keeps
+//! `PropEdit::SetList` with the whole new list, so one undo step; the core keeps
 //! the list's flow or block style (PROP-05).
 //!
 //! The keyboard model is GtkEntry's own neighbourhood, as in GNOME's tag
@@ -783,169 +783,14 @@ impl ChipField {
 
     fn connect(&self) {
         let st = &self.0;
-        let weak = Rc::downgrade(st);
-        st.entry.connect_changed(move |_| {
-            let Some(st) = weak.upgrade() else { return };
-            if !st.programmatic.get() {
-                st.touched.set(true);
-                st.clear_refused();
-                // Typing opens the suggestions (§20).
-                st.update_suggestions();
-            }
-        });
-        // A comma or a line break ends an item (a space too in `tags`),
-        // unless it is inside a `[[…]]`. GtkEntry delegates to a GtkText,
-        // which is where the signals run.
-        if let Some(delegate) = st.entry.delegate() {
-            let weak = Rc::downgrade(st);
-            delegate.connect_insert_text(move |ed, text, pos| {
-                let Some(st) = weak.upgrade() else { return };
-                let tags = st.tags;
-                if st.programmatic.get() || !text.contains(|c| is_separator(c, tags)) {
-                    return;
-                }
-                let now = st.entry.text().to_string();
-                let at = now
-                    .char_indices()
-                    .nth(*pos as usize)
-                    .map_or(now.len(), |(i, _)| i);
-                let full = format!("{}{text}{}", &now[..at], &now[at..]);
-                let (done, rest) = split_typed(&full, tags);
-                ed.stop_signal_emission_by_name("insert-text");
-                // The text goes in as typed text, through this handler's
-                // emission again: marked, so it isn't cut again (an
-                // unmarked insert recursed until the stack overflowed).
-                let insert_as_typed = |text: &str, pos: &mut i32| {
-                    st.programmatic.set(true);
-                    ed.insert_text(text, pos);
-                    st.programmatic.set(false);
-                    // What `changed` does for typed text, which it skipped.
-                    st.touched.set(true);
-                    st.update_suggestions();
-                };
-                if done.is_empty() {
-                    // Inside a link: one line, as a text field takes it.
-                    st.clear_refused();
-                    insert_as_typed(&flatten(text), pos);
-                    return;
-                }
-                let typed: Vec<String> = (done.iter())
-                    .filter_map(|p| clean_item(&flatten(p), tags))
-                    .collect();
-                if !typed.is_empty() && !st.add(&typed) {
-                    // Refused (§20): the typed text stays. A single typed
-                    // separator isn't inserted; a paste goes in as text.
-                    if text.chars().count() > 1 {
-                        insert_as_typed(&flatten(text), pos);
-                    }
-                    return;
-                }
-                let rest = flatten(&rest);
-                let rest = rest.trim_start();
-                st.set_text(rest);
-                st.touched.set(!rest.is_empty());
-                if !rest.is_empty() {
-                    st.update_suggestions();
-                }
-            });
-            // GtkText reports an input method's composition.
-            if let Ok(text) = delegate.downcast::<gtk::Text>() {
-                let weak = Rc::downgrade(st);
-                text.connect_preedit_changed(move |_, preedit| {
-                    if let Some(st) = weak.upgrade() {
-                        st.preedit.set(!preedit.is_empty());
-                    }
-                });
-            }
-        }
-        let weak = Rc::downgrade(st);
-        st.entry.connect_activate(move |_| {
-            if let Some(st) = weak.upgrade() {
-                st.commit(Commit::Enter);
-            }
-        });
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(st);
-        keys.connect_key_pressed(move |_, key, _, mods| match weak.upgrade() {
-            Some(st) if st.key(key, mods) => glib::Propagation::Stop,
-            _ => glib::Propagation::Proceed,
-        });
-        st.entry.add_controller(keys);
-        // A click on a suggestion takes it.
-        let weak = Rc::downgrade(st);
-        st.suggest.list().connect_row_activated(move |_, row| {
-            if let Some(st) = weak.upgrade() {
-                st.take_suggestion(st.suggest.value_at(row.index()));
-                st.entry.grab_focus_without_selecting();
-            }
-        });
-        // Focus stays in the entry, so the choice is announced (ED-16).
-        let weak = Rc::downgrade(st);
-        st.suggest.list().connect_row_selected(move |_, row| {
-            let (Some(st), Some(row)) = (weak.upgrade(), row) else {
-                return;
-            };
-            if let Some(v) = st.suggest.value_at(row.index()) {
-                st.suggest
-                    .popover
-                    .announce(&v, gtk::AccessibleAnnouncementPriority::Medium);
-            }
-        });
-        // Accessibility: the entry says it has a list open, and which.
-        let link_list = st.links().map(|l| l.list());
-        let mut lists: Vec<&gtk::Accessible> = vec![st.suggest.list().upcast_ref()];
-        lists.extend(
-            link_list
-                .as_ref()
-                .map(|l| l.upcast_ref::<gtk::Accessible>()),
-        );
-        st.entry
-            .update_relation(&[gtk::accessible::Relation::Controls(&lists)]);
-        st.entry
-            .update_state(&[gtk::accessible::State::Expanded(Some(false))]);
-        for (signal, open) in [("map", true), ("unmap", false)] {
-            let entry = st.entry.downgrade();
-            st.suggest.popover.connect_local(signal, false, move |_| {
-                if let Some(e) = entry.upgrade() {
-                    e.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
-                }
-                None
-            });
-        }
-        // Focus leaving the row adds what was typed; moving between the
-        // chips and the entry doesn't.
-        let focus = gtk::EventControllerFocus::new();
-        let weak = Rc::downgrade(st);
-        focus.connect_enter(move |_| {
-            if let Some(st) = weak.upgrade() {
-                st.root.add_css_class("editing");
-                st.sync_width();
-            }
-        });
-        let weak = Rc::downgrade(st);
-        focus.connect_leave(move |_| {
-            let Some(st) = weak.upgrade() else { return };
-            st.root.remove_css_class("editing");
-            st.suggest.close();
-            st.values.take();
-            // §6.1 G13: an unfocused GtkText draws its selection as a grey box.
-            let pos = st.entry.position();
-            st.entry.select_region(pos, pos);
-            commit_after_focus_change(Rc::downgrade(&st));
-        });
-        st.root.add_controller(focus);
-        // A click on the empty part of the value column starts typing.
-        let click = gtk::GestureClick::new();
-        let entry = st.entry.downgrade();
-        click.connect_pressed(move |_, _, _, _| {
-            if let Some(e) = entry.upgrade()
-                && !focus_within(&e)
-            {
-                e.grab_focus_without_selecting();
-            }
-        });
-        st.wrap.add_controller(click);
+        connect_changed(st);
+        connect_insert_text(st);
+        connect_activate(st);
+        connect_keys(st);
+        connect_suggestions(st);
+        connect_accessibility(st);
+        connect_focus(st);
+        connect_click(st);
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -983,6 +828,220 @@ impl ChipField {
     pub fn refused(&self) {
         self.0.refused();
     }
+}
+
+fn connect_changed(st: &Rc<ChipState>) {
+    let weak = Rc::downgrade(st);
+    st.entry.connect_changed(move |_| {
+        if let Some(st) = weak.upgrade() {
+            on_changed(&st);
+        }
+    });
+}
+
+fn on_changed(st: &ChipState) {
+    if !st.programmatic.get() {
+        st.touched.set(true);
+        st.clear_refused();
+        // Typing opens the suggestions (§20).
+        st.update_suggestions();
+    }
+}
+
+/// A comma or a line break ends an item (a space too in `tags`), unless it
+/// is inside a `[[…]]`. GtkEntry delegates to a GtkText, which is where the
+/// signals run.
+fn connect_insert_text(st: &Rc<ChipState>) {
+    let Some(delegate) = st.entry.delegate() else {
+        return;
+    };
+    let weak = Rc::downgrade(st);
+    delegate.connect_insert_text(move |ed, text, pos| {
+        if let Some(st) = weak.upgrade() {
+            on_insert_text(&st, ed, text, pos);
+        }
+    });
+    // GtkText reports an input method's composition.
+    if let Ok(text) = delegate.downcast::<gtk::Text>() {
+        let weak = Rc::downgrade(st);
+        text.connect_preedit_changed(move |_, preedit| {
+            if let Some(st) = weak.upgrade() {
+                st.preedit.set(!preedit.is_empty());
+            }
+        });
+    }
+}
+
+fn on_insert_text(st: &ChipState, ed: &gtk::Editable, text: &str, pos: &mut i32) {
+    let tags = st.tags;
+    if st.programmatic.get() || !text.contains(|c| is_separator(c, tags)) {
+        return;
+    }
+    let now = st.entry.text().to_string();
+    let at = now
+        .char_indices()
+        .nth(*pos as usize)
+        .map_or(now.len(), |(i, _)| i);
+    let full = format!("{}{text}{}", &now[..at], &now[at..]);
+    let (done, rest) = split_typed(&full, tags);
+    ed.stop_signal_emission_by_name("insert-text");
+    // The text goes in as typed text, through this handler's
+    // emission again: marked, so it isn't cut again (an
+    // unmarked insert recursed until the stack overflowed).
+    let insert_as_typed = |text: &str, pos: &mut i32| {
+        st.programmatic.set(true);
+        ed.insert_text(text, pos);
+        st.programmatic.set(false);
+        // What `changed` does for typed text, which it skipped.
+        st.touched.set(true);
+        st.update_suggestions();
+    };
+    if done.is_empty() {
+        // Inside a link: one line, as a text field takes it.
+        st.clear_refused();
+        insert_as_typed(&flatten(text), pos);
+        return;
+    }
+    let typed: Vec<String> = (done.iter())
+        .filter_map(|p| clean_item(&flatten(p), tags))
+        .collect();
+    if !typed.is_empty() && !st.add(&typed) {
+        // Refused (§20): the typed text stays. A single typed
+        // separator isn't inserted; a paste goes in as text.
+        if text.chars().count() > 1 {
+            insert_as_typed(&flatten(text), pos);
+        }
+        return;
+    }
+    let rest = flatten(&rest);
+    let rest = rest.trim_start();
+    st.set_text(rest);
+    st.touched.set(!rest.is_empty());
+    if !rest.is_empty() {
+        st.update_suggestions();
+    }
+}
+
+fn connect_activate(st: &Rc<ChipState>) {
+    let weak = Rc::downgrade(st);
+    st.entry.connect_activate(move |_| {
+        if let Some(st) = weak.upgrade() {
+            st.commit(Commit::Enter);
+        }
+    });
+}
+
+fn connect_keys(st: &Rc<ChipState>) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(st);
+    keys.connect_key_pressed(move |_, key, _, mods| match weak.upgrade() {
+        Some(st) if st.key(key, mods) => glib::Propagation::Stop,
+        _ => glib::Propagation::Proceed,
+    });
+    st.entry.add_controller(keys);
+}
+
+/// A click on a suggestion takes it. Focus stays in the entry, so the choice
+/// is announced (ED-16).
+fn connect_suggestions(st: &Rc<ChipState>) {
+    let weak = Rc::downgrade(st);
+    st.suggest.list().connect_row_activated(move |_, row| {
+        if let Some(st) = weak.upgrade() {
+            on_suggestion_activated(&st, row);
+        }
+    });
+    let weak = Rc::downgrade(st);
+    st.suggest.list().connect_row_selected(move |_, row| {
+        if let (Some(st), Some(row)) = (weak.upgrade(), row) {
+            on_suggestion_selected(&st, row);
+        }
+    });
+}
+
+fn on_suggestion_activated(st: &ChipState, row: &gtk::ListBoxRow) {
+    st.take_suggestion(st.suggest.value_at(row.index()));
+    st.entry.grab_focus_without_selecting();
+}
+
+fn on_suggestion_selected(st: &ChipState, row: &gtk::ListBoxRow) {
+    if let Some(v) = st.suggest.value_at(row.index()) {
+        st.suggest
+            .popover
+            .announce(&v, gtk::AccessibleAnnouncementPriority::Medium);
+    }
+}
+
+/// Accessibility: the entry says it has a list open, and which.
+fn connect_accessibility(st: &Rc<ChipState>) {
+    let link_list = st.links().map(|l| l.list());
+    let mut lists: Vec<&gtk::Accessible> = vec![st.suggest.list().upcast_ref()];
+    lists.extend(
+        link_list
+            .as_ref()
+            .map(|l| l.upcast_ref::<gtk::Accessible>()),
+    );
+    st.entry
+        .update_relation(&[gtk::accessible::Relation::Controls(&lists)]);
+    st.entry
+        .update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+    for (signal, open) in [("map", true), ("unmap", false)] {
+        let entry = st.entry.downgrade();
+        st.suggest.popover.connect_local(signal, false, move |_| {
+            if let Some(e) = entry.upgrade() {
+                e.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+            }
+            None
+        });
+    }
+}
+
+/// Focus leaving the row adds what was typed; moving between the chips and
+/// the entry doesn't.
+fn connect_focus(st: &Rc<ChipState>) {
+    let focus = gtk::EventControllerFocus::new();
+    let weak = Rc::downgrade(st);
+    focus.connect_enter(move |_| {
+        if let Some(st) = weak.upgrade() {
+            on_focus_enter(&st);
+        }
+    });
+    let weak = Rc::downgrade(st);
+    focus.connect_leave(move |_| {
+        if let Some(st) = weak.upgrade() {
+            on_focus_leave(&st);
+        }
+    });
+    st.root.add_controller(focus);
+}
+
+fn on_focus_enter(st: &ChipState) {
+    st.root.add_css_class("editing");
+    st.sync_width();
+}
+
+fn on_focus_leave(st: &Rc<ChipState>) {
+    st.root.remove_css_class("editing");
+    st.suggest.close();
+    st.values.take();
+    // §6.1 G13: an unfocused GtkText draws its selection as a grey box.
+    let pos = st.entry.position();
+    st.entry.select_region(pos, pos);
+    commit_after_focus_change(Rc::downgrade(st));
+}
+
+/// A click on the empty part of the value column starts typing.
+fn connect_click(st: &Rc<ChipState>) {
+    let click = gtk::GestureClick::new();
+    let entry = st.entry.downgrade();
+    click.connect_pressed(move |_, _, _, _| {
+        if let Some(e) = entry.upgrade()
+            && !focus_within(&e)
+        {
+            e.grab_focus_without_selecting();
+        }
+    });
+    st.wrap.add_controller(click);
 }
 
 fn focus_within(w: &impl IsA<gtk::Widget>) -> bool {
