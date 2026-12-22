@@ -150,6 +150,8 @@ Plan: `2026-12-21-burrow-r5-app-components.md`. Ben's decisions are in it (R4's 
 
 ### R6 · Editor and properties structure
 
+Plan: `2026-12-22-burrow-r6-editor-structure.md`. Ben's decisions are in it (lists wrap everywhere, the editor's `]` rule, stale text edits refused, R5's Preferences toast confirmed). R3's parked chips-row test is in its Task 6.
+
 - [ ] **F10** (high) editor/mod.rs is a god module: 400-line constructor, ~50-field Inner, restyle and spacing engine inline
 - [ ] **F20** (medium) markdown::parse's visit() is a single 525-line match
 - [ ] **F25** (medium) link_entry.rs re-implements the editor's wikilink-autocomplete controller
