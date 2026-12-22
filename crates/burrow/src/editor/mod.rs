@@ -23,6 +23,7 @@ pub mod tags;
 pub mod view;
 mod writing;
 
+use crate::ui::debounce::Debounce;
 use burrow_core::frontmatter::{self, Parsed};
 use burrow_core::fs::{LineEnding, normalize_line_endings};
 use burrow_core::markdown::{
@@ -155,9 +156,8 @@ struct Inner {
     chunks_pending: Cell<bool>,
     /// An idle code-highlighting handler is queued (ED-20).
     highlight_idle: Cell<bool>,
-    /// Generation of the timer that waits for typing to pause before that
-    /// (0: none).
-    highlight_wait: Cell<u32>,
+    /// The wait for typing to pause before that.
+    highlight_wait: Debounce,
     /// The hidden buffer that highlights code blocks; made on first use.
     highlighter: RefCell<Option<highlight::Highlighter>>,
     /// Overlays moved or newly placed so far (bench: PERF-02).
@@ -346,7 +346,7 @@ impl LiveEditor {
             position_pending: Cell::new(false),
             chunks_pending: Cell::new(false),
             highlight_idle: Cell::new(false),
-            highlight_wait: Cell::new(0),
+            highlight_wait: Debounce::default(),
             highlighter: RefCell::new(None),
             moved: Cell::new(0),
             me: RefCell::default(),
