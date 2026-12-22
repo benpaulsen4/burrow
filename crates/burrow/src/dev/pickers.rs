@@ -666,6 +666,43 @@ fn move_to(steps: &mut Vec<Step>) {
             String::new,
         );
     }));
+    // A second request while one dialog is up is ignored: it must not
+    // replace the first dialog's controller, or closing the first would send
+    // to a component that is gone and abort.
+    steps.push(Box::new(|v, w, _| {
+        close_all(w);
+        send(
+            v,
+            WinMsg::Move(MoveMsg::MoveTo(PathBuf::from("Book recommendations.md"))),
+        );
+    }));
+    steps.push(Box::new(|v, _, _| {
+        send(
+            v,
+            WinMsg::Move(MoveMsg::MoveTo(PathBuf::from("Work/NAS.md"))),
+        );
+    }));
+    steps.push(Box::new(|_, w, r| {
+        let Some(d) = dialog(w) else {
+            r.check("move: the first dialog stays up", false, String::new);
+            return;
+        };
+        r.check(
+            "move: a second request leaves the first dialog",
+            d.title() == "Move “Book recommendations”",
+            || d.title().to_string(),
+        );
+        if let Some(b) = button(&d, "Cancel") {
+            b.emit_clicked();
+        }
+    }));
+    steps.push(Box::new(|_, w, r| {
+        r.check(
+            "move: a second request opens no second dialog",
+            dialog(w).is_none(),
+            String::new,
+        );
+    }));
 }
 
 /// Every step of the pickers' checks, in order.

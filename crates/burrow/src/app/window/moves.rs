@@ -208,6 +208,11 @@ impl MoveFlow {
 
     /// NAV-02, NOTE-06: the Move To… dialog for a note or folder.
     fn move_to(&mut self, rel: PathBuf, ctx: &mut impl WinCtx, root: &adw::ApplicationWindow) {
+        // One at a time: a second controller would replace the first, whose
+        // dialog would still be up with nobody to hear it close.
+        if self.dialog.is_some() {
+            return;
+        }
         if rel.as_os_str().is_empty()
             || std::fs::symlink_metadata(ctx.vault().root().join(&rel)).is_err()
         {

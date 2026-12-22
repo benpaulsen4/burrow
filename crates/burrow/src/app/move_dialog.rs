@@ -196,7 +196,10 @@ impl Component for MoveDialog {
             set_title: &title,
             set_content_width: 380,
             set_content_height: 480,
-            connect_closed => Msg::Closed,
+            // As `row-selected` below: nobody may be left to tell.
+            connect_closed[sender] => move |_| {
+                sender.input_sender().send(Msg::Closed).ok();
+            },
 
             #[wrap(Some)]
             set_child = &adw::ToolbarView {
