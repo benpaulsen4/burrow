@@ -24,6 +24,7 @@ use crate::app::list_page::{self, ListPage, Open, Page, PageRow, keep_selection,
 use crate::app::window::pane::Goto;
 use crate::editor::palette;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
+use crate::ui::keys::Nav;
 use crate::ui::snippet::{chipped_all, snippet_attrs};
 use burrow_core::markdown::Pos;
 use burrow_core::search::{Query, Results};
@@ -561,15 +562,12 @@ impl Component for SearchView {
                     set_propagation_phase: gtk::PropagationPhase::Capture,
                     connect_key_pressed[sender] => move |_, key, _, mods| {
                         let mods = key_mods(mods);
-                        let enter = matches!(
-                            key,
-                            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-                        );
+                        let enter = Nav::key(key) == Some(Nav::Enter);
                         if enter && mods == gdk::ModifierType::SHIFT_MASK {
                             sender.input_sender().send(SearchMsg::Activate(true)).ok();
                             return glib::Propagation::Stop;
                         }
-                        if matches!(key, gdk::Key::Down | gdk::Key::KP_Down) && mods.is_empty() {
+                        if Nav::of(key, mods) == Some(Nav::Down) {
                             sender.input_sender().send(SearchMsg::IntoList).ok();
                             return glib::Propagation::Stop;
                         }
@@ -630,8 +628,8 @@ impl Component for SearchView {
                                         sender.input_sender().send(SearchMsg::OpenSelected(new_window)).ok();
                                         return glib::Propagation::Stop;
                                     }
-                                    let up = matches!(key, gdk::Key::Up | gdk::Key::KP_Up);
-                                    if up && key_mods(mods).is_empty() && selection.selected() == 0 {
+                                    let up = Nav::of(key, mods) == Some(Nav::Up);
+                                    if up && selection.selected() == 0 {
                                         sender.input_sender().send(SearchMsg::ToEntry).ok();
                                         return glib::Propagation::Stop;
                                     }

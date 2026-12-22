@@ -10,6 +10,7 @@ use super::menus::ContextMenus;
 use super::tags::tag_entry;
 use super::tree::{SidebarItem, find_row, row_item};
 use super::{Handler, SidebarEvent};
+use crate::ui::keys::Nav;
 use relm4::gtk::gdk::{Key, ModifierType};
 use relm4::gtk::prelude::*;
 use relm4::gtk::{self, glib};
@@ -59,7 +60,7 @@ fn key_action(
     open_row: impl FnOnce() -> Option<u32>,
 ) -> KeyAction {
     let menu_key = key == Key::Menu || (key == Key::F10 && mods == ModifierType::SHIFT_MASK);
-    let enter = matches!(key, Key::Return | Key::KP_Enter | Key::ISO_Enter);
+    let enter = Nav::key(key) == Some(Nav::Enter);
     // The Tags heading isn't a row to pick, so it can't take focus, and the
     // keys step over it (NAV-01): Down on the tree's last row and Tab in the
     // tree go to the first tag; Up on the first tag goes to the tree's last
@@ -70,11 +71,11 @@ fn key_action(
         let shift_tab = key == Key::ISO_Left_Tab
             || (matches!(key, Key::Tab | Key::KP_Tab) && mods == ModifierType::SHIFT_MASK);
         let to = match key {
-            Key::Down | Key::KP_Down if mods.is_empty() && at.wrapping_add(1) == tree_n => {
+            _ if Nav::of(key, mods) == Some(Nav::Down) && at.wrapping_add(1) == tree_n => {
                 Some(first_tag)
             }
             Key::Tab | Key::KP_Tab if mods.is_empty() && in_tree => Some(first_tag),
-            Key::Up | Key::KP_Up if mods.is_empty() && at == first_tag => tree_n.checked_sub(1),
+            _ if Nav::of(key, mods) == Some(Nav::Up) && at == first_tag => tree_n.checked_sub(1),
             _ if shift_tab && !in_tree && tree_n > 0 => Some(open_row().unwrap_or(0)),
             _ => None,
         };
