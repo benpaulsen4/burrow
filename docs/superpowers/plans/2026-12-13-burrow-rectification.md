@@ -152,16 +152,53 @@ Plan: `2026-12-21-burrow-r5-app-components.md`. Ben's decisions are in it (R4's 
 
 Plan: `2026-12-22-burrow-r6-editor-structure.md`. Ben's decisions are in it (lists wrap everywhere, the editor's `]` rule, stale text edits refused, R5's Preferences toast confirmed). R3's parked chips-row test is in its Task 6.
 
-- [ ] **F10** (high) editor/mod.rs is a god module: 400-line constructor, ~50-field Inner, restyle and spacing engine inline
-- [ ] **F20** (medium) markdown::parse's visit() is a single 525-line match
-- [ ] **F25** (medium) link_entry.rs re-implements the editor's wikilink-autocomplete controller
-- [ ] **F36** (medium) Three near-1,000-line files that mix concerns
-- [ ] **F39** (medium) Fixes adopted from M6 onward never backfilled: ISO_Enter, IME-preedit tracking, list stepping
-- [ ] **F40** (medium) edit.rs bundles five unrelated editing features in one file
-- [ ] **F82** (low) Two debounce idioms side by side
-- [ ] **F88** (low) Token-tag application loop duplicated between highlight_edited and highlight_block
-- [ ] **F89** (low) Set edits have no staleness check, but SetList edits do
+- [x] **F10** (high) editor/mod.rs is a god module: 400-line constructor, ~50-field Inner, restyle and spacing engine inline
+- [x] **F20** (medium) markdown::parse's visit() is a single 525-line match
+- [x] **F25** (medium) link_entry.rs re-implements the editor's wikilink-autocomplete controller
+- [x] **F36** (medium) Three near-1,000-line files that mix concerns
+- [x] **F39** (medium) Fixes adopted from M6 onward never backfilled: ISO_Enter, IME-preedit tracking, list stepping
+- [x] **F40** (medium) edit.rs bundles five unrelated editing features in one file
+- [x] **F82** (low) Two debounce idioms side by side
+- [x] **F88** (low) Token-tag application loop duplicated between highlight_edited and highlight_block
+- [x] **F89** (low) Set edits have no staleness check, but SetList edits do
 
 ### Waived
 
 - [x] **F49** Plans embed ~95k lines of Rust: a frozen, diverged shadow of the codebase. Waived: the old plans are history; from R1 on, plans name interfaces, not code bodies (rectification design §3).
+
+## Sweep done (2026-12-22)
+
+The rectification sweep is complete. Every finding of the 2026-12-13 slop
+audit is fixed, or waived with a reason (F49; F79's line-ending half, in
+R3). The sweep ran in six milestones, R1 to R6, each merged through its
+own PR (#3 to #8 and R6's), with each plan's "As built" recording what
+changed, how and why.
+
+**What changed across the sweep:**
+- **R1:** CI runs as a non-root user, the dev harness sits behind a `dev`
+  feature, and the isolated defects are fixed.
+- **R2:** one harness kit, checks that can fail, and injected seams.
+- **R3:** one core rule per text concept.
+- **R4:** one note pipeline and one snippet routine.
+- **R5:** the app's components and Relm4.
+- **R6:** the editor's and properties' structure, and one key vocabulary.
+
+**Guards added along the way:**
+- every fidelity check runs on every fixture
+- the layout probe (84 → 146 checks)
+- the accessibility audit, with its baselines
+- the parser pin
+- `check-pot.sh`
+- the Xvfb container guard
+
+**Left for Ben to check by hand**, from each milestone's As built:
+- dark mode across the app
+- Orca: the sidebar, menus, side panel, snippets, pickers and the property
+  link entry
+- IME composing in the editor, the chips and the link entry
+- drag and drop in the sidebar
+- focus after pickers close
+- wrap feel in lists
+- the toasts Ben confirmed or is asked to confirm (R5 Preferences, R6's
+  any-refusal restore)
+

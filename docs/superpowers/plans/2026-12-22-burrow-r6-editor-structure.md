@@ -155,7 +155,7 @@ Each task runs in its own worktree, and the controller merges branches into
 - The public API of `burrow_core::edit` is unchanged, through re-exports
   from `edit/mod.rs`. No caller changes.
 
-- [ ] **Step 1: Record the baselines** on the branch point:
+- [x] **Step 1: Record the baselines** on the branch point:
   - `make container-fidelity`, then
     `tools/xvfb/fidelity-names.sh build > build/r6-fidelity-baseline.txt`
   - `make container-a11y`, then
@@ -164,11 +164,11 @@ Each task runs in its own worktree, and the controller merges branches into
 
   As soon as they're written, copy them to the controller's checkout:
   `/home/ben/.t3/worktrees/burrow/b2c3a4e2-a19014cff55933e5/build/`.
-- [ ] **Step 2: Move the code.** It's a pure move, with each item's doc
+- [x] **Step 2: Move the code.** It's a pure move, with each item's doc
   comment kept with it.
-- [ ] **Step 3: Verify.** The core test count is unchanged, and fmt and
+- [x] **Step 3: Verify.** The core test count is unchanged, and fmt and
   clippy are clean.
-- [ ] **Step 4: Commit.** `refactor(core): edit split by concern (SA-F40, ED-06, ED-07)`
+- [x] **Step 4: Commit.** `refactor(core): edit split by concern (SA-F40, ED-06, ED-07)`
 
 ### Task 2: `visit()` by node kind
 
@@ -187,15 +187,15 @@ Each task runs in its own worktree, and the controller merges branches into
   list). `visit()` becomes the dispatch.
 - `markdown::parse`'s output is byte-for-byte the same.
 
-- [ ] **Step 1: Pin it, if it isn't pinned already.** A test parses every
+- [x] **Step 1: Pin it, if it isn't pinned already.** A test parses every
   fixture (`build/fixtures/*.md`, `docs/spike/home-server.md` and the core
   test corpus) and compares the `Model` with one saved before the change.
   If the existing tests already do this, say which.
-- [ ] **Step 2: Split one arm group at a time.**
-- [ ] **Step 3: Verify.** Run the core tests and `index_bench` before and
+- [x] **Step 2: Split one arm group at a time.**
+- [x] **Step 3: Verify.** Run the core tests and `index_bench` before and
   after. The editor's `long-5000` fidelity timings are unchanged within
   10%.
-- [ ] **Step 4: Commit.** `refactor(core): the parser's visit is a dispatch over one function per node kind (SA-F20, ED-02)`
+- [x] **Step 4: Commit.** `refactor(core): the parser's visit is a dispatch over one function per node kind (SA-F20, ED-02)`
 
 ### Task 3: Highlight and find helpers
 
@@ -214,9 +214,9 @@ Each task runs in its own worktree, and the controller merges branches into
   ticket goes, unless it guards something besides the timer: check first,
   and say what it guards in the report.
 
-- [ ] **Step 1: Do it.** Run the full fidelity run and compare the names.
+- [x] **Step 1: Do it.** Run the full fidelity run and compare the names.
   The code-block highlighting checks must pass, as must the find checks.
-- [ ] **Step 2: Commit.** `refactor(editor): one token-tag routine and one debounce (SA-F88, SA-F82, ED-17, ED-21)`
+- [x] **Step 2: Commit.** `refactor(editor): one token-tag routine and one debounce (SA-F88, SA-F82, ED-17, ED-21)`
 
 ### Task 4: One key vocabulary, one preedit tracker, wrapping lists
 
@@ -247,9 +247,9 @@ Each task runs in its own worktree, and the controller merges branches into
   Handlers that check preedit before acting on Enter, Up or Down all ask
   it.
 
-- [ ] **Step 1: Write the table** of every handler: the keys it reads,
+- [x] **Step 1: Write the table** of every handler: the keys it reads,
   whether it wraps or stops, and how it tracks preedit.
-- [ ] **Step 2: Write the failing tests:**
+- [x] **Step 2: Write the failing tests:**
   - `Nav::of` for each Enter keysym
   - `step` wrapping both ways, and from nothing selected
   - the property suggestions' Up from the top (decision 1)
@@ -257,13 +257,13 @@ Each task runs in its own worktree, and the controller merges branches into
   - keypad Enter in a handler that ignores it today, by fidelity or
     layout-probe check: the wikilink popup, Ctrl+keypad Enter's task
     toggle, and chip Enter
-- [ ] **Step 3: Run them.** Expected: FAIL.
-- [ ] **Step 4: Implement it,** a handler group at a time, and add §20
+- [x] **Step 3: Run them.** Expected: FAIL.
+- [x] **Step 4: Implement it,** a handler group at a time, and add §20
   decision 1.
-- [ ] **Step 5: Verify.** Run `make container-check`, the full fidelity
+- [x] **Step 5: Verify.** Run `make container-check`, the full fidelity
   run (only Task 4's new checks may differ), the layout probe and
   `make container-a11y`.
-- [ ] **Step 6: Commits,** for example `fix(app): keypad Enter acts as Enter, and every list wraps (SA-F39, ED-16, NAV-04)`.
+- [x] **Step 6: Commits,** for example `fix(app): keypad Enter acts as Enter, and every list wraps (SA-F39, ED-16, NAV-04)`.
 
 ### Task 5: One wikilink controller
 
@@ -292,16 +292,16 @@ Each task runs in its own worktree, and the controller merges branches into
 - The `]` rule is the editor's: it steps over only the `]]` the controller
   inserted (decision 2).
 
-- [ ] **Step 1: Write the copies-disagree table** between the two
+- [x] **Step 1: Write the copies-disagree table** between the two
   controllers. The `]` rule is one known row, and there may be others.
-- [ ] **Step 2: Write the failing test** for decision 2 in the property
+- [x] **Step 2: Write the failing test** for decision 2 in the property
   link entry: a `]` typed before user-written `]]` is inserted.
-- [ ] **Step 3: Implement it.** Run the editor's completion checks
+- [x] **Step 3: Implement it.** Run the editor's completion checks
   (fidelity) and the property link entry's tests.
-- [ ] **Step 4: Verify.** Run the full fidelity run, `make container-check`,
+- [x] **Step 4: Verify.** Run the full fidelity run, `make container-check`,
   the layout probe and a11y, and look at screenshots of B3 and the
   property link popover.
-- [ ] **Step 5: Commit.** `refactor(app): the property link entry uses the editor's wikilink controller (SA-F25, ED-16, PROP-04)`
+- [x] **Step 5: Commit.** `refactor(app): the property link entry uses the editor's wikilink controller (SA-F25, ED-16, PROP-04)`
 
 ### Task 6: Properties by concern; stale `Set` edits refused
 
@@ -331,18 +331,18 @@ test.
   marks the chip entry invalid. The R3 rule is the message "A tag needs at
   least one letter".
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - F89: a text field whose value changes on disk while it holds typed
     text; on commit, the edit is refused and the newer value stays
   - the parked chips-row test
-- [ ] **Step 2: Run them.** Expected: F89 fails. The chips test may pass,
+- [x] **Step 2: Run them.** Expected: F89 fails. The chips test may pass,
   since it pins existing behaviour; say so.
-- [ ] **Step 3: Implement F89, then the splits,** with a commit each. The
+- [x] **Step 3: Implement F89, then the splits,** with a commit each. The
   splits are pure moves.
-- [ ] **Step 4: Verify.** Run `make container-check`, the full fidelity run
+- [x] **Step 4: Verify.** Run `make container-check`, the full fidelity run
   (the properties block is in the editor's header), the layout probe,
   a11y, and screenshots of B1 and B2.
-- [ ] **Step 5: Commits,** for example `fix(properties): a text edit made against a changed value is refused (SA-F89, PROP-03)`.
+- [x] **Step 5: Commits,** for example `fix(properties): a text edit made against a changed value is refused (SA-F89, PROP-03)`.
 
 ### Task 7: LiveEditor by concern
 
@@ -371,18 +371,18 @@ test.
   the order in which signals are connected exactly as it is, and the
   order of every `borrow`/`borrow_mut` within a handler. List any change.
 
-- [ ] **Step 1: Write the map:** each signal handler `new` connects, in
+- [x] **Step 1: Write the map:** each signal handler `new` connects, in
   order, and the `Inner` fields it uses.
-- [ ] **Step 2: Move one concern at a time,** with a commit each. Run the
+- [x] **Step 2: Move one concern at a time,** with a commit each. Run the
   full fidelity run after the restyle and spacing moves.
-- [ ] **Step 3: Verify.** Run the full fidelity run and compare the names,
+- [x] **Step 3: Verify.** Run the full fidelity run and compare the names,
   plus the `long-5000` timings before and after (within 10%),
   `make container-check`, the layout probe and a11y.
-- [ ] **Step 4: Commits,** for example `refactor(editor): the restyle and spacing engine leave mod.rs (SA-F10, ED-02, ED-08)`.
+- [x] **Step 4: Commits,** for example `refactor(editor): the restyle and spacing engine leave mod.rs (SA-F10, ED-02, ED-08)`.
 
 ### Task 8: Close-out (and the sweep's)
 
-- [ ] **Step 1: Run every check.**
+- [x] **Step 1: Run every check.**
   - `make container-check`
   - the full fidelity run, plus the names comparison against the Task 1
     baseline: only the differences the tasks listed
@@ -390,12 +390,127 @@ test.
   - `index_bench`
 
   Push, and confirm CI is green.
-- [ ] **Step 2: Tick the R6 findings** in the rectification ledger, and this
+- [x] **Step 2: Tick the R6 findings** in the rectification ledger, and this
   plan's steps.
-- [ ] **Step 3: Write As built** for R6. Then add a short "Sweep done"
+- [x] **Step 3: Write As built** for R6. Then add a short "Sweep done"
   section to the roadmap: every finding fixed or waived, and what's left
   for Ben to check by hand across R1–R6.
-- [ ] **Step 4: Tell Ben what to look at.**
+- [x] **Step 4: Tell Ben what to look at.**
   - Decisions 1 to 3 are visible, as is the keypad Enter backfill.
   - Give him a checklist for what an agent can't judge: IME composing in
     the editor, the chips and the link entry; wrap feel; Orca.
+
+## As built
+
+R6 landed on `r6-editor-structure` on 2026-12-22. All nine R6 findings are
+fixed, and R3's parked chips-row test is in.
+
+Every task passed a task review. Tasks 2 and 5 needed a fix first:
+- **Task 2:** the new pin test wasn't gated on the `fixture` feature. The
+  controller fixed it.
+- **Task 5:** one fix round. A selection ending at the inserted `]]` lost
+  its mark.
+
+The whole branch passed a final review. Its fixes were docs only.
+
+**How it ran.**
+- Tasks 1, 2, 3 and 6 ran in parallel.
+- Task 4 ran once Task 6 had merged.
+- Tasks 5 and 7 started from Task 4's commit while it was still in review.
+
+Every merge was clean.
+
+**What changed:**
+- **`edit.rs`** became `edit/{mod,enter,lists,format,paste,place}.rs`, a pure
+  move.
+- **The parser.** `visit()` is now a dispatch over one function per node
+  kind, with a context struct. A new `tests/parse_pin.rs` pins the whole
+  `Model` (a hash) for every fixture and an edge-case note. Any intended
+  parser change has to update its fingerprints.
+- **Highlighting.** One `apply_tokens` and `clear_tokens`. `ui::debounce::Debounce`
+  serves find and highlighting, and highlighting's generation ticket is
+  gone.
+- **Properties.**
+  - `mod.rs` was split into `edit.rs` and `summary.rs`, and `date.rs` into
+    `date/{mod,locale}.rs`.
+  - `ChipField::connect` became named handler functions.
+  - Stale text edits are refused (decision 3).
+- **Keys.** `ui::keys::{Nav, step, Preedit}`: every Enter key acts as Enter,
+  every list wraps (decision 1), and each widget has one preedit tracker.
+- **One wikilink controller.** `Links` is generic over `LinkText`, for the
+  editor's buffer and for an `Entry`. The `]` rule is the editor's
+  (decision 2).
+- **LiveEditor.** `editor/mod.rs` went from 2,384 to 676 lines.
+  - `new` is a sequence of `install_*` calls.
+  - The restyle engine is in `restyle.rs` (now 1,479 lines), the spacing
+    algebra in `spacing.rs`, and the front-matter guard in its own module.
+  - `Inner`'s fields are grouped by concern.
+
+**Ben's decisions** (§20, R6 group):
+1. Every list wraps.
+2. The editor's `]` rule.
+3. Stale text edits are refused.
+4. R5's Preferences toast is confirmed.
+
+The Enter backfill is recorded there as a defect fix.
+
+**Rulings** (★ = for Ben to confirm):
+- ★ **Enter after any refused edit, not only a stale one, shows the newer
+  value** if the note's value changed meanwhile. §20 marks it as awaiting
+  Ben.
+- **Ruling 3.** Add Property's name suggestions wrap too. Decision 1 covers
+  it.
+- **Ruling 4.** Ctrl+Enter and Alt+Enter still act during IME composition,
+  as before.
+- **Ruling 6.** Move To…'s list moves by its search entry's GTK key bindings,
+  so the keypad arrows there do what GTK does, as before.
+- **Ruling 2.** One Task 6 timing question was accepted unverified: when the
+  field restore runs relative to the buffer change. It can't lose data.
+- **Rulings 1 and 5** were process: running without a fidelity run on a pure
+  core move, and starting tasks early.
+
+**Found and fixed:**
+- **Task 5's lost mark.** A selection ending at the inserted `]]` dropped its
+  mark. A fidelity check now covers that key sequence.
+- **`parse_pin` failed to compile without default features.** It is now
+  gated on `fixture`, like the other fixture tests.
+- **The "Show Markdown Syntax in the text keeps its first line in view"
+  flake.** It failed under load in R5 (`r1`) and again at R6's close-out
+  (`spacing`). In both, the check's own precondition failed: the first scroll
+  to line 120 landed near line 47 on GTK's estimated line heights. The
+  switch itself always kept the line in place. The check now scrolls again
+  until line 120 is in view. 3 of 3 runs of each fixture pass.
+
+**Records for the reviewers:**
+- The undo/redo handlers now connect after the focus controller and
+  `watch_popovers`. Nothing else connects to undo or redo, so the order
+  handlers run in is unchanged.
+- `Debounce` has no direct unit test: glib timers can't run in the test
+  binary. The fidelity checks that wait on it cover it.
+- **Bisect hazard:** 0adc55c fails one test on its own, and 5c2ccc6 fixes
+  it.
+- After a forward Delete of the closer's first `]`, the editor still steps
+  over the rest, while the property entry inserts. This predates R6 and is
+  untested.
+
+**Checks (859d6e6, then the flake fix):**
+- `container-check` passes.
+- **Fidelity:** 0 FAIL once the flake is fixed. The names diff against the
+  Task 1 baseline only adds checks: Task 4's four and Task 5's two on each
+  fixture.
+- **Layout probe:** 146 PASS / 0 FAIL, up from 145 with Task 4's check.
+- **Accessibility:** 0 FAIL, with the LIMIT lines identical to the baseline.
+- **`index_bench`:** build 163–167 ms, corpus fill 72–73 ms, common-word
+  search 30 ms.
+
+**For Ben, by hand:**
+- IME composing (Fcitx or IBus) in the editor, the tag chips and the property
+  link entry: Enter, Up and Down must go to the input method while
+  composing.
+- Wrap feel in every list. In the quick switcher and Move To…, Up with
+  nothing selected now goes to the last row.
+- Add Property's name suggestions wrapping (Ruling 3).
+- The physical keypad arrows in Move To… (Ruling 6).
+- A property refused after a change on disk: the toast, and the field
+  showing the newer value. Also Enter after another kind of refusal (★).
+- Orca on the property link entry's popover.
