@@ -36,6 +36,14 @@ grep -qx -- "$stray" "$work/list" && fail "an unreachable object is in the list"
 ostree fsck --repo="$repo" > /dev/null || fail "the repository is damaged"
 [ "$(ostree log --repo="$repo" app/test/x86_64/stable | grep -c '^commit ')" -eq 1 ] || fail "history changed"
 
+echo "== A repository downloaded from object storage has no empty directories"
+# The bucket holds no directories, so a fresh copy lacks refs/remotes and
+# refs/mirrors (no ref lives there); OSTree can't list refs without them.
+rmdir "$repo/refs/remotes" "$repo/refs/mirrors"
+"$here/snapshot-repo.sh" "$work/site" "$work/downloaded.list" ||
+    fail "a downloaded repository can't be snapshotted"
+grep -qx -- "$kept" "$work/downloaded.list" || fail "an object of the ref is not in the list"
+
 echo "== An empty directory gives an empty list"
 mkdir "$work/empty"
 "$here/snapshot-repo.sh" "$work/empty" "$work/empty.list"

@@ -59,6 +59,13 @@ jobs:
           gh release download "$TAG" --pattern '*.flatpak' --dir "$RUNNER_TEMP/bundles"
           ls -l "$RUNNER_TEMP/bundles"
 
+      # The scripts' own tests, before anything touches the bucket. They
+      # need OSTree, which the build image lacks, so they run here.
+      - name: Test the repository scripts
+        run: |
+          packaging/flatpak/test-snapshot-repo.sh
+          packaging/flatpak/test-upload-repo.sh
+
       - name: Download the repository
         run: |
           aws s3 sync "s3://$BUCKET/repo" site/repo --endpoint-url "$R2_ENDPOINT"
