@@ -205,30 +205,6 @@ fn table_inset(m: &Model, element: usize) -> i32 {
 }
 
 impl Inner {
-    /// The shared space tag for a height of space above (or, when `above`
-    /// is false, below) a line (§6.1 G11, G4).
-    pub(super) fn space_tag(&self, above: bool, height: i32) -> gtk::TextTag {
-        self.space_tags
-            .borrow_mut()
-            .entry((above, height))
-            .or_insert_with(|| {
-                let b = gtk::TextTag::builder();
-                let t = if above {
-                    b.pixels_above_lines(height).build()
-                } else {
-                    b.pixels_below_lines(height).build()
-                };
-                self.buffer.tag_table().add(&t);
-                t
-            })
-            .clone()
-    }
-
-    /// Every space tag made so far, for clearing a span.
-    pub(super) fn space_tags(&self) -> Vec<gtk::TextTag> {
-        self.space_tags.borrow().values().cloned().collect()
-    }
-
     /// The text column's width, or effectively unlimited before the view has
     /// been allocated (a width of 0 would give a negative column). The first
     /// allocation re-reserves every image's and table's space
