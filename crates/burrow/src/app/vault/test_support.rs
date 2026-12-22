@@ -7,7 +7,7 @@ use super::trashing::TrashEnd;
 use super::*;
 use crate::app::search_service::{Found, Job, Reply, SearchService};
 use crate::app::vault_index::{self as vix, Status};
-use crate::app::window::SideMsg;
+use crate::app::window::{HistoryMsg, MoveMsg, SideMsg, TrashMsg};
 use burrow_core::index::Index;
 use std::any::Any;
 use std::cell::Cell;
@@ -163,7 +163,8 @@ impl FakeEffects {
 }
 
 /// The `WinMsg`s the tests inspect, with the rest as `Other` (`WinMsg`
-/// isn't `Clone`). `Sent::of` names every `WinMsg` variant, so a new or
+/// isn't `Clone`). `Sent::of` names every `WinMsg` variant and every variant
+/// of the enums it groups (`Move`, `Trash`, `Side`, `History`), so a new or
 /// renamed one fails to compile here instead of going unnoticed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Sent {
@@ -191,16 +192,38 @@ impl Sent {
             | WinMsg::QuickSwitcher
             | WinMsg::QuickChoice { .. }
             | WinMsg::QuickClosed
-            | WinMsg::Move(_)
+            | WinMsg::Move(
+                MoveMsg::Title(..)
+                | MoveMsg::TitleMoved { .. }
+                | MoveMsg::RenameRow(_)
+                | MoveMsg::RenameItem(_)
+                | MoveMsg::RenameFolder(_)
+                | MoveMsg::NewFolder(_)
+                | MoveMsg::MoveTo(_)
+                | MoveMsg::MoveToClosed
+                | MoveMsg::Into { .. }
+                | MoveMsg::Done { .. }
+                | MoveMsg::Slow
+                | MoveMsg::Held
+                | MoveMsg::PathRenamed { .. }
+                | MoveMsg::PathsRenamed(_),
+            )
             | WinMsg::DiskRetry { .. }
             | WinMsg::Notice { .. }
             | WinMsg::Sidebar { .. }
-            | WinMsg::History(_)
+            | WinMsg::History(HistoryMsg::Back | HistoryMsg::Forward | HistoryMsg::Removed(_))
             | WinMsg::ToggleSidebar
             | WinMsg::SetRaw { .. }
             | WinMsg::PropertyTypesChanged
             | WinMsg::RenameNote
-            | WinMsg::Trash(_)
+            | WinMsg::Trash(
+                TrashMsg::Request(_)
+                | TrashMsg::Counted(..)
+                | TrashMsg::Confirmed(..)
+                | TrashMsg::DeleteConfirmed(..)
+                | TrashMsg::Trashed(_)
+                | TrashMsg::Undone { .. },
+            )
             | WinMsg::NewNoteIn { .. }
             | WinMsg::ShowInFiles { .. }
             | WinMsg::CopyLink { .. }
@@ -212,7 +235,18 @@ impl Sent {
             | WinMsg::IndexReady
             | WinMsg::CatalogChanged
             | WinMsg::IndexChanged { .. }
-            | WinMsg::Side(_)
+            | WinMsg::Side(
+                SideMsg::Found(_)
+                | SideMsg::Search
+                | SideMsg::SearchToggled(_)
+                | SideMsg::SearchEvent(_)
+                | SideMsg::SearchFor(_)
+                | SideMsg::OpenResult(_)
+                | SideMsg::Reveal { .. }
+                | SideMsg::ForgetReveal { .. }
+                | SideMsg::ShowTag(_)
+                | SideMsg::TagEvent(_),
+            )
             | WinMsg::Find
             | WinMsg::FindFor { .. }
             | WinMsg::FindStep { .. }
