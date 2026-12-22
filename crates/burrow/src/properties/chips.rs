@@ -1,8 +1,8 @@
 //! The chip editor of a List, Tags or Aliases value (PROP-02, board A1):
 //! each item is a chip, and an entry after the last chip adds items, with
 //! suggestions from the vault (§20). Every add or remove is one
-//! `PropEdit::SetList` with the whole new list, so one undo step; the core keeps
-//! the list's flow or block style (PROP-05).
+//! `PropEdit::SetList` with the whole new list, so one undo step; the core
+//! keeps the list's flow or block style (PROP-05).
 //!
 //! The keyboard model is GtkEntry's own neighbourhood, as in GNOME's tag
 //! and recipient entries: the row is one Tab stop, the entry. Left at the
