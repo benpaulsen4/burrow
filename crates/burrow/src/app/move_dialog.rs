@@ -345,12 +345,14 @@ impl Component for MoveDialog {
                 }
             }
             Msg::Confirm => {
-                if !widgets.move_button.is_sensitive() {
-                    return;
-                }
+                // Not the button's sensitivity: `Selected` updates it a
+                // message after the choice changes.
                 let Some(folder) = self.chosen(&widgets.list).map(|t| t.folder.clone()) else {
                     return;
                 };
+                if (self.taken)(&folder) {
+                    return;
+                }
                 root.close();
                 sender.output(Output::Chosen(folder)).ok();
             }
