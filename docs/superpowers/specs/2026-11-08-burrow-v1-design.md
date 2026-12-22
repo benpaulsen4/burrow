@@ -2956,7 +2956,9 @@ with rabbit ears, in `design/icon/`).
   (over Preferences, in its own toast, since that dialog covers the
   window's). A dismissed portal dialog stays silent in all of them. The
   welcome window has no Show in Files, so it has nothing to say. Ben
-  decided this on 2026-12-21.
+  decided this for the vault switcher on 2026-12-21; extending it to
+  Preferences was decided while building R5, as part of "the same way
+  everywhere", and is awaiting his confirmation.
 
 ## 21. Revision history
 
