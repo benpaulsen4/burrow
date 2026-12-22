@@ -1,9 +1,26 @@
 name: CI
 
+# Documentation alone doesn't run the checks, except the two documents that
+# tests read. The last pattern that matches a file wins, so order matters.
+# Never skip every *.md: tools/xvfb/vaults holds the checks' sample notes.
 on:
   push:
     branches: [main]
+    paths: &code
+      - '**'
+      - '!docs/**'
+      - '!design/**'
+      - '!*.md'
+      - docs/spike/home-server.md
+      - docs/superpowers/specs/2026-11-08-burrow-v1-design.md
   pull_request:
+    paths: *code
+
+# A new push to a pull request cancels the run it replaces. Every other run
+# has a group of its own, so it always finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 # Read-only by default; nothing here needs to write to the repository.
 permissions:
