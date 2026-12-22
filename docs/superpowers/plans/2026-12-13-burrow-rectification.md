@@ -133,20 +133,20 @@ Plan: `2026-12-17-burrow-r4-note-pipeline.md`. Ben's decisions are in it (NUL no
 
 Plan: `2026-12-21-burrow-r5-app-components.md`. Ben's decisions are in it (R4's as-written rows confirmed, the tag cut around its tag, one Show in Files failure toast). R3's parked chips-row test moves to R6, with the properties split.
 
-- [ ] **F02** (high) vault.rs is a god service: ~2,440 non-test lines around a ~50-field Inner
-- [ ] **F07** (high) NoteWindow is a 3,645-line god component that owns every window feature
-- [ ] **F08** (high) Sidebar::new is a ~600-line constructor of nested closures and Rc<RefCell> webs
-- [ ] **F16** (medium) 'Shown here / owner window / new window / open here' dispatch copy-pasted four times
-- [ ] **F18** (medium) SearchView and TagView are parallel near-copies
-- [ ] **F23** (medium) RenameFailure mirrors MoveError, and the window converts it back to MoveError to build text
-- [ ] **F32** (medium) Pane::open is a ~190-line constructor with 7 parameters
-- [ ] **F41** (medium) Main menu hand-built as gio::Menu despite the 'menus are declared' rule
-- [ ] **F42** (medium) Pane keeps four copies of its note path and wires callbacks two different ways
-- [ ] **F43** (medium) Three different component styles for sibling sidebar/search views
-- [ ] **F61** (low) History-walk closure and the 'nothing left to show' fallback duplicated
-- [ ] **F66** (low) 'Not behind a dialog' guard and 'Still updating links' toast repeated inline
-- [ ] **F76** (low) Launcher error handling written three ways despite the LaunchWith abstraction
-- [ ] **F86** (low) Shared UI helpers live in whichever feature module wrote them first
+- [x] **F02** (high) vault.rs is a god service: ~2,440 non-test lines around a ~50-field Inner
+- [x] **F07** (high) NoteWindow is a 3,645-line god component that owns every window feature
+- [x] **F08** (high) Sidebar::new is a ~600-line constructor of nested closures and Rc<RefCell> webs
+- [x] **F16** (medium) 'Shown here / owner window / new window / open here' dispatch copy-pasted four times
+- [x] **F18** (medium) SearchView and TagView are parallel near-copies
+- [x] **F23** (medium) RenameFailure mirrors MoveError, and the window converts it back to MoveError to build text
+- [x] **F32** (medium) Pane::open is a ~190-line constructor with 7 parameters
+- [x] **F41** (medium) Main menu hand-built as gio::Menu despite the 'menus are declared' rule
+- [x] **F42** (medium) Pane keeps four copies of its note path and wires callbacks two different ways
+- [x] **F43** (medium) Three different component styles for sibling sidebar/search views
+- [x] **F61** (low) History-walk closure and the 'nothing left to show' fallback duplicated
+- [x] **F66** (low) 'Not behind a dialog' guard and 'Still updating links' toast repeated inline
+- [x] **F76** (low) Launcher error handling written three ways despite the LaunchWith abstraction
+- [x] **F86** (low) Shared UI helpers live in whichever feature module wrote them first
 
 ### R6 · Editor and properties structure
 
