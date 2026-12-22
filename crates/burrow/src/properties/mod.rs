@@ -21,7 +21,7 @@ use crate::editor::links::Follow;
 use crate::i18n::{gettext, gettext_f, ngettext_f};
 use burrow_core::edit::Splice;
 use burrow_core::frontmatter::edit::{self, EditError, NewValue};
-use burrow_core::frontmatter::{Block, Parsed, PropType, parse};
+use burrow_core::frontmatter::{Block, Parsed, Prop, PropType, Value, parse};
 use burrow_core::index::PropertyName;
 use burrow_core::markdown::{LinkKind, LinkRef, Pos, Range};
 use display::ValueLink;
@@ -36,10 +36,15 @@ use std::rc::{Rc, Weak};
 /// *current* text.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PropEdit {
+    /// `base` is the text a field showed when the user began typing: if the
+    /// note's value reads differently now, the edit is stale and refused
+    /// rather than overwriting the other change (PROP-03). `None` for an
+    /// edit that is one click, which has no typing to go stale.
     Set {
         index: usize,
         key: String,
         value: NewValue,
+        base: Option<String>,
     },
     /// A list row's new items. `base` is the list the row showed when the
     /// user acted: if the note's list is different now, the edit is stale
@@ -84,9 +89,17 @@ pub fn splice_for(text: &str, edit: &PropEdit) -> Result<Option<Splice>, Refusal
     match edit {
         PropEdit::Add { key, .. } => add_splice(text, key),
         PropEdit::Set {
-            index, key, value, ..
+            index,
+            key,
+            value,
+            base,
         } => {
             let block = existing(text, *index, key)?;
+            if let Some(base) = base
+                && !reads_as(&block.props[*index], base)
+            {
+                return Err(Refusal::Stale);
+            }
             edit::set_value(text, &block, *index, value).map_err(Refusal::Core)
         }
         PropEdit::SetList {
@@ -140,6 +153,18 @@ fn existing(text: &str, index: usize, key: &str) -> Result<Block, Refusal> {
         Parsed::Block(block) if block.props.get(index).is_some_and(|p| p.key == key) => Ok(block),
         _ => Err(Refusal::Stale),
     }
+}
+
+/// Whether a text field that showed `text` still shows it for `prop`: as
+/// the value reads, or as the file writes it (a value that doesn't fit its
+/// type is edited as written).
+fn reads_as(prop: &Prop, text: &str) -> bool {
+    prop.raw == text
+        || match &prop.value {
+            Value::Empty => text.is_empty(),
+            Value::Text(s) | Value::Number(s) => s == text,
+            Value::Bool(_) | Value::List { .. } => false,
+        }
 }
 
 /// What the toast says about a refused edit (§15, §20).
@@ -358,14 +383,13 @@ impl Inner {
 pub(crate) struct Host(Weak<Inner>);
 
 impl Host {
-    fn edit(&self, edit: PropEdit) {
+    /// True if the edit went in.
+    fn edit(&self, edit: PropEdit) -> bool {
         let handler = self
             .0
             .upgrade()
             .and_then(|inner| inner.on_edit.borrow().clone());
-        if let Some(f) = handler {
-            f(edit);
-        }
+        handler.is_some_and(|f| f(edit))
     }
 
     fn lookup(&self) -> Option<Rc<Lookup>> {
@@ -1187,6 +1211,7 @@ pub(crate) mod tests {
             index,
             key: key.into(),
             value: NewValue::Text(value.into()),
+            base: None,
         }
     }
 
@@ -1213,6 +1238,47 @@ pub(crate) mod tests {
             key: "z".into(),
         };
         assert_eq!(splice_for(t, &gone), Err(Refusal::Stale));
+    }
+
+    fn set_from(index: usize, key: &str, base: &str, value: &str) -> PropEdit {
+        PropEdit::Set {
+            index,
+            key: key.into(),
+            value: NewValue::Text(value.into()),
+            base: Some(base.into()),
+        }
+    }
+
+    /// PROP-03 (§20): a text edit made against a value the note no longer
+    /// holds is refused, as a list edit is; one made against the value it
+    /// holds goes in. A raw field's base is the value as written.
+    #[test]
+    fn a_text_edit_against_a_changed_value_is_stale() {
+        let t = "---\na: new\nb:\nc: 'q'\nd: [x]\n---\n";
+        assert_eq!(
+            splice_for(t, &set_from(0, "a", "old", "typed")),
+            Err(Refusal::Stale)
+        );
+        assert_eq!(
+            applied(t, &set_from(0, "a", "new", "typed")),
+            "---\na: typed\nb:\nc: 'q'\nd: [x]\n---\n"
+        );
+        // An empty field's base is nothing; a quoted value reads decoded,
+        // and a raw field's base is as written.
+        assert!(splice_for(t, &set_from(1, "b", "", "typed")).is_ok());
+        assert_eq!(
+            splice_for(t, &set_from(1, "b", "was", "typed")),
+            Err(Refusal::Stale)
+        );
+        assert!(splice_for(t, &set_from(2, "c", "q", "typed")).is_ok());
+        assert!(splice_for(t, &set_from(2, "c", "'q'", "typed")).is_ok());
+        // A list is not a text field's value.
+        assert_eq!(
+            splice_for(t, &set_from(3, "d", "x", "typed")),
+            Err(Refusal::Stale)
+        );
+        // An edit with no base (a click) is not checked.
+        assert!(splice_for(t, &set(0, "a", "typed")).is_ok());
     }
 
     #[test]
@@ -1568,9 +1634,136 @@ pub(crate) mod tests {
         assert!(stored.borrow().is_empty());
     }
 
+    /// A block whose edits go where the window sends them: the splice
+    /// against the note as it is now, then the note shown again.
+    struct Note {
+        block: PropertiesBlock,
+        text: Rc<RefCell<String>>,
+        /// One per refused edit: what the toast would be about.
+        refused: Rc<RefCell<Vec<Refusal>>>,
+    }
+
+    fn note_block(text: &str) -> Note {
+        let note = Note {
+            block: PropertiesBlock::new(),
+            text: Rc::new(RefCell::new(text.to_string())),
+            refused: Rc::default(),
+        };
+        note.block.show(&parse(text), &|_| None);
+        let (n, r, weak) = (
+            note.text.clone(),
+            note.refused.clone(),
+            note.block.downgrade(),
+        );
+        note.block.connect_edit(move |edit| {
+            let spliced = splice_for(&n.borrow(), &edit);
+            match spliced {
+                Ok(splice) => {
+                    if let Some(splice) = splice {
+                        let now = edit::apply(&n.borrow(), &splice);
+                        *n.borrow_mut() = now;
+                    }
+                    if let Some(block) = weak.upgrade() {
+                        block.show(&parse(&n.borrow()), &|_| None);
+                    }
+                    true
+                }
+                Err(refusal) => {
+                    r.borrow_mut().push(refusal);
+                    false
+                }
+            }
+        });
+        note
+    }
+
+    /// The entry in the row for `key`, found by its style class.
+    fn entry_in(block: &PropertiesBlock, key: &str, class: &str) -> gtk::Entry {
+        fn find(w: &gtk::Widget, class: &str) -> Option<gtk::Entry> {
+            if let Some(e) = w.downcast_ref::<gtk::Entry>()
+                && e.has_css_class(class)
+            {
+                return Some(e.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                if let Some(found) = find(&c, class) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        let row = block.row_widget(key).expect("the row is shown");
+        find(&row, class).expect("the row has the entry")
+    }
+
+    /// PROP-03 (§20): a text field that kept typed text while the note's
+    /// value changed meanwhile doesn't overwrite the newer value. The edit
+    /// is refused as stale, and the field shows the newer value, whether
+    /// Enter or leaving committed it.
+    fn a_text_edit_against_a_changed_value_is_refused() {
+        for leave in [false, true] {
+            let Note {
+                block,
+                text: note,
+                refused,
+            } = note_block("---\ntitle: one\n---\n");
+            let entry = entry_in(&block, "title", "property-entry");
+            entry.set_text("typed");
+            // The note changes on disk while the field holds the typed text.
+            let newer = "---\ntitle: two\n---\n";
+            *note.borrow_mut() = newer.to_string();
+            block.show(&parse(newer), &|_| None);
+            assert_eq!(entry.text(), "typed", "typing stays (leave: {leave})");
+            if leave {
+                block.commit_pending();
+            } else {
+                entry.emit_activate();
+            }
+            assert_eq!(*refused.borrow(), [Refusal::Stale], "leave: {leave}");
+            assert_eq!(*note.borrow(), newer, "leave: {leave}");
+            assert_eq!(entry.text(), "two", "leave: {leave}");
+            assert!(!entry.has_css_class("error"), "leave: {leave}");
+            // The field is whole again: the next edit goes in.
+            entry.set_text("three");
+            entry.emit_activate();
+            assert_eq!(*note.borrow(), "---\ntitle: three\n---\n");
+            assert_eq!(refused.borrow().len(), 1);
+        }
+    }
+
+    /// PROP-02 (§20), R3 ruling 13: a tag of only digits is never listed by
+    /// the tag index, so the chips row refuses it before anything is sent:
+    /// the entry is marked invalid ("A tag needs at least one letter") and
+    /// keeps the text. A tag with a letter goes in.
+    fn a_digit_only_tag_marks_the_chip_entry_invalid() {
+        let Note {
+            block,
+            text: note,
+            refused,
+        } = note_block("---\ntags: [x]\n---\n");
+        let entry = entry_in(&block, "tags", "chip-entry");
+        entry.set_text("2024");
+        entry.emit_activate();
+        assert!(entry.has_css_class("error"));
+        assert_eq!(entry.text(), "2024");
+        assert_eq!(*note.borrow(), "---\ntags: [x]\n---\n");
+        assert!(refused.borrow().is_empty(), "nothing was sent");
+        // Typing on puts it right.
+        entry.set_text("2024a");
+        assert!(!entry.has_css_class("error"));
+        entry.emit_activate();
+        assert!(!entry.has_css_class("error"));
+        assert_eq!(entry.text(), "");
+        assert_eq!(*note.borrow(), "---\ntags: [x, 2024a]\n---\n");
+    }
+
     /// The block's widgets need GTK and libadwaita initialised: these run
     /// from the crate's one GTK test (`widgets_with_a_display` in `main.rs`).
     pub(crate) fn with_display() {
+        a_digit_only_tag_marks_the_chip_entry_invalid();
+        a_text_edit_against_a_changed_value_is_refused();
         a_refused_add_leaves_the_stored_types_alone();
         a_refused_add_keeps_a_type_it_didnt_write();
         a_type_that_cant_be_put_back_is_said();

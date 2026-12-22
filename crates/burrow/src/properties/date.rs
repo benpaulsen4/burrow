@@ -442,6 +442,7 @@ impl DateState {
             index: self.index,
             key: self.key.clone(),
             value,
+            base: None,
         });
     }
 
@@ -482,6 +483,7 @@ impl DateState {
             index: self.index,
             key: self.key.clone(),
             value,
+            base: None,
         });
         // The value's own time shows now; the next keys replace it.
         p.time.grab_focus();
@@ -531,6 +533,7 @@ impl DateState {
                         index: self.index,
                         key: self.key.clone(),
                         value,
+                        base: None,
                     });
                 }
                 true
