@@ -21,6 +21,7 @@
 
 use super::{Inner, LiveEditor};
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::keys::Nav;
 use burrow_core::edit;
 use burrow_core::markdown::{ElementKind, Pos, Widget};
 use burrow_core::table::{self, Key};
@@ -223,7 +224,7 @@ impl Inner {
         use gdk::Key as K;
         use gdk::ModifierType as M;
         let tab = matches!(key, K::Tab | K::KP_Tab | K::ISO_Left_Tab);
-        let enter = matches!(key, K::Return | K::KP_Enter | K::ISO_Enter);
+        let enter = Nav::key(key) == Some(Nav::Enter);
         let cmd = if tab && mods.is_empty() && key != K::ISO_Left_Tab {
             Key::Next
         } else if tab && (mods == M::SHIFT_MASK || (mods.is_empty() && key == K::ISO_Left_Tab)) {

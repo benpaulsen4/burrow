@@ -7,7 +7,7 @@
 //! does what it says (`Output`: `Chosen(folder)`, `Closed`).
 
 use crate::i18n::{gettext, gettext_f};
-use crate::ui::picker;
+use crate::ui::keys;
 use relm4::adw::prelude::*;
 use relm4::gtk::glib;
 use relm4::prelude::*;
@@ -340,7 +340,7 @@ impl Component for MoveDialog {
                     .list
                     .selected_row()
                     .and_then(|r| shown.iter().position(|l| l.row == r));
-                if let Some(i) = picker::step(shown.len(), at, down) {
+                if let Some(i) = keys::step(at, if down { 1 } else { -1 }, shown.len()) {
                     widgets.list.select_row(Some(&shown[i].row));
                 }
             }

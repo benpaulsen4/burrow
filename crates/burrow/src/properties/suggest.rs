@@ -5,6 +5,7 @@
 
 use super::chips::same_item;
 use crate::i18n::gettext;
+use crate::ui::keys;
 use crate::ui::suggest::highlight;
 use burrow_core::fuzzy::fuzzy_match;
 use relm4::gtk::{self, pango, prelude::*};
@@ -54,21 +55,6 @@ pub fn rank(
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
     found.into_iter().take(limit).map(|f| f.3).collect()
-}
-
-/// Where Up or Down (`by`) moves the selection among `count` rows. Nothing
-/// is selected at first (§20): Down selects the top row, and Up from the top
-/// row selects nothing again.
-pub fn stepped(current: Option<usize>, by: i32, count: usize) -> Option<usize> {
-    if count == 0 {
-        return None;
-    }
-    let to = match current {
-        None if by > 0 => by as i64 - 1,
-        None => return None,
-        Some(i) => i as i64 + by as i64,
-    };
-    (to >= 0).then(|| (to as usize).min(count - 1))
 }
 
 /// How a suggestion is taken.
@@ -179,10 +165,11 @@ impl SuggestList {
         usize::try_from(self.list.selected_row()?.index()).ok()
     }
 
-    /// Move the selection by `by` rows (`stepped`).
+    /// Move the selection by `by` rows, wrapping (§20). Nothing is selected
+    /// at first: Down selects the top row and Up the bottom one.
     pub fn step(&self, by: i32) {
         let count = self.shown.borrow().len();
-        match stepped(self.selected_index(), by, count) {
+        match keys::step(self.selected_index(), by, count) {
             Some(to) => self
                 .list
                 .select_row(self.list.row_at_index(to as i32).as_ref()),
@@ -279,17 +266,6 @@ mod tests {
     fn a_typed_hash_is_not_matched_for_tags() {
         let cands = c(&[("homelab", 3), ("hash", 1)]);
         assert_eq!(values(&rank(&cands, "#home", true, &[], 10)), ["homelab"]);
-    }
-
-    #[test]
-    fn nothing_is_selected_until_the_user_arrows() {
-        assert_eq!(stepped(None, 1, 3), Some(0));
-        assert_eq!(stepped(None, -1, 3), None);
-        assert_eq!(stepped(Some(0), 1, 3), Some(1));
-        assert_eq!(stepped(Some(2), 1, 3), Some(2));
-        assert_eq!(stepped(Some(0), -1, 3), None);
-        assert_eq!(stepped(Some(1), -1, 3), Some(0));
-        assert_eq!(stepped(None, 1, 0), None);
     }
 
     #[test]

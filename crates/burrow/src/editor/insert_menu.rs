@@ -32,6 +32,7 @@ use super::callout::kind_label;
 use super::view::callout_icon;
 use super::{Inner, LiveEditor, to_pos};
 use crate::i18n::{gettext, gettext_f};
+use crate::ui::keys::{self, Nav};
 use crate::ui::suggest::highlight;
 use burrow_core::callout::KINDS;
 use burrow_core::insert::{self, Group, Item};
@@ -457,14 +458,12 @@ impl InsertMenu {
         }
     }
 
-    /// Move the selection by `by` rows, wrapping.
+    /// Move the selection by `by` rows, wrapping (§20).
     fn step(&self, by: i32) {
-        let n = self.shown.borrow().len() as i32;
-        if n == 0 {
-            return;
+        let n = self.shown.borrow().len();
+        if let Some(to) = keys::step(self.selected(), by, n) {
+            self.select(to);
         }
-        let at = self.selected().map_or(0, |a| a as i32);
-        self.select((at + by).rem_euclid(n) as usize);
     }
 }
 
@@ -709,7 +708,7 @@ impl Inner {
     /// key always goes on, so the `/` is typed as usual.
     fn slash_typed(&self) {
         let b = &self.buffer;
-        if !self.view.is_editable() || self.complete.composing() || b.has_selection() {
+        if !self.view.is_editable() || self.preedit.composing() || b.has_selection() {
             return;
         }
         let cur = b.iter_at_mark(&b.get_insert());
@@ -772,7 +771,7 @@ impl Inner {
             }
             return false;
         };
-        if self.complete.composing() {
+        if self.preedit.composing() {
             return false;
         }
         if ctrl_slash {
@@ -787,10 +786,9 @@ impl Inner {
         }
         use gdk::Key as K;
         if m.popover.is_visible() && mods.is_empty() {
-            match key {
-                K::Up | K::KP_Up => m.step(-1),
-                K::Down | K::KP_Down => m.step(1),
-                K::Return | K::KP_Enter | K::ISO_Enter => match m.selected() {
+            match (Nav::of(key, mods), key) {
+                (Some(n @ (Nav::Up | Nav::Down)), _) => m.step(n.by()),
+                (Some(Nav::Enter), _) => match m.selected() {
                     Some(at) => self.choose_insert(at),
                     // "No matches": Enter makes its line break.
                     None => {
@@ -798,7 +796,7 @@ impl Inner {
                         return false;
                     }
                 },
-                K::Escape => m.close(),
+                (_, K::Escape) => m.close(),
                 _ => {
                     if !slash && !is_modifier(key) {
                         m.close();
