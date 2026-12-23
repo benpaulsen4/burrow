@@ -706,4 +706,42 @@ Fill in the section below and commit. The pull request also changes code, so thi
 
 ## As built
 
-Filled in by Task 6.
+Tasks 1–5 were built and checked locally on 2026-12-23. Task 6 (GitHub) is waiting: Ben agreed to push on or after January 1, or once the repository is public.
+
+### Local results
+
+- **Whole branch:** `make container-check` and `make container-ui` pass at ef708b8, both from nothing and from the restored cache.
+- **Same checks as before:** the 1,785 fidelity results (check names and PASS or SKIP) are identical to those from the old target.
+- **A failure still fails:** with the layout probe and the audit forced to time out, the run exited 2 and the six fidelity files still finished.
+- **Core clippy (Task 2):** it fails with E0432 when core code uses the fixture module without its feature, and passes on clean code.
+- **actionlint:** one note, SC2035 on the `sha256sum *` step in `release.yml`, which was there before.
+
+### Task 3's gate: passed, so CI uses `UI_JOBS`'s default
+
+All ten parallel runs exited 0 with identical counts. Another session's fidelity checks were running at the same time, so the times are slightly pessimistic.
+
+| Runs | Times |
+|---|---|
+| 2 CPUs, one at a time | 639 s |
+| 2 CPUs, two at a time | 378, 350, 336, 342, 328 s |
+| 4 CPUs, four at a time | 205, 193, 194, 195, 193 s |
+
+On 4 CPUs the slowest file, long-5000 at about 195 s, sets the total. More CPUs won't help unless that file is split.
+
+### Task 4's rehearsal, on 4 CPUs
+
+| | No cache | Restored cache |
+|---|---|---|
+| `container-check` | 317 s | 91 s |
+| `container-ui`, four at a time | 277 s | 243 s |
+
+Only `burrow` and `burrow-core` were recompiled. Pruning takes the target directory from 4.2 GB to 2.0 GB, and the saved archive is 460 MB.
+
+### Changes from the plan
+
+- **FUSE is off in the Flatpak image.** `rofiles-fuse` failed in the container, so the workflow passes `FLATPAK_BUILDER_FLAGS=--disable-rofiles-fuse`. The build then passed `test-build.sh` on x86_64. arm64 is untested until the first Release run.
+- **The Rust extension took 51 and 81 s to install locally,** against about 24 s on GitHub's runner. This part of Task 5's gate can only be judged there.
+
+### Still to do on GitHub
+
+Everything in Task 6: the triggers, cancelling, the cache on GitHub's runners, arm64, and the Flatpak image's gate.
