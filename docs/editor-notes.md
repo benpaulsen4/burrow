@@ -280,6 +280,15 @@ positions (`pango_layout_get_cursor_pos`), never a point to an index.
     libspelling's `extra_word_chars`: a run ending in an extra word
     character, such as `dogs'`, doesn't end at a GTK word end, so its last
     word stays dropped.
+  - Words with an apostrophe between letters split at it (found
+    2026-12-23, ED-22). GTK's word boundaries stop at a straight `'`, so
+    `check_run_ends` checked "doesn" in "doesn't" and underlined it; and
+    libspelling's own check underlines part of some ("ve" in
+    "should've", "doesnn" in "doesnn't"), the en_US dictionary listing
+    only the curly `’` as a word character. `editor::spell::word_at_end`
+    joins letters across either apostrophe into one word. `check_run_ends`
+    checks that whole word, and when libspelling underlines part of one,
+    checks the whole word as well and clears the underline if it's right.
 - **A forgotten check's results still land** (0.4.11; found 2026-12-15,
   ED-22). `spelling_engine_invalidate_all` drops the engine's pointer to
   the running job but not the job: when its worker finishes, its callback

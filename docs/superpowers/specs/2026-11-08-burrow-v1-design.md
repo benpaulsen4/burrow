@@ -2886,6 +2886,9 @@ with rabbit ears, in `design/icon/`).
   (Ben, 2026-12-17).
 - **The last word is checked.** A misspelling at the very end of a note is
   underlined even with no final line break (Ben, 2026-12-17).
+- **Words with an apostrophe are checked whole.** "doesn't" and "should've"
+  are one word each, with a straight apostrophe as with a curly one; a
+  misspelled one is underlined whole (Ben, 2026-12-23).
 - **Front matter can't blow up.** YAML aliases in front matter are shared,
   not copied; a note whose tag and alias text expands past 1 MiB adds no tags
   or aliases to the index, as notes past the old reader's alias limit already
