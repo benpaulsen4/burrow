@@ -625,7 +625,8 @@ In `release.yml`, replace the three steps "Install the Flatpak tools and SDK", "
       # Flathub's image already has the Flatpak tools and the GNOME SDK. It is
       # pinned by digest, which also pins the SDK: when the pin is bumped, or
       # if Flathub deletes this digest, take the current one of the gnome-51
-      # tag. --privileged is for the sandbox flatpak-builder makes inside it.
+      # tag. --privileged is for the sandbox flatpak-builder makes inside it;
+      # its FUSE mounts don't work in a container, so they are turned off.
       - name: Build and check the package
         env:
           FLATPAK_IMAGE: ghcr.io/flathub-infra/flatpak-github-actions@sha256:054452fe719c80961f921376e429917d9134e5068c3e011a0204a7a6f153cc3c # gnome-51
@@ -633,7 +634,7 @@ In `release.yml`, replace the three steps "Install the Flatpak tools and SDK", "
           docker run --rm --privileged -v "$PWD:/src" -w /src "$FLATPAK_IMAGE" sh -euc '
             flatpak install --system --noninteractive flathub \
               org.freedesktop.Sdk.Extension.rust-stable//26.08
-            make ${{ matrix.format }}-bundle
+            make ${{ matrix.format }}-bundle FLATPAK_BUILDER_FLAGS=--disable-rofiles-fuse
             packaging/flatpak/test-build.sh build/flatpak/app'
 ```
 
@@ -643,7 +644,7 @@ In `release.yml`, replace the three steps "Install the Flatpak tools and SDK", "
 make flatpak-vendor
 podman run --rm --privileged -v "$PWD:/src" -w /src "$image" sh -euc '
   flatpak install --system --noninteractive flathub org.freedesktop.Sdk.Extension.rust-stable//26.08
-  make flatpak-bundle
+  make flatpak-bundle FLATPAK_BUILDER_FLAGS=--disable-rofiles-fuse
   packaging/flatpak/test-build.sh build/flatpak/app'
 ls -l dist
 ```

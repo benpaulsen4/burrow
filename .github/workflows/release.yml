@@ -54,24 +54,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install the Flatpak tools and SDK
+      # The image has no cargo, so the crates are fetched on the runner.
+      - name: Fetch the crates
         run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
-          # Ubuntu blocks the unprivileged sandboxing flatpak-builder uses.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive flathub \
-            org.gnome.Platform//51 org.gnome.Sdk//51 \
-            org.freedesktop.Sdk.Extension.rust-stable//26.08
           cargo --version
+          make ${{ matrix.format }}-vendor
 
-      # The same target a developer runs locally.
-      - name: Build the package
-        run: make ${{ matrix.format }}
-
-      - name: Check the built tree
-        run: packaging/flatpak/test-build.sh build/flatpak/app
+      # Flathub's image already has the Flatpak tools and the GNOME SDK. It is
+      # pinned by digest, which also pins the SDK: when the pin is bumped, or
+      # if Flathub deletes this digest, take the current one of the gnome-51
+      # tag. --privileged is for the sandbox flatpak-builder makes inside it;
+      # its FUSE mounts don't work in a container, so they are turned off.
+      - name: Build and check the package
+        env:
+          FLATPAK_IMAGE: ghcr.io/flathub-infra/flatpak-github-actions@sha256:054452fe719c80961f921376e429917d9134e5068c3e011a0204a7a6f153cc3c # gnome-51
+        run: |
+          docker run --rm --privileged -v "$PWD:/src" -w /src "$FLATPAK_IMAGE" sh -euc '
+            flatpak install --system --noninteractive flathub \
+              org.freedesktop.Sdk.Extension.rust-stable//26.08
+            make ${{ matrix.format }}-bundle FLATPAK_BUILDER_FLAGS=--disable-rofiles-fuse
+            packaging/flatpak/test-build.sh build/flatpak/app'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
