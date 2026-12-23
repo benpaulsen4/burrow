@@ -29,6 +29,9 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    env:
+      # Incremental files only help a second build in the same place.
+      CARGO_INCREMENTAL: '0'
     steps:
       # Third-party actions are pinned to a commit, not a tag: a tag can be
       # moved to different code, a commit hash cannot.
@@ -48,6 +51,27 @@ jobs:
           cache-from: type=gha,scope=build-env-x86_64
           cache-to: type=gha,mode=max,scope=build-env-x86_64
 
+      # The dependencies are compiled against the image's Rust and GTK, so a
+      # change to any package in the image starts a new cache.
+      - name: Identify the build environment
+        id: image
+        run: |
+          docker run --rm burrow-build pacman -Q > "$RUNNER_TEMP/packages"
+          echo "hash=$(sha256sum "$RUNNER_TEMP/packages" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      # Pull requests can read main's cache but not each other's. After a
+      # Cargo.lock change, the newest cache for the same image is the start.
+      - name: Restore the compiled dependencies
+        id: cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/cargo-home/registry/index
+            build/cargo-home/registry/cache
+            build/container-target
+          key: cargo-${{ runner.arch }}-${{ steps.image.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.arch }}-${{ steps.image.outputs.hash }}-
+
       - name: Check
         run: make container-check CONTAINER=docker
 
@@ -56,3 +80,9 @@ jobs:
       # accessibility audit (ED-23).
       - name: App checks
         run: make container-ui CONTAINER=docker
+
+      # The cache is saved when the job ends, only if every check passed and
+      # there was no exact match.
+      - name: Keep only the dependencies in the cache
+        if: steps.cargo.outputs.cache-hit != 'true'
+        run: make container-prune CONTAINER=docker

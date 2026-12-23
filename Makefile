@@ -39,7 +39,7 @@ icondir := $(datadir)/icons/hicolor
 # The translations to install: po/LINGUAS, without comments and blank lines.
 LINGUAS := $(shell sed -e '/^[[:space:]]*\#/d' -e '/^[[:space:]]*$$/d' po/LINGUAS)
 
-.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check ci-ui container-ui ci-fidelity container-fidelity ci-layout container-layout ci-a11y container-a11y
+.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check ci-ui container-ui ci-fidelity container-fidelity ci-layout container-layout ci-a11y container-a11y ci-prune container-prune
 
 # i18n.rs bakes the locale directory in from BURROW_LOCALEDIR (build.rs
 # reruns when it changes), so a new PREFIX rebuilds.
@@ -234,6 +234,17 @@ ci-a11y: ci-binary
 container-ui container-fidelity container-layout container-a11y: CONTAINER_USER =
 container-ui container-fidelity container-layout container-a11y: container-%: image
 	$(CONTAINER_RUN) make ci-$* UI_JOBS=$(UI_JOBS)
+
+# Removes Burrow's own crates from the build cache and keeps the
+# dependencies. CI does this before saving the cache, since every commit
+# rebuilds Burrow anyway.
+ci-prune:
+	$(CARGO) clean --locked -p burrow -p burrow-core
+	$(CARGO) clean --locked --release -p burrow -p burrow-core
+
+container-prune: CONTAINER_USER =
+container-prune: image
+	$(CONTAINER_RUN) make ci-prune
 
 clean:
 	rm -rf build dist vendor
