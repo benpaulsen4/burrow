@@ -52,6 +52,11 @@
     <color type="primary" scheme_preference="dark">#6b4a32</color>
   </branding>
   <releases>
+    <release version="0.1.2" date="2026-12-23">
+      <description>
+        <p>Spell check treats a word with an apostrophe, such as “doesn’t” or “should’ve”, as one word, whether the apostrophe is straight or curly.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-22">
       <description>
         <p>A tidy-up release: the code was reorganised throughout, with these changes you may notice:</p>
