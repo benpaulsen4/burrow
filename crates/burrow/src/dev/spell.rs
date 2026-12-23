@@ -14,6 +14,7 @@
 //!   note can be edited; libspelling's "Check Spelling" item left out.
 //! - The language: chosen from the menu's action, it is the one a new
 //!   editor starts with (one checker for the app, §20).
+//! - A word with an apostrophe in it is checked whole.
 
 use super::harness::{Report, pump};
 use crate::editor::{LiveEditor, view};
@@ -186,6 +187,7 @@ pub fn run(ed: &LiveEditor, original: &str, r: &mut Report) {
     cursor_move(ed, &tag, r);
     edit_before(ed, &tag, r);
     last_word(ed, &tag, r);
+    contractions(ed, &tag, r);
     right_click_suggests(ed, &adapter, r);
     menu(ed, &adapter, r);
     language(ed, &adapter, &tag, r);
@@ -478,6 +480,29 @@ fn edit_before(ed: &LiveEditor, tag: &gtk::TextTag, r: &mut Report) {
             )
         },
     );
+}
+
+/// A word with an apostrophe in it ("doesn't") is checked whole, with a
+/// straight apostrophe as with a curly one, at a run's end too
+/// (`editor::spell::check_run_ends`), the note's last word included.
+fn contractions(ed: &LiveEditor, tag: &gtk::TextTag, r: &mut Report) {
+    ed.load(
+        "It doesn't work, it doesn\u{2019}t work, I can't and should've.\n\
+         A doesnn't and a mispelt, and they won't",
+    );
+    ed.drain_restyle();
+    ed.place_cursor(ed.first_body_pos());
+    let settled = wait_underlined(ed, tag, "mispelt", 0);
+    // Let the idle re-check of the last word land.
+    pump(300);
+    let got = misspelled(ed, tag);
+    r.check(
+        "a word with an apostrophe is checked whole (ED-22)",
+        settled && got == "1:2\"doesnn't\" 1:17\"mispelt\"",
+        || format!("underlined: {got} (settled {settled})"),
+    );
+    ed.load(NOTE);
+    ed.drain_restyle();
 }
 
 /// A misspelling at the very end of a note, with no line break after it,

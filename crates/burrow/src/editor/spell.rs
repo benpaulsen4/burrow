@@ -25,6 +25,9 @@
 //!   on or off, Add to Dictionary, Ignore) goes through `Recheck`, which
 //!   first drops the results of a check still running (libspelling 0.4.11
 //!   would apply them after the re-check started).
+//! - **Words with an apostrophe** ("doesn't", "should've") are checked
+//!   whole, straight or curly, where libspelling and GTK's word boundaries
+//!   can split them (`check_run_ends`).
 
 use super::{Inner, LiveEditor};
 use crate::settings;
@@ -220,6 +223,12 @@ fn discard_running(buffer: &sourceview5::Buffer) -> Rc<dyn Fn()> {
 /// main loop is idle, and underlined if it's wrong, as libspelling would:
 /// not in text it skips, at the cursor, or with checking off. Marks keep
 /// the words in place across an edit in between.
+///
+/// A word with an apostrophe between letters ("doesn't") is one word
+/// here (`word_at_end`), and libspelling checks some of them in parts: it
+/// underlines "ve" in "should've". So when it underlines part of such a
+/// word, the whole word is checked here the same way, and its underline
+/// cleared if the word is right.
 fn check_run_ends(
     buffer: &sourceview5::Buffer,
     adapter: &libspelling::TextBufferAdapter,
@@ -251,11 +260,7 @@ fn check_run_ends(
             let skip = b.tag_table().lookup(NO_SPELL_CHECK);
             let cursor = b.iter_at_mark(&b.get_insert()).offset();
             for (s, e) in words {
-                // `forward_word_end` returns false on reaching the end of
-                // the note, where the last word ends.
-                let mut end = s;
-                end.forward_word_end();
-                let one_word = s.starts_word() && end == e;
+                let one_word = e.ends_word() && word_at_end(&e) == (s, e);
                 let skipped = skip.as_ref().is_some_and(|t| {
                     let mut i = s;
                     s.has_tag(t) || (i.forward_to_tag_toggle(Some(t)) && i < e)
@@ -264,13 +269,51 @@ fn check_run_ends(
                 if !a.is_enabled() || !one_word || skipped || at_cursor {
                     continue;
                 }
+                let mut i = s;
+                let tagged = s.has_tag(&tag) || (i.forward_to_tag_toggle(Some(&tag)) && i < e);
                 if !c.check_word(&b.slice(&s, &e, true)) {
                     b.apply_tag(&tag, &s, &e);
+                } else if tagged {
+                    b.remove_tag(&tag, &s, &e);
                 }
             }
         }
     };
+    let queue = move |b: &sourceview5::Buffer, (s, e): (gtk::TextIter, gtk::TextIter)| {
+        pending.borrow_mut().push((
+            b.create_mark(None, &s, false),
+            b.create_mark(None, &e, true),
+        ));
+        if !queued.replace(true) {
+            let (b, check) = (b.downgrade(), check.clone());
+            glib::idle_add_local_once(move || {
+                if let Some(b) = b.upgrade() {
+                    check(&b);
+                }
+            });
+        }
+    };
     let a = adapter.downgrade();
+    {
+        let (a, tag, queue) = (a.clone(), tag.clone(), queue.clone());
+        buffer.connect_closure(
+            "apply-tag",
+            true,
+            glib::closure_local!(move |b: sourceview5::Buffer,
+                                       t: gtk::TextTag,
+                                       s: gtk::TextIter,
+                                       e: gtk::TextIter| {
+                let (s, e) = if s <= e { (s, e) } else { (e, s) };
+                if t != tag || !e.ends_word() || !a.upgrade().is_some_and(|a| a.is_enabled()) {
+                    return;
+                }
+                let word = word_at_end(&e);
+                if word != (s, e) {
+                    queue(&b, word);
+                }
+            }),
+        );
+    }
     buffer.connect_closure(
         "remove-tag",
         true,
@@ -282,22 +325,42 @@ fn check_run_ends(
             if t != tag || !e.ends_word() || !a.upgrade().is_some_and(|a| a.is_enabled()) {
                 return;
             }
-            let mut s = e;
-            s.backward_word_start();
-            pending.borrow_mut().push((
-                b.create_mark(None, &s, false),
-                b.create_mark(None, &e, true),
-            ));
-            if !queued.replace(true) {
-                let (b, check) = (b.downgrade(), check.clone());
-                glib::idle_add_local_once(move || {
-                    if let Some(b) = b.upgrade() {
-                        check(&b);
-                    }
-                });
-            }
+            queue(&b, word_at_end(&e));
         }),
     );
+}
+
+/// The word that ends at `e`, a word end: the letters on either side of
+/// an apostrophe between letters ("doesn't") are one word, as libspelling
+/// checks them, where GTK's word boundaries stop at a straight one.
+fn word_at_end(e: &gtk::TextIter) -> (gtk::TextIter, gtk::TextIter) {
+    let apostrophe = |c: char| c == '\'' || c == '\u{2019}';
+    let mut end = *e;
+    loop {
+        let mut next = end;
+        if !apostrophe(end.char()) || !next.forward_char() || !next.char().is_alphanumeric() {
+            break;
+        }
+        // `forward_word_end` returns false on reaching the end of the
+        // note, where the last word ends.
+        next.forward_word_end();
+        end = next;
+    }
+    let mut start = *e;
+    start.backward_word_start();
+    loop {
+        let mut before = start;
+        if !before.backward_char() || !apostrophe(before.char()) {
+            break;
+        }
+        let mut letter = before;
+        if !letter.backward_char() || !letter.char().is_alphanumeric() {
+            break;
+        }
+        before.backward_word_start();
+        start = before;
+    }
+    (start, end)
 }
 
 /// What makes libspelling check a whole note again (ED-22). Each of its
