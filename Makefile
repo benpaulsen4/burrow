@@ -39,7 +39,7 @@ icondir := $(datadir)/icons/hicolor
 # The translations to install: po/LINGUAS, without comments and blank lines.
 LINGUAS := $(shell sed -e '/^[[:space:]]*\#/d' -e '/^[[:space:]]*$$/d' po/LINGUAS)
 
-.PHONY: build install uninstall check clean flatpak flatpak-vendor flatpak-bundle flatpak-install image image-rebuild container-check ci-ui container-ui ci-fidelity container-fidelity ci-layout container-layout ci-a11y container-a11y ci-prune container-prune
+.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check ci-ui container-ui ci-fidelity container-fidelity ci-layout container-layout ci-a11y container-a11y ci-prune container-prune
 
 # i18n.rs bakes the locale directory in from BURROW_LOCALEDIR (build.rs
 # reruns when it changes), so a new PREFIX rebuilds.
@@ -98,15 +98,9 @@ FLATPAK_BUNDLE := dist/burrow-$(ARCH).flatpak
 FLATPAK_BUILDER_FLAGS ?=
 
 # The Flatpak build has no network, so the crates are copied into vendor/
-# first and travel into the sandbox with the rest of the source. The release
-# workflow runs the two halves apart: its Flatpak image has no cargo.
-flatpak: flatpak-vendor
-	$(MAKE) flatpak-bundle
-
-flatpak-vendor:
+# first and travel into the sandbox with the rest of the source.
+flatpak:
 	$(CARGO) vendor --locked vendor > /dev/null
-
-flatpak-bundle:
 	mkdir -p dist
 	flatpak-builder --force-clean --arch=$(ARCH) $(FLATPAK_BUILDER_FLAGS) \
 		--state-dir=$(FLATPAK_DIR)/state --repo=$(FLATPAK_DIR)/repo \
