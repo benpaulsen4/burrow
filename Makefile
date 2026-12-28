@@ -24,10 +24,13 @@ IMAGE ?= burrow-build
 # there the container starts as root and AS_USER drops to the user inside it.
 CONTAINER_USER ?= $(if $(filter podman,$(CONTAINER)),--userns=keep-id)
 AS_USER ?= $(if $(filter podman,$(CONTAINER)),,packaging/as-user.sh $(shell id -u) $(shell id -g))
-CONTAINER_RUN = $(CONTAINER) run --rm $(CONTAINER_USER) -v $(CURDIR):/src -w /src \
+# Extra options for the container, such as --cpus=2 to match a CI runner.
+CONTAINER_FLAGS ?=
+CONTAINER_RUN = $(CONTAINER) run --rm $(CONTAINER_USER) $(CONTAINER_FLAGS) -v $(CURDIR):/src -w /src \
 	-e HOME=/src/build/home \
 	-e CARGO_HOME=/src/build/cargo-home \
 	-e CARGO_TARGET_DIR=/src/build/container-target \
+	-e CARGO_INCREMENTAL \
 	$(IMAGE)
 
 bindir := $(DESTDIR)$(PREFIX)/bin
@@ -36,7 +39,7 @@ icondir := $(datadir)/icons/hicolor
 # The translations to install: po/LINGUAS, without comments and blank lines.
 LINGUAS := $(shell sed -e '/^[[:space:]]*\#/d' -e '/^[[:space:]]*$$/d' po/LINGUAS)
 
-.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check ci-fidelity container-fidelity ci-layout container-layout ci-a11y container-a11y
+.PHONY: build install uninstall check clean flatpak flatpak-install image image-rebuild container-check ci-ui container-ui ci-fidelity container-fidelity ci-layout container-layout ci-a11y container-a11y ci-prune container-prune
 
 # i18n.rs bakes the locale directory in from BURROW_LOCALEDIR (build.rs
 # reruns when it changes), so a new PREFIX rebuilds.
@@ -80,8 +83,8 @@ check:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 	$(CARGO) clippy -p burrow --no-default-features --locked -- -D warnings
+	$(CARGO) clippy -p burrow-core --no-default-features --all-targets --locked -- -D warnings
 	$(CARGO) test --workspace --locked
-	$(CARGO) test -p burrow-core --no-default-features --locked
 	desktop-file-validate data/$(APP_ID).desktop
 	appstreamcli validate --no-net data/$(APP_ID).metainfo.xml
 	packaging/check-version.sh
@@ -122,11 +125,27 @@ container-check: image
 	mkdir -p build/home
 	$(CONTAINER_RUN) $(AS_USER) env BURROW_STRICT_TESTS=1 xvfb-run -a dbus-run-session -- make check
 
-# The fidelity checks (§17) on a virtual display, as tools/xvfb/run.sh runs
-# them. Run it where Xvfb and dbus exist: `make container-fidelity`.
+# The app checks: fidelity (§17), the layout probe (WIN-04) and the
+# accessibility audit (ED-23), each on a virtual display of its own. Run them
+# where Xvfb and dbus exist: `make container-ui` runs them all, and
+# container-fidelity, container-layout and container-a11y run one kind.
+#
+# Each run-* target is one launch of the app, with its own HOME, log and
+# display, so any of them can run at the same time. They expect the binary to
+# be built already; the ci-* targets build it once and then start them.
+# How many run at once:
+UI_JOBS ?= $(shell nproc)
+# -k runs every check even if one fails; -Otarget keeps their output apart.
+UI_MAKE = $(MAKE) -k -j$(UI_JOBS) -Otarget --no-print-directory
+# -d lets Xvfb pick a free display itself: -a can hand two simultaneous
+# starts the same number.
+XVFB := xvfb-run -d -s '-screen 0 1100x1100x24'
+
 FIDELITY_DIR := build/fixtures
-FIDELITY_FILES := $(FIDELITY_DIR)/r1.md $(FIDELITY_DIR)/spacing.md docs/spike/home-server.md \
-	$(FIDELITY_DIR)/eof-quote.md $(FIDELITY_DIR)/eof-callout.md $(FIDELITY_DIR)/long-5000.md
+# Slowest first, so a long file isn't left running alone at the end.
+FIDELITY_FILES := $(FIDELITY_DIR)/long-5000.md $(FIDELITY_DIR)/r1.md docs/spike/home-server.md \
+	$(FIDELITY_DIR)/spacing.md $(FIDELITY_DIR)/eof-callout.md $(FIDELITY_DIR)/eof-quote.md
+FIDELITY_RUNS := $(patsubst %,run-fidelity-%,$(basename $(notdir $(FIDELITY_FILES))))
 
 # Everything the app writes goes under build/fidelity-home, never $(HOME).
 FIDELITY_HOME := $(CURDIR)/build/fidelity-home
@@ -134,35 +153,34 @@ FIDELITY_HOME := $(CURDIR)/build/fidelity-home
 # fixture (long-5000, 273 s on the GitHub runner), rounded up to a minute.
 FIDELITY_TIMEOUT ?= 840
 
-ci-fidelity:
-	mkdir -p build $(FIDELITY_HOME)/config/gtk-4.0 $(FIDELITY_HOME)/data $(FIDELITY_HOME)/state $(FIDELITY_HOME)/cache
-	$(CARGO) run -q --locked -p burrow-core --example fixtures -- $(FIDELITY_DIR)
+.PHONY: ci-binary ci-fixtures run-layout run-a11y $(FIDELITY_RUNS)
+
+ci-binary:
+	mkdir -p build
 	$(CARGO) build --release --locked -p burrow
-	printf '[Settings]\ngtk-decoration-layout=:close\n' > $(FIDELITY_HOME)/config/gtk-4.0/settings.ini
-	fail=0; for f in $(FIDELITY_FILES); do \
-		n=$$(basename $$f .md); log=build/fidelity-$$n.log; echo "== $$n"; \
-		rc=0; t0=$$(date +%s); \
-		xvfb-run -a -s '-screen 0 1100x1100x24' env GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSK_RENDERER=cairo \
-			XDG_CONFIG_HOME=$(FIDELITY_HOME)/config XDG_DATA_HOME=$(FIDELITY_HOME)/data \
-			XDG_STATE_HOME=$(FIDELITY_HOME)/state XDG_CACHE_HOME=$(FIDELITY_HOME)/cache \
-			TZ=$${TZ:-UTC} timeout $(FIDELITY_TIMEOUT) dbus-run-session -- \
-			$(TARGET_DIR)/release/burrow --fidelity $$f > $$log 2>&1 || rc=$$?; t1=$$(date +%s); \
-		pass=$$(grep -c '^PASS' $$log); nfail=$$(grep -c '^FAIL' $$log); skip=$$(grep -c '^SKIP' $$log); \
-		echo "$$n: $$pass pass, $$nfail fail, $$skip skip, $$((t1 - t0)) s"; \
-		if [ $$rc -ne 0 ] || [ $$nfail -ne 0 ] || [ $$pass -eq 0 ]; then \
-			echo "$$n: FAILED (exit $$rc)"; grep '^FAIL' $$log; tail -n 40 $$log; fail=1; \
-		fi; \
-	done; exit $$fail
 
-# Keeps the image's user: its runs write only under build/fidelity-home.
-container-fidelity: CONTAINER_USER =
-container-fidelity: image
-	$(CONTAINER_RUN) make ci-fidelity
+ci-fixtures:
+	$(CARGO) run -q --locked -p burrow-core --example fixtures -- $(FIDELITY_DIR)
 
-# The layout probe (WIN-04) and the accessibility audit (ED-23) run the app on
-# a copy of the sample vault under build/, in a throwaway HOME there, and fail
-# on its exit status. Run them where Xvfb and dbus exist: `make container-layout`
-# and `make container-a11y`.
+$(FIDELITY_RUNS): run-fidelity-%:
+	@home=$(FIDELITY_HOME)/$*; log=build/fidelity-$*.log; \
+	mkdir -p $$home/config/gtk-4.0 $$home/data $$home/state $$home/cache; \
+	printf '[Settings]\ngtk-decoration-layout=:close\n' > $$home/config/gtk-4.0/settings.ini; \
+	rc=0; t0=$$(date +%s); \
+	$(XVFB) env GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSK_RENDERER=cairo \
+		XDG_CONFIG_HOME=$$home/config XDG_DATA_HOME=$$home/data \
+		XDG_STATE_HOME=$$home/state XDG_CACHE_HOME=$$home/cache \
+		TZ=$${TZ:-UTC} timeout $(FIDELITY_TIMEOUT) dbus-run-session -- \
+		$(TARGET_DIR)/release/burrow --fidelity $(filter %/$*.md,$(FIDELITY_FILES)) > $$log 2>&1 || rc=$$?; \
+	t1=$$(date +%s); \
+	pass=$$(grep -c '^PASS' $$log); nfail=$$(grep -c '^FAIL' $$log); skip=$$(grep -c '^SKIP' $$log); \
+	echo "$*: $$pass pass, $$nfail fail, $$skip skip, $$((t1 - t0)) s"; \
+	if [ $$rc -ne 0 ] || [ $$nfail -ne 0 ] || [ $$pass -eq 0 ]; then \
+		echo "$*: FAILED (exit $$rc)"; grep '^FAIL' $$log; tail -n 40 $$log; exit 1; \
+	fi
+
+# The layout probe and the audit run on a copy of the sample vault, in a
+# throwaway HOME under build/, and fail on the app's exit status.
 SAMPLE_VAULT := tools/xvfb/vaults/Notes
 # A hang guard, in seconds, not a check.
 PROBE_TIMEOUT ?= 600
@@ -179,11 +197,9 @@ endef
 LAYOUT_HOME := $(CURDIR)/build/layout-home
 A11Y_HOME := $(CURDIR)/build/a11y-home
 
-ci-layout:
-	mkdir -p build
-	$(CARGO) build --release --locked -p burrow
+run-layout:
 	$(call probe_home,$(LAYOUT_HOME))
-	xvfb-run -a -s '-screen 0 1100x1100x24' env GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSK_RENDERER=cairo \
+	$(XVFB) env GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSK_RENDERER=cairo \
 		HOME=$(LAYOUT_HOME) XDG_CONFIG_HOME=$(LAYOUT_HOME)/config XDG_DATA_HOME=$(LAYOUT_HOME)/data \
 		XDG_STATE_HOME=$(LAYOUT_HOME)/state XDG_CACHE_HOME=$(LAYOUT_HOME)/cache GSETTINGS_BACKEND=keyfile \
 		TZ=$${TZ:-UTC} BURROW_LAYOUT_PROBE=1 timeout $(PROBE_TIMEOUT) dbus-run-session -- \
@@ -192,11 +208,9 @@ ci-layout:
 		[ $$rc -eq 0 ] || { echo "layout probe FAILED (exit $$rc)"; tail -n 40 build/layout.log; exit 1; }
 
 # The audit needs the accessibility bridge, so there is no NO_AT_BRIDGE here.
-ci-a11y:
-	mkdir -p build
-	$(CARGO) build --release --locked -p burrow
+run-a11y:
 	$(call probe_home,$(A11Y_HOME))
-	xvfb-run -a -s '-screen 0 1100x1100x24' env GDK_BACKEND=x11 GSK_RENDERER=cairo \
+	$(XVFB) env GDK_BACKEND=x11 GSK_RENDERER=cairo \
 		HOME=$(A11Y_HOME) XDG_CONFIG_HOME=$(A11Y_HOME)/config XDG_DATA_HOME=$(A11Y_HOME)/data \
 		XDG_STATE_HOME=$(A11Y_HOME)/state XDG_CACHE_HOME=$(A11Y_HOME)/cache GSETTINGS_BACKEND=keyfile \
 		TZ=$${TZ:-UTC} BURROW_A11Y_AUDIT=1 BURROW_A11Y_RUN=vault timeout $(PROBE_TIMEOUT) dbus-run-session -- \
@@ -204,13 +218,33 @@ ci-a11y:
 		grep -E '^A11Y: (FAIL|LIMIT)|^A11Y AUDIT' build/a11y.log; \
 		[ $$rc -eq 0 ] || { echo "accessibility audit FAILED (exit $$rc)"; tail -n 40 build/a11y.log; exit 1; }
 
-container-layout: CONTAINER_USER =
-container-layout: image
-	$(CONTAINER_RUN) make ci-layout
+ci-ui: ci-binary ci-fixtures
+	$(UI_MAKE) $(firstword $(FIDELITY_RUNS)) run-a11y run-layout $(wordlist 2,99,$(FIDELITY_RUNS))
 
-container-a11y: CONTAINER_USER =
-container-a11y: image
-	$(CONTAINER_RUN) make ci-a11y
+ci-fidelity: ci-binary ci-fixtures
+	$(UI_MAKE) $(FIDELITY_RUNS)
+
+ci-layout: ci-binary
+	$(UI_MAKE) run-layout
+
+ci-a11y: ci-binary
+	$(UI_MAKE) run-a11y
+
+# These keep the image's user: their runs write only under build/.
+container-ui container-fidelity container-layout container-a11y: CONTAINER_USER =
+container-ui container-fidelity container-layout container-a11y: container-%: image
+	$(CONTAINER_RUN) make ci-$* UI_JOBS=$(UI_JOBS)
+
+# Removes Burrow's own crates from the build cache and keeps the
+# dependencies. CI does this before saving the cache, since every commit
+# rebuilds Burrow anyway.
+ci-prune:
+	$(CARGO) clean --locked -p burrow -p burrow-core
+	$(CARGO) clean --locked --release -p burrow -p burrow-core
+
+container-prune: CONTAINER_USER =
+container-prune: image
+	$(CONTAINER_RUN) make ci-prune
 
 clean:
 	rm -rf build dist vendor
