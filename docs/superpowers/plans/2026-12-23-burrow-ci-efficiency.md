@@ -706,7 +706,7 @@ Fill in the section below and commit. The pull request also changes code, so thi
 
 ## As built
 
-Tasks 1–5 were built and checked locally on 2026-12-23. Task 6 (GitHub) is waiting: Ben agreed to push on or after January 1, or once the repository is public.
+Tasks 1–5 were built and checked locally on 2026-12-23. The branch was pushed on 2026-12-28 as pull request #14, once the repository was public. Task 5 was then reverted: the prebuilt image failed its gate.
 
 ### Local results
 
@@ -739,9 +739,32 @@ Only `burrow` and `burrow-core` were recompiled. Pruning takes the target direct
 
 ### Changes from the plan
 
-- **FUSE is off in the Flatpak image.** `rofiles-fuse` failed in the container, so the workflow passes `FLATPAK_BUILDER_FLAGS=--disable-rofiles-fuse`. The build then passed `test-build.sh` on x86_64. arm64 is untested until the first Release run.
-- **The Rust extension took 51 and 81 s to install locally,** against about 24 s on GitHub's runner. This part of Task 5's gate can only be judged there.
+- **FUSE was off in the Flatpak image.** `rofiles-fuse` failed in the container, so the workflow passed `FLATPAK_BUILDER_FLAGS=--disable-rofiles-fuse`. With that, the build passed `test-build.sh` on both architectures.
 
-### Still to do on GitHub
+### Task 5's gate: failed, so the image is reverted
 
-Everything in Task 6: the triggers, cancelling, the cache on GitHub's runners, arm64, and the Flatpak image's gate.
+The older Release times came from the smaller runners a private repository gets. For a fair comparison, the Release run of pull request #13 was run again on the public ones. Each time covers fetching or installing the tools and SDK, the build and the tree check.
+
+| | Installing the SDK, as before | Prebuilt image |
+|---|---|---|
+| x86_64 | 201 s | 242 s |
+| arm64 | 196 s | 192 s |
+
+Downloading the image takes 75–81 s and the Rust extension 16–18 s more, about what the normal installation takes. Each time is a single run, but nothing near the 30 s gate shows. The installation can be slow at times: it took 609 s on x86_64 for the v0.1.2 tag.
+
+### CI on GitHub
+
+| | Whole run | Check | App checks |
+|---|---|---|---|
+| `main` before this branch, 2 cores | 25 min | 659 s | 776 s |
+| First run of the pull request, no cache, 4 cores | 13 min | 369 s | 319 s |
+
+- Part of that gain is the larger runner, not this branch.
+- The pruned cache was saved: 465 MB in 6 s.
+- The run with the cache is the one that this commit starts. Its time is in the pull request's description.
+
+### Still to check after the merge
+
+- `main`'s first run saves the cache that later pull requests use.
+- A second push cancels the run it replaces.
+- A docs-only pull request starts no CI run.
